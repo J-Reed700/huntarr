@@ -1,4 +1,4 @@
-"""Unit tests for hunter.slskd_client and hunter.prowlarr."""
+"""Unit tests for huntarr.slskd_client and huntarr.prowlarr."""
 from __future__ import annotations
 
 import unittest
@@ -6,10 +6,10 @@ from unittest.mock import MagicMock, patch
 
 import requests
 
-from hunter import __version__
-from hunter.http_client import HttpError
-from hunter.prowlarr import ProwlarrClient, ProwlarrError, Release, _parse, rank
-from hunter.slskd_client import (
+from huntarr import __version__
+from huntarr.http_client import HttpError
+from huntarr.prowlarr import ProwlarrClient, ProwlarrError, Release, _parse, rank
+from huntarr.slskd_client import (
     Candidate,
     SlskdClient,
     SlskdError,
@@ -109,7 +109,7 @@ class TestSlskdClient(unittest.TestCase):
         try:
             with patch.object(client, "_req_json", side_effect=fake_req_json), \
                  patch.object(client, "_req") as mock_del, \
-                 patch("hunter.slskd_client.time.sleep") as mock_sleep:
+                 patch("huntarr.slskd_client.time.sleep") as mock_sleep:
                 res = client.search("artist album", 15)
                 self.assertEqual(len(res), 1)
                 self.assertGreaterEqual(mock_sleep.call_count, 2)

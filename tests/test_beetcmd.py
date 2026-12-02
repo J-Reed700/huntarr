@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import unittest
 
-from hunter import beetcmd
+from huntarr import beetcmd
 
 
 class BeetCmdTests(unittest.TestCase):

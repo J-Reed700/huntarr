@@ -1,9 +1,9 @@
 services:
-  hunter:
-    image: ghcr.io/j-reed700/hunter:latest
+  huntarr:
+    image: ghcr.io/j-reed700/huntarr:latest
     # Or build locally from a cloned repo instead of pulling from GHCR:
     # build: .
-    container_name: hunter
+    container_name: huntarr
     restart: unless-stopped
     env_file:
       - .env
@@ -16,15 +16,15 @@ services:
     ports:
       - "8080:8080"
     volumes:
-      # Persistent state: hunter.db (wants, users, sessions, jobs), tokens, logs, backups
+      # Persistent state: huntarr.db (wants, users, sessions, jobs), tokens, logs, backups
       - ./state:/state
 
-      # Music library root (read-only). Hunter never writes or deletes media files.
+      # Music library root (read-only). Huntarr never writes or deletes media files.
       - /path/to/music:/music:ro
 
       # --- Optional integrations ---
       # Beets config directory (musiclibrary.db, import.log).
-      # Mounted rw only so SQLite WAL readers can access the -shm sidecar; Hunter opens it mode=ro.
+      # Mounted rw only so SQLite WAL readers can access the -shm sidecar; Huntarr opens it mode=ro.
       # - /path/to/beets/config:/beets
 
       # Navidrome data directory (read-only) for play-weighted backlog prioritization.
@@ -39,7 +39,7 @@ services:
       # Docker socket (read-only) to enable container health checks and the Beets web console.
       # - /var/run/docker.sock:/var/run/docker.sock:ro
     healthcheck:
-      test: ["CMD", "hunter", "health"]
+      test: ["CMD", "huntarr", "health"]
       interval: 60s
       timeout: 15s
       retries: 3

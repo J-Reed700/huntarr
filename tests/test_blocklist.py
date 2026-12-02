@@ -1,4 +1,4 @@
-"""Tests for hunter.blocklist (cfg path, snapshot immutability, no cache poisoning)."""
+"""Tests for huntarr.blocklist (cfg path, snapshot immutability, no cache poisoning)."""
 from __future__ import annotations
 
 import os
@@ -8,7 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from hunter import blocklist
+from huntarr import blocklist
 
 
 class BlocklistTests(unittest.TestCase):
@@ -66,7 +66,7 @@ class BlocklistTests(unittest.TestCase):
     def test_env_fallback_when_cfg_is_none(self):
         bl = self.auto / "lib" / "artist_blocklist.txt"
         bl.write_text("Artist X\n", encoding="utf-8")
-        with mock.patch.dict(os.environ, {"HUNTER_BEETS_AUTOMATION": str(self.auto)}):
+        with mock.patch.dict(os.environ, {"HUNTARR_BEETS_AUTOMATION": str(self.auto)}):
             self.assertEqual(blocklist.path(), bl)
             self.assertTrue(blocklist.is_blocked("Artist X"))
 

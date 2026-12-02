@@ -10,7 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from hunter import downloads
+from huntarr import downloads
 
 
 class DownloadsTests(unittest.TestCase):
@@ -74,14 +74,14 @@ class DownloadsTests(unittest.TestCase):
     def test_create_enforces_free_space_and_per_user_and_viewer_quotas(self) -> None:
         # Free space guard (< 2GB headroom)
         low_stv = SimpleNamespace(f_bavail=100, f_frsize=4096)
-        with mock.patch("hunter.downloads.os.statvfs", return_value=low_stv):
+        with mock.patch("huntarr.downloads.os.statvfs", return_value=low_stv):
             r = downloads.create(self.cfg, title="t", requested_by="u1", item_ids=[1])
             self.assertFalse(r["ok"])
             self.assertIn("free space", r["error"])
 
         ok_stv = SimpleNamespace(f_bavail=10_000_000, f_frsize=4096)
-        with mock.patch("hunter.downloads.os.statvfs", return_value=ok_stv), \
-             mock.patch("hunter.downloads._ensure_worker"):
+        with mock.patch("huntarr.downloads.os.statvfs", return_value=ok_stv), \
+             mock.patch("huntarr.downloads._ensure_worker"):
             r1 = downloads.create(self.cfg, title="t1", requested_by="u1", item_ids=[1])
             r2 = downloads.create(self.cfg, title="t2", requested_by="u1", item_ids=[2])
             r3 = downloads.create(self.cfg, title="t3", requested_by="u1", item_ids=[1])
@@ -91,9 +91,9 @@ class DownloadsTests(unittest.TestCase):
             self.assertIn("active bundles", r3["error"])
 
         # Viewer 10GB pending quota
-        with mock.patch("hunter.downloads.os.statvfs", return_value=ok_stv), \
-             mock.patch("hunter.downloads._ensure_worker"), \
-             mock.patch("hunter.downloads.resolve", return_value={
+        with mock.patch("huntarr.downloads.os.statvfs", return_value=ok_stv), \
+             mock.patch("huntarr.downloads._ensure_worker"), \
+             mock.patch("huntarr.downloads.resolve", return_value={
                  "files": [{"id": 1, "src": str(self.f1), "arc": "a.flac", "bytes": 11 * (1 << 30)}],
                  "bytes": 11 * (1 << 30), "count": 1, "missing": 0,
              }):
@@ -112,8 +112,8 @@ class DownloadsTests(unittest.TestCase):
             "bytes_total": 9 * (1 << 30), "bytes_done": 0,
         }])
         ten_gb_stv = SimpleNamespace(f_bavail=(10 * (1 << 30)) // 4096, f_frsize=4096)
-        with mock.patch("hunter.downloads.os.statvfs", return_value=ten_gb_stv), \
-             mock.patch("hunter.downloads._ensure_worker"):
+        with mock.patch("huntarr.downloads.os.statvfs", return_value=ten_gb_stv), \
+             mock.patch("huntarr.downloads._ensure_worker"):
             r_pending = downloads.create(self.cfg, title="t_low", requested_by="u2", item_ids=[1])
             self.assertFalse(r_pending["ok"])
             self.assertIn("free space", r_pending["error"])
@@ -123,9 +123,9 @@ class DownloadsTests(unittest.TestCase):
             "id": "ready_1", "status": "ready", "requested_by": "viewer2",
             "bytes_total": 15 * (1 << 30), "bytes_done": 15 * (1 << 30),
         }])
-        with mock.patch("hunter.downloads.os.statvfs", return_value=ok_stv), \
-             mock.patch("hunter.downloads._ensure_worker"), \
-             mock.patch("hunter.downloads.resolve", return_value={
+        with mock.patch("huntarr.downloads.os.statvfs", return_value=ok_stv), \
+             mock.patch("huntarr.downloads._ensure_worker"), \
+             mock.patch("huntarr.downloads.resolve", return_value={
                  "files": [{"id": 1, "src": str(self.f1), "arc": "a.flac", "bytes": 6 * (1 << 30)}],
                  "bytes": 6 * (1 << 30), "count": 1, "missing": 0,
              }):

@@ -1,4 +1,4 @@
-"""Tests for hunter.http_client and hunter.notify."""
+"""Tests for huntarr.http_client and huntarr.notify."""
 from __future__ import annotations
 
 import email.utils
@@ -12,15 +12,15 @@ from unittest import mock
 
 import requests
 
-import hunter
-from hunter.http_client import (
+import huntarr
+from huntarr.http_client import (
     HttpError,
     HttpSession,
     RateLimitError,
     default_user_agent,
     parse_retry_after,
 )
-from hunter.notify import Notifier
+from huntarr.notify import Notifier
 
 
 class RetryAfterAndUaTests(unittest.TestCase):
@@ -40,16 +40,16 @@ class RetryAfterAndUaTests(unittest.TestCase):
     def test_default_user_agent_uses_version_and_optional_contact(self):
         with mock.patch.dict(os.environ, {}, clear=True):
             ua = default_user_agent(None, "mb")
-            self.assertEqual(ua, f"Hunter-mb/{hunter.__version__}")
+            self.assertEqual(ua, f"Huntarr-mb/{huntarr.__version__}")
             cfg = SimpleNamespace(user_agent_contact="admin@example.org")
             self.assertEqual(
-                default_user_agent(cfg, "hunter"),
-                f"Hunter-hunter/{hunter.__version__} (admin@example.org)",
+                default_user_agent(cfg, "huntarr"),
+                f"Huntarr-huntarr/{huntarr.__version__} (admin@example.org)",
             )
-        with mock.patch.dict(os.environ, {"HUNTER_APP_NAME": "CustomApp"}):
+        with mock.patch.dict(os.environ, {"HUNTARR_APP_NAME": "CustomApp"}):
             self.assertEqual(
                 default_user_agent(None, "mb"),
-                f"CustomApp-mb/{hunter.__version__}",
+                f"CustomApp-mb/{huntarr.__version__}",
             )
 
 
@@ -84,8 +84,8 @@ class HttpSessionTests(unittest.TestCase):
         with HttpSession(min_interval=1.0, max_retries=1) as s:
             with (
                 mock.patch.object(s._session, "request", side_effect=[resp_429, resp_200]),
-                mock.patch("hunter.http_client.time.sleep", side_effect=sleeps.append),
-                mock.patch("hunter.http_client.time.monotonic", side_effect=[10.0, 12.0, 12.0]),
+                mock.patch("huntarr.http_client.time.sleep", side_effect=sleeps.append),
+                mock.patch("huntarr.http_client.time.monotonic", side_effect=[10.0, 12.0, 12.0]),
             ):
                 self.assertEqual(s.get_json("http://example.test/api"), {"done": 1})
         self.assertEqual(sleeps, [2.0])

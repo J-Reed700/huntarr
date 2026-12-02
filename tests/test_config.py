@@ -1,4 +1,4 @@
-"""Tests for hunter.config (env parsing, validation, tunables, secrets, cache)."""
+"""Tests for huntarr.config (env parsing, validation, tunables, secrets, cache)."""
 from __future__ import annotations
 
 import json
@@ -9,9 +9,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from hunter import config as cfg_mod
-from hunter.config import (
-    HunterConfig,
+from huntarr import config as cfg_mod
+from huntarr.config import (
+    HuntarrConfig,
     clear_config_cache,
     parse_tunable,
     save_apply_override,
@@ -33,7 +33,7 @@ class ConfigTests(unittest.TestCase):
 
     def _env(self, **extra):
         base = {
-            "HUNTER_STATE_DIR": str(self.state_dir),
+            "HUNTARR_STATE_DIR": str(self.state_dir),
         }
         base.update(extra)
         return mock.patch.dict(os.environ, base, clear=True)
@@ -41,17 +41,17 @@ class ConfigTests(unittest.TestCase):
     def test_env_str_strips_whitespace_and_reads_new_vars(self):
         with self._env(
             SPOTIFY_PROXY="  http://proxy.local:8888  ",
-            HUNTER_STORAGE_FSTYPE="   ",
-            HUNTER_TRUSTED_PROXIES=" 10.0.0.0/8 , 192.168.0.0/16 ",
-            HUNTER_USER_AGENT_CONTACT=" ops@example.com ",
-            HUNTER_BACKOFF_SECONDS="60, 120, 300",
-            HUNTER_MISS_RETRY_SECONDS="3600",
-            HUNTER_DL_MAX_GB="10",
-            HUNTER_DL_KEEP_GB="20",
-            HUNTER_DL_TTL_HOURS="12",
-            HUNTER_DL_MAX_FILES="500",
+            HUNTARR_STORAGE_FSTYPE="   ",
+            HUNTARR_TRUSTED_PROXIES=" 10.0.0.0/8 , 192.168.0.0/16 ",
+            HUNTARR_USER_AGENT_CONTACT=" ops@example.com ",
+            HUNTARR_BACKOFF_SECONDS="60, 120, 300",
+            HUNTARR_MISS_RETRY_SECONDS="3600",
+            HUNTARR_DL_MAX_GB="10",
+            HUNTARR_DL_KEEP_GB="20",
+            HUNTARR_DL_TTL_HOURS="12",
+            HUNTARR_DL_MAX_FILES="500",
         ):
-            cfg = HunterConfig.from_env()
+            cfg = HuntarrConfig.from_env()
             self.assertEqual(cfg.spotify_proxy, "http://proxy.local:8888")
             self.assertIsNone(cfg.storage_fstype)
             self.assertEqual(cfg.trusted_proxies, ("10.0.0.0/8", "192.168.0.0/16"))
@@ -68,24 +68,24 @@ class ConfigTests(unittest.TestCase):
         (self.state_dir / "spotify_app.json").write_text('"str"')
         (self.state_dir / "spotify_token.json").write_text("12345")
         with self._env():
-            cfg = HunterConfig.from_env()
+            cfg = HuntarrConfig.from_env()
             self.assertEqual(cfg.interval, 1800)
             self.assertEqual(cfg.spotify_client_id, "")
             self.assertFalse(cfg.spotify_configured)
 
     def test_pair_consistent_spotify_creds(self):
         save_spotify_app(
-            HunterConfig.from_env() if False else type("C", (), {"state_dir": self.state_dir})(),
+            HuntarrConfig.from_env() if False else type("C", (), {"state_dir": self.state_dir})(),
             "file_id",
             "file_secret",
         )
         # Incomplete env pair must NOT mix env id with file secret
         with self._env(SPOTIFY_CLIENT_ID="env_only_id"):
-            cfg = HunterConfig.from_env()
+            cfg = HuntarrConfig.from_env()
             self.assertEqual((cfg.spotify_client_id, cfg.spotify_client_secret), ("file_id", "file_secret"))
         # Complete env pair wins
         with self._env(SPOTIFY_CLIENT_ID="env_id", SPOTIFY_CLIENT_SECRET="env_secret"):
-            cfg = HunterConfig.from_env()
+            cfg = HuntarrConfig.from_env()
             self.assertEqual((cfg.spotify_client_id, cfg.spotify_client_secret), ("env_id", "env_secret"))
 
     def test_parse_tunable_rejects_bool_and_non_int_float(self):
@@ -104,7 +104,7 @@ class ConfigTests(unittest.TestCase):
 
     def test_atomic_savers_and_token_merge(self):
         with self._env():
-            cfg = HunterConfig.from_env()
+            cfg = HuntarrConfig.from_env()
             applied = save_tunables(cfg, {"interval": 600, "max_grabs_per_pass": True, "bogus": 1})
             self.assertEqual(applied, {"interval": 600})
             save_apply_override(cfg, True)
@@ -117,31 +117,31 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(tok, {"sp_dc": "dc_secret", "refresh_token": "rt_secret", "access_token": "acc"})
             self.assertEqual(stat.S_IMODE(cfg.token_file.stat().st_mode), 0o600)
 
-            cfg2 = HunterConfig.from_env()
+            cfg2 = HuntarrConfig.from_env()
             self.assertEqual(cfg2.interval, 600)
             self.assertTrue(cfg2.apply)
             self.assertTrue(cfg2.spotify_configured)
 
     def test_cache_hits_without_reparsing_until_file_changes(self):
         with self._env():
-            cfg1 = HunterConfig.from_env()
-            with mock.patch("hunter.config._read_json_dict", side_effect=AssertionError("should hit cache")):
-                cfg2 = HunterConfig.from_env()
+            cfg1 = HuntarrConfig.from_env()
+            with mock.patch("huntarr.config._read_json_dict", side_effect=AssertionError("should hit cache")):
+                cfg2 = HuntarrConfig.from_env()
             self.assertIs(cfg1, cfg2)
             save_apply_override(cfg1, True)
-            cfg3 = HunterConfig.from_env()
+            cfg3 = HuntarrConfig.from_env()
             self.assertTrue(cfg3.apply)
 
     def test_invalid_dl_byte_overrides_use_gb_hours_fallback(self):
         with self._env(
-            HUNTER_DL_MAX_BUNDLE_BYTES="invalid",
-            HUNTER_DL_KEEP_BYTES="bogus",
-            HUNTER_DL_TTL_SECONDS="nope",
-            HUNTER_DL_MAX_GB="12",
-            HUNTER_DL_KEEP_GB="24",
-            HUNTER_DL_TTL_HOURS="6",
+            HUNTARR_DL_MAX_BUNDLE_BYTES="invalid",
+            HUNTARR_DL_KEEP_BYTES="bogus",
+            HUNTARR_DL_TTL_SECONDS="nope",
+            HUNTARR_DL_MAX_GB="12",
+            HUNTARR_DL_KEEP_GB="24",
+            HUNTARR_DL_TTL_HOURS="6",
         ):
-            cfg = HunterConfig.from_env()
+            cfg = HuntarrConfig.from_env()
             self.assertEqual(cfg.dl_max_bundle_bytes, 12 * (1 << 30))
             self.assertEqual(cfg.dl_keep_bytes, 24 * (1 << 30))
             self.assertEqual(cfg.dl_ttl_seconds, 6 * 3600)

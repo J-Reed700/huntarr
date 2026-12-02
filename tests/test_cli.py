@@ -1,4 +1,4 @@
-"""Unit tests for hunter.cli."""
+"""Unit tests for huntarr.cli."""
 from __future__ import annotations
 
 import io
@@ -13,21 +13,21 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from hunter import cli
-from hunter.auth import Auth
-from hunter.config import HunterConfig, clear_config_cache
-from hunter.db import reset_schema_cache
-from hunter.state import HunterState
+from huntarr import cli
+from huntarr.auth import Auth
+from huntarr.config import HuntarrConfig, clear_config_cache
+from huntarr.db import reset_schema_cache
+from huntarr.state import HuntarrState
 
 
 def _env_for(tmp: Path) -> dict[str, str]:
     return {
-        "HUNTER_STATE_DIR": str(tmp),
-        "HUNTER_BEETS_DB": str(tmp / "musiclibrary.db"),
-        "HUNTER_NAVIDROME_DB": str(tmp / "navidrome.db"),
-        "HUNTER_MUSIC_ROOT": str(tmp / "merged"),
-        "HUNTER_QUARANTINE_DIR": str(tmp / "quarantine"),
-        "HUNTER_STORAGE_FSTYPE": "",
+        "HUNTARR_STATE_DIR": str(tmp),
+        "HUNTARR_BEETS_DB": str(tmp / "musiclibrary.db"),
+        "HUNTARR_NAVIDROME_DB": str(tmp / "navidrome.db"),
+        "HUNTARR_MUSIC_ROOT": str(tmp / "merged"),
+        "HUNTARR_QUARANTINE_DIR": str(tmp / "quarantine"),
+        "HUNTARR_STORAGE_FSTYPE": "",
         "SPOTIFY_CLIENT_ID": "cid",
         "SPOTIFY_CLIENT_SECRET": "csec",
         "SPOTIFY_PROXY": "http://proxy:8888",
@@ -57,8 +57,8 @@ class TestCli(unittest.TestCase):
             if hasattr(h, "close"):
                 h.close()
         root.handlers.clear()
-        if hasattr(root, "_hunter_configured"):
-            delattr(root, "_hunter_configured")
+        if hasattr(root, "_huntarr_configured"):
+            delattr(root, "_huntarr_configured")
 
     def test_health_runs_before_logging_and_checks_crashed_and_streaks(self) -> None:
         with tempfile.TemporaryDirectory() as d:
@@ -124,7 +124,7 @@ class TestCli(unittest.TestCase):
                     rc2 = cli.main(["add", "Portishead", "Dummy", "--force"])
                 self.assertEqual(rc2, 0)
                 self.assertIn("added:", out2.getvalue())
-                with HunterState(tmp / "hunter.db") as st:
+                with HuntarrState(tmp / "huntarr.db") as st:
                     self.assertIsNotNone(st.want_by_key("manual:portishead:dummy"))
                     evs = st.events(limit=5)
                     self.assertTrue(any(e["kind"] == "request" for e in evs))
@@ -140,7 +140,7 @@ class TestCli(unittest.TestCase):
             mock_resp.json.return_value = {"refresh_token": "rt_new"}
             with patch.dict(os.environ, _env_for(tmp), clear=False), \
                  patch("builtins.input", return_value="http://127.0.0.1:8888/callback?code=abc"), \
-                 patch("hunter.spotify.HttpSession") as mock_http_cls:
+                 patch("huntarr.spotify.HttpSession") as mock_http_cls:
                 mock_http_cls.return_value.__enter__.return_value.post.return_value = mock_resp
                 clear_config_cache()
                 rc = cli.main(["auth"])
@@ -159,7 +159,7 @@ class TestCli(unittest.TestCase):
             auto_lib = tmp / "auto" / "lib"
             auto_lib.mkdir(parents=True)
             (auto_lib / "artist_blocklist.txt").write_text("Blocked Band\n", encoding="utf-8")
-            env = {**_env_for(tmp), "HUNTER_BEETS_AUTOMATION": str(tmp / "auto"), "HUNTER_OWNED_COVERAGE": "0.9"}
+            env = {**_env_for(tmp), "HUNTARR_BEETS_AUTOMATION": str(tmp / "auto"), "HUNTARR_OWNED_COVERAGE": "0.9"}
             with patch.dict(os.environ, env, clear=False):
                 clear_config_cache()
                 out = io.StringIO()
@@ -167,8 +167,8 @@ class TestCli(unittest.TestCase):
                     rc = cli.main(["add", "Blocked Band", "Album"])
                 self.assertEqual(rc, 1)
                 self.assertIn("blocked by artist blocklist", out.getvalue())
-                if (tmp / "hunter.db").exists():
-                    with HunterState(tmp / "hunter.db") as st:
+                if (tmp / "huntarr.db").exists():
+                    with HuntarrState(tmp / "huntarr.db") as st:
                         self.assertEqual(st.events(limit=10), [])
 
                 # seed-gaps --coverage defaults to None (falls back to cfg.owned_coverage)
@@ -187,7 +187,7 @@ class TestCli(unittest.TestCase):
                 )
                 self.assertEqual(cli.main(["user", "role", "alice", "operator"]), 0)
                 self.assertEqual(cli.main(["user", "role", "alice", "--role", "admin"]), 0)
-                with Auth(tmp / "hunter.db") as a:
+                with Auth(tmp / "huntarr.db") as a:
                     u = a.user_by_name("alice")
                     self.assertEqual(u["role"], "admin")
                     aud = a.audit_rows(limit=10)["rows"]

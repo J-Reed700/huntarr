@@ -13,7 +13,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from hunter import (
+from huntarr import (
     auth,
     beetcmd,
     beetsops,
@@ -30,16 +30,16 @@ from hunter import (
     recovery,
     state,
 )
-from hunter.web import common, start_ui
-from hunter.web.routes import beets as beets_routes
-from hunter.web.routes import library as library_routes
+from huntarr.web import common, start_ui
+from huntarr.web.routes import beets as beets_routes
+from huntarr.web.routes import library as library_routes
 
 
-def _cfg(**overrides) -> config.HunterConfig:
+def _cfg(**overrides) -> config.HuntarrConfig:
     with mock.patch.dict(os.environ, {}, clear=True):
-        base = config.HunterConfig.from_env()
+        base = config.HuntarrConfig.from_env()
     if "state_dir" in overrides and "state_db" not in overrides:
-        overrides["state_db"] = Path(overrides["state_dir"]) / "hunter.db"
+        overrides["state_db"] = Path(overrides["state_dir"]) / "huntarr.db"
     return dataclasses.replace(base, **overrides)
 
 
@@ -150,7 +150,7 @@ def _make_beets_db(db_path: Path) -> sqlite3.Connection:
 class Layer0And1Regressions(unittest.TestCase):
     def test_notify_detect_kind_does_not_misclassify_ntfy_messages_topic(self) -> None:
         self.assertEqual(notify._detect_kind("https://ntfy.sh/messages"), "ntfy")
-        self.assertEqual(notify._detect_kind("https://ntfy.example.com/hunter_messages"), "ntfy")
+        self.assertEqual(notify._detect_kind("https://ntfy.example.com/huntarr_messages"), "ntfy")
         self.assertEqual(notify._detect_kind("https://gotify.example.com/message"), "gotify")
         self.assertEqual(notify._detect_kind("https://gotify.example.com/message?token=abc"), "gotify")
         self.assertEqual(
@@ -160,7 +160,7 @@ class Layer0And1Regressions(unittest.TestCase):
 
     def test_auth_role_order_and_redaction(self) -> None:
         with tempfile.TemporaryDirectory() as td:
-            db_path = Path(td) / "hunter.db"
+            db_path = Path(td) / "huntarr.db"
             a = auth.Auth(db_path)
             try:
                 a.create_first_admin("z_admin", "password123")
@@ -372,12 +372,12 @@ class PipelineAndRecoveryRegressions(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             cfg = _cfg(state_dir=root / "state")
-            st = state.HunterState(cfg.state_db)
+            st = state.HuntarrState(cfg.state_db)
             try:
                 st.follow_artist("mb-1", "Artist One")
                 fake_lib = mock.MagicMock()
                 fake_lib.lookup_owned.return_value = (False, 0, 0)
-                with mock.patch("hunter.mb.artist_release_groups") as m_mb:
+                with mock.patch("huntarr.mb.artist_release_groups") as m_mb:
                     with mock.patch.object(pipeline.time, "monotonic", side_effect=[100.0, 101.0]):
                         pipeline.watch_artists(cfg, st, fake_lib, deadline=0.1)
                     m_mb.assert_not_called()
@@ -395,7 +395,7 @@ class JobsAndLibopsRegressions(unittest.TestCase):
             called: list[str] = []
             jm = jobs.Jobs(cfg, finalizers={"library": lambda _jm, job: called.append(job["id"])})
             old_ts = int(time.time()) - 600
-            conn = db.open_hunter_db(cfg.state_db)
+            conn = db.open_huntarr_db(cfg.state_db)
             try:
                 conn.execute(
                     "INSERT INTO jobs(id, kind, title, argv, mode, runner, log, status, started_ts, meta) "
@@ -410,7 +410,7 @@ class JobsAndLibopsRegressions(unittest.TestCase):
             j = jm.get("j_stale")
             self.assertEqual(j["status"], "failed")
 
-            st = state.HunterState(cfg.state_db)
+            st = state.HuntarrState(cfg.state_db)
             try:
                 st.upsert_want("k1", "BlockMe", "Alb", 2020, 8, "manual")
                 note = libops._park_note("j_fail")
@@ -453,8 +453,8 @@ class JobsAndLibopsRegressions(unittest.TestCase):
 class SpotifySyncRegressions(unittest.TestCase):
     def test_album_artist_persisted_and_used_in_playlist_album_rows(self) -> None:
         with tempfile.TemporaryDirectory() as td:
-            db_path = Path(td) / "hunter.db"
-            st = state.HunterState(db_path)
+            db_path = Path(td) / "huntarr.db"
+            st = state.HuntarrState(db_path)
             try:
                 st.upsert_playlist("pl1", "Mix", 1)
                 st.sp_upsert_track(
@@ -511,13 +511,13 @@ class WebSecurityAndRoutesRegressions(unittest.TestCase):
         self._env_patch = mock.patch.dict(
             os.environ,
             {
-                "HUNTER_STATE_DIR": str(self.state_dir),
-                "HUNTER_BEETS_DB": str(self.beets_db),
-                "HUNTER_MUSIC_ROOT": str(self.music),
-                "HUNTER_DL_DIR": str(self.dl_dir),
+                "HUNTARR_STATE_DIR": str(self.state_dir),
+                "HUNTARR_BEETS_DB": str(self.beets_db),
+                "HUNTARR_MUSIC_ROOT": str(self.music),
+                "HUNTARR_DL_DIR": str(self.dl_dir),
                 "DOCKER_SOCK": str(self.docker_sock),
-                "HUNTER_STORAGE_FSTYPE": "",
-                "HUNTER_UI_TOKEN": "test-api-token-xyz",
+                "HUNTARR_STORAGE_FSTYPE": "",
+                "HUNTARR_UI_TOKEN": "test-api-token-xyz",
                 "BEETS_CLI": "beet -c /custom.yaml",
             },
             clear=False,
@@ -525,8 +525,8 @@ class WebSecurityAndRoutesRegressions(unittest.TestCase):
         self._env_patch.start()
         self._reset_caches()
 
-        self.cfg = config.HunterConfig.from_env()
-        db.open_hunter_db(self.cfg.state_db).close()
+        self.cfg = config.HuntarrConfig.from_env()
+        db.open_huntarr_db(self.cfg.state_db).close()
 
         a = auth.Auth(self.cfg.state_db)
         try:
@@ -661,7 +661,7 @@ class WebSecurityAndRoutesRegressions(unittest.TestCase):
         self.assertEqual(body.get("jobs"), [])
         self.assertFalse(body.get("quarantine_dir"))
 
-        with mock.patch("hunter.mb.artist_release_groups", return_value=[]) as m_mb:
+        with mock.patch("huntarr.mb.artist_release_groups", return_value=[]) as m_mb:
             st, _, _ = _http(
                 self.port,
                 "GET",
@@ -675,10 +675,10 @@ class WebSecurityAndRoutesRegressions(unittest.TestCase):
     def test_beets_splupdate_apply_not_blocked_by_409_and_library_beet_track_no_album_flag(self) -> None:
         fake_docker = mock.MagicMock()
         fake_docker.available = True
-        fake_docker.exec_run.return_value = {"exit_code": 0, "output": "1\tBand - One\n__HUNTER_COUNT__=1\n"}
+        fake_docker.exec_run.return_value = {"exit_code": 0, "output": "1\tBand - One\n__HUNTARR_COUNT__=1\n"}
         fake_docker.exec_detached.return_value = {"ok": True, "exec_id": "exec-spl"}
         with mock.patch.object(beets_routes, "DockerClient", return_value=fake_docker):
-            with mock.patch("hunter.web.common.jobs") as m_jobs:
+            with mock.patch("huntarr.web.common.jobs") as m_jobs:
                 m_jobs.return_value.start_beets.return_value = {"ok": True, "job": {"id": "j_spl", "status": "running"}}
                 st, _, raw = _http(
                     self.port,
@@ -696,7 +696,7 @@ class WebSecurityAndRoutesRegressions(unittest.TestCase):
             return {"ok": True, "job": {"id": "j_trk", "status": "running"}}
 
         with mock.patch.object(library_routes, "DockerClient", return_value=fake_docker):
-            with mock.patch("hunter.web.common.jobs") as m_jobs:
+            with mock.patch("huntarr.web.common.jobs") as m_jobs:
                 m_jobs.return_value.start_beets.side_effect = fake_start_beets
                 st, _, raw = _http(
                     self.port,

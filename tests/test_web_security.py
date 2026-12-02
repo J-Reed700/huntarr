@@ -1,4 +1,4 @@
-"""End-to-end HTTP security & protocol tests for hunter.web.{router,common,server,routes.auth}."""
+"""End-to-end HTTP security & protocol tests for huntarr.web.{router,common,server,routes.auth}."""
 from __future__ import annotations
 
 import http.client
@@ -12,12 +12,12 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from hunter import auth as authmod
-from hunter.auth import Auth
-from hunter.config import HunterConfig, clear_config_cache
-from hunter.db import reset_schema_cache
-from hunter.web import common, router, server as server_mod
-from hunter.web.server import STATIC_DIR, Ctx, start_ui
+from huntarr import auth as authmod
+from huntarr.auth import Auth
+from huntarr.config import HuntarrConfig, clear_config_cache
+from huntarr.db import reset_schema_cache
+from huntarr.web import common, router, server as server_mod
+from huntarr.web.server import STATIC_DIR, Ctx, start_ui
 
 
 def _http_req(
@@ -54,14 +54,14 @@ class WebSecurityTests(unittest.TestCase):
         self.env_patch = mock.patch.dict(
             os.environ,
             {
-                "HUNTER_STATE_DIR": str(self.state_dir),
-                "HUNTER_UI_TOKEN": "top-secret-api-token",
-                "HUNTER_TRUSTED_PROXIES": "127.0.0.1/32,10.0.0.0/8",
+                "HUNTARR_STATE_DIR": str(self.state_dir),
+                "HUNTARR_UI_TOKEN": "top-secret-api-token",
+                "HUNTARR_TRUSTED_PROXIES": "127.0.0.1/32,10.0.0.0/8",
             },
             clear=False,
         )
         self.env_patch.start()
-        self.cfg = HunterConfig.from_env()
+        self.cfg = HuntarrConfig.from_env()
         self.server = start_ui(self.cfg, host="127.0.0.1", port=0)
         assert self.server is not None
         self.port = self.server.server_address[1]
@@ -134,7 +134,7 @@ class WebSecurityTests(unittest.TestCase):
             self.assertEqual(row["ip"], "203.0.113.55")
 
         # Untrusted peer: clear trusted_proxies so 127.0.0.1 is NOT trusted -> ignores XFF & XFP
-        with mock.patch.dict(os.environ, {"HUNTER_TRUSTED_PROXIES": "192.0.2.0/24"}):
+        with mock.patch.dict(os.environ, {"HUNTARR_TRUSTED_PROXIES": "192.0.2.0/24"}):
             clear_config_cache()
             st2, h2, _d2 = _http_req(
                 self.port,
@@ -382,7 +382,7 @@ class WebSecurityTests(unittest.TestCase):
         self._setup_admin()
 
         # Static traversal blocked
-        self.assertEqual(_http_req(self.port, "GET", "/static/../../hunter/__init__.py")[0], 404)
+        self.assertEqual(_http_req(self.port, "GET", "/static/../../huntarr/__init__.py")[0], 404)
         self.assertEqual(_http_req(self.port, "GET", "/static/index.html")[0], 200)
 
         # 405 Method Not Allowed & OPTIONS
@@ -408,13 +408,13 @@ class WebSecurityTests(unittest.TestCase):
                 self.port,
                 "GET",
                 "/api/audit",
-                headers={"X-Hunter-Token": "wrong-token"},
+                headers={"X-Huntarr-Token": "wrong-token"},
             )
         st_locked, _h, _d = _http_req(
             self.port,
             "GET",
             "/api/audit",
-            headers={"X-Hunter-Token": "top-secret-api-token"},
+            headers={"X-Huntarr-Token": "top-secret-api-token"},
         )
         self.assertEqual(st_locked, 429)
 
@@ -506,10 +506,10 @@ class WebSecurityTests(unittest.TestCase):
             headers={
                 "Content-Type": "application/json",
                 "Cookie": cookie,
-                "Host": "hunter:8080",
-                "X-Forwarded-Host": "hunter.example.com:443",
+                "Host": "huntarr:8080",
+                "X-Forwarded-Host": "huntarr.example.com:443",
                 "X-Forwarded-Proto": "https",
-                "Origin": "https://hunter.example.com",
+                "Origin": "https://huntarr.example.com",
             },
         )
         self.assertEqual(st_xfh, 200)

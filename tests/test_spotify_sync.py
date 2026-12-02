@@ -1,4 +1,4 @@
-"""Unit tests for hunter.spotify, hunter.spgql, and hunter.spsync."""
+"""Unit tests for huntarr.spotify, huntarr.spgql, and huntarr.spsync."""
 from __future__ import annotations
 
 import json
@@ -12,23 +12,23 @@ from unittest.mock import MagicMock, patch
 
 import requests
 
-from hunter import library as lib_mod
-from hunter import spgql, spsync
-from hunter.config import HunterConfig, clear_config_cache
-from hunter.db import reset_schema_cache
-from hunter.http_client import HttpError
-from hunter.spotify import (
+from huntarr import library as lib_mod
+from huntarr import spgql, spsync
+from huntarr.config import HuntarrConfig, clear_config_cache
+from huntarr.db import reset_schema_cache
+from huntarr.http_client import HttpError
+from huntarr.spotify import (
     SpotifyClient,
     SpotifyError,
     SpotifyRateLimitError,
     _album_from_json,
 )
-from hunter.state import HunterState
+from huntarr.state import HuntarrState
 
 
-def _make_cfg(tmp: Path, *, want_sources=("saved_albums", "playlists")) -> HunterConfig:
+def _make_cfg(tmp: Path, *, want_sources=("saved_albums", "playlists")) -> HuntarrConfig:
     beets_db = tmp / "musiclibrary.db"
-    return HunterConfig(
+    return HuntarrConfig(
         spotify_client_id="cid",
         spotify_client_secret="csec",
         token_file=tmp / "spotify_token.json",
@@ -72,7 +72,7 @@ def _make_cfg(tmp: Path, *, want_sources=("saved_albums", "playlists")) -> Hunte
         audiomuse_token="",
         quarantine_dir=tmp / "q",
         state_dir=tmp,
-        state_db=tmp / "hunter.db",
+        state_db=tmp / "huntarr.db",
         log_dir=tmp / "logs",
         log_keep_days=7,
         pass_deadline=600,
@@ -127,8 +127,8 @@ class TestSpotifyClient(unittest.TestCase):
                             },
                         )
 
-                    with patch("hunter.http_client.HttpSession.request", return_value=_resp(200, headers={"Date": "Thu, 01 Jan 1970 00:00:00 GMT"})), \
-                         patch("hunter.http_client.HttpSession.get", side_effect=fake_get):
+                    with patch("huntarr.http_client.HttpSession.request", return_value=_resp(200, headers={"Date": "Thu, 01 Jan 1970 00:00:00 GMT"})), \
+                         patch("huntarr.http_client.HttpSession.get", side_effect=fake_get):
                         tok = sp.get_access_token()
                     self.assertEqual(tok, "web_tok_1")
                     self.assertEqual(reasons, ["transport", "init"])
@@ -157,7 +157,7 @@ class TestSpotifyClient(unittest.TestCase):
 
                 with patch.object(sp._http, "get", side_effect=fake_get), \
                      patch.object(sp, "_refresh", side_effect=lambda: setattr(sp, "_access_token", "tok1") or setattr(sp, "_expires_at", time.monotonic() + 3600)), \
-                     patch("hunter.spotify.time.sleep") as mock_sleep:
+                     patch("huntarr.spotify.time.sleep") as mock_sleep:
                     out = sp.me()
                 self.assertEqual(out["id"], "me1")
                 # Negative Retry-After clamped cleanly; one pace sleep before 401 retry and one before 200 retry
@@ -178,7 +178,7 @@ class TestSpotifyClient(unittest.TestCase):
                     sp._http,
                     "get",
                     return_value=_resp(429, headers={"Retry-After": "4"}),
-                ), patch("hunter.spotify.time.sleep") as mock_sleep:
+                ), patch("huntarr.spotify.time.sleep") as mock_sleep:
                     with self.assertRaises(SpotifyRateLimitError) as ctx:
                         sp.me()
                 self.assertEqual(ctx.exception.retry_after, 4.0)
@@ -190,7 +190,7 @@ class TestSpotifyClient(unittest.TestCase):
                     sp._http,
                     "get",
                     side_effect=[_resp(429), _resp(429), _resp(401)],
-                ), patch.object(sp, "_refresh"), patch("hunter.spotify.time.sleep"):
+                ), patch.object(sp, "_refresh"), patch("huntarr.spotify.time.sleep"):
                     with self.assertRaises(SpotifyError) as err_ctx:
                         sp.me()
                     self.assertNotIsInstance(err_ctx.exception, SpotifyRateLimitError)
@@ -348,7 +348,7 @@ class TestSpSync(unittest.TestCase):
     def test_ensure_job_respects_requested_scope_and_playlist_id(self) -> None:
         with tempfile.TemporaryDirectory() as d:
             cfg = _make_cfg(Path(d))
-            with HunterState(cfg.state_db) as st:
+            with HuntarrState(cfg.state_db) as st:
                 j1 = spsync.ensure_job(st, "all")
                 j1["status"] = "partial"
                 spsync._save(st, j1)
@@ -377,12 +377,12 @@ class TestSpSync(unittest.TestCase):
             cfg = _make_cfg(tmp)
             cfg.token_file.write_text(json.dumps({"sp_dc": "cookie"}), encoding="utf-8")
 
-            with HunterState(cfg.state_db) as st:
+            with HuntarrState(cfg.state_db) as st:
                 st.upsert_playlist("p1", "Beta", 1)
                 st.upsert_playlist("p2", "Alpha", 1)
 
             # First run: rate-limit on p2 after completing p1 (or p2 first, then p1 renamed)
-            with patch("hunter.spgql.SpotifyGQL") as mock_gql_cls, \
+            with patch("huntarr.spgql.SpotifyGQL") as mock_gql_cls, \
                  patch.object(lib_mod, "get_cached_library", return_value=None):
                 gql = mock_gql_cls.return_value.__enter__.return_value
                 gql.pace = 0.8
@@ -426,7 +426,7 @@ class TestSpSync(unittest.TestCase):
                 self.assertIn("p2", job["cursor"]["done_ids"])
 
             # Verify ignore_cooldown=True works and non-429 SpotifyError with "rate" word does NOT trigger cooldown
-            with patch("hunter.spgql.SpotifyGQL") as mock_gql_cls, \
+            with patch("huntarr.spgql.SpotifyGQL") as mock_gql_cls, \
                  patch.object(lib_mod, "get_cached_library", return_value=None):
                 gql = mock_gql_cls.return_value.__enter__.return_value
                 gql.pace = 0.8
@@ -448,7 +448,7 @@ class TestSpSync(unittest.TestCase):
 
             # With sp_dc -> saved albums use source "saved_albums", None items skipped cleanly
             cfg.token_file.write_text(json.dumps({"sp_dc": "cookie"}), encoding="utf-8")
-            with patch("hunter.spgql.SpotifyGQL") as mock_gql_cls, \
+            with patch("huntarr.spgql.SpotifyGQL") as mock_gql_cls, \
                  patch.object(lib_mod, "get_cached_library", return_value=None):
                 gql = mock_gql_cls.return_value.__enter__.return_value
                 gql.pace = 0.8
@@ -470,7 +470,7 @@ class TestSpSync(unittest.TestCase):
                 )
                 job2 = spsync.run_sync_job(cfg, scope="albums", ignore_cooldown=True)
                 self.assertEqual(job2["status"], "done")
-            with HunterState(cfg.state_db) as st:
+            with HuntarrState(cfg.state_db) as st:
                 w = st.want_by_key("alb1")
                 self.assertIsNotNone(w)
                 self.assertEqual(w.source, "saved_albums")
@@ -479,7 +479,7 @@ class TestSpSync(unittest.TestCase):
 
     def test_owned_gate_reflects_live_beets_library_and_lock_busy(self) -> None:
         import sqlite3
-        from hunter.lock import hold
+        from huntarr.lock import hold
 
         with tempfile.TemporaryDirectory() as d:
             tmp = Path(d)
@@ -498,7 +498,7 @@ class TestSpSync(unittest.TestCase):
             self.assertTrue(spsync._have(cfg, "Portishead", "Dummy", 1))
             self.assertFalse(spsync._have(cfg, "Portishead", "Third", 10))
 
-            with HunterState(cfg.state_db) as st:
+            with HuntarrState(cfg.state_db) as st:
                 with hold(cfg.state_dir / "sp_sync.lock"):
                     self.assertTrue(spsync.overview(st, cfg)["busy"])
                 self.assertFalse(spsync.overview(st, cfg)["busy"])
@@ -508,11 +508,11 @@ class TestSpSync(unittest.TestCase):
             tmp = Path(d)
             cfg = _make_cfg(tmp)
             cfg.token_file.write_text(json.dumps({"sp_dc": "cookie"}), encoding="utf-8")
-            with HunterState(cfg.state_db) as st:
+            with HuntarrState(cfg.state_db) as st:
                 st.upsert_playlist("pl_aa", "Collab Mix", 1)
                 st.set_playlist_flag("pl_aa", "hunt", True)
 
-            with patch("hunter.spgql.SpotifyGQL") as mock_gql_cls, \
+            with patch("huntarr.spgql.SpotifyGQL") as mock_gql_cls, \
                  patch.object(lib_mod, "get_cached_library", return_value=None):
                 gql = mock_gql_cls.return_value.__enter__.return_value
                 gql.pace = 0.8
@@ -539,7 +539,7 @@ class TestSpSync(unittest.TestCase):
                 job = spsync.run_sync_job(cfg, scope="playlist", playlist_id="pl_aa")
                 self.assertEqual(job["status"], "done")
 
-            with HunterState(cfg.state_db) as st:
+            with HuntarrState(cfg.state_db) as st:
                 w = st.want_by_key("alb_aa")
                 self.assertIsNotNone(w)
                 self.assertEqual(w.artist, "Main Album Artist")

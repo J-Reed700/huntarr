@@ -1,4 +1,4 @@
-"""Unit tests for hunter.pipeline."""
+"""Unit tests for huntarr.pipeline."""
 from __future__ import annotations
 
 import json
@@ -9,17 +9,17 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from hunter import mb, pipeline
-from hunter.config import HunterConfig
-from hunter.db import reset_schema_cache
-from hunter.library import BeetsLibrary
-from hunter.prowlarr import ProwlarrClient, ProwlarrError, Release
-from hunter.slskd_client import SlskdClient, SlskdError
-from hunter.state import HunterState
+from huntarr import mb, pipeline
+from huntarr.config import HuntarrConfig
+from huntarr.db import reset_schema_cache
+from huntarr.library import BeetsLibrary
+from huntarr.prowlarr import ProwlarrClient, ProwlarrError, Release
+from huntarr.slskd_client import SlskdClient, SlskdError
+from huntarr.state import HuntarrState
 
 
-def _make_cfg(tmp: Path, *, apply: bool = True) -> HunterConfig:
-    return HunterConfig(
+def _make_cfg(tmp: Path, *, apply: bool = True) -> HuntarrConfig:
+    return HuntarrConfig(
         spotify_client_id="",
         spotify_client_secret="",
         token_file=tmp / "spotify_token.json",
@@ -63,7 +63,7 @@ def _make_cfg(tmp: Path, *, apply: bool = True) -> HunterConfig:
         audiomuse_token="",
         quarantine_dir=tmp / "quarantine",
         state_dir=tmp,
-        state_db=tmp / "hunter.db",
+        state_db=tmp / "huntarr.db",
         log_dir=tmp / "logs",
         log_keep_days=7,
         pass_deadline=600,
@@ -179,7 +179,7 @@ class TestPipelineQueriesAndWeights(unittest.TestCase):
             nd.commit()
             nd.close()
 
-            with HunterState(cfg.state_db) as st:
+            with HuntarrState(cfg.state_db) as st:
                 # Paused upgrade program (all skipped) -> auto_reseed must NOT reseed it
                 st.upsert_want("upgrade:beets:99", "Old", "OldAlb", 2019, 4, "upgrade")
                 st.set_source_status("upgrade", "wanted", "skipped")
@@ -244,7 +244,7 @@ class TestReconcileHuntWatch(unittest.TestCase):
             }
             slskd.cancel_dir.return_value = 1
 
-            with HunterState(cfg.state_db) as st:
+            with HuntarrState(cfg.state_db) as st:
                 st.upsert_want("rec:1", "RecArt", "MissingAlb", 2020, 1, "recovery")
                 st.upsert_want("rec:2", "RecArt2", "RestoredAlb", 2020, 1, "recovery")
                 st.upsert_want("upgrade:beets:999", "Gone", "DeletedAlb", 2020, 4, "upgrade")
@@ -268,7 +268,7 @@ class TestReconcileHuntWatch(unittest.TestCase):
             slskd = MagicMock(spec=SlskdClient)
             prowlarr = MagicMock(spec=ProwlarrClient)
 
-            with HunterState(cfg.state_db) as st:
+            with HuntarrState(cfg.state_db) as st:
                 # Want 1: enqueue fails -> search_misses MUST stay 0!
                 st.upsert_want("req:u2", "U2", "War", 1983, 2, "request")
                 # Want 2: Prowlarr fallback after misses (two distinct has_artist tiers)
@@ -323,7 +323,7 @@ class TestReconcileHuntWatch(unittest.TestCase):
             followed_ts = int(time.mktime(time.strptime("2026-06-01", "%Y-%m-%d")))
             today = time.strftime("%Y-%m-%d")
 
-            with HunterState(cfg.state_db) as st:
+            with HuntarrState(cfg.state_db) as st:
                 st.follow_artist("mbid-1", "Band")
                 st._conn.execute(
                     "UPDATE artists SET followed_ts=?, last_check_ts=0, want_types='album,ep,live'",
@@ -363,8 +363,8 @@ class TestReconcileHuntWatch(unittest.TestCase):
             _create_beets_db(cfg.beets_db)
 
             # Shadow mode with would_grab must NOT fire ntfy notification
-            with patch("hunter.pipeline.SlskdClient") as mock_slskd_cls, \
-                 patch("hunter.pipeline.Notifier.send") as mock_notify:
+            with patch("huntarr.pipeline.SlskdClient") as mock_slskd_cls, \
+                 patch("huntarr.pipeline.Notifier.send") as mock_notify:
                 slskd = mock_slskd_cls.return_value.__enter__.return_value
                 slskd.download_states.return_value = {}
                 rc = pipeline.run_pass(cfg, apply=False)
@@ -375,7 +375,7 @@ class TestReconcileHuntWatch(unittest.TestCase):
 
             # Missing music_root -> storage failure returns non-zero rc=1
             cfg.music_root.rmdir()
-            with patch("hunter.pipeline.SlskdClient") as mock_slskd_cls:
+            with patch("huntarr.pipeline.SlskdClient") as mock_slskd_cls:
                 slskd = mock_slskd_cls.return_value.__enter__.return_value
                 slskd.download_states.return_value = {}
                 rc_bad = pipeline.run_pass(cfg, apply=False)
@@ -383,8 +383,8 @@ class TestReconcileHuntWatch(unittest.TestCase):
 
             # Restored music_root, but slskd suffers total outage (transport_error >= 3) -> rc=1
             cfg.music_root.mkdir()
-            with patch("hunter.pipeline.SlskdClient") as mock_slskd_cls, \
-                 patch("hunter.pipeline.hunt", return_value={"searched": 3, "grabbed": 0, "prowlarr": 0, "transport_error": 3}):
+            with patch("huntarr.pipeline.SlskdClient") as mock_slskd_cls, \
+                 patch("huntarr.pipeline.hunt", return_value={"searched": 3, "grabbed": 0, "prowlarr": 0, "transport_error": 3}):
                 slskd = mock_slskd_cls.return_value.__enter__.return_value
                 slskd.download_states.return_value = {}
                 rc_slskd_down = pipeline.run_pass(cfg, apply=False)
@@ -392,7 +392,7 @@ class TestReconcileHuntWatch(unittest.TestCase):
 
             # Unreadable beets DB -> rc=1
             cfg.beets_db.unlink()
-            with patch("hunter.pipeline.SlskdClient") as mock_slskd_cls:
+            with patch("huntarr.pipeline.SlskdClient") as mock_slskd_cls:
                 slskd = mock_slskd_cls.return_value.__enter__.return_value
                 slskd.download_states.return_value = {}
                 rc_beets_down = pipeline.run_pass(cfg, apply=False)

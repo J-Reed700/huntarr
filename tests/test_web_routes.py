@@ -1,4 +1,4 @@
-"""End-to-end HTTP integration tests for Hunter Wave 3c Web API routes."""
+"""End-to-end HTTP integration tests for Huntarr Wave 3c Web API routes."""
 
 from __future__ import annotations
 
@@ -12,10 +12,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from hunter import auth, beetsops, blocklist, config, db, domain, library, state
-from hunter.web import common, start_ui
-from hunter.web.routes import recovery as recovery_routes
-from hunter.web.routes import wants as wants_routes
+from huntarr import auth, beetsops, blocklist, config, db, domain, library, state
+from huntarr.web import common, start_ui
+from huntarr.web.routes import recovery as recovery_routes
+from huntarr.web.routes import wants as wants_routes
 
 
 def _http_req(
@@ -149,14 +149,14 @@ class WebRoutesTest(unittest.TestCase):
         self._env_patch = mock.patch.dict(
             os.environ,
             {
-                "HUNTER_STATE_DIR": str(self.state_dir),
-                "HUNTER_BEETS_DB": str(self.beets_db),
-                "HUNTER_BEETS_AUTOMATION": str(self.beets_dir),
-                "HUNTER_MUSIC_ROOT": str(self.music_dir),
-                "HUNTER_QUARANTINE_DIR": str(self.quarantine_dir),
-                "HUNTER_STORAGE_FSTYPE": "",
+                "HUNTARR_STATE_DIR": str(self.state_dir),
+                "HUNTARR_BEETS_DB": str(self.beets_db),
+                "HUNTARR_BEETS_AUTOMATION": str(self.beets_dir),
+                "HUNTARR_MUSIC_ROOT": str(self.music_dir),
+                "HUNTARR_QUARANTINE_DIR": str(self.quarantine_dir),
+                "HUNTARR_STORAGE_FSTYPE": "",
                 "DOCKER_SOCK": str(self.docker_sock),
-                "HUNTER_UI_TOKEN": "admin-secret-token",
+                "HUNTARR_UI_TOKEN": "admin-secret-token",
                 "NAVIDROME_USER": "nd-user",
                 "NAVIDROME_PASS": "nd-pass",
             },
@@ -165,8 +165,8 @@ class WebRoutesTest(unittest.TestCase):
         self._env_patch.start()
         self._reset_caches()
 
-        self.cfg = config.HunterConfig.from_env()
-        db.open_hunter_db(self.cfg.state_db).close()
+        self.cfg = config.HuntarrConfig.from_env()
+        db.open_huntarr_db(self.cfg.state_db).close()
 
         a = auth.Auth(self.cfg.state_db)
         try:
@@ -249,7 +249,7 @@ class WebRoutesTest(unittest.TestCase):
 
         status_bc_v, _, _ = _http_req(self.port, "GET", "/api/beets/config", headers=self._view_headers())
         self.assertEqual(status_bc_v, 403)
-        with mock.patch("hunter.web.routes.beets.DockerClient") as m_docker:
+        with mock.patch("huntarr.web.routes.beets.DockerClient") as m_docker:
             m_docker.return_value.available = True
             m_docker.return_value.env_of.return_value = {"BEETS_SOURCES": "slskd:album_per_dir:/downloads"}
             status_bc_o, _, body_bc_o = _http_req(
@@ -266,14 +266,14 @@ class WebRoutesTest(unittest.TestCase):
 
     def test_library_modify_confirm_count_gate(self) -> None:
         with (
-            mock.patch("hunter.web.routes.library.DockerClient") as m_docker,
+            mock.patch("huntarr.web.routes.library.DockerClient") as m_docker,
             mock.patch.object(common, "jobs") as m_jobs,
         ):
             m_jobs.return_value.start_beets.return_value = {"ok": True, "job": {"id": "job-small"}}
             # Targeted small edit (count <= SOFT_MAX) runs without confirm_count
             m_docker.return_value.exec_run.return_value = {
                 "exit_code": 0,
-                "output": "1\tA\tB\n2\tC\tD\n__HUNTER_COUNT__=2\n",
+                "output": "1\tA\tB\n2\tC\tD\n__HUNTARR_COUNT__=2\n",
             }
             st_small, _, data_small = _http_req(
                 self.port,
@@ -288,7 +288,7 @@ class WebRoutesTest(unittest.TestCase):
             # Bulk edit (> SOFT_MAX=200) requires confirm_count -> 409 then 200
             m_docker.return_value.exec_run.return_value = {
                 "exit_code": 0,
-                "output": "1\tA\tB\n__HUNTER_COUNT__=250\n",
+                "output": "1\tA\tB\n__HUNTARR_COUNT__=250\n",
             }
             st_409, _, data_409 = _http_req(
                 self.port,
@@ -321,12 +321,12 @@ class WebRoutesTest(unittest.TestCase):
 
     def test_library_beet_apostrophe_quoting(self) -> None:
         with (
-            mock.patch("hunter.web.routes.library.DockerClient") as m_docker,
+            mock.patch("huntarr.web.routes.library.DockerClient") as m_docker,
             mock.patch.object(common, "jobs") as m_jobs,
         ):
             m_docker.return_value.exec_run.return_value = {
                 "exit_code": 0,
-                "output": "1\tGuns N' Roses\tAppetite\n__HUNTER_COUNT__=1\n",
+                "output": "1\tGuns N' Roses\tAppetite\n__HUNTARR_COUNT__=1\n",
             }
             m_jobs.return_value.start_beets.return_value = {"ok": True, "job": {"id": "job-gnr"}}
             st_code, _, raw = _http_req(
@@ -354,7 +354,7 @@ class WebRoutesTest(unittest.TestCase):
         self.assertEqual(st_code, 200)
         payload = json.loads(raw)
         self.assertTrue(payload["added"])
-        st = state.HunterState(self.cfg.state_db)
+        st = state.HuntarrState(self.cfg.state_db)
         try:
             wid = st.want_id_by_key("gapfill:beets:1")
             self.assertIsNotNone(wid)
@@ -368,7 +368,7 @@ class WebRoutesTest(unittest.TestCase):
 
     def test_make_playlist_returns_name_and_guards_existing(self) -> None:
         tracks = [{"artist": "Guns N' Roses", "title": "Welcome"}]
-        with mock.patch("hunter.playlist_sync.SubsonicClient") as m_sub:
+        with mock.patch("huntarr.playlist_sync.SubsonicClient") as m_sub:
             inst = mock.MagicMock()
             m_sub.return_value.__enter__.return_value = inst
             inst.playlists_multi.return_value = {}
@@ -391,7 +391,7 @@ class WebRoutesTest(unittest.TestCase):
             self.assertEqual(body_ok["total"], 1)
             self.assertEqual(body_ok["matched"], 1)
 
-            st_verify = state.HunterState(self.cfg.state_db)
+            st_verify = state.HuntarrState(self.cfg.state_db)
             try:
                 nd_map = json.loads(st_verify.get_meta("nd_playlists", "{}") or "{}")
                 self.assertEqual(nd_map.get("My Mix"), "nd-1")
@@ -408,12 +408,12 @@ class WebRoutesTest(unittest.TestCase):
                 headers=self._op_headers(post=True),
             )
             self.assertEqual(st_conflict, 409)
-            self.assertIn("not created by hunter", json.loads(raw_conflict)["error"].lower())
+            self.assertIn("not created by huntarr", json.loads(raw_conflict)["error"].lower())
             inst.create_or_replace.assert_not_called()
 
     def test_calendar_ics_escapes_rfc5545_chars(self) -> None:
         today = datetime.date.today().isoformat()
-        st = state.HunterState(self.cfg.state_db)
+        st = state.HuntarrState(self.cfg.state_db)
         try:
             st.upsert_calendar(
                 "22222222-2222-4222-8222-222222222222",
@@ -476,7 +476,7 @@ class WebRoutesTest(unittest.TestCase):
             self.assertEqual(payload["queued"], 2)
             self.assertEqual(m_state.call_count, 1)
 
-        st = state.HunterState(self.cfg.state_db)
+        st = state.HuntarrState(self.cfg.state_db)
         try:
             wid1 = st.want_id_by_key("recovery:a1")
             wid2 = st.want_id_by_key("recovery:a2")
@@ -496,10 +496,10 @@ class WebRoutesTest(unittest.TestCase):
             st.close()
 
     def test_beets_preview_single_pass_and_nonzero_exit_code(self) -> None:
-        with mock.patch("hunter.web.routes.beets.DockerClient") as m_docker:
+        with mock.patch("huntarr.web.routes.beets.DockerClient") as m_docker:
             m_docker.return_value.exec_run.return_value = {
                 "exit_code": 2,
-                "output": "1\tArt\tAlb\n__HUNTER_COUNT__=1\nerror: bad query\n",
+                "output": "1\tArt\tAlb\n__HUNTARR_COUNT__=1\nerror: bad query\n",
             }
             st_code, _, raw = _http_req(
                 self.port,
@@ -517,7 +517,7 @@ class WebRoutesTest(unittest.TestCase):
             # Previewing non-dry-run mutate commands (fetchart/scrub) succeeds with 200
             m_docker.return_value.exec_run.return_value = {
                 "exit_code": 0,
-                "output": "1\tArt\tAlb\n__HUNTER_COUNT__=1\n",
+                "output": "1\tArt\tAlb\n__HUNTARR_COUNT__=1\n",
             }
             for cmd_name in ("fetchart", "scrub"):
                 st_m, _, raw_m = _http_req(
@@ -631,8 +631,8 @@ class WebRoutesTest(unittest.TestCase):
             "too_many": False,
         }
         with (
-            mock.patch("hunter.web.routes.library.libops.removal_plan", return_value=fake_plan),
-            mock.patch("hunter.web.routes.library.libops.removal_preflight", return_value={"ok": True}) as m_pf,
+            mock.patch("huntarr.web.routes.library.libops.removal_plan", return_value=fake_plan),
+            mock.patch("huntarr.web.routes.library.libops.removal_preflight", return_value={"ok": True}) as m_pf,
         ):
             st_p, _, _ = _http_req(
                 self.port,
@@ -645,7 +645,7 @@ class WebRoutesTest(unittest.TestCase):
             m_pf.assert_called_once_with(mock.ANY, need_bytes=42_000)
 
         # 2. playlist_tracks handles missing beets DB cleanly (no KeyError 500)
-        st = state.HunterState(self.cfg.state_db)
+        st = state.HuntarrState(self.cfg.state_db)
         try:
             st.upsert_playlist("pl-off", "Offline Mix", 1)
             st.sp_upsert_track("tr-off", "Welcome", "Guns N' Roses", "Appetite", "sp-alb", 1987, 200)
@@ -666,8 +666,8 @@ class WebRoutesTest(unittest.TestCase):
 
         # 3. Malformed JSON types & invalid combos return 400, never 500
         bad_requests = [
-            ("/api/hunter/run", {"command": "seed", "flags": "not-a-list"}),
-            ("/api/hunter/run", {"command": "seed", "ints": {"--seed-limit": True}}),
+            ("/api/huntarr/run", {"command": "seed", "flags": "not-a-list"}),
+            ("/api/huntarr/run", {"command": "seed", "ints": {"--seed-limit": True}}),
             ("/api/recovery/requeue", {"item_ids": "bad"}),
             ("/api/recovery/requeue", {"item_ids": ["--5"]}),
             ("/api/grab", {"id": 1, "username": "u", "files": ["not-a-dict"]}),
@@ -692,8 +692,8 @@ class WebRoutesTest(unittest.TestCase):
             "path": str(zip_path),
         }
         with (
-            mock.patch("hunter.downloads.get", return_value=fake_bundle),
-            mock.patch("hunter.downloads.mark_served") as m_served,
+            mock.patch("huntarr.downloads.get", return_value=fake_bundle),
+            mock.patch("huntarr.downloads.mark_served") as m_served,
         ):
             st_head, _, _ = _http_req(
                 self.port, "HEAD", "/api/downloads/file?id=b1", headers=self._view_headers()
