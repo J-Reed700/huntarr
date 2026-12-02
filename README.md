@@ -30,7 +30,7 @@ Huntarr never deletes or modifies your media files directly. It enqueues downloa
 - **Optional (disabled automatically when unconfigured/unmounted):**
   - **Spotify** (browser `sp_dc` cookie or developer OAuth app) for syncing playlists, saved albums, liked songs, and followed artists.
   - **Navidrome** (Subsonic API + optional read-only `navidrome.db`) for playlist mirroring and play-weighted backlog sorting.
-  - **Prowlarr**, **AudioMuse**, **ntfy/Gotify/Discord webhooks**.
+  - **Prowlarr**, **YouTube Music (yt-dlp + YouTube Premium 256k AAC)**, **AudioMuse**, **ntfy/Gotify/Discord webhooks**.
   - **Docker socket** (`/var/run/docker.sock:ro`) to enable the live `beet` console, container status checks, and journaled undoable removals inside any stock beets container (Huntarr bundles its own portable removal/undo helper and native `/state/artist_blocklist.txt` — no external helper scripts required; if you mount custom maintenance scripts at `HUNTARR_BEETS_AUTOMATION`, they appear automatically in **Beets → Scripts**).
 
 ---
@@ -70,8 +70,8 @@ Huntarr is organized into strict, acyclic layers under `huntarr/`:
    Pure normalization and path-confinement helpers, env/override configuration (`HuntarrConfig`), mount and filesystem health probes, `flock` concurrency locks, SQLite schema/WAL helpers, bounded-timeout HTTP sessions, Docker socket client, and rate-limited webhook alerts.
 2. **Layer 2 — Data & Auth (`state.py`, `auth.py`, `library.py`, `blocklist.py`, `libquery.py`, `sp_store.py`):**
    `huntarr.db` wants/events/audit store, scrypt password hashing + cookie/token RBAC, read-only beets library queries (`mode=ro`), faceted album/artist/track filtering, duplicate detection, Spotify cache storage, and import blocklist reader.
-3. **Layer 3 — External Clients (`slskd_client.py`, `prowlarr.py`, `spotify.py`, `spgql.py`, `spsync.py`, `playlist_sync.py`, `subsonic.py`, `mb.py`, `listenbrainz.py`):**
-   Integrations for Soulseek (`slskd`), Prowlarr fallback search, resumable Spotify sync (OAuth Web API + cookie GraphQL), Subsonic/Navidrome playlist mirroring, MusicBrainz metadata/cover art, and ListenBrainz popularity data.
+3. **Layer 3 — External Clients (`slskd_client.py`, `prowlarr.py`, `ytmusic.py`, `spotify.py`, `spgql.py`, `spsync.py`, `playlist_sync.py`, `subsonic.py`, `mb.py`, `listenbrainz.py`):**
+   Integrations for Soulseek (`slskd`), Prowlarr fallback search, YouTube Music Tier-3 official album/single fallback (with optional YouTube Premium cookie sign-in for 256 kbps AAC format `141`), resumable Spotify sync (OAuth Web API + cookie GraphQL), Subsonic/Navidrome playlist mirroring, MusicBrainz metadata/cover art, and ListenBrainz popularity data.
 4. **Layer 4 — Operations & Pipelines (`pipeline.py`, `beetcmd.py`, `beetsops.py`, `jobs.py`, `libops.py`, `downloads.py`, `recovery.py`, `helpers/library_remove.py`):**
    Orchestration pass (`sync` → `reconcile` → `hunt` → `mirror`), allowlisted `beet` command builder with blast-radius previews, optional beets automation script runner, background job tracker, journaled undoable library removals, streaming ZIP bundle builder, and quarantine recovery.
 5. **Layer 5 — Entrypoints (`cli.py`, `scheduler.py`, `web/`):**

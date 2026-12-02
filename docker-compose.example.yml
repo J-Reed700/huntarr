@@ -38,6 +38,10 @@ services:
 
       # Docker socket (read-only) to enable container health checks and the Beets web console.
       # - /var/run/docker.sock:/var/run/docker.sock:ro
+
+      # Optional: writable incoming downloads folder for YouTube Music Tier-3 fallback
+      # (set HUNTARR_YTMUSIC_DROP_DIR=/incoming in .env; beets watches this folder).
+      # - /path/to/downloads/incoming:/incoming
     healthcheck:
       test: ["CMD", "huntarr", "health"]
       interval: 60s

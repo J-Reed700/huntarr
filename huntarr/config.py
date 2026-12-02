@@ -416,6 +416,13 @@ class HuntarrConfig:
     prowlarr_container: str = "prowlarr"
     services: tuple[str, ...] = ()
     schedule_file: Path | None = None
+    ytmusic_fallback: bool = False
+    ytmusic_after_misses: int = 6
+    ytmusic_max_per_pass: int = 2
+    ytmusic_drop_dir: Path | None = None
+    ytmusic_proxy: str = ""
+    ytmusic_sleep_seconds: float = 2.0
+    ytmusic_cookies_file: Path | None = None
 
     # Knobs the web UI may override live via /state/settings.json.
     UI_TUNABLE: ClassVar[dict[str, tuple[int, int] | None]] = {
@@ -425,8 +432,11 @@ class HuntarrConfig:
         "max_attempts": (1, 10),
         "search_miss_cap": (1, 100),
         "prowlarr_after_misses": (1, 20),
+        "ytmusic_after_misses": (1, 20),
+        "ytmusic_max_per_pass": (1, 10),
         "prefer_lossless": None,          # bool
         "prowlarr_fallback": None,        # bool
+        "ytmusic_fallback": None,         # bool
     }
 
     parse_tunable = staticmethod(parse_tunable)
@@ -690,6 +700,28 @@ class HuntarrConfig:
             prowlarr_container=_env_str("PROWLARR_CONTAINER", "prowlarr"),
             services=_env_csv("HUNTARR_SERVICES", ()),
             schedule_file=schedule_file,
+            ytmusic_fallback=ovb(
+                "ytmusic_fallback",
+                _env_bool("HUNTARR_YTMUSIC_FALLBACK", False),
+            ),
+            ytmusic_after_misses=ovi(
+                "ytmusic_after_misses",
+                _env_int("HUNTARR_YTMUSIC_AFTER_MISSES", 6, 1, 20),
+            ),
+            ytmusic_max_per_pass=ovi(
+                "ytmusic_max_per_pass",
+                _env_int("HUNTARR_YTMUSIC_MAX_PER_PASS", 2, 1, 10),
+            ),
+            ytmusic_drop_dir=(
+                Path(_env_str("HUNTARR_YTMUSIC_DROP_DIR", ""))
+                if _env_str("HUNTARR_YTMUSIC_DROP_DIR", "")
+                else None
+            ),
+            ytmusic_proxy=_env_str("HUNTARR_YTMUSIC_PROXY", ""),
+            ytmusic_sleep_seconds=_env_float(
+                "HUNTARR_YTMUSIC_SLEEP_SECONDS", 2.0, 0.0, 30.0
+            ),
+            ytmusic_cookies_file=state_dir / "yt_cookies.txt",
         )
 
     @property
@@ -720,6 +752,10 @@ class HuntarrConfig:
     @property
     def prowlarr_configured(self) -> bool:
         return bool(self.prowlarr_url and self.prowlarr_api_key)
+
+    @property
+    def ytmusic_configured(self) -> bool:
+        return self.ytmusic_drop_dir is not None and self.ytmusic_drop_dir.is_dir()
 
 
 __all__ = [

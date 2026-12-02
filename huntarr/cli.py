@@ -432,6 +432,12 @@ def _build_parser() -> argparse.ArgumentParser:
     p_health = sub.add_parser("health", help="Docker compose healthcheck JSON")
     p_health.add_argument("-v", "--verbose", action="store_true")
 
+    p_yt = sub.add_parser("yt-grab", help="grab one or more wants via YouTube Music fallback")
+    p_yt.add_argument("want_ids", nargs="+", type=int, help="want ID(s) to grab")
+    p_yt.add_argument("--playlist-id", default="", help="explicit YouTube Music album playlist ID (single want)")
+    p_yt.add_argument("--dry-run", action="store_true", help="match without downloading")
+    p_yt.add_argument("-v", "--verbose", action="store_true")
+
     p_user = sub.add_parser("user", help="manage Web UI user accounts")
     p_user.add_argument("-v", "--verbose", action="store_true")
     usub = p_user.add_subparsers(dest="user_cmd", required=True)
@@ -477,6 +483,9 @@ def main(argv: list[str] | None = None) -> int:
         "status": cmd_status,
         "auth": cmd_auth,
         "user": cmd_user,
+        "yt-grab": lambda c, a: pipeline.ytmusic_grab_wants(
+            c, a.want_ids, playlist_id=(a.playlist_id or None), dry_run=a.dry_run
+        ),
     }
     return dispatch[args.command](cfg, args)
 

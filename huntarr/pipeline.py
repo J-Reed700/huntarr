@@ -635,6 +635,184 @@ def _prowlarr_fallback(
     return None
 
 
+def _ytmusic_fallback(
+    cfg: HuntarrConfig,
+    state: HuntarrState,
+    want: Want,
+    apply: bool,
+    tried: set[tuple[str, str]],
+) -> str | None:
+    """Last-resort official YouTube Music album/single fallback after repeated misses.
+
+    Never fires for lossless upgrade wants (`source == "upgrade"`).
+    Returns ``"grabbed"``, ``"would_grab"``, or ``None``.
+    """
+    if want.source == "upgrade":
+        return None
+    from huntarr import ytmusic
+
+    try:
+        cands = ytmusic.search_albums(
+            cfg,
+            want.artist,
+            want.album,
+            year=want.year,
+            expected_tracks=want.track_count or None,
+            limit=3,
+        )
+    except ytmusic.YtMusicError as exc:
+        log.warning("ytmusic search failed for %s — %s: %s", want.artist, want.album, exc)
+        return None
+
+    cands = [c for c in cands if ("ytmusic", c.playlist_id) not in tried]
+    if not cands:
+        return None
+
+    best = cands[0]
+    if not apply:
+        log.info(
+            "[dry-run] ytmusic would grab %s — %s: %r (%d tracks, score=%.1f, pl=%s)",
+            want.artist,
+            want.album,
+            best.title,
+            best.track_count,
+            best.score,
+            best.playlist_id,
+        )
+        state.bump_backoff(want.id, max(cfg.interval * 2, 3600), count_attempt=False)
+        return "would_grab"
+
+    try:
+        res = ytmusic.download_album(
+            cfg,
+            best,
+            artist_override=want.artist,
+            album_override=want.album,
+        )
+    except ytmusic.YtMusicError as exc:
+        log.warning("ytmusic download failed for %s — %s (%s): %s", want.artist, want.album, best.playlist_id, exc)
+        state.note_tried(want.id, "ytmusic", best.playlist_id)
+        tried.add(("ytmusic", best.playlist_id))
+        return None
+
+    state.mark_grabbed(want.id, "ytmusic", best.playlist_id)
+    state.log_event(
+        "ytmusic",
+        want.artist,
+        want.album,
+        f"downloaded {res.track_count} track(s) [{res.format_note}] -> {os.path.basename(res.dir_path)}",
+    )
+    log.info(
+        "GRABBED %s — %s via ytmusic (%d tracks, %s) -> %s",
+        want.artist,
+        want.album,
+        res.track_count,
+        res.format_note,
+        res.dir_path,
+    )
+    return "grabbed"
+
+
+def ytmusic_grab_wants(
+    cfg: HuntarrConfig,
+    want_ids: list[int],
+    *,
+    playlist_id: str | None = None,
+    dry_run: bool = False,
+) -> int:
+    """On-demand YouTube Music grab for one or more wants (called via CLI / Jobs)."""
+    from huntarr import ytmusic
+
+    if not cfg.ytmusic_configured:
+        log.error("HUNTARR_YTMUSIC_DROP_DIR is not configured or not mounted")
+        return 1
+    if not ytmusic.ytdlp_available():
+        log.error("yt-dlp is not available in this container")
+        return 1
+
+    grabbed = 0
+    failed = 0
+    with HuntarrState(cfg.state_db) as state:
+        for wid in want_ids:
+            want = state.get_want(wid)
+            if not want:
+                log.warning("want #%d not found — skipping", wid)
+                failed += 1
+                continue
+            if want.source == "upgrade":
+                log.warning("want #%d (%s — %s) is a lossless upgrade — YouTube Music skipped", wid, want.artist, want.album)
+                failed += 1
+                continue
+            cand = None
+            if playlist_id and len(want_ids) == 1:
+                cand = ytmusic.YtAlbumCandidate(
+                    browse_id="",
+                    playlist_id=playlist_id,
+                    title=want.album,
+                    artist=want.artist,
+                    year=want.year,
+                    track_count=want.track_count or 0,
+                    kind="album",
+                    url=f"https://music.youtube.com/playlist?list={playlist_id}",
+                    score=100.0,
+                )
+            else:
+                try:
+                    cands = ytmusic.search_albums(
+                        cfg,
+                        want.artist,
+                        want.album,
+                        year=want.year,
+                        expected_tracks=want.track_count or None,
+                        limit=3,
+                    )
+                except ytmusic.YtMusicError as exc:
+                    log.error("ytmusic search failed for #%d (%s — %s): %s", wid, want.artist, want.album, exc)
+                    failed += 1
+                    continue
+                if not cands:
+                    log.warning("no official YouTube Music match for #%d (%s — %s)", wid, want.artist, want.album)
+                    failed += 1
+                    continue
+                cand = cands[0]
+
+            log.info(
+                "Grabbing #%d: %s — %s via YouTube Music (%s, %d tracks, score=%.1f)",
+                wid,
+                want.artist,
+                want.album,
+                cand.playlist_id,
+                cand.track_count,
+                cand.score,
+            )
+            try:
+                res = ytmusic.download_album(
+                    cfg,
+                    cand,
+                    artist_override=want.artist,
+                    album_override=want.album,
+                    dry_run=dry_run,
+                )
+            except ytmusic.YtMusicError as exc:
+                log.error("download failed for #%d (%s — %s): %s", wid, want.artist, want.album, exc)
+                failed += 1
+                continue
+
+            if not dry_run:
+                state.mark_grabbed(wid, "ytmusic", cand.playlist_id)
+                state.log_event(
+                    "ytmusic",
+                    want.artist,
+                    want.album,
+                    f"manual grab: {res.track_count} track(s) [{res.format_note}] -> {os.path.basename(res.dir_path)}",
+                )
+            log.info("✓ #%d landed: %d track(s) [%s] -> %s", wid, res.track_count, res.format_note, res.dir_path)
+            grabbed += 1
+
+    log.info("yt-grab done: %d grabbed, %d failed/skipped", grabbed, failed)
+    return 0 if grabbed > 0 or failed == 0 else 1
+
+
 def hunt(
     cfg: HuntarrConfig,
     state: HuntarrState,
@@ -644,7 +822,7 @@ def hunt(
     limit: int,
     deadline: float,
 ) -> dict[str, int]:
-    """Search slskd (and Prowlarr fallback) until *limit* grabs or deadline."""
+    """Search slskd (and Prowlarr / YouTube Music fallbacks) until *limit* grabs or deadline."""
     stats = {
         "searched": 0,
         "grabbed": 0,
@@ -652,6 +830,8 @@ def hunt(
         "no_candidate": 0,
         "prowlarr": 0,
         "prowlarr_would_grab": 0,
+        "ytmusic": 0,
+        "ytmusic_would_grab": 0,
         "transport_error": 0,
         "enqueue_error": 0,
     }
@@ -670,9 +850,9 @@ def hunt(
             log.warning("pass deadline hit — stopping hunt early")
             break
         done_count = (
-            stats["grabbed"] + stats["prowlarr"]
+            stats["grabbed"] + stats["prowlarr"] + stats["ytmusic"]
             if apply
-            else stats["would_grab"] + stats["prowlarr_would_grab"]
+            else stats["would_grab"] + stats["prowlarr_would_grab"] + stats["ytmusic_would_grab"]
         )
         if done_count >= limit:
             break
@@ -766,6 +946,23 @@ def hunt(
                 continue
             if pw == "would_grab":
                 stats["prowlarr_would_grab"] += 1
+                continue
+
+        yt_used = stats["ytmusic"] if apply else stats["ytmusic_would_grab"]
+        if (
+            not ranked
+            and cfg.ytmusic_fallback
+            and cfg.ytmusic_configured
+            and want.source != "upgrade"
+            and want.search_misses + 1 >= cfg.ytmusic_after_misses
+            and yt_used < cfg.ytmusic_max_per_pass
+        ):
+            yt = _ytmusic_fallback(cfg, state, want, apply, tried)
+            if yt == "grabbed":
+                stats["ytmusic"] += 1
+                continue
+            if yt == "would_grab":
+                stats["ytmusic_would_grab"] += 1
                 continue
 
         if not ranked:

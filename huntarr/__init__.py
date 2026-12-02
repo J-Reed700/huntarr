@@ -12,7 +12,7 @@ Layered architecture:
     Layer 1  db.py, http_client.py, dockerctl.py, notify.py
     Layer 2  state.py, auth.py, library.py, blocklist.py, libquery.py, sp_store.py
     Layer 3  slskd_client.py, prowlarr.py, spotify.py, spgql.py, spsync.py,
-             playlist_sync.py, mb.py, listenbrainz.py, subsonic.py
+             playlist_sync.py, mb.py, listenbrainz.py, subsonic.py, ytmusic.py
     Layer 4  pipeline.py, beetcmd.py, beetsops.py, jobs.py, libops.py,
              downloads.py, recovery.py, helpers/library_remove.py
     Layer 5  cli.py, scheduler.py, web/ (context, router, common, server, routes)
