@@ -28,12 +28,25 @@ export function createTabs(defs, initialTab, onSwitch, { switchQuery = {} } = {}
   const out = h("div", {});
   const clearPoll = () => { if (stopSubPoll) { stopSubPoll(); stopSubPoll = null; } };
   onCleanup(clearPoll);
+  const buttons = new Map();
+  const badges = new Map();
+  for (const [k, l] of defs) {
+    const badge = h("span", { class: "n" });
+    badge.hidden = true;
+    const btn = h("button", { class: k === tab ? "active" : "", onClick: () => switchTo(k) }, l, badge);
+    buttons.set(k, btn);
+    badges.set(k, badge);
+    el.appendChild(btn);
+  }
   const paint = (counts) => {
     if (counts !== undefined) lastCounts = counts;
-    mount(el, ...defs.map(([k, l]) => {
+    for (const [k] of defs) {
+      buttons.get(k).classList.toggle("active", k === tab);
       const n = lastCounts && lastCounts[k] !== undefined && lastCounts[k] !== null ? lastCounts[k] : null;
-      return h("button", { class: k === tab ? "active" : "", onClick: () => switchTo(k) }, l, n !== null ? h("span", { class: "n" }, fmt.num(n)) : null);
-    }));
+      const badge = badges.get(k);
+      if (n !== null) { badge.textContent = fmt.num(n); badge.hidden = false; }
+      else { badge.textContent = ""; badge.hidden = true; }
+    }
   };
   const go = () => {
     clearPoll();

@@ -490,7 +490,12 @@ function enhance(n) {
   if (n.matches("tr:not([data-labeled])")) { const t = n.closest("table.table"); if (t) labelRow(n, headersOf(t)); }
   n.querySelectorAll("tr:not([data-labeled])").forEach(tr => { const t = tr.closest("table.table"); if (t) labelRow(tr, headersOf(t)); });
   const act = n.matches(".tabs button.active") ? n : n.querySelector(".tabs button.active");
-  if (act && matchMedia("(max-width: 900px)").matches) act.scrollIntoView({ inline: "center", block: "nearest" });
+  if (act && matchMedia("(max-width: 900px)").matches) {
+    const bar = act.closest(".tabs");
+    if (bar && bar.scrollWidth > bar.clientWidth) {
+      bar.scrollLeft = Math.max(0, act.offsetLeft - (bar.clientWidth - act.offsetWidth) / 2);
+    }
+  }
   const targets = n.matches(A11Y_SEL) ? [n, ...n.querySelectorAll(A11Y_SEL)] : [...n.querySelectorAll(A11Y_SEL)];
   for (const el of targets) if (!el.closest(".plan-stats") && !el.hasAttribute("tabindex")) { el.tabIndex = 0; if (el.tagName !== "TR" && !el.hasAttribute("role")) el.setAttribute("role", el.classList.contains("check") ? "checkbox" : "button"); }
 }
