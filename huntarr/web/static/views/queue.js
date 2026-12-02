@@ -1,5 +1,5 @@
 import { api, h, mount, fmt, toast, action, busy, sel, setQuery, poll, confirm, refreshStatusSoon, setTopActions, store, onCleanup, can } from "../app.js";
-import { openWant, pickCandidates, statusBadge, debouncedInput } from "./_shared.js";
+import { openWant, pickCandidates, pickYtMusic, openJob, statusBadge, debouncedInput } from "./_shared.js";
 
 const STATUSES = ["wanted", "grabbed", "exhausted", "done", "skipped"];
 
@@ -25,6 +25,7 @@ export default {
     sortSel.addEventListener("change", () => { sort = sortSel.value; setQuery({ sort }); load(); });
     sel.configure("wants", [
       { label: "Retry", role: "operator", onClick: async (items) => { const r = await api("/api/retry", { ids: items.map(w => w.id) }); toast(`${r.retried} retried`, "ok"); sel.clear(); load(); } },
+      { label: "Try YouTube Music", role: "operator", onClick: async (items) => { const r = await api("/api/ytmusic/grab", { ids: items.map(w => w.id) }); if (!r.ok) { toast(r.error || "failed", "warn"); return; } toast(`Queued ${r.queued} YouTube Music grab${r.queued === 1 ? "" : "s"}${r.skipped_upgrades ? ` (${r.skipped_upgrades} lossless upgrade skipped)` : ""}`, "ok"); sel.clear(); if (r.job?.id) openJob(r.job.id); } },
       { label: "Drop", cls: "danger", role: "operator", onClick: async (items) => { if (!(await confirm({ title: `Drop ${items.length} wants?`, body: "They become skipped; a later request resurrects them.", ok: "Drop", danger: true }))) return; await api("/api/drop", { ids: items.map(w => w.id) }); toast("Dropped"); sel.clear(); load(); refreshStatusSoon(); } },
     ]);
 
@@ -72,6 +73,7 @@ export default {
         h("td", {}, op ? h("div", { class: "actions" },
           ["wanted", "grabbed", "exhausted"].includes(w.status) ? h("button", { class: "btn xs", title: "retry now", onClick: action(null, async (e) => { e.stopPropagation(); await api("/api/retry", { id: w.id }); toast("Retrying", "ok"); }) }, "↻") : null,
           h("button", { class: "btn xs", title: "pick a source", onClick: (e) => { e.stopPropagation(); pickCandidates(w.id, { title: `${w.artist} — ${w.album}`, tracks: w.track_count }); } }, "Pick"),
+          w.source !== "upgrade" && ["wanted", "exhausted"].includes(w.status) ? h("button", { class: "btn xs", title: "search YouTube Music", onClick: (e) => { e.stopPropagation(); pickYtMusic(w.id, { title: `${w.artist} — ${w.album}`, artist: w.artist, album: w.album }); } }, "YT") : null,
           ["wanted", "grabbed", "exhausted"].includes(w.status) ? h("button", { class: "btn xs danger", title: "drop", onClick: action(null, async (e) => { e.stopPropagation(); await api("/api/drop", { id: w.id }); sel.set(w.id, w, false); rows = rows.filter(x => x.id !== w.id); total = Math.max(0, total - 1); paint(); refreshStatusSoon(); }) }, "✕") : null) : null));
       return tr;
     }

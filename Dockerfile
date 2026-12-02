@@ -10,7 +10,7 @@ LABEL org.opencontainers.image.title="Huntarr" \
 WORKDIR /app
 
 COPY requirements.txt /app/requirements.txt
-RUN apk add --no-cache tzdata \
+RUN apk add --no-cache tzdata ffmpeg nodejs \
     && pip install --no-cache-dir --root-user-action=ignore -r /app/requirements.txt
 
 COPY huntarr/ /app/huntarr/

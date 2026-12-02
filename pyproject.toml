@@ -12,6 +12,8 @@ requires-python = ">=3.11"
 dependencies = [
     "requests>=2.31.0",
     "PySocks>=1.7.1",
+    "yt-dlp>=2025.1.0",
+    "ytmusicapi>=1.9.0",
 ]
 
 [project.scripts]

@@ -1,0 +1,787 @@
+"""YouTube Music Tier-3 fallback client (official album/single matcher + yt-dlp).
+
+Layer 3 — imports Layer 0-1 only (config, domain, http_client).
+
+Design invariants:
+  * Searches YouTube Music official Albums & Singles (never arbitrary YouTube
+    videos) and verifies normalized artist + album + track-count fit.
+  * Never satisfies lossless upgrade wants (callers enforce `source != "upgrade"`).
+  * Supports optional YouTube Premium sign-in via Netscape `cookies.txt` or a
+    pasted `Cookie:` header from `music.youtube.com` (stored `0600` in
+    `/state/yt_cookies.txt`, never logged or echoed back).
+  * Unlocks 256 kbps AAC (format 141, native `.m4a`, zero re-encode) when
+    signed into YouTube Premium, falling back gracefully to 160 kbps Opus (251)
+    or 128 kbps AAC (140) on free accounts.
+  * Stages downloads inside a dot-prefixed temp folder inside `ytmusic_drop_dir`
+    and atomically renames into place only after all tracks finish, so external
+    beets watchers never see half-downloaded folders.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import secrets
+import shutil
+import subprocess
+import time
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any
+
+import requests
+
+from huntarr import domain
+from huntarr.config import HuntarrConfig
+
+log = logging.getLogger("huntarr.ytmusic")
+
+# Reliable, always-available official YouTube Music audio track used ONLY for
+# read-only format-availability probing (detects whether Premium format 141 is unlocked).
+_PROBE_TRACK_URL = "https://music.youtube.com/watch?v=dQw4w9WgXcQ"
+
+_AUTH_COOKIE_NAMES = frozenset({
+    "SAPISID",
+    "__Secure-3PAPISID",
+    "__Secure-1PAPISID",
+    "LOGIN_INFO",
+    "HSID",
+    "SID",
+})
+
+_JUNK_WORDS = frozenset({
+    "karaoke",
+    "nightcore",
+    "slowed",
+    "reverb",
+    "8d",
+    "tribute",
+    "lullaby",
+    "ringtone",
+    "backing",
+})
+
+_SAFE_NAME_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
+_NETSCAPE_DOMAINS = (".youtube.com", "music.youtube.com", ".google.com")
+
+
+class YtMusicError(RuntimeError):
+    """Raised when YouTube Music search, probe, or download fails."""
+
+
+@dataclass(frozen=True)
+class YtAlbumCandidate:
+    browse_id: str
+    playlist_id: str
+    title: str
+    artist: str
+    year: int | None
+    track_count: int
+    kind: str  # "album" | "single" | "ep"
+    url: str
+    score: float
+    thumbnail: str = ""
+    tracks: tuple[str, ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class YtGrabResult:
+    playlist_id: str
+    artist: str
+    album: str
+    dir_path: str
+    track_count: int
+    files: tuple[str, ...]
+    premium_audio: bool
+    format_note: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+# ---- Cookie jar helpers (0600, never leaked) --------------------------------
+
+
+def _is_youtube_domain(dom: str) -> bool:
+    d = dom.strip().lower().lstrip(".")
+    return d == "youtube.com" or d.endswith(".youtube.com") or d == "google.com" or d.endswith(".google.com")
+
+
+def parse_cookies_input(raw: str) -> str:
+    """Normalize either a Netscape `cookies.txt` export OR a raw browser `Cookie:`
+    header copied from `music.youtube.com` DevTools into a clean Netscape jar.
+
+    Raises ValueError when input is empty or contains no YouTube/Google auth cookies.
+    """
+    text = (raw or "").strip()
+    if not text:
+        raise ValueError("cookie input is empty")
+
+    # Detect Netscape cookie jar lines (7 tab-separated columns)
+    netscape_rows: list[str] = []
+    seen_names: set[str] = set()
+    for line in text.splitlines():
+        s = line.strip()
+        if not s:
+            continue
+        if s.startswith("#HttpOnly_"):
+            parts = s[len("#HttpOnly_"):].split("\t")
+            prefix = "#HttpOnly_"
+        elif s.startswith("#"):
+            continue
+        else:
+            parts = s.split("\t")
+            prefix = ""
+        if len(parts) >= 7:
+            dom = parts[0].strip()
+            name = parts[5].strip()
+            val = parts[6].strip()
+            if dom and name and val and _is_youtube_domain(dom):
+                seen_names.add(name)
+                netscape_rows.append(prefix + "\t".join(parts[:7]))
+
+    if netscape_rows:
+        if not (seen_names & _AUTH_COOKIE_NAMES):
+            raise ValueError(
+                "cookies.txt has no YouTube sign-in cookies (missing SAPISID / LOGIN_INFO) — "
+                "make sure you are signed into music.youtube.com before exporting"
+            )
+        return "# Netscape HTTP Cookie File\n" + "\n".join(netscape_rows) + "\n"
+
+    # Otherwise parse a pasted HTTP `Cookie:` header (`NAME=VALUE; NAME2=VALUE2`)
+    header = text
+    if header.lower().startswith("cookie:"):
+        header = header.split(":", 1)[1].strip()
+    pairs: list[tuple[str, str]] = []
+    for chunk in header.split(";"):
+        chunk = chunk.strip()
+        if "=" not in chunk:
+            continue
+        k, v = chunk.split("=", 1)
+        k, v = k.strip(), v.strip()
+        if k and v and "\t" not in k and "\n" not in k and "\t" not in v and "\n" not in v:
+            pairs.append((k, v))
+            seen_names.add(k)
+
+    if not pairs or not (seen_names & _AUTH_COOKIE_NAMES):
+        raise ValueError(
+            "expected a Netscape cookies.txt export or a Cookie header from music.youtube.com "
+            "containing YouTube auth cookies (SAPISID / LOGIN_INFO)"
+        )
+
+    expiry = str(int(time.time()) + 365 * 86_400)
+    out = ["# Netscape HTTP Cookie File"]
+    for k, v in pairs:
+        secure = "TRUE" if k.startswith("__Secure-") else "FALSE"
+        out.append(f".youtube.com\tTRUE\t/\t{secure}\t{expiry}\t{k}\t{v}")
+    return "\n".join(out) + "\n"
+
+
+def cookies_status(cookies_path: Path | None) -> dict[str, Any]:
+    """Return sanitized metadata about the stored YouTube cookie jar (never leaks values)."""
+    if cookies_path is None or not cookies_path.is_file():
+        return {
+            "connected": False,
+            "cookie_count": 0,
+            "has_auth_cookies": False,
+            "mtime": None,
+        }
+    count = 0
+    names: set[str] = set()
+    try:
+        st = cookies_path.stat()
+        for line in cookies_path.read_text(encoding="utf-8", errors="replace").splitlines():
+            s = line.strip()
+            if not s:
+                continue
+            if s.startswith("#HttpOnly_"):
+                parts = s[len("#HttpOnly_"):].split("\t")
+            elif s.startswith("#"):
+                continue
+            else:
+                parts = s.split("\t")
+            if len(parts) >= 7 and _is_youtube_domain(parts[0]):
+                count += 1
+                names.add(parts[5].strip())
+        has_auth = bool(names & _AUTH_COOKIE_NAMES)
+        return {
+            "connected": has_auth and count > 0,
+            "cookie_count": count,
+            "has_auth_cookies": has_auth,
+            "mtime": int(st.st_mtime),
+        }
+    except OSError:
+        return {
+            "connected": False,
+            "cookie_count": 0,
+            "has_auth_cookies": False,
+            "mtime": None,
+        }
+
+
+def save_cookies(cookies_path: Path, raw: str, probe_cache: Path | None = None) -> dict[str, Any]:
+    """Validate and atomically save YouTube cookies with 0600 permissions."""
+    normalized = parse_cookies_input(raw)
+    cookies_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = cookies_path.parent / f".{cookies_path.name}.{secrets.token_hex(4)}.tmp"
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(normalized)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, cookies_path)
+    except Exception:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    if probe_cache is not None:
+        try:
+            probe_cache.unlink(missing_ok=True)
+        except OSError:
+            pass
+    return cookies_status(cookies_path)
+
+
+def delete_cookies(cookies_path: Path | None, probe_cache: Path | None = None) -> None:
+    if cookies_path is not None:
+        try:
+            cookies_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+    if probe_cache is not None:
+        try:
+            probe_cache.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def probe_cache_path(cfg: HuntarrConfig) -> Path:
+    return cfg.state_dir / "yt_probe.json"
+
+
+def read_probe_cache(cfg: HuntarrConfig) -> dict[str, Any] | None:
+    p = probe_cache_path(cfg)
+    if not p.is_file():
+        return None
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+# ---- Binary & runtime checks ------------------------------------------------
+
+
+def ytdlp_available() -> bool:
+    return shutil.which("yt-dlp") is not None
+
+
+def _base_ytdlp_cmd(cfg: HuntarrConfig) -> list[str]:
+    cmd = ["yt-dlp", "--no-warnings", "--no-progress"]
+    if shutil.which("node"):
+        cmd.extend(["--js-runtimes", "node"])
+    elif shutil.which("deno"):
+        cmd.extend(["--js-runtimes", "deno"])
+    if cfg.ytmusic_cookies_file and cfg.ytmusic_cookies_file.is_file():
+        cmd.extend(["--cookies", str(cfg.ytmusic_cookies_file)])
+    if cfg.ytmusic_proxy:
+        cmd.extend(["--proxy", cfg.ytmusic_proxy])
+    return cmd
+
+
+def _make_ytm_client(cfg: HuntarrConfig):
+    try:
+        from ytmusicapi import YTMusic
+    except ImportError as exc:
+        raise YtMusicError("ytmusicapi is not installed in this image") from exc
+    sess = requests.Session()
+    if cfg.ytmusic_proxy:
+        sess.proxies = {"http": cfg.ytmusic_proxy, "https": cfg.ytmusic_proxy}
+    return YTMusic(requests_session=sess)
+
+
+# ---- Account / Premium probe ------------------------------------------------
+
+
+def probe_account(cfg: HuntarrConfig, *, test_url: str = _PROBE_TRACK_URL) -> dict[str, Any]:
+    """Verify yt-dlp connectivity and whether YouTube Premium 256k AAC (format 141) is unlocked."""
+    c_stat = cookies_status(cfg.ytmusic_cookies_file)
+    if not ytdlp_available():
+        res = {
+            "ok": False,
+            "premium": False,
+            "max_audio": None,
+            "best_format_id": None,
+            "error": "yt-dlp binary is not installed in this container",
+            "checked_ts": int(time.time()),
+            "signed_in": c_stat["connected"],
+        }
+        domain.atomic_write_json(probe_cache_path(cfg), res)
+        return res
+
+    cmd = _base_ytdlp_cmd(cfg) + [
+        "--dump-single-json",
+        "--no-download",
+        "--no-playlist",
+        test_url,
+    ]
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=45,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        res = {
+            "ok": False,
+            "premium": False,
+            "max_audio": None,
+            "best_format_id": None,
+            "error": "yt-dlp probe timed out (45s)",
+            "checked_ts": int(time.time()),
+            "signed_in": c_stat["connected"],
+        }
+        domain.atomic_write_json(probe_cache_path(cfg), res)
+        return res
+
+    if proc.returncode != 0:
+        err = (proc.stderr or proc.stdout or "yt-dlp probe failed").strip().splitlines()
+        msg = err[-1][:240] if err else "yt-dlp probe failed"
+        res = {
+            "ok": False,
+            "premium": False,
+            "max_audio": None,
+            "best_format_id": None,
+            "error": msg,
+            "checked_ts": int(time.time()),
+            "signed_in": c_stat["connected"],
+        }
+        domain.atomic_write_json(probe_cache_path(cfg), res)
+        return res
+
+    try:
+        info = json.loads(proc.stdout)
+    except ValueError as exc:
+        raise YtMusicError(f"yt-dlp returned invalid JSON: {exc}") from exc
+
+    formats = info.get("formats") or []
+    audio_only = [
+        f
+        for f in formats
+        if (f.get("vcodec") in (None, "none")) and (f.get("acodec") not in (None, "none"))
+    ]
+    has_141 = any(
+        str(f.get("format_id") or "") == "141"
+        or (str(f.get("ext") or "") == "m4a" and float(f.get("abr") or 0) >= 240.0)
+        for f in audio_only
+    )
+    best = max(
+        audio_only,
+        key=lambda f: (
+            1 if str(f.get("format_id") or "") == "141" else 0,
+            float(f.get("abr") or f.get("tbr") or 0),
+        ),
+        default=None,
+    )
+    if has_141:
+        max_audio = "256 kbps AAC (YouTube Premium · format 141)"
+        best_id = "141"
+    elif best:
+        abr = int(round(float(best.get("abr") or best.get("tbr") or 0)))
+        ext = best.get("ext") or best.get("acodec") or "audio"
+        best_id = str(best.get("format_id") or "")
+        max_audio = f"{abr} kbps {ext} (free tier · format {best_id})"
+    else:
+        max_audio = "unknown"
+        best_id = None
+
+    res = {
+        "ok": True,
+        "premium": has_141,
+        "max_audio": max_audio,
+        "best_format_id": best_id,
+        "error": None,
+        "checked_ts": int(time.time()),
+        "signed_in": c_stat["connected"],
+    }
+    domain.atomic_write_json(probe_cache_path(cfg), res)
+    return res
+
+
+def status_summary(cfg: HuntarrConfig) -> dict[str, Any]:
+    """Full sanitized YouTube Music status for Settings UI and /api/ytmusic/status."""
+    c_stat = cookies_status(cfg.ytmusic_cookies_file)
+    probe = read_probe_cache(cfg)
+    drop = cfg.ytmusic_drop_dir
+    drop_writable = bool(drop and drop.is_dir() and os.access(str(drop), os.W_OK))
+    return {
+        "enabled": cfg.ytmusic_fallback,
+        "configured": cfg.ytmusic_configured,
+        "ytdlp_available": ytdlp_available(),
+        "drop_dir": str(drop) if drop else "",
+        "drop_dir_writable": drop_writable,
+        "after_misses": cfg.ytmusic_after_misses,
+        "max_per_pass": cfg.ytmusic_max_per_pass,
+        "proxy_configured": bool(cfg.ytmusic_proxy),
+        "cookies": c_stat,
+        "probe": probe,
+    }
+
+
+# ---- Strict YouTube Music official album/single matching --------------------
+
+
+def _raw_words(text: str) -> set[str]:
+    return set(re.findall(r"[a-z0-9]+", (text or "").lower()))
+
+
+def _has_unwanted_junk(want_album: str, cand_title: str) -> bool:
+    extra_junk = (_raw_words(cand_title) & _JUNK_WORDS) - _raw_words(want_album)
+    return bool(extra_junk)
+
+
+def score_album_match(
+    want_artist: str,
+    want_album: str,
+    cand_artist: str,
+    cand_title: str,
+    *,
+    want_year: int | None = None,
+    cand_year: int | None = None,
+    expected_tracks: int | None = None,
+    cand_tracks: int | None = None,
+) -> float:
+    """Pure deterministic match score in [0.0, 100.0]; returns 0.0 for mismatches."""
+    if _has_unwanted_junk(want_album, cand_title):
+        return 0.0
+
+    wa = domain.norm_artist(want_artist)
+    ca = domain.norm_artist(cand_artist)
+    if not wa or not ca:
+        return 0.0
+
+    if wa == ca:
+        artist_score = 40.0
+    elif wa in ca or ca in wa:
+        artist_score = 32.0
+    else:
+        wa_toks = set(wa.split())
+        ca_toks = set(ca.split())
+        overlap = len(wa_toks & ca_toks) / max(len(wa_toks), 1)
+        if overlap < 0.6:
+            return 0.0
+        artist_score = 26.0 * overlap
+
+    walb = domain.norm_album(want_album)
+    calb = domain.norm_album(cand_title)
+    if not walb or not calb:
+        return 0.0
+
+    if walb == calb:
+        album_score = 45.0
+    else:
+        wt = set(domain.extract_match_tokens(walb)) or set(walb.split())
+        ct = set(domain.extract_match_tokens(calb)) or set(calb.split())
+        if not wt or not ct:
+            return 0.0
+        jacc = len(wt & ct) / len(wt | ct)
+        recall = len(wt & ct) / len(wt)
+        if recall < 0.75 or jacc < 0.5:
+            return 0.0
+        album_score = 42.0 * (0.6 * recall + 0.4 * jacc)
+
+    bonus = 0.0
+    if want_year and cand_year:
+        diff = abs(int(want_year) - int(cand_year))
+        if diff == 0:
+            bonus += 8.0
+        elif diff == 1:
+            bonus += 5.0
+        elif diff > 5:
+            bonus -= 6.0
+
+    if expected_tracks and cand_tracks and expected_tracks > 0:
+        ratio = cand_tracks / expected_tracks
+        if 0.85 <= ratio <= 1.15:
+            bonus += 7.0
+        elif 0.5 <= ratio <= 1.5:
+            bonus += 3.0
+        elif ratio < 0.4 or ratio > 2.5:
+            return 0.0
+
+    return round(max(0.0, min(100.0, artist_score + album_score + bonus)), 2)
+
+
+def _extract_artists(entry: dict[str, Any]) -> str:
+    arts = entry.get("artists") or []
+    names = [str(a.get("name") or "").strip() for a in arts if isinstance(a, dict) and a.get("name")]
+    return ", ".join(names)
+
+
+def _extract_year(raw: Any) -> int | None:
+    m = re.search(r"\b(19\d{2}|20\d{2})\b", str(raw or ""))
+    return int(m.group(1)) if m else None
+
+
+def search_albums(
+    cfg: HuntarrConfig,
+    artist: str,
+    album: str,
+    *,
+    year: int | None = None,
+    expected_tracks: int | None = None,
+    limit: int = 6,
+    ytm_client: Any = None,
+) -> list[YtAlbumCandidate]:
+    """Search YouTube Music official Albums & Singles and return scored, verified candidates."""
+    ytm = ytm_client or _make_ytm_client(cfg)
+    query = f"{artist} {album}".strip()
+    if not query:
+        return []
+
+    raw_hits: list[tuple[str, dict[str, Any]]] = []
+    seen_browse: set[str] = set()
+    try:
+        for item in (ytm.search(query, filter="albums", limit=8) or []):
+            bid = str(item.get("browseId") or "").strip()
+            if not bid or bid in seen_browse:
+                continue
+            seen_browse.add(bid)
+            raw_hits.append(("album", item))
+    except Exception as exc:  # noqa: BLE001
+        log.warning("ytmusic search (albums) failed for %r: %s", query, exc)
+
+    # Singles and niche Release Radar drops often surface under `songs` with an
+    # official `album.id` (MPREb_...) even when `albums` search omits them.
+    try:
+        for item in (ytm.search(query, filter="songs", limit=8) or []):
+            alb = item.get("album") or {}
+            bid = str(alb.get("id") or "").strip()
+            if not bid or bid in seen_browse:
+                continue
+            seen_browse.add(bid)
+            raw_hits.append(
+                (
+                    "single",
+                    {
+                        "browseId": bid,
+                        "title": alb.get("name") or item.get("title") or "",
+                        "artists": item.get("artists") or [],
+                        "year": item.get("year"),
+                        "thumbnails": item.get("thumbnails") or [],
+                    },
+                )
+            )
+    except Exception as exc:  # noqa: BLE001
+        log.warning("ytmusic search (songs) failed for %r: %s", query, exc)
+
+    prelim: list[tuple[float, str, dict[str, Any]]] = []
+    for filt, item in raw_hits:
+        c_title = str(item.get("title") or "").strip()
+        c_artist = _extract_artists(item)
+        c_year = _extract_year(item.get("year"))
+        sc = score_album_match(
+            artist,
+            album,
+            c_artist,
+            c_title,
+            want_year=year,
+            cand_year=c_year,
+        )
+        if sc >= 55.0:
+            prelim.append((sc, filt, item))
+
+    prelim.sort(key=lambda x: x[0], reverse=True)
+    candidates: list[YtAlbumCandidate] = []
+    for _, filt, item in prelim[: max(limit, 4)]:
+        bid = str(item["browseId"])
+        try:
+            detail = ytm.get_album(bid) or {}
+        except Exception as exc:  # noqa: BLE001
+            log.debug("ytmusic get_album(%s) failed: %s", bid, exc)
+            continue
+        pl_id = str(detail.get("audioPlaylistId") or "").strip()
+        if not pl_id:
+            continue
+        c_title = str(detail.get("title") or item.get("title") or "").strip()
+        c_artist = _extract_artists(detail) or _extract_artists(item)
+        c_year = _extract_year(detail.get("year") or item.get("year"))
+        tracks_raw = detail.get("tracks") or []
+        track_titles = tuple(str(t.get("title") or "").strip() for t in tracks_raw if t.get("title"))
+        track_count = int(detail.get("trackCount") or len(tracks_raw) or 0)
+        final_score = score_album_match(
+            artist,
+            album,
+            c_artist,
+            c_title,
+            want_year=year,
+            cand_year=c_year,
+            expected_tracks=expected_tracks,
+            cand_tracks=track_count or None,
+        )
+        if final_score < 60.0:
+            continue
+        thumbs = detail.get("thumbnails") or item.get("thumbnails") or []
+        thumb = str(thumbs[-1].get("url") or "") if thumbs and isinstance(thumbs[-1], dict) else ""
+        kind = str(detail.get("type") or filt).lower()
+        candidates.append(
+            YtAlbumCandidate(
+                browse_id=bid,
+                playlist_id=pl_id,
+                title=c_title,
+                artist=c_artist,
+                year=c_year,
+                track_count=track_count,
+                kind=kind,
+                url=f"https://music.youtube.com/playlist?list={pl_id}",
+                score=final_score,
+                thumbnail=thumb,
+                tracks=track_titles[:40],
+            )
+        )
+
+    candidates.sort(key=lambda c: (-c.score, abs((c.track_count or 0) - (expected_tracks or c.track_count or 0))))
+    return candidates[:limit]
+
+
+# ---- Atomic, tagged album download ------------------------------------------
+
+
+def _safe_folder_component(text: str, fallback: str) -> str:
+    cleaned = _SAFE_NAME_RE.sub(" ", (text or "").strip())
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" .")
+    return cleaned[:90] if cleaned else fallback
+
+
+def download_album(
+    cfg: HuntarrConfig,
+    candidate: YtAlbumCandidate,
+    *,
+    artist_override: str | None = None,
+    album_override: str | None = None,
+    dry_run: bool = False,
+) -> YtGrabResult:
+    """Download a verified YouTube Music album/single into `cfg.ytmusic_drop_dir` atomically.
+
+    Downloads into a dot-prefixed temp folder first so external beets watchers
+    cannot pick up half-finished albums; renames into place once complete.
+    """
+    if not ytdlp_available():
+        raise YtMusicError("yt-dlp is not installed in this container")
+    drop = cfg.ytmusic_drop_dir
+    if drop is None or not drop.is_dir():
+        raise YtMusicError(
+            "HUNTARR_YTMUSIC_DROP_DIR is not configured or not mounted — "
+            "mount your beets incoming downloads folder to enable YouTube Music grabs"
+        )
+    if not os.access(str(drop), os.W_OK):
+        raise YtMusicError(f"drop directory {drop} is not writable")
+
+    eff_artist = (artist_override or candidate.artist or "Unknown Artist").strip()
+    eff_album = (album_override or candidate.title or "Unknown Album").strip()
+    year_tag = f" ({candidate.year})" if candidate.year else ""
+    folder_name = f"{_safe_folder_component(eff_artist, 'Artist')} - {_safe_folder_component(eff_album, 'Album')}{year_tag} [YTMusic]"
+    final_dir = drop / folder_name
+    if final_dir.exists():
+        final_dir = drop / f"{folder_name}_{secrets.token_hex(2)}"
+
+    if dry_run:
+        return YtGrabResult(
+            playlist_id=candidate.playlist_id,
+            artist=eff_artist,
+            album=eff_album,
+            dir_path=str(final_dir),
+            track_count=candidate.track_count,
+            files=(),
+            premium_audio=bool((read_probe_cache(cfg) or {}).get("premium")),
+            format_note="dry-run",
+        )
+
+    staging = drop / f".huntarr_yt_{secrets.token_hex(6)}"
+    staging.mkdir(parents=True, exist_ok=False)
+
+    timeout_s = min(900, max(180, max(candidate.track_count, 1) * 45))
+    sleep_s = max(0.0, float(cfg.ytmusic_sleep_seconds))
+
+    # Prefer 141 (YouTube Premium 256k AAC native m4a) -> 251 (160k Opus) -> 140 (128k AAC) -> bestaudio.
+    # Extract audio with `--audio-format best` so native m4a/opus are kept without lossy transcoding!
+    cmd = _base_ytdlp_cmd(cfg) + [
+        "-f", "141/251/140/bestaudio[ext=m4a]/bestaudio",
+        "--extract-audio",
+        "--audio-format", "best",
+        "--embed-metadata",
+        "--embed-thumbnail",
+        "--convert-thumbnails", "jpg",
+        "--parse-metadata", "playlist_index:%(track_number)s",
+        "--print", "after_move:%(format_id)s\t%(abr)s\t%(ext)s\t%(filepath)s",
+        "--no-overwrites",
+        "--yes-playlist",
+        "-o", str(staging / "%(playlist_index)02d - %(title).120B.%(ext)s"),
+    ]
+    if sleep_s > 0:
+        cmd.extend(["--sleep-interval", f"{sleep_s:.1f}", "--max-sleep-interval", f"{sleep_s + 2.0:.1f}"])
+    cmd.append(candidate.url)
+
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
+            check=False,
+        )
+        audio_files = sorted(
+            p.name
+            for p in staging.iterdir()
+            if p.is_file() and p.suffix.lower() in domain.AUDIO_EXTENSIONS
+        )
+        if proc.returncode != 0 and not audio_files:
+            err_lines = (proc.stderr or proc.stdout or "yt-dlp failed").strip().splitlines()
+            raise YtMusicError(err_lines[-1][:260] if err_lines else "yt-dlp download failed")
+        if not audio_files:
+            raise YtMusicError("yt-dlp finished with zero audio files")
+        if candidate.track_count >= 3 and len(audio_files) < max(1, int(candidate.track_count * 0.6)):
+            raise YtMusicError(
+                f"incomplete YouTube Music download ({len(audio_files)}/{candidate.track_count} tracks)"
+            )
+
+        # Parse format lines emitted by `--print after_move:...`
+        fmt_ids: set[str] = set()
+        exts: set[str] = set()
+        for line in (proc.stdout or "").splitlines():
+            parts = line.split("\t")
+            if len(parts) >= 4:
+                fmt_ids.add(parts[0].strip())
+                exts.add(parts[2].strip())
+
+        premium = "141" in fmt_ids
+        fmt_note = (
+            "256k AAC (Premium format 141)"
+            if premium
+            else f"formats={','.join(sorted(fmt_ids)) or ','.join(sorted(exts)) or 'bestaudio'}"
+        )
+
+        # Atomically expose the finished album folder to beets' watcher
+        os.replace(str(staging), str(final_dir))
+        return YtGrabResult(
+            playlist_id=candidate.playlist_id,
+            artist=eff_artist,
+            album=eff_album,
+            dir_path=str(final_dir),
+            track_count=len(audio_files),
+            files=tuple(audio_files),
+            premium_audio=premium,
+            format_note=fmt_note,
+        )
+    except Exception:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise

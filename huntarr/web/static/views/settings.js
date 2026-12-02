@@ -5,13 +5,13 @@ export default {
   async render(root, r) {
     const op = can("operator");
     const defs = [
-      ...(op ? [["automation", "Automation"], ["spotify", "Spotify"], ["peers", "Peers"], ["blocklist", "Blocklist"]] : []),
+      ...(op ? [["automation", "Automation"], ["spotify", "Spotify"], ["ytmusic", "YouTube Music"], ["peers", "Peers"], ["blocklist", "Blocklist"]] : []),
       ["account", "Account"],
       ...(isAdmin() ? [["users", "Users"]] : []),
       ...(op ? [["system", "System"]] : []),
     ];
     const tabCtl = createTabs(defs, r.q.tab || (op ? "automation" : "account"), (tab, { alive, out }) => ({
-      automation, spotify, peers, blocklist, account, users, system,
+      automation, spotify, ytmusic, peers, blocklist, account, users, system,
     })[tab](out, alive));
     mount(root, h("div", { class: "page-head" }, h("div", {}, h("h1", {}, "Settings"), h("div", { class: "sub" }, "Programs, tunables, connections, the import blocklist, your account and (admins) everyone else's."))), tabCtl.el, tabCtl.out);
 
@@ -38,6 +38,7 @@ export default {
           prog("Release watch", `${p.release_watch.followed} followed artists checked every ${p.release_watch.check_hours}h on MusicBrainz; new releases matching each artist's type profile auto-want.`, h("a", { class: "btn sm", href: "#/artists" }, "Manage artists")),
           prog("Spotify hunts", `${p.playlist_hunts} playlists hunting. Saved albums ${p.spotify_sync.want_sources.includes("saved_albums") ? "auto-want" : "do not auto-want"} (HUNTARR_WANT_SOURCES).`, h("a", { class: "btn sm", href: "#/spotify" }, "Spotify tab")),
           prog("Prowlarr fallback", `After ${s.prowlarr_after_misses} straight Soulseek misses, search Prowlarr's audio indexers (torrent + usenet); the grab lands in your configured downloads directory for the watcher. ${p.prowlarr.configured ? "" : "PROWLARR_API_KEY not set."}`, h("div", { class: "stack" }, boolKnob("prowlarr_fallback", "Enabled", "Soulseek is always tried first"), knob("prowlarr_after_misses", "After misses", "consecutive Soulseek misses before asking Prowlarr"))),
+          prog("YouTube Music fallback", `Last-resort official album/single download via yt-dlp after ${s.ytmusic_after_misses} misses (never runs on lossless upgrades). ${p.ytmusic?.configured ? `Drops into ${p.ytmusic.drop_dir}.` : "Mount HUNTARR_YTMUSIC_DROP_DIR to enable."}`, h("div", { class: "stack" }, boolKnob("ytmusic_fallback", "Enabled", "Only after Soulseek + Prowlarr miss"), knob("ytmusic_after_misses", "After misses", "misses before trying YouTube Music"), knob("ytmusic_max_per_pass", "Max grabs / pass", "polite per-pass YouTube cap"), h("a", { class: "btn sm", href: "#/settings?tab=ytmusic" }, "YouTube account & Premium →"))),
           prog("Housekeeping", `Weekly in-pass reseed keeps gapfill/upgrade fresh once started (last ${p.last_reseed_age_days ?? "—"} d ago). huntarr.db is snapshotted daily to /state/backups.`, h("a", { class: "btn sm", href: "#/settings?tab=system" }, "Backups"))),
         h("div", { class: "section-title" }, "Tuning"),
         h("div", { class: "card" }, h("div", { class: "grid c3" },
@@ -63,6 +64,81 @@ export default {
               h("button", { class: "btn ghost", onClick: action(null, async () => { const r = await api("/api/spotify/auth_url"); window.open(r.url, "_blank", "noopener,noreferrer"); toast(h("span", {}, "Opened Spotify approval — ", h("a", { href: r.url, target: "_blank", rel: "noopener noreferrer", class: "acc" }, "open link if blocked")), "ok", 10000); }) }, "Open Spotify approval…"),
               h("div", { class: "row nowrap" }, paste, h("button", { class: "btn", onClick: action(null, async () => { await api("/api/spotify/exchange", { url: paste.value.trim() }); toast("Connected", "ok"); spotify(out, alive); }) }, "Connect"))))),
         sp.connected ? h("div", { class: "row mt" }, h("button", { class: "btn sm danger", onClick: action(null, async () => { if (await confirm({ title: "Disconnect Spotify?", body: "Removes the stored token/cookie. The cache stays.", ok: "Disconnect", danger: true })) { await api("/api/spotify/disconnect", {}); spotify(out, alive); } }) }, "Disconnect")) : null);
+    }
+
+    async function ytmusic(out, alive = () => out.isConnected) {
+      mount(out, h("div", { class: "skel" }, h("div"), h("div")));
+      let st; try { st = await api("/api/ytmusic/status"); } catch (e) { if (alive()) mount(out, h("div", { class: "notice bad" }, e.message)); return; }
+      if (!alive()) return;
+      const ck = st.cookies || {}, pr = st.probe;
+      let banner;
+      if (pr && pr.ok && pr.premium) {
+        banner = h("div", { class: "notice good mb" }, h("div", { class: "body" }, h("b", {}, "YouTube Premium active · "), pr.max_audio, pr.checked_ts ? ` · verified ${fmt.ago(pr.checked_ts)}` : ""));
+      } else if (ck.connected && pr && pr.ok && !pr.premium) {
+        banner = h("div", { class: "notice warn mb" }, h("div", { class: "body" }, h("b", {}, "Signed in, but Premium 256k AAC not detected · "), pr.max_audio || "free tier", " — re-export fresh cookies from music.youtube.com if you have Premium."));
+      } else if (ck.connected && pr && !pr.ok) {
+        banner = h("div", { class: "notice bad mb" }, h("div", { class: "body" }, h("b", {}, "Probe failed: "), pr.error || "unknown error"));
+      } else if (ck.connected) {
+        banner = h("div", { class: "notice info mb" }, h("div", { class: "body" }, h("b", {}, "YouTube cookies saved "), `(${ck.cookie_count} entries) — click `, h("b", {}, "Test Premium quality"), " below to verify 256 kbps AAC (format 141)."));
+      } else {
+        banner = h("div", { class: "notice warn mb" }, h("div", { class: "body" }, h("b", {}, "Not signed in. "), "Anonymous downloads cap at ~160 kbps Opus. Sign in with your YouTube Music cookies below to unlock YouTube Premium 256 kbps AAC (format 141)."));
+      }
+
+      const txt = h("textarea", { class: "input mono", rows: 5, placeholder: "Paste exported Netscape cookies.txt OR the Cookie: header from music.youtube.com DevTools", autocomplete: "off", style: { resize: "vertical" } });
+      const fileInp = h("input", { type: "file", accept: ".txt,text/plain", style: { display: "none" } });
+      fileInp.addEventListener("change", async () => {
+        const f = fileInp.files?.[0]; if (!f) return;
+        txt.value = await f.text();
+        toast(`Loaded ${f.name} — click Connect to save`, "ok");
+      });
+
+      const dropBadge = st.configured
+        ? (st.drop_dir_writable ? h("span", { class: "badge ok" }, `writable · ${st.drop_dir}`) : h("span", { class: "badge bad" }, `not writable · ${st.drop_dir}`))
+        : h("span", { class: "badge warn" }, "HUNTARR_YTMUSIC_DROP_DIR not set");
+
+      mount(out, banner,
+        h("div", { class: "grid c2" },
+          h("div", { class: "card accent" },
+            h("h3", {}, "Sign in to YouTube Music (Premium)"),
+            h("div", { class: "hint mb" },
+              "On a browser signed into ", h("b", {}, "music.youtube.com"), " with your YouTube Premium account, either: ",
+              "(1) export ", h("code", { class: "mono" }, "cookies.txt"), " with a Netscape cookie exporter extension, or ",
+              "(2) open DevTools (F12) → Network → click any ", h("code", { class: "mono" }, "music.youtube.com"), " request → copy the ", h("b", {}, "Cookie"), " request header. ",
+              "Stored ", h("code", { class: "mono" }, "0600"), " in ", h("code", { class: "mono" }, "/state/yt_cookies.txt"), " and never echoed back."),
+            h("div", { class: "stack" },
+              txt,
+              h("div", { class: "row" },
+                h("button", { class: "btn primary", onClick: action(null, async () => {
+                  const r = await api("/api/ytmusic/cookies", { cookies: txt.value.trim() });
+                  toast(`Saved ${r.cookies.cookie_count} YouTube cookies`, "ok");
+                  txt.value = "";
+                  ytmusic(out, alive);
+                }) }, "Connect"),
+                h("button", { class: "btn", onClick: () => fileInp.click() }, "Upload cookies.txt…"),
+                fileInp,
+                h("button", { class: "btn ml-auto", onClick: action(null, async () => {
+                  const r = await api("/api/ytmusic/test", {});
+                  toast(r.ok ? (r.premium ? `Premium verified: ${r.max_audio}` : `Connected (free): ${r.max_audio}`) : `Probe failed: ${r.error}`, r.ok && r.premium ? "ok" : r.ok ? "warn" : "bad", 6000);
+                  ytmusic(out, alive);
+                }) }, "Test Premium quality")))),
+          h("div", { class: "card" },
+            h("h3", {}, "Fallback Pipeline Status"),
+            h("dl", { class: "kv small mb" },
+              h("dt", {}, "Auto-fallback"), h("dd", {}, h("span", { class: "badge " + (st.enabled ? "ok" : "dim") }, st.enabled ? `on (after ${st.after_misses} misses, max ${st.max_per_pass}/pass)` : "off (manual grabs only)")),
+              h("dt", {}, "Drop-off folder"), h("dd", {}, dropBadge),
+              h("dt", {}, "yt-dlp binary"), h("dd", {}, h("span", { class: "badge " + (st.ytdlp_available ? "ok" : "bad") }, st.ytdlp_available ? "installed" : "missing")),
+              h("dt", {}, "Audio quality"), h("dd", { class: "mono small" }, pr?.max_audio || (ck.connected ? "untested — click Test Premium quality" : "free tier (~160k Opus)")),
+              h("dt", {}, "Guardrail"), h("dd", { class: "muted small" }, "Never runs on lossless upgrade wants; matches official Albums & Singles only.")),
+            h("div", { class: "row" },
+              h("a", { class: "btn sm", href: "#/settings?tab=automation" }, "Auto-fallback settings"),
+              h("a", { class: "btn sm ghost", href: "#/queue?status=exhausted" }, "Browse exhausted queue →")))),
+        ck.connected ? h("div", { class: "row mt" }, h("button", { class: "btn sm danger", onClick: action(null, async () => {
+          if (await confirm({ title: "Sign out of YouTube Music?", body: "Removes /state/yt_cookies.txt. Future grabs will fall back to free-tier quality.", ok: "Sign out", danger: true })) {
+            await api("/api/ytmusic/disconnect", {});
+            toast("Signed out of YouTube Music");
+            ytmusic(out, alive);
+          }
+        }) }, "Sign out")) : null);
     }
 
     async function peers(out, alive = () => out.isConnected) {

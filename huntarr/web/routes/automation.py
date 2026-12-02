@@ -56,6 +56,13 @@ def automation(ctx: Ctx):
                     "enabled": cfg.prowlarr_fallback,
                     "after_misses": cfg.prowlarr_after_misses,
                 },
+                "ytmusic": {
+                    "configured": cfg.ytmusic_configured,
+                    "enabled": cfg.ytmusic_fallback,
+                    "after_misses": cfg.ytmusic_after_misses,
+                    "max_per_pass": cfg.ytmusic_max_per_pass,
+                    "drop_dir": str(cfg.ytmusic_drop_dir) if cfg.ytmusic_drop_dir else "",
+                },
                 "gapfill": sc.get("gapfill", {}),
                 "gapfill_candidates": gap_candidates,
                 "upgrade": sc.get("upgrade", {}),
@@ -75,6 +82,9 @@ def automation(ctx: Ctx):
             "settings": {
                 "prowlarr_after_misses": cfg.prowlarr_after_misses,
                 "prowlarr_fallback": cfg.prowlarr_fallback,
+                "ytmusic_fallback": cfg.ytmusic_fallback,
+                "ytmusic_after_misses": cfg.ytmusic_after_misses,
+                "ytmusic_max_per_pass": cfg.ytmusic_max_per_pass,
                 "interval": cfg.interval,
                 "max_grabs_per_pass": cfg.max_grabs_per_pass,
                 "min_bitrate": cfg.min_bitrate,

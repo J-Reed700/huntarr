@@ -171,6 +171,7 @@ export async function openWant(id) {
       h("div", { class: "row mb" },
         op ? h("button", { class: "btn sm primary", onClick: action(null, async () => { await api("/api/retry", { id }); toast("Retrying now — pass spawned", "ok"); refreshStatusSoon(); load(); }) }, "Retry now") : null,
         op ? h("button", { class: "btn sm", onClick: () => pickCandidates(id, { title: `${w.artist} — ${w.album}`, tracks: w.track_count }) }, "Pick source…") : null,
+        op && w.source !== "upgrade" ? h("button", { class: "btn sm", onClick: () => pickYtMusic(id, { title: `${w.artist} — ${w.album}`, artist: w.artist, album: w.album }) }, "YouTube Music…") : null,
         op ? h("button", { class: "btn sm", onClick: () => editWant(w, load) }, "Edit") : null,
         h("button", { class: "btn sm ghost", onClick: () => navigate(link("discover", { q: `${w.artist} ${w.album}` })) }, "Search MB"),
         h("span", { class: "ml-auto" }),
@@ -219,6 +220,48 @@ export async function pickCandidates(wantId, { title = "", tracks = null } = {})
   };
   mount(d.body, h("div", { class: "row mb nowrap" }, txt, h("button", { class: "btn", onClick: run }, "Search")), list);
   txt.addEventListener("keydown", (e) => { if (e.key === "Enter") run(); });
+  run();
+}
+
+export async function pickYtMusic(wantId, { title = "", artist = "", album = "" } = {}) {
+  const d = drawer({ title: "YouTube Music · " + title, wide: true, body: h("div", { class: "skel" }, h("div"), h("div")) });
+  const aInp = h("input", { class: "input", value: artist, placeholder: "artist" });
+  const albInp = h("input", { class: "input", value: album, placeholder: "album or single" });
+  const list = h("div", {});
+  const run = async () => {
+    mount(list, h("div", { class: "skel" }, h("div"), h("div")), h("div", { class: "hint mt" }, "Searching official YouTube Music albums & singles…"));
+    try {
+      const r = await api("/api/ytmusic/search", { id: wantId, artist: aInp.value.trim(), album: albInp.value.trim() });
+      const warn = !r.configured
+        ? h("div", { class: "notice warn mb" }, h("div", { class: "body" }, h("b", {}, "Drop-off folder not configured. "), "Mount ", h("code", { class: "mono" }, "HUNTARR_YTMUSIC_DROP_DIR"), " to enable downloads."))
+        : null;
+      mount(list, warn, h("div", { class: "hint mb" }, `query: “${r.query}” · ${r.candidates.length} official YouTube Music match${r.candidates.length === 1 ? "" : "es"}`),
+        r.candidates.length
+          ? h("div", { class: "list card" }, ...r.candidates.map(c => {
+            const tracksEl = c.tracks?.length
+              ? h("details", { class: "acc mt", style: { fontSize: "12px" } }, h("summary", {}, `${c.track_count || c.tracks.length} tracks`), h("div", { class: "acc-body mono xs" }, ...c.tracks.map((t, i) => h("div", {}, `${String(i + 1).padStart(2, "0")}. ${t}`))))
+              : null;
+            return h("div", { class: "item", style: { alignItems: "flex-start" } },
+              c.thumbnail ? cover(c.thumbnail, { size: "sm" }) : null,
+              h("div", { class: "main" },
+                h("div", { class: "t" }, c.title, " ", h("span", { class: "badge dim" }, c.kind || "album"), c.year ? h("span", { class: "muted small" }, ` · ${c.year}`) : null),
+                h("div", { class: "s" }, h("span", {}, c.artist), h("span", {}, `${c.track_count || "?"} tracks`), h("span", { class: "badge ok" }, `match ${Math.round(c.score)}%`), h("a", { href: c.url, target: "_blank", rel: "noopener noreferrer", class: "acc xs", onClick: (e) => e.stopPropagation() }, "open ↗")),
+                tracksEl),
+              h("div", { class: "end" },
+                h("button", { class: "btn sm primary", disabled: !r.configured, onClick: action(null, async () => {
+                  const g = await api("/api/ytmusic/grab", { id: wantId, playlist_id: c.playlist_id });
+                  if (!g.ok) { toast(g.error || "already running", "warn"); return; }
+                  toast("YouTube Music grab started", "ok");
+                  d.close();
+                  if (g.job?.id) openJob(g.job.id);
+                }) }, "Grab")));
+          }))
+          : h("div", { class: "empty" }, h("div", { class: "big" }, "∅"), "No official YouTube Music album/single matched. Try simplifying the album title."));
+    } catch (e) { mount(list, h("div", { class: "notice bad" }, e.message)); }
+  };
+  mount(d.body, h("div", { class: "row mb nowrap" }, aInp, albInp, h("button", { class: "btn", onClick: run }, "Search")), list);
+  aInp.addEventListener("keydown", (e) => { if (e.key === "Enter") run(); });
+  albInp.addEventListener("keydown", (e) => { if (e.key === "Enter") run(); });
   run();
 }
 
