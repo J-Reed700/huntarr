@@ -21,6 +21,7 @@ export default {
     mount(root, h("div", { class: "page-head" }, h("div", {}, h("h1", {}, "Spotify"), h("div", { class: "sub" }, "Every playlist, saved album, liked song and followed artist — read from huntarr's local cache, annotated against beets. Pick what to hunt; the pass does the rest."))), head, tabCtl.el, tabCtl.out);
     if (op) setTopActions(h("button", { class: "btn sm", onClick: action(null, async () => { const r = await api("/api/spotify/sync", { scope: "all" }); toast(r.status === "started" ? "Sync started" : r.status === "cooldown" ? `Cooling down ${fmt.dur(r.cooldown_s)}` : "Sync already running", r.status === "started" ? "ok" : "warn"); }) }, "⟳ Sync all"));
 
+    let lastHeadSig = "";
     async function paintHead() {
       let ov; try { ov = await api("/api/spotify/overview"); } catch { return; }
       if (!root.isConnected) return;
@@ -32,13 +33,16 @@ export default {
       });
       const job = ov.job;
       const st = job?.status;
+      const w = ov.wants_from_spotify || {};
+      const headSig = JSON.stringify([ov.connected, st, job?.scope, job?.plan?.[0], job?.requests, job?.new_wants, job?.detail, ov.cooldown_s > 0 ? Math.floor(ov.cooldown_s / 10) : 0, ov.stale, ov.playlists?.total, ov.playlists?.hunting, ov.playlists?.mirroring, w.wanted, w.grabbed, w.done]);
+      if (headSig === lastHeadSig) return;
+      lastHeadSig = headSig;
       let bar = null;
       if (!ov.connected) bar = h("div", { class: "notice warn" }, h("div", { class: "body" }, h("b", {}, "Spotify is not connected. "), op ? h("span", {}, "Paste your sp_dc cookie in ", h("a", { href: "#/settings?tab=spotify" }, "Settings → Spotify"), " — the whole library syncs in ~2 minutes.") : "Ask an operator to connect Spotify."));
       else if (st === "running") bar = h("div", { class: "notice info" }, h("span", { class: "dot ok pulse" }), h("div", { class: "body" }, h("b", {}, "Syncing "), `${job.scope} · stage ${job.plan?.[0] || "…"} · ${job.requests} requests · ${job.new_wants} new wants`, job.detail ? ` · ${job.detail}` : ""));
       else if (st === "error") bar = h("div", { class: "notice bad" }, h("div", { class: "body" }, h("b", {}, "Last sync failed: "), job.detail, " ", op ? h("button", { class: "btn xs", onClick: action(null, async () => { await api("/api/spotify/sync", { scope: "all", reset: true, ignore_cooldown: true }); toast("Retrying sync"); }) }, "Retry") : null));
       else if (ov.cooldown_s > 0) bar = h("div", { class: "notice warn" }, h("div", { class: "body" }, h("b", {}, "Rate-limited. "), `Spotify asked us to wait ${fmt.dur(ov.cooldown_s)}. The cache below keeps working.`));
       else if (ov.stale) bar = h("div", { class: "notice info" }, h("div", { class: "body" }, "Cache is older than 24h — a pass will re-crawl", op ? h("span", {}, ", or ", h("button", { class: "btn xs", onClick: action(null, async () => { await api("/api/spotify/sync", { scope: "all" }); toast("Sync started", "ok"); }) }, "sync now")) : "."));
-      const w = ov.wants_from_spotify || {};
       mount(head, bar, h("div", { class: "row mb small muted" }, `${ov.playlists.total} playlists · ${ov.playlists.hunting} hunting · ${ov.playlists.mirroring} mirroring · wants from Spotify: ${w.wanted || 0} wanted, ${w.grabbed || 0} downloading, ${w.done || 0} done`));
     }
     poll(paintHead, 6000);
