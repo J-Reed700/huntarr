@@ -8,7 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from hunter import recovery
+from huntarr import recovery
 
 
 class RecoveryTests(unittest.TestCase):
@@ -69,7 +69,7 @@ class RecoveryTests(unittest.TestCase):
                 raise OSError(errno.ENOTCONN, "Transport endpoint is not connected")
             return real_stat(path, *a, **kw)
 
-        with mock.patch("hunter.recovery.os.stat", side_effect=flaky_stat):
+        with mock.patch("huntarr.recovery.os.stat", side_effect=flaky_stat):
             res = recovery.scan(self.cfg, refresh=True)
             self.assertFalse(res["trusted"])
             self.assertIn("not connected", res["untrusted_reason"])
@@ -79,7 +79,7 @@ class RecoveryTests(unittest.TestCase):
             self.assertEqual(verified, [])
 
     def test_sqlite_error_never_cached_as_trusted(self) -> None:
-        with mock.patch("hunter.recovery.libquery.connect") as conn_fn:
+        with mock.patch("huntarr.recovery.libquery.connect") as conn_fn:
             conn_fn.return_value.execute.side_effect = sqlite3.OperationalError("locked")
             res = recovery.scan(self.cfg, refresh=True)
         self.assertFalse(res["trusted"])
@@ -92,7 +92,7 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(got[0]["id"], 2)
         self.assertEqual(got[0]["album_track_total"], 2)
 
-        with mock.patch("hunter.recovery.storage.summary", return_value={"ok": False, "error": "wrong fstype"}):
+        with mock.patch("huntarr.recovery.storage.summary", return_value={"ok": False, "error": "wrong fstype"}):
             self.assertEqual(recovery.verify(self.cfg, [2]), [])
 
     def test_missing_beets_db_caught_and_single_flight_shares_untrusted_result(self) -> None:
@@ -121,7 +121,7 @@ class RecoveryTests(unittest.TestCase):
         import time
         recovery._CACHE.clear()
         out: list[dict] = []
-        with mock.patch("hunter.recovery._run_scan", side_effect=slow_untrusted):
+        with mock.patch("huntarr.recovery._run_scan", side_effect=slow_untrusted):
             threads = [threading.Thread(target=lambda: out.append(recovery.scan(self.cfg))) for _ in range(4)]
             for t in threads:
                 t.start()

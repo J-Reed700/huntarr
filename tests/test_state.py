@@ -1,4 +1,4 @@
-"""Tests for hunter.state (Want lifecycle, transactions, LIKE escaping, saga, Spotify cache)."""
+"""Tests for huntarr.state (Want lifecycle, transactions, LIKE escaping, saga, Spotify cache)."""
 from __future__ import annotations
 
 import json
@@ -9,20 +9,20 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from hunter import blocklist
-from hunter.db import reset_schema_cache
-from hunter.state import HunterState, Want
+from huntarr import blocklist
+from huntarr.db import reset_schema_cache
+from huntarr.state import HuntarrState, Want
 
 
 class StateTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.db_path = Path(self.tmp.name) / "hunter.db"
+        self.db_path = Path(self.tmp.name) / "huntarr.db"
         self.auto = Path(self.tmp.name) / "auto"
         (self.auto / "lib").mkdir(parents=True)
         reset_schema_cache()
         blocklist.invalidate()
-        self.st = HunterState(self.db_path)
+        self.st = HuntarrState(self.db_path)
 
     def tearDown(self):
         self.st.close()
@@ -34,7 +34,7 @@ class StateTests(unittest.TestCase):
         bl = self.auto / "lib" / "artist_blocklist.txt"
         bl.write_text("Blocked Artist\n", encoding="utf-8")
 
-        with mock.patch.dict(os.environ, {"HUNTER_BEETS_AUTOMATION": str(self.auto)}):
+        with mock.patch.dict(os.environ, {"HUNTARR_BEETS_AUTOMATION": str(self.auto)}):
             blocklist.invalidate()
             self.assertFalse(self.st.upsert_want("k_blk", "Blocked Artist", "Alb", 2020, 10, "manual"))
             self.assertIsNone(self.st.want_by_key("k_blk"))

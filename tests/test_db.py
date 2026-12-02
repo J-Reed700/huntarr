@@ -1,4 +1,4 @@
-"""Tests for hunter.db (schema, migrations, RO handles, backups, pruning)."""
+"""Tests for huntarr.db (schema, migrations, RO handles, backups, pruning)."""
 from __future__ import annotations
 
 import os
@@ -9,9 +9,9 @@ import time
 import unittest
 from pathlib import Path
 
-from hunter.db import (
+from huntarr.db import (
     backup_sqlite,
-    open_hunter_db,
+    open_huntarr_db,
     open_readonly_db,
     prune_backups,
     reset_schema_cache,
@@ -21,15 +21,15 @@ from hunter.db import (
 class DbTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.db_path = Path(self.tmp.name) / "hunter.db"
+        self.db_path = Path(self.tmp.name) / "huntarr.db"
         reset_schema_cache()
 
     def tearDown(self):
         reset_schema_cache()
         self.tmp.cleanup()
 
-    def test_open_hunter_db_sets_pragmas_and_creates_all_tables(self):
-        conn = open_hunter_db(self.db_path)
+    def test_open_huntarr_db_sets_pragmas_and_creates_all_tables(self):
+        conn = open_huntarr_db(self.db_path)
         try:
             self.assertEqual(conn.execute("PRAGMA journal_mode").fetchone()[0].lower(), "wal")
             self.assertEqual(conn.execute("PRAGMA foreign_keys").fetchone()[0], 1)
@@ -91,7 +91,7 @@ class DbTests(unittest.TestCase):
         legacy.commit()
         legacy.close()
 
-        conn = open_hunter_db(self.db_path)
+        conn = open_huntarr_db(self.db_path)
         try:
             row = conn.execute("SELECT * FROM wants WHERE spotify_album_id='alb1'").fetchone()
             self.assertEqual(row["search_misses"], 0)
@@ -106,7 +106,7 @@ class DbTests(unittest.TestCase):
 
         def worker():
             try:
-                c = open_hunter_db(self.db_path)
+                c = open_huntarr_db(self.db_path)
                 c.execute("SELECT COUNT(*) FROM wants").fetchone()
                 c.close()
             except Exception as exc:
@@ -120,7 +120,7 @@ class DbTests(unittest.TestCase):
         self.assertEqual(errors, [])
 
     def test_open_readonly_db_blocks_writes(self):
-        c = open_hunter_db(self.db_path)
+        c = open_huntarr_db(self.db_path)
         c.execute("INSERT INTO meta (key, value) VALUES ('k', 'v')")
         c.commit()
         c.close()
@@ -134,13 +134,13 @@ class DbTests(unittest.TestCase):
             ro.close()
 
     def test_backup_sqlite_atomic_and_prune_backups(self):
-        c = open_hunter_db(self.db_path)
+        c = open_huntarr_db(self.db_path)
         c.execute("INSERT INTO meta (key, value) VALUES ('hello', 'world')")
         c.commit()
         c.close()
 
         bdir = Path(self.tmp.name) / "backups"
-        dst = bdir / "hunter_20261121.db"
+        dst = bdir / "huntarr_20261121.db"
         backup_sqlite(self.db_path, dst)
         ro = open_readonly_db(dst)
         try:
@@ -149,8 +149,8 @@ class DbTests(unittest.TestCase):
             ro.close()
 
         # Create old daily + manual backups and one fresh one
-        old_daily = bdir / "hunter_20260101.db"
-        old_manual = bdir / "hunter.db.20260101_000000.manual"
+        old_daily = bdir / "huntarr_20260101.db"
+        old_manual = bdir / "huntarr.db.20260101_000000.manual"
         old_daily.write_bytes(b"old")
         old_manual.write_bytes(b"old")
         old_ts = time.time() - 30 * 86_400

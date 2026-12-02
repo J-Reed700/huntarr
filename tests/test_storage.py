@@ -6,7 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from hunter.storage import MountProbe, enclosing_mount, probe, summary
+from huntarr.storage import MountProbe, enclosing_mount, probe, summary
 
 MOUNTINFO = """\
 22 1 0:21 / / rw,relatime - overlay overlay rw
@@ -125,7 +125,7 @@ class ProbeTests(unittest.TestCase):
             self.assertIsNone(p.free_bytes)
 
             with mock.patch(
-                "hunter.storage.os.path.realpath",
+                "huntarr.storage.os.path.realpath",
                 side_effect=OSError(errno.ENOTCONN, "Transport endpoint is not connected"),
             ):
                 bad = probe("/quarantine", mountinfo=mi)

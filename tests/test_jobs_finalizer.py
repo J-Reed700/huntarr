@@ -6,12 +6,12 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from hunter import jobs as jobs_mod
-from hunter.jobs import Jobs
+from huntarr import jobs as jobs_mod
+from huntarr.jobs import Jobs
 
 
 def _cfg(d: str):
-    return SimpleNamespace(state_db=Path(d) / "hunter.db", log_dir=Path(d) / "logs",
+    return SimpleNamespace(state_db=Path(d) / "huntarr.db", log_dir=Path(d) / "logs",
                            beets_automation_dir=Path(d) / "auto", docker_sock=f"{d}/no.sock",
                            beets_container="beets", beets_exec_user="abc")
 
@@ -29,7 +29,7 @@ class FinalizerTests(unittest.TestCase):
 
     def _insert_finished_local_job(self, job_id="j1", rc=3):
         log = Path(self.tmp.name) / f"{job_id}.log"
-        log.write_text(f"# hunter job {job_id}\nRESULT {{\"ok\": false}}\n# finished\nexit={rc}\n")
+        log.write_text(f"# huntarr job {job_id}\nRESULT {{\"ok\": false}}\n# finished\nexit={rc}\n")
         Jobs(self.cfg)._insert({"id": job_id, "kind": "library", "title": "t", "argv": ["x"],
                                 "mode": "apply", "runner": "local", "pid": None, "log": str(log),
                                 "started_ts": 1, "meta": {"op": "remove"}, "origin": "ui"})
@@ -160,7 +160,7 @@ class FinalizerTests(unittest.TestCase):
     def test_tracked_local_pids_and_begin_immediate_reservation(self) -> None:
         import sys
         j = Jobs(self.cfg)
-        res = j.start_local(kind="hunter", title="sleeper",
+        res = j.start_local(kind="huntarr", title="sleeper",
                             argv=[sys.executable, "-c", "import time; time.sleep(0.3)"])
         self.assertTrue(res["ok"])
         pid = res["job"]["pid"]

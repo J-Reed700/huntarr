@@ -1,4 +1,4 @@
-"""Portability & standalone-boot tests for Hunter."""
+"""Portability & standalone-boot tests for Huntarr."""
 from __future__ import annotations
 
 import http.client
@@ -9,12 +9,12 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-import hunter
-from hunter import beetsops, db, http_client, storage
-from hunter.config import HunterConfig, clear_config_cache
-from hunter.dockerctl import DockerClient
-from hunter.jobs import Jobs
-from hunter.web import server as web_server
+import huntarr
+from huntarr import beetsops, db, http_client, storage
+from huntarr.config import HuntarrConfig, clear_config_cache
+from huntarr.dockerctl import DockerClient
+from huntarr.jobs import Jobs
+from huntarr.web import server as web_server
 
 
 def _http_req(
@@ -56,9 +56,9 @@ class PortabilityTests(unittest.TestCase):
 
     def test_fresh_standalone_boot_with_only_state_and_music_root(self) -> None:
         env = {
-            "HUNTER_STATE_DIR": str(self.state_dir),
-            "HUNTER_MUSIC_ROOT": str(self.music_dir),
-            "HUNTER_UI_PORT": "0",
+            "HUNTARR_STATE_DIR": str(self.state_dir),
+            "HUNTARR_MUSIC_ROOT": str(self.music_dir),
+            "HUNTARR_UI_PORT": "0",
         }
         orig_exists = Path.exists
 
@@ -71,7 +71,7 @@ class PortabilityTests(unittest.TestCase):
             mock.patch.dict(os.environ, env, clear=True),
             mock.patch.object(Path, "exists", autospec=True, side_effect=_exists_no_quarantine),
         ):
-            cfg = HunterConfig.from_env()
+            cfg = HuntarrConfig.from_env()
 
         self.assertIsNone(cfg.storage_fstype)
         self.assertEqual(cfg.slskd_url, "http://slskd:5030")
@@ -82,7 +82,7 @@ class PortabilityTests(unittest.TestCase):
         self.assertEqual(cfg.beets_python, "python3")
         self.assertEqual(cfg.beets_cli, ("beet",))
         self.assertEqual(cfg.beets_automation_container_dir, "/config/automation")
-        self.assertEqual(cfg.hunter_container, "hunter")
+        self.assertEqual(cfg.huntarr_container, "huntarr")
         self.assertEqual(cfg.slskd_container, "slskd")
         self.assertEqual(cfg.navidrome_container, "navidrome")
         self.assertEqual(cfg.prowlarr_container, "prowlarr")
@@ -103,11 +103,11 @@ class PortabilityTests(unittest.TestCase):
         # Generic User-Agent with no personal/server branding
         with mock.patch.dict(os.environ, {}, clear=True):
             ua = http_client.default_user_agent()
-        self.assertTrue(ua.startswith(f"Hunter-hunter/{hunter.__version__}"))
+        self.assertTrue(ua.startswith(f"Huntarr-huntarr/{huntarr.__version__}"))
         self.assertNotIn("TheGallows", ua)
 
         # Boot the HTTP server in standalone setup mode and probe core endpoints
-        db.open_hunter_db(cfg.state_db).close()
+        db.open_huntarr_db(cfg.state_db).close()
         with (
             mock.patch.dict(os.environ, env, clear=True),
             mock.patch.object(Path, "exists", autospec=True, side_effect=_exists_no_quarantine),
@@ -143,7 +143,7 @@ class PortabilityTests(unittest.TestCase):
                 self.assertEqual(data_st["music_root"], str(self.music_dir))
                 self.assertIsNone(data_st["quarantine_dir"])
 
-                # /api/services filters absent optional containers (always keeping hunter_container)
+                # /api/services filters absent optional containers (always keeping huntarr_container)
                 sock_file = self.root / "docker.sock"
                 sock_file.write_text("")
                 with (
@@ -152,7 +152,7 @@ class PortabilityTests(unittest.TestCase):
                         {**env, "DOCKER_SOCK": str(sock_file)},
                         clear=True,
                     ),
-                    mock.patch("hunter.dockerctl.DockerClient.state") as m_state,
+                    mock.patch("huntarr.dockerctl.DockerClient.state") as m_state,
                 ):
                     clear_config_cache()
                     m_state.side_effect = lambda n: {
@@ -168,7 +168,7 @@ class PortabilityTests(unittest.TestCase):
                     )
                     self.assertEqual(code_sv, 200, body_sv)
                     sv_names = [s["name"] for s in json.loads(body_sv)["services"]]
-                    self.assertEqual(sv_names, ["hunter", "slskd"])
+                    self.assertEqual(sv_names, ["huntarr", "slskd"])
 
                 with (
                     mock.patch.dict(
@@ -176,11 +176,11 @@ class PortabilityTests(unittest.TestCase):
                         {
                             **env,
                             "DOCKER_SOCK": str(sock_file),
-                            "HUNTER_SERVICES": "custom-a,custom-b",
+                            "HUNTARR_SERVICES": "custom-a,custom-b",
                         },
                         clear=True,
                     ),
-                    mock.patch("hunter.dockerctl.DockerClient.state") as m_state,
+                    mock.patch("huntarr.dockerctl.DockerClient.state") as m_state,
                 ):
                     clear_config_cache()
                     m_state.side_effect = lambda n: {
@@ -205,14 +205,14 @@ class PortabilityTests(unittest.TestCase):
         with mock.patch.dict(
             os.environ,
             {
-                "HUNTER_STATE_DIR": str(self.state_dir),
-                "HUNTER_MUSIC_ROOT": str(self.music_dir),
-                "HUNTER_QUARANTINE_DIR": "",
+                "HUNTARR_STATE_DIR": str(self.state_dir),
+                "HUNTARR_MUSIC_ROOT": str(self.music_dir),
+                "HUNTARR_QUARANTINE_DIR": "",
             },
             clear=True,
         ):
             clear_config_cache()
-            cfg = HunterConfig.from_env()
+            cfg = HuntarrConfig.from_env()
             self.assertFalse(cfg.quarantine_enabled)
 
         q_dir = self.root / "q"
@@ -220,14 +220,14 @@ class PortabilityTests(unittest.TestCase):
         with mock.patch.dict(
             os.environ,
             {
-                "HUNTER_STATE_DIR": str(self.state_dir),
-                "HUNTER_MUSIC_ROOT": str(self.music_dir),
-                "HUNTER_QUARANTINE_DIR": str(q_dir),
+                "HUNTARR_STATE_DIR": str(self.state_dir),
+                "HUNTARR_MUSIC_ROOT": str(self.music_dir),
+                "HUNTARR_QUARANTINE_DIR": str(q_dir),
             },
             clear=True,
         ):
             clear_config_cache()
-            cfg2 = HunterConfig.from_env()
+            cfg2 = HuntarrConfig.from_env()
             self.assertTrue(cfg2.quarantine_enabled)
             self.assertEqual(cfg2.quarantine_dir, q_dir)
 
@@ -251,8 +251,8 @@ class PortabilityTests(unittest.TestCase):
         self.assertNotIn("User", captured[0])
         self.assertEqual(captured[1]["User"], "1000:1000")
 
-    def test_no_personal_or_server_specific_strings_in_hunter_package(self) -> None:
-        pkg_root = Path(__file__).resolve().parent.parent / "hunter"
+    def test_no_personal_or_server_specific_strings_in_huntarr_package(self) -> None:
+        pkg_root = Path(__file__).resolve().parent.parent / "huntarr"
         forbidden = (
             "TheGallows",
             "jreed",

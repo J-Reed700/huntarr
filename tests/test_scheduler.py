@@ -1,4 +1,4 @@
-"""Unit tests for hunter.scheduler."""
+"""Unit tests for huntarr.scheduler."""
 from __future__ import annotations
 
 import json
@@ -9,12 +9,12 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from hunter import scheduler
-from hunter.config import HunterConfig, clear_config_cache
+from huntarr import scheduler
+from huntarr.config import HuntarrConfig, clear_config_cache
 
 
-def _make_cfg(tmp: Path) -> HunterConfig:
-    return HunterConfig(
+def _make_cfg(tmp: Path) -> HuntarrConfig:
+    return HuntarrConfig(
         spotify_client_id="",
         spotify_client_secret="",
         token_file=tmp / "tok.json",
@@ -58,7 +58,7 @@ def _make_cfg(tmp: Path) -> HunterConfig:
         audiomuse_token="",
         quarantine_dir=tmp / "q",
         state_dir=tmp / "nested_state",
-        state_db=tmp / "nested_state" / "hunter.db",
+        state_db=tmp / "nested_state" / "huntarr.db",
         log_dir=tmp / "logs",
         log_keep_days=7,
         pass_deadline=60,
@@ -77,7 +77,7 @@ class TestScheduler(unittest.TestCase):
 
     def test_signal_handler_only_sets_event(self) -> None:
         scheduler._stop_event.clear()
-        with patch("hunter.scheduler.log") as mock_log:
+        with patch("huntarr.scheduler.log") as mock_log:
             scheduler._handle_signal(signal.SIGTERM, None)
             self.assertTrue(scheduler._stop_event.is_set())
             mock_log.info.assert_not_called()
@@ -101,8 +101,8 @@ class TestScheduler(unittest.TestCase):
         def advance(dt: float) -> None:
             clock["t"] += dt
 
-        with patch("hunter.scheduler.time.monotonic", side_effect=lambda: clock["t"]), \
-             patch("hunter.scheduler.time.sleep", side_effect=advance):
+        with patch("huntarr.scheduler.time.monotonic", side_effect=lambda: clock["t"]), \
+             patch("huntarr.scheduler.time.sleep", side_effect=advance):
             rc2 = scheduler._wait_for_pass(proc2, 0.0)
         self.assertEqual(rc2, -9)
         proc2.terminate.assert_called_once()
@@ -110,13 +110,13 @@ class TestScheduler(unittest.TestCase):
 
     def test_reap_zombies_preserves_tracked_local_job_exit_codes(self) -> None:
         from types import SimpleNamespace
-        from hunter import jobs
+        from huntarr import jobs
 
         # Case 1: exited PID is tracked in jobs.tracked_local_pids() -> waitpid NOT called!
         tracked_res = SimpleNamespace(si_pid=4242)
         with patch.object(jobs, "tracked_local_pids", return_value={4242}, create=True), \
-             patch("hunter.scheduler.os.waitid", return_value=tracked_res) as mock_waitid, \
-             patch("hunter.scheduler.os.waitpid") as mock_waitpid:
+             patch("huntarr.scheduler.os.waitid", return_value=tracked_res) as mock_waitid, \
+             patch("huntarr.scheduler.os.waitpid") as mock_waitpid:
             scheduler._reap_zombies()
         mock_waitid.assert_called_once()
         mock_waitpid.assert_not_called()
@@ -124,8 +124,8 @@ class TestScheduler(unittest.TestCase):
         # Case 2: exited PID is NOT tracked -> waitpid reaps it cleanly
         orphan_res = SimpleNamespace(si_pid=9999)
         with patch.object(jobs, "tracked_local_pids", return_value={4242}, create=True), \
-             patch("hunter.scheduler.os.waitid", side_effect=[orphan_res, None]), \
-             patch("hunter.scheduler.os.waitpid", return_value=(9999, 0)) as mock_waitpid:
+             patch("huntarr.scheduler.os.waitid", side_effect=[orphan_res, None]), \
+             patch("huntarr.scheduler.os.waitpid", return_value=(9999, 0)) as mock_waitpid:
             scheduler._reap_zombies()
         mock_waitpid.assert_called_once_with(9999, scheduler.os.WNOHANG)
 
@@ -144,14 +144,14 @@ class TestScheduler(unittest.TestCase):
                 # 3 failed passes, 4th lock-busy (rc=3) -> failure alert fires ONCE at 3, NOT on rc=3!
                 return 3 if cycles["n"] == 4 else 1
 
-            with patch("hunter.scheduler.HunterConfig.from_env", return_value=cfg), \
-                 patch("hunter.downloads.recover_on_startup") as mock_rec, \
-                 patch("hunter.web.server.start_ui", return_value=http_srv), \
-                 patch("hunter.jobs.Jobs", return_value=fake_jobs), \
-                 patch("hunter.scheduler.subprocess.Popen", return_value=MagicMock()), \
-                 patch("hunter.scheduler._wait_for_pass", side_effect=fake_wait), \
-                 patch("hunter.scheduler.Notifier.send") as mock_send, \
-                 patch("hunter.scheduler._reap_zombies") as mock_reap:
+            with patch("huntarr.scheduler.HuntarrConfig.from_env", return_value=cfg), \
+                 patch("huntarr.downloads.recover_on_startup") as mock_rec, \
+                 patch("huntarr.web.server.start_ui", return_value=http_srv), \
+                 patch("huntarr.jobs.Jobs", return_value=fake_jobs), \
+                 patch("huntarr.scheduler.subprocess.Popen", return_value=MagicMock()), \
+                 patch("huntarr.scheduler._wait_for_pass", side_effect=fake_wait), \
+                 patch("huntarr.scheduler.Notifier.send") as mock_send, \
+                 patch("huntarr.scheduler._reap_zombies") as mock_reap:
                 rc = scheduler.run_forever()
 
             self.assertEqual(rc, 0)

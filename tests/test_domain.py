@@ -1,5 +1,5 @@
-"""Tests for hunter.domain (constants, normalization, tokens, paths, SQL, atomic I/O)
-and hunter.lock."""
+"""Tests for huntarr.domain (constants, normalization, tokens, paths, SQL, atomic I/O)
+and huntarr.lock."""
 from __future__ import annotations
 
 import json
@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from hunter import domain, lock
+from huntarr import domain, lock
 
 
 class ConstantsTests(unittest.TestCase):

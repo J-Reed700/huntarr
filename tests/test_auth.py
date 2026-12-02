@@ -1,4 +1,4 @@
-"""Tests for hunter.auth (atomic setup, timing resistance, bounded lockout, cookies)."""
+"""Tests for huntarr.auth (atomic setup, timing resistance, bounded lockout, cookies)."""
 from __future__ import annotations
 
 import tempfile
@@ -7,8 +7,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from hunter import auth as auth_mod
-from hunter.auth import (
+from huntarr import auth as auth_mod
+from huntarr.auth import (
     Auth,
     AuthError,
     check_token_lockout,
@@ -18,13 +18,13 @@ from hunter.auth import (
     session_cookie,
     summarize_body,
 )
-from hunter.db import reset_schema_cache
+from huntarr.db import reset_schema_cache
 
 
 class AuthTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.db_path = Path(self.tmp.name) / "hunter.db"
+        self.db_path = Path(self.tmp.name) / "huntarr.db"
         reset_schema_cache()
         with auth_mod._fails_lock:
             auth_mod._fails.clear()
@@ -69,7 +69,7 @@ class AuthTests(unittest.TestCase):
             a.create_user("bob", "correct-horse-99", role="viewer")
             a.update_user(u["id"] + 1, disabled=True)
 
-            with mock.patch("hunter.auth.time.sleep"):
+            with mock.patch("huntarr.auth.time.sleep"):
                 with self.assertRaises(AuthError) as e_missing:
                     a.authenticate("nobody", "pw")
                 with self.assertRaises(AuthError) as e_badpw:

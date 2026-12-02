@@ -8,9 +8,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from hunter import libops
-from hunter.jobs import Jobs
-from hunter.state import HunterState
+from huntarr import libops
+from huntarr.jobs import Jobs
+from huntarr.state import HuntarrState
 
 
 def _want(st, key, artist, album, status="wanted"):
@@ -24,7 +24,7 @@ def _want(st, key, artist, album, status="wanted"):
 class ParkRestoreTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.st = HunterState(Path(self.tmp.name) / "hunter.db")
+        self.st = HuntarrState(Path(self.tmp.name) / "huntarr.db")
 
     def tearDown(self):
         self.st.close()
@@ -54,13 +54,13 @@ class FinishRemovalTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         d = self.tmp.name
-        self.cfg = SimpleNamespace(state_db=Path(d) / "hunter.db", quarantine_dir=Path(d) / "q",
+        self.cfg = SimpleNamespace(state_db=Path(d) / "huntarr.db", quarantine_dir=Path(d) / "q",
                                    beets_automation_dir=Path(d) / "auto", log_dir=Path(d) / "logs",
                                    beets_db=Path(d) / "beets.db", docker_sock=f"{d}/no.sock",
                                    beets_container="beets", beets_exec_user="abc",
                                    music_root=Path(d) / "merged")
         (Path(d) / "q").mkdir()
-        self.st = HunterState(self.cfg.state_db)
+        self.st = HuntarrState(self.cfg.state_db)
         _want(self.st, "k1", "Drake", "Scorpion")
         self.st.park_wants(["Drake"], [], "parked by removal job J")
 
@@ -106,7 +106,7 @@ class LibOpsHardeningTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         d = Path(self.tmp.name)
         self.cfg = SimpleNamespace(
-            state_db=d / "hunter.db",
+            state_db=d / "huntarr.db",
             quarantine_dir=d / "q",
             beets_automation_dir=d / "auto",
             log_dir=d / "logs",
@@ -142,7 +142,7 @@ class LibOpsHardeningTests(unittest.TestCase):
         self.assertFalse(plan["albums"][0]["has_art"])
 
     def test_start_removal_reserves_first_and_compensates_on_launch_fail(self):
-        st = HunterState(self.cfg.state_db)
+        st = HuntarrState(self.cfg.state_db)
         _want(st, "k_m", "-M-", "Qui de nous deux")
         st.close()
 
@@ -152,7 +152,7 @@ class LibOpsHardeningTests(unittest.TestCase):
             res = libops.start_removal(self.cfg, jobs, plan, block=False, reason="-test-", requested_by="admin")
         self.assertFalse(res["ok"])
         # Compensated back to wanted!
-        st2 = HunterState(self.cfg.state_db)
+        st2 = HuntarrState(self.cfg.state_db)
         row = st2._conn.execute("SELECT status FROM wants WHERE spotify_album_id='k_m'").fetchone()
         st2.close()
         self.assertEqual(row["status"], "wanted")
@@ -195,7 +195,7 @@ class LibOpsHardeningTests(unittest.TestCase):
         self.assertIn("--", cmd)
         self.assertEqual(cmd[-1], "-M-")
 
-        st = HunterState(self.cfg.state_db)
+        st = HuntarrState(self.cfg.state_db)
         _want(st, "k_tt", "The The", "Soul Mining")
         _want(st, "k_ok", "Other", "Keep")
         st.close()
@@ -204,7 +204,7 @@ class LibOpsHardeningTests(unittest.TestCase):
 
     def test_preflight_never_caches_failures_and_checks_need_bytes(self):
         Path(self.cfg.docker_sock).write_text("")
-        with mock.patch("hunter.libops.DockerClient") as dc_cls:
+        with mock.patch("huntarr.libops.DockerClient") as dc_cls:
             dc = dc_cls.return_value
             dc.available = True
             dc.exec_run.side_effect = [

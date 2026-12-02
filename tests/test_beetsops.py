@@ -9,7 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from hunter import beetsops
+from huntarr import beetsops
 
 
 class BeetsOpsTests(unittest.TestCase):
@@ -173,12 +173,12 @@ class BeetsOpsTests(unittest.TestCase):
     def test_configured_containers_and_python_used_in_ops(self) -> None:
         self.cfg.beets_python = "/venv/bin/python3"
         self.cfg.beets_automation_container_dir = "/srv/auto"
-        self.cfg.hunter_container = "my-hunter"
+        self.cfg.huntarr_container = "my-huntarr"
         self.cfg.slskd_container = "my-slskd"
         self.cfg.navidrome_container = "my-navi"
 
         sources = beetsops.log_sources(self.cfg)
-        self.assertEqual(sources["hunter-container"], ("docker", "my-hunter"))
+        self.assertEqual(sources["huntarr-container"], ("docker", "my-huntarr"))
         self.assertEqual(sources["slskd-container"], ("docker", "my-slskd"))
         self.assertEqual(sources["navidrome-container"], ("docker", "my-navi"))
 
