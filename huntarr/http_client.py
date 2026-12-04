@@ -317,12 +317,50 @@ class HttpSession:
         return self.request_json("POST", url, **kwargs)
 
 
+class _TimeoutRequestsSession(requests.Session):
+    """``requests.Session`` subclass that enforces a default timeout on every call.
+
+    Intended for third-party SDKs (e.g. ``ytmusicapi.YTMusic``) that accept a
+    ``requests.Session`` but omit explicit timeouts on internal requests.
+    """
+
+    def __init__(self, *, default_timeout: float = 20.0) -> None:
+        super().__init__()
+        self._default_timeout = float(default_timeout)
+
+    def request(self, method: str | bytes, url: str | bytes, *args: Any, **kwargs: Any) -> requests.Response:
+        if kwargs.get("timeout") is None:
+            kwargs["timeout"] = self._default_timeout
+        return super().request(method, url, *args, **kwargs)
+
+
+def build_requests_session(
+    *,
+    timeout: float = 20.0,
+    user_agent: str | None = None,
+    proxy: str | None = None,
+    headers: dict[str, str] | None = None,
+) -> requests.Session:
+    """Return a timeout-bounded ``requests.Session`` for SDK integration."""
+    sess = _TimeoutRequestsSession(default_timeout=timeout)
+    if user_agent:
+        sess.headers["User-Agent"] = user_agent
+    if headers:
+        sess.headers.update(headers)
+    if proxy:
+        proxy_str = proxy.strip()
+        if proxy_str:
+            sess.proxies.update({"http": proxy_str, "https": proxy_str})
+    return sess
+
+
 __all__ = [
     "HttpError",
     "HttpSession",
     "PoliteClient",
     "RateLimitError",
     "RateLimiter",
+    "build_requests_session",
     "default_user_agent",
     "parse_retry_after",
 ]

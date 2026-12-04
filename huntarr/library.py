@@ -84,6 +84,64 @@ def album_totals_cte(has_disctotal: bool) -> str:
     )
 
 
+def album_total_subquery(conn_or_has_dt: sqlite3.Connection | bool) -> str:
+    """Schema-safe ``LEFT JOIN (...) _at ON _at.album_id = a.id`` subquery
+    exposing ``_at.expected_tracks`` for each album.
+
+    Checks ``has_items_column(conn, "disctotal")`` when passed a SQLite
+    connection so older beets DBs without ``items.disctotal`` never crash.
+    """
+    has_dt = (
+        conn_or_has_dt
+        if isinstance(conn_or_has_dt, bool)
+        else has_items_column(conn_or_has_dt, "disctotal")
+    )
+    if not has_dt:
+        return (
+            "LEFT JOIN ("
+            "  SELECT album_id, SUM(disc_total) AS expected_tracks"
+            "  FROM ("
+            "    SELECT album_id,"
+            "           COALESCE(NULLIF(disc, 0), 1) AS d,"
+            "           COALESCE(MAX(tracktotal), 0) AS disc_total"
+            "    FROM items"
+            "    WHERE album_id IS NOT NULL"
+            "    GROUP BY album_id, COALESCE(NULLIF(disc, 0), 1)"
+            "  )"
+            "  GROUP BY album_id"
+            ") _at ON _at.album_id = a.id"
+        )
+    return (
+        "LEFT JOIN ("
+        "  SELECT album_id,"
+        "         CASE WHEN disctotal > 1 AND present_discs > 0 AND present_discs < disctotal THEN"
+        "           MAX(known_total,"
+        "               (CASE WHEN known_total > 0 THEN known_total ELSE item_count END)"
+        "               + (disctotal - present_discs)"
+        "                 * MAX(1, CAST(ROUND(1.0 * (CASE WHEN known_total > 0 THEN known_total ELSE item_count END) / present_discs) AS INTEGER)))"
+        "         ELSE known_total END AS expected_tracks"
+        "  FROM ("
+        "    SELECT album_id,"
+        "           SUM(disc_total) AS known_total,"
+        "           SUM(disc_items) AS item_count,"
+        "           COUNT(*) AS present_discs,"
+        "           MAX(max_dt) AS disctotal"
+        "    FROM ("
+        "      SELECT album_id,"
+        "             COALESCE(NULLIF(disc, 0), 1) AS d,"
+        "             COUNT(id) AS disc_items,"
+        "             COALESCE(MAX(tracktotal), 0) AS disc_total,"
+        "             COALESCE(MAX(disctotal), 0) AS max_dt"
+        "      FROM items"
+        "      WHERE album_id IS NOT NULL"
+        "      GROUP BY album_id, COALESCE(NULLIF(disc, 0), 1)"
+        "    )"
+        "    GROUP BY album_id"
+        "  )"
+        ") _at ON _at.album_id = a.id"
+    )
+
+
 @dataclass(frozen=True)
 class OwnedResult:
     owned: bool
@@ -332,6 +390,7 @@ __all__ = [
     "BeetsLibrary",
     "LibraryCache",
     "OwnedResult",
+    "album_total_subquery",
     "album_totals_cte",
     "effective_track_total",
     "get_cached_library",

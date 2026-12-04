@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from huntarr import config
-from huntarr.domain import extract_year
+from huntarr.domain import env_get, extract_year
 from huntarr.http_client import (
     HttpError,
     HttpSession,
@@ -287,7 +287,7 @@ class SpotifyClient:
         self.client_secret = client_secret
         self.token_file = Path(token_file)
         if proxy is None:
-            proxy_str = (os.environ.get("SPOTIFY_PROXY") or "").strip()
+            proxy_str = (env_get("SPOTIFY_PROXY") or "").strip()
         else:
             proxy_str = proxy.strip()
         self._proxy = proxy_str
@@ -351,7 +351,8 @@ class SpotifyClient:
             if dt.tzinfo is None:
                 dt = dt.replace(tzinfo=timezone.utc)
             return dt.timestamp()
-        except Exception:
+        except (HttpError, KeyError, TypeError, ValueError, OSError) as exc:
+            log.debug("spotify server_time fallback to local clock: %s", exc)
             return time.time()
 
     def _refresh_web(self, sp_dc: str) -> None:

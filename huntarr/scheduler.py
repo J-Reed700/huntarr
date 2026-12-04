@@ -16,7 +16,7 @@ import threading
 import time
 from typing import Any
 
-from huntarr import __version__, domain
+from huntarr import __version__, domain, proc_registry
 from huntarr.config import HuntarrConfig
 from huntarr.notify import Notifier
 from huntarr.pipeline import FAILURE_ALERT_AFTER
@@ -40,18 +40,13 @@ def _reap_zombies(exclude_pids: set[int] | None = None) -> None:
     """Peek exited children via waitid(WNOWAIT) and reap only untracked orphans,
     never stealing exit codes from UI-launched local jobs or spawned passes."""
     skip = set(exclude_pids or ())
+    skip |= proc_registry.tracked_pids()
     try:
         from huntarr import jobs as _jobs
 
         skip |= set(_jobs.tracked_local_pids())
     except Exception as exc:                        # noqa: BLE001
         log.debug("tracked_local_pids lookup failed: %s", exc)
-    try:
-        from huntarr.web import common as _web_common
-
-        skip |= set(_web_common.tracked_child_pids())
-    except Exception as exc:                        # noqa: BLE001
-        log.debug("tracked_child_pids lookup failed: %s", exc)
 
     while True:
         try:

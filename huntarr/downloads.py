@@ -113,48 +113,34 @@ def resolve(cfg: HuntarrConfig, *, item_ids: list[int] = (), album_ids: list[int
     """Files for a selection, with the archive path each should get
     (``Artist/Album (Year)/NN - Title.ext``, mirroring beets' layout)."""
     _, _, _, max_files = _limits(cfg)
-    conn = libquery.connect(cfg)
+    chunks = libquery.download_selection_rows(
+        cfg,
+        item_ids=item_ids,
+        album_ids=album_ids,
+        artists_list=artists,
+        max_files=max_files,
+    )
     files: dict[int, dict] = {}
-    try:
-        sql = ("SELECT i.id, i.path, i.title, i.artist, i.albumartist, a.album, a.year, i.track, i.disc,"
-               " COALESCE(MAX(i.disctotal),1) AS disctotal, i.format, i.album_id, a.artpath"
-               " FROM items i LEFT JOIN albums a ON a.id = i.album_id WHERE %s GROUP BY i.id")
-        chunks = []
-        ids = [int(x) for x in item_ids][:max_files]
-        for part in domain.chunked(ids, 400):
-            chunks += conn.execute(sql % f"i.id IN ({','.join('?' * len(part))})", part).fetchall()
-        aids = [int(x) for x in album_ids][:5000]
-        for part in domain.chunked(aids, 400):
-            if len(chunks) > max_files + 1:
-                break
-            chunks += conn.execute(sql % f"i.album_id IN ({','.join('?' * len(part))})", part).fetchall()
-        artist_list = [a for a in dict.fromkeys(artists) if a][:500]
-        for part in domain.chunked(artist_list, 400):
-            if len(chunks) > max_files + 1:
-                break
-            chunks += conn.execute(sql % f"i.albumartist IN ({','.join('?' * len(part))})", part).fetchall()
-        arts: dict[int, tuple[str, str]] = {}
-        for r in chunks:
-            if len(files) > max_files:
-                break
-            if r["id"] in files:
-                continue
-            hp = domain.container_to_host_path(cfg, r["path"])
-            if not hp:
-                continue
-            artist = _safe(r["albumartist"] or r["artist"] or "Unknown Artist")
-            album = _safe((r["album"] or "Unknown Album") + (f" ({r['year']})" if r["year"] else ""))
-            ext = hp.suffix or ("." + (r["format"] or "bin").lower())
-            track_num = int(r["track"] or 0)
-            num = f"{int(r['disc']):d}-{track_num:02d}" if (r["disctotal"] or 1) > 1 and r["disc"] else f"{track_num:02d}"
-            arc = f"{artist}/{album}/{num} - {_safe(r['title'] or hp.stem)}{ext}"
-            files[r["id"]] = {"id": r["id"], "src": str(hp), "arc": arc}
-            if r["artpath"] and r["album_id"] not in arts:
-                ap = domain.container_to_host_path(cfg, r["artpath"])
-                if ap:
-                    arts[r["album_id"]] = (str(ap), f"{artist}/{album}/{_safe(ap.name)}")
-    finally:
-        conn.close()
+    arts: dict[int, tuple[str, str]] = {}
+    for r in chunks:
+        if len(files) > max_files:
+            break
+        if r["id"] in files:
+            continue
+        hp = domain.container_to_host_path(cfg, r["path"])
+        if not hp:
+            continue
+        artist = _safe(r["albumartist"] or r["artist"] or "Unknown Artist")
+        album = _safe((r["album"] or "Unknown Album") + (f" ({r['year']})" if r["year"] else ""))
+        ext = hp.suffix or ("." + (r["format"] or "bin").lower())
+        track_num = int(r["track"] or 0)
+        num = f"{int(r['disc']):d}-{track_num:02d}" if (r["disctotal"] or 1) > 1 and r["disc"] else f"{track_num:02d}"
+        arc = f"{artist}/{album}/{num} - {_safe(r['title'] or hp.stem)}{ext}"
+        files[r["id"]] = {"id": r["id"], "src": str(hp), "arc": arc}
+        if r["artpath"] and r["album_id"] not in arts:
+            ap = domain.container_to_host_path(cfg, r["artpath"])
+            if ap:
+                arts[r["album_id"]] = (str(ap), f"{artist}/{album}/{_safe(ap.name)}")
     out = list(files.values())
     for aid, (src, arc) in arts.items():
         out.append({"id": -aid, "src": src, "arc": arc})
@@ -549,11 +535,7 @@ class _Cancelled(Exception):
 
 def track_file(cfg: HuntarrConfig, item_id: int) -> tuple[Path, str] | None:
     """(host path, download filename) for one track — the no-bundle path."""
-    conn = libquery.connect(cfg)
-    try:
-        r = conn.execute("SELECT i.path, i.title, i.artist, i.track FROM items i WHERE i.id = ?", (item_id,)).fetchone()
-    finally:
-        conn.close()
+    r = libquery.track_file_row(cfg, item_id)
     if not r:
         return None
     hp = domain.container_to_host_path(cfg, r["path"])
