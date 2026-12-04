@@ -25,17 +25,18 @@ import re
 import secrets
 import shutil
 import subprocess
+import threading
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-import requests
-
-from huntarr import domain
+from huntarr import domain, http_client, lock
 from huntarr.config import HuntarrConfig
 
 log = logging.getLogger("huntarr.ytmusic")
+
+_COOKIES_LOCK = threading.Lock()
 
 # Reliable, always-available official YouTube Music audio track used ONLY for
 # read-only format-availability probing (detects whether Premium format 141 is unlocked).
@@ -63,7 +64,6 @@ _JUNK_WORDS = frozenset({
 })
 
 _SAFE_NAME_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
-_NETSCAPE_DOMAINS = (".youtube.com", "music.youtube.com", ".google.com")
 
 
 class YtMusicError(RuntimeError):
@@ -111,6 +111,32 @@ def _is_youtube_domain(dom: str) -> bool:
     return d == "youtube.com" or d.endswith(".youtube.com") or d == "google.com" or d.endswith(".google.com")
 
 
+def _parse_netscape_line(line: str) -> tuple[str, str, str, str] | None:
+    """Parse one Netscape cookie-jar line for YouTube/Google domains.
+
+    Returns ``(domain, name, value, normalized_row)`` or ``None`` if ignored.
+    """
+    s = line.strip()
+    if not s:
+        return None
+    if s.startswith("#HttpOnly_"):
+        parts = s[len("#HttpOnly_"):].split("\t")
+        prefix = "#HttpOnly_"
+    elif s.startswith("#"):
+        return None
+    else:
+        parts = s.split("\t")
+        prefix = ""
+    if len(parts) < 7:
+        return None
+    dom = parts[0].strip()
+    name = parts[5].strip()
+    val = parts[6].strip()
+    if not (dom and name and val and _is_youtube_domain(dom)):
+        return None
+    return dom, name, val, prefix + "\t".join(parts[:7])
+
+
 def parse_cookies_input(raw: str) -> str:
     """Normalize either a Netscape `cookies.txt` export OR a raw browser `Cookie:`
     header copied from `music.youtube.com` DevTools into a clean Netscape jar.
@@ -125,24 +151,11 @@ def parse_cookies_input(raw: str) -> str:
     netscape_rows: list[str] = []
     seen_names: set[str] = set()
     for line in text.splitlines():
-        s = line.strip()
-        if not s:
-            continue
-        if s.startswith("#HttpOnly_"):
-            parts = s[len("#HttpOnly_"):].split("\t")
-            prefix = "#HttpOnly_"
-        elif s.startswith("#"):
-            continue
-        else:
-            parts = s.split("\t")
-            prefix = ""
-        if len(parts) >= 7:
-            dom = parts[0].strip()
-            name = parts[5].strip()
-            val = parts[6].strip()
-            if dom and name and val and _is_youtube_domain(dom):
-                seen_names.add(name)
-                netscape_rows.append(prefix + "\t".join(parts[:7]))
+        parsed = _parse_netscape_line(line)
+        if parsed is not None:
+            _dom, name, _val, row = parsed
+            seen_names.add(name)
+            netscape_rows.append(row)
 
     if netscape_rows:
         if not (seen_names & _AUTH_COOKIE_NAMES):
@@ -183,30 +196,23 @@ def parse_cookies_input(raw: str) -> str:
 
 def cookies_status(cookies_path: Path | None) -> dict[str, Any]:
     """Return sanitized metadata about the stored YouTube cookie jar (never leaks values)."""
+    empty = {
+        "connected": False,
+        "cookie_count": 0,
+        "has_auth_cookies": False,
+        "mtime": None,
+    }
     if cookies_path is None or not cookies_path.is_file():
-        return {
-            "connected": False,
-            "cookie_count": 0,
-            "has_auth_cookies": False,
-            "mtime": None,
-        }
+        return empty
     count = 0
     names: set[str] = set()
     try:
         st = cookies_path.stat()
         for line in cookies_path.read_text(encoding="utf-8", errors="replace").splitlines():
-            s = line.strip()
-            if not s:
-                continue
-            if s.startswith("#HttpOnly_"):
-                parts = s[len("#HttpOnly_"):].split("\t")
-            elif s.startswith("#"):
-                continue
-            else:
-                parts = s.split("\t")
-            if len(parts) >= 7 and _is_youtube_domain(parts[0]):
+            parsed = _parse_netscape_line(line)
+            if parsed is not None:
                 count += 1
-                names.add(parts[5].strip())
+                names.add(parsed[1])
         has_auth = bool(names & _AUTH_COOKIE_NAMES)
         return {
             "connected": has_auth and count > 0,
@@ -215,43 +221,43 @@ def cookies_status(cookies_path: Path | None) -> dict[str, Any]:
             "mtime": int(st.st_mtime),
         }
     except OSError:
-        return {
-            "connected": False,
-            "cookie_count": 0,
-            "has_auth_cookies": False,
-            "mtime": None,
-        }
+        return empty
 
 
 def save_cookies(cookies_path: Path, raw: str, probe_cache: Path | None = None) -> dict[str, Any]:
-    """Validate and atomically save YouTube cookies with 0600 permissions."""
+    """Validate and atomically save YouTube cookies with 0600 permissions under a file lock."""
     normalized = parse_cookies_input(raw)
+    cookies_path = Path(cookies_path)
     cookies_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = cookies_path.parent / f".{cookies_path.name}.{secrets.token_hex(4)}.tmp"
-    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(normalized)
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, cookies_path)
-    except Exception:
-        try:
-            tmp.unlink(missing_ok=True)
-        except OSError:
-            pass
-        raise
-    if probe_cache is not None:
-        try:
-            probe_cache.unlink(missing_ok=True)
-        except OSError:
-            pass
+    lock_path = cookies_path.parent / f".{cookies_path.name}.lock"
+    with _COOKIES_LOCK, lock.hold(lock_path, blocking=True):
+        domain.atomic_write_text(cookies_path, normalized, mode=0o600)
+        if probe_cache is not None:
+            try:
+                probe_cache.unlink(missing_ok=True)
+            except OSError:
+                pass
     return cookies_status(cookies_path)
 
 
 def delete_cookies(cookies_path: Path | None, probe_cache: Path | None = None) -> None:
     if cookies_path is not None:
+        cp = Path(cookies_path)
+        if cp.parent.is_dir():
+            lock_path = cp.parent / f".{cp.name}.lock"
+            with _COOKIES_LOCK, lock.hold(lock_path, blocking=True):
+                try:
+                    cp.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                if probe_cache is not None:
+                    try:
+                        probe_cache.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+            return
         try:
-            cookies_path.unlink(missing_ok=True)
+            cp.unlink(missing_ok=True)
         except OSError:
             pass
     if probe_cache is not None:
@@ -301,30 +307,36 @@ def _make_ytm_client(cfg: HuntarrConfig):
         from ytmusicapi import YTMusic
     except ImportError as exc:
         raise YtMusicError("ytmusicapi is not installed in this image") from exc
-    sess = requests.Session()
-    if cfg.ytmusic_proxy:
-        sess.proxies = {"http": cfg.ytmusic_proxy, "https": cfg.ytmusic_proxy}
+    sess = http_client.build_requests_session(
+        timeout=20.0,
+        proxy=cfg.ytmusic_proxy or None,
+    )
     return YTMusic(requests_session=sess)
 
 
 # ---- Account / Premium probe ------------------------------------------------
 
 
+def _probe_fail(cfg: HuntarrConfig, error: str, signed_in: bool) -> dict[str, Any]:
+    res = {
+        "ok": False,
+        "premium": False,
+        "max_audio": None,
+        "best_format_id": None,
+        "error": error,
+        "checked_ts": int(time.time()),
+        "signed_in": signed_in,
+    }
+    domain.atomic_write_json(probe_cache_path(cfg), res)
+    return res
+
+
 def probe_account(cfg: HuntarrConfig, *, test_url: str = _PROBE_TRACK_URL) -> dict[str, Any]:
     """Verify yt-dlp connectivity and whether YouTube Premium 256k AAC (format 141) is unlocked."""
     c_stat = cookies_status(cfg.ytmusic_cookies_file)
+    signed_in = bool(c_stat["connected"])
     if not ytdlp_available():
-        res = {
-            "ok": False,
-            "premium": False,
-            "max_audio": None,
-            "best_format_id": None,
-            "error": "yt-dlp binary is not installed in this container",
-            "checked_ts": int(time.time()),
-            "signed_in": c_stat["connected"],
-        }
-        domain.atomic_write_json(probe_cache_path(cfg), res)
-        return res
+        return _probe_fail(cfg, "yt-dlp binary is not installed in this container", signed_in)
 
     cmd = _base_ytdlp_cmd(cfg) + [
         "--dump-single-json",
@@ -341,32 +353,12 @@ def probe_account(cfg: HuntarrConfig, *, test_url: str = _PROBE_TRACK_URL) -> di
             check=False,
         )
     except subprocess.TimeoutExpired:
-        res = {
-            "ok": False,
-            "premium": False,
-            "max_audio": None,
-            "best_format_id": None,
-            "error": "yt-dlp probe timed out (45s)",
-            "checked_ts": int(time.time()),
-            "signed_in": c_stat["connected"],
-        }
-        domain.atomic_write_json(probe_cache_path(cfg), res)
-        return res
+        return _probe_fail(cfg, "yt-dlp probe timed out (45s)", signed_in)
 
     if proc.returncode != 0:
         err = (proc.stderr or proc.stdout or "yt-dlp probe failed").strip().splitlines()
         msg = err[-1][:240] if err else "yt-dlp probe failed"
-        res = {
-            "ok": False,
-            "premium": False,
-            "max_audio": None,
-            "best_format_id": None,
-            "error": msg,
-            "checked_ts": int(time.time()),
-            "signed_in": c_stat["connected"],
-        }
-        domain.atomic_write_json(probe_cache_path(cfg), res)
-        return res
+        return _probe_fail(cfg, msg, signed_in)
 
     try:
         info = json.loads(proc.stdout)
@@ -528,8 +520,10 @@ def _extract_artists(entry: dict[str, Any]) -> str:
 
 
 def _extract_year(raw: Any) -> int | None:
-    m = re.search(r"\b(19\d{2}|20\d{2})\b", str(raw or ""))
-    return int(m.group(1)) if m else None
+    if raw is None:
+        return None
+    y = domain.extract_year(str(raw))
+    return y if y else None
 
 
 def search_albums(

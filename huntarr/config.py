@@ -551,7 +551,7 @@ class HuntarrConfig:
             _env_str("HUNTARR_BEETS_QUARANTINE_ROOT", str(quarantine_dir)).rstrip("/")
             or "/"
         )
-        raw_cli = (os.environ.get("BEETS_CLI") or "").strip()
+        raw_cli = _env_str("BEETS_CLI", "")
         if raw_cli:
             try:
                 beets_cli = tuple(shlex.split(raw_cli)) or ("beet",)
@@ -666,7 +666,7 @@ class HuntarrConfig:
             pass_deadline=_env_int("HUNTARR_PASS_DEADLINE", 1200, 60, 7200),
             docker_sock=_env_str("DOCKER_SOCK", "/var/run/docker.sock"),
             beets_container=_env_str("BEETS_CONTAINER", "beets"),
-            beets_exec_user=(os.environ.get("BEETS_EXEC_USER") or "").strip(),
+            beets_exec_user=_env_str("BEETS_EXEC_USER", ""),
             beets_automation_dir=Path(
                 _env_str("HUNTARR_BEETS_AUTOMATION", "/beets-automation")
             ),

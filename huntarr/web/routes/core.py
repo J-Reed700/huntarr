@@ -3,11 +3,12 @@ from __future__ import annotations
 
 import json
 import re
+import sqlite3
 import time
 
 import requests
 
-from huntarr import config as config_mod, domain, http_client, libquery, storage
+from huntarr import config as config_mod, domain, http_client, libquery, storage, ytmusic
 from huntarr.web import common
 from huntarr.web.router import get, post
 from huntarr.web.context import Ctx
@@ -104,7 +105,8 @@ def pulse(ctx: Ctx):
 
     try:
         lib = libquery.pulse_counts(cfg)
-    except Exception:                                 # noqa: BLE001
+    except (sqlite3.Error, OSError) as exc:
+        common.log.debug("pulse library counts unavailable: %s", exc)
         lib = None
 
     jobs_out = common.jobs(cfg).list(limit=6) if is_op else []
@@ -138,7 +140,7 @@ def transfers(ctx: Ctx):
     slskd_ok = False
     raw_dl: list = []
     if cfg.slskd_configured:
-        from huntarr.slskd_client import SlskdClient, SlskdError
+        from huntarr.slskd_client import SlskdClient, SlskdError, norm_dir
 
         try:
             with SlskdClient(cfg.slskd_url, cfg.slskd_api_key) as client:
@@ -146,41 +148,11 @@ def transfers(ctx: Ctx):
                 slskd_ok = True
                 queue_active = sum(s["active"] for s in dl.values())
                 for w in grabbed:
-                    norm_dir = (w.get("grabbed_dir") or "").replace("\\", "/")
-                    w["dl"] = dl.get(
-                        (w.get("grabbed_username") or "", norm_dir)
-                    ) or dl.get((w.get("grabbed_username") or "", w.get("grabbed_dir") or ""))
+                    user_k = w.get("grabbed_username") or ""
+                    raw_d = w.get("grabbed_dir") or ""
+                    w["dl"] = dl.get((user_k, norm_dir(raw_d))) or dl.get((user_k, raw_d))
                 if ctx.q("raw") == "1":
-                    for user in client.downloads()[:60]:
-                        for d in user.get("directories") or []:
-                            files = d.get("files") or []
-                            raw_dl.append(
-                                {
-                                    "username": user.get("username"),
-                                    "dir": d.get("directory"),
-                                    "files": len(files),
-                                    "done": sum(
-                                        1
-                                        for f in files
-                                        if "Succeeded" in (f.get("state") or "")
-                                    ),
-                                    "errored": sum(
-                                        1
-                                        for f in files
-                                        if "Completed" in (f.get("state") or "")
-                                        and "Succeeded" not in (f.get("state") or "")
-                                    ),
-                                    "bytes": sum(int(f.get("size") or 0) for f in files),
-                                    "transferred": sum(
-                                        int(f.get("bytesTransferred") or 0) for f in files
-                                    ),
-                                    "speed": sum(
-                                        float(f.get("averageSpeed") or 0)
-                                        for f in files
-                                        if "InProgress" in (f.get("state") or "")
-                                    ),
-                                }
-                            )
+                    raw_dl = client.raw_download_summaries(limit=60)
         except SlskdError as exc:
             common.log.warning("transfers fetch failed: %s", exc)
     return ctx.json(
@@ -345,6 +317,68 @@ def set_apply(ctx: Ctx):
     config_mod.save_apply_override(ctx.cfg, target)
     common.log.info("apply mode set to %s via UI", target)
     return ctx.json(200, {"apply": target})
+
+
+@get("/api/settings", role="operator")
+def settings(ctx: Ctx):
+    cfg = ctx.cfg
+    last_sync = None
+    try:
+        hb = json.loads((cfg.state_dir / "heartbeat.json").read_text(encoding="utf-8"))
+        if isinstance(hb, dict):
+            last_sync = hb.get("sync")
+    except (OSError, ValueError):
+        pass
+    has_spdc = False
+    try:
+        tok = json.loads(cfg.token_file.read_text(encoding="utf-8"))
+        if isinstance(tok, dict):
+            has_spdc = bool(tok.get("sp_dc"))
+    except (OSError, ValueError):
+        pass
+    yt_stat = ytmusic.status_summary(cfg)
+    yt_probe = yt_stat.get("probe") or {}
+    yt_cookies = yt_stat.get("cookies") or {}
+    return ctx.json(
+        200,
+        {
+            "spotify": {
+                "creds_set": bool(cfg.spotify_client_id and cfg.spotify_client_secret),
+                "connected": cfg.spotify_configured,
+                "cookie_auth": has_spdc,
+                "last_sync": last_sync,
+                "proxy": bool(cfg.spotify_proxy),
+            },
+            "ytmusic": {
+                "configured": bool(yt_stat["configured"]),
+                "enabled": bool(yt_stat["enabled"]),
+                "connected": bool(yt_cookies.get("connected")),
+                "premium": bool(yt_probe.get("premium")) if yt_probe.get("ok") else False,
+                "max_audio": yt_probe.get("max_audio"),
+                "ytdlp_available": bool(yt_stat["ytdlp_available"]),
+                "drop_dir": yt_stat["drop_dir"],
+                "drop_dir_writable": bool(yt_stat["drop_dir_writable"]),
+            },
+            "navidrome": {
+                "configured": bool(cfg.navidrome_user),
+                "url": cfg.navidrome_url,
+            },
+            "slskd": {"configured": cfg.slskd_configured, "url": cfg.slskd_url},
+            "prowlarr": {"configured": cfg.prowlarr_configured},
+            "audiomuse": {"configured": bool(cfg.audiomuse_token)},
+            "webhook": bool(cfg.webhook_url),
+            "ui_token": bool(cfg.ui_token),
+            "console": cfg.beets_console_available,
+            "paths": {
+                "state": str(cfg.state_dir),
+                "beets_db": str(cfg.beets_db),
+                "automation": str(cfg.beets_automation_dir),
+                "music_root": str(cfg.music_root),
+                "quarantine": str(cfg.quarantine_dir),
+                "ytmusic_drop_dir": str(cfg.ytmusic_drop_dir) if cfg.ytmusic_drop_dir else "",
+            },
+        },
+    )
 
 
 @get("/api/services", role="operator")

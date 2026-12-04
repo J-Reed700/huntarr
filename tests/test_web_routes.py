@@ -244,8 +244,12 @@ class WebRoutesTest(unittest.TestCase):
             self.assertEqual(status_v, 403, f"expected 403 for viewer on {path}, got {status_v}")
             if path in ("/api/library/job_result?id=missing", "/api/spotify/auth_url"):
                 continue
-            status_o, _, _ = _http_req(self.port, "GET", path, headers=self._op_headers())
+            status_o, _, body_o = _http_req(self.port, "GET", path, headers=self._op_headers())
             self.assertEqual(status_o, 200, f"expected 200 for operator on {path}, got {status_o}")
+            if path == "/api/settings":
+                data_s = json.loads(body_o)
+                self.assertIn("ytmusic", data_s)
+                self.assertIn("ytmusic_drop_dir", data_s["paths"])
 
         status_bc_v, _, _ = _http_req(self.port, "GET", "/api/beets/config", headers=self._view_headers())
         self.assertEqual(status_bc_v, 403)

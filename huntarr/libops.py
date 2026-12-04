@@ -123,71 +123,9 @@ def removal_plan(cfg: HuntarrConfig, artists: list[str], album_ids: list[int],
     artists = [a for a in dict.fromkeys(a.strip() for a in artists) if a][:50]
     album_ids = sorted({int(a) for a in album_ids if int(a) > 0})[:2000]
     item_ids = sorted({int(i) for i in item_ids if int(i) > 0})[:HUGE + 1]
-    album_cols = (
-        "id, albumartist, album, year, mb_releasegroupid AS rgid,"
-        " artpath IS NOT NULL AND artpath != '' AND artpath != X'' AS has_art"
+    items, albums, full, partial, counts_by_aid = libquery.removal_targets(
+        cfg, artists, album_ids, item_ids
     )
-    item_cols = "id, album_id, albumartist, artist, album, title, length, bitrate, format"
-    conn = libquery.connect(cfg)
-    counts_by_aid: dict[int, int] = {}
-    try:
-        items: dict[int, dict] = {}
-        albums: dict[int, dict] = {}
-        for chunk in domain.chunked(artists, 400):
-            qm = ",".join("?" * len(chunk))
-            for r in conn.execute(
-                f"SELECT {album_cols} FROM albums WHERE albumartist IN ({qm})", chunk
-            ):
-                albums[r["id"]] = dict(r)
-            for r in conn.execute(
-                f"SELECT {item_cols} FROM items WHERE albumartist IN ({qm})", chunk
-            ):
-                items[r["id"]] = dict(r)
-        for chunk in domain.chunked(album_ids, 400):
-            qm = ",".join("?" * len(chunk))
-            for r in conn.execute(
-                f"SELECT {album_cols} FROM albums WHERE id IN ({qm})", chunk
-            ):
-                albums[r["id"]] = dict(r)
-            for r in conn.execute(
-                f"SELECT {item_cols} FROM items WHERE album_id IN ({qm})", chunk
-            ):
-                items[r["id"]] = dict(r)
-        for chunk in domain.chunked(item_ids, 400):
-            qm = ",".join("?" * len(chunk))
-            for r in conn.execute(
-                f"SELECT {item_cols} FROM items WHERE id IN ({qm})", chunk
-            ):
-                items[r["id"]] = dict(r)
-
-        touched = {r["album_id"] for r in items.values() if r["album_id"]}
-        full = set(albums)
-        partial: set[int] = set()
-        need_counts = sorted(touched - full)
-        for chunk in domain.chunked(need_counts, 400):
-            qm = ",".join("?" * len(chunk))
-            for r in conn.execute(
-                f"SELECT album_id, COUNT(*) AS n FROM items WHERE album_id IN ({qm}) GROUP BY album_id",
-                chunk,
-            ):
-                counts_by_aid[r["album_id"]] = int(r["n"])
-        mine_by_aid = Counter(r["album_id"] for r in items.values() if r["album_id"])
-        for aid in need_counts:
-            total = counts_by_aid.get(aid, 0)
-            mine = mine_by_aid.get(aid, 0)
-            if total > 0 and mine >= total:
-                full.add(aid)
-            else:
-                partial.add(aid)
-        missing_album_meta = sorted((full | partial) - set(albums))
-        for chunk in domain.chunked(missing_album_meta, 400):
-            qm = ",".join("?" * len(chunk))
-            for r in conn.execute(
-                f"SELECT {album_cols} FROM albums WHERE id IN ({qm})", chunk
-            ):
-                albums[r["id"]] = dict(r)
-    finally:
-        conn.close()
 
     by_album: dict[int, dict] = {}
     est_bytes = 0.0

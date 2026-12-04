@@ -304,6 +304,30 @@ def extract_rgid_from_key(key: str | None) -> str | None:
     return None
 
 
+def grab_provider(username: str | None) -> str:
+    """Classify a want's ``grabbed_username`` into its acquisition provider.
+
+    Returns ``"prowlarr"``, ``"ytmusic"``, ``"soulseek"``, or ``""``.
+    """
+    u = (username or "").strip()
+    if not u:
+        return ""
+    if u.startswith("prowlarr:"):
+        return "prowlarr"
+    if u == "ytmusic" or u.startswith("ytmusic:"):
+        return "ytmusic"
+    return "soulseek"
+
+
+def is_external_grab(username: str | None) -> bool:
+    """True when *username* denotes a non-Soulseek grab (Prowlarr or YouTube Music).
+
+    External grabs must never be sent to ``slskd.cancel_dir()``, never recorded
+    in Soulseek ``peer_stats``, and never auto-banned as Soulseek peers.
+    """
+    return grab_provider(username) in ("prowlarr", "ytmusic")
+
+
 def tail_file(path: str | os.PathLike[str], lines: int = 200, max_bytes: int = 262_144) -> str:
     """Read the last *lines* lines of *path* (bounded by *max_bytes*)."""
     try:
@@ -429,10 +453,14 @@ __all__ = [
     "chunked",
     "container_to_host_path",
     "dir_leaf",
+    "env_get",
+    "env_present",
     "escape_like",
     "extract_match_tokens",
     "extract_rgid_from_key",
     "extract_year",
+    "grab_provider",
+    "is_external_grab",
     "norm_album",
     "norm_artist",
     "normalize",

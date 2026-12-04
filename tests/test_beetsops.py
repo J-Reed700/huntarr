@@ -193,6 +193,25 @@ class BeetsOpsTests(unittest.TestCase):
             timeout=120,
         )
 
+    def test_cache_evicts_expired_and_oldest_entries_above_max_keys(self) -> None:
+        c = beetsops._Cache(max_keys=5)
+        for i in range(12):
+            val = c.get(f"k{i}", 60, lambda i=i: {"ok": True, "i": i})
+            self.assertEqual(val["i"], i)
+        self.assertLessEqual(len(c._d), 5)
+        self.assertLessEqual(len(c._key_locks), 5)
+        # Oldest keys were evicted, newest 5 remain
+        self.assertEqual(set(c._d.keys()), {"k7", "k8", "k9", "k10", "k11"})
+
+        # Expired entries are evicted first before live entries
+        c2 = beetsops._Cache(max_keys=3)
+        c2.get("exp1", 0.0, lambda: {"ok": True, "v": 1})
+        c2.get("live1", 60.0, lambda: {"ok": True, "v": 2})
+        c2.get("live2", 60.0, lambda: {"ok": True, "v": 3})
+        c2.get("live3", 60.0, lambda: {"ok": True, "v": 4})
+        self.assertNotIn("exp1", c2._d)
+        self.assertEqual(set(c2._d.keys()), {"live1", "live2", "live3"})
+
 
 if __name__ == "__main__":
     unittest.main()

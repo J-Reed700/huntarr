@@ -31,13 +31,15 @@ def automation(ctx: Ctx):
         try:
             from huntarr import pipeline
             upgrade_candidates = len(pipeline.lossy_rows(cfg))
-        except Exception:                                    # noqa: BLE001
+        except (sqlite3.Error, OSError) as exc:
+            log.debug("upgrade candidate count failed: %s", exc)
             upgrade_candidates = None
     if "gapfill" not in sc or ctx.q("count") == "1":
         try:
             from huntarr import pipeline
             gap_candidates = len(pipeline.gap_rows(cfg))
-        except Exception:                                    # noqa: BLE001
+        except (sqlite3.Error, OSError) as exc:
+            log.debug("gapfill candidate count failed: %s", exc)
             gap_candidates = None
     try:
         last_reseed_f = float(last_reseed)
