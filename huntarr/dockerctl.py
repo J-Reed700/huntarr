@@ -16,6 +16,8 @@ import socket
 import time
 from urllib.parse import quote
 
+from huntarr.domain import env_get
+
 _FRAME_HEADER = 8   # non-TTY streams: 8-byte header per frame
 MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 
@@ -26,7 +28,7 @@ class DockerError(RuntimeError):
 
 class DockerClient:
     def __init__(self, sock_path: str | None = None, timeout: int = 30):
-        env_sock = (os.environ.get("DOCKER_SOCK") or "").strip()
+        env_sock = (env_get("DOCKER_SOCK") or "").strip()
         self.sock_path = (sock_path or "").strip() or env_sock or "/var/run/docker.sock"
         self.timeout = timeout
 

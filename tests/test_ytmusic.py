@@ -297,7 +297,125 @@ class YtMusicTests(unittest.TestCase):
                         assert refreshed is not None
                         self.assertEqual(refreshed["status"], "grabbed")
                         self.assertEqual(refreshed["grabbed_username"], "ytmusic")
-                        self.assertEqual(refreshed["grabbed_dir"], cand.playlist_id)
+                        self.assertEqual(
+                            refreshed["grabbed_dir"],
+                            f"{cand.playlist_id}/{os.path.basename(fake_res.dir_path)}",
+                        )
+
+    def test_ytmusic_non_soulseek_isolation_quarantine_and_autoban_immunity(self) -> None:
+        from huntarr import domain
+
+        self.assertTrue(domain.is_external_grab("ytmusic"))
+        self.assertTrue(domain.is_external_grab("prowlarr:RED"))
+        self.assertFalse(domain.is_external_grab("soulseek_peer"))
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            drop = tmp / "incoming"
+            drop.mkdir()
+            qdir = tmp / "quarantine"
+            folder_name = "Eidola - Damballah (2025) [YTMusic]"
+            (qdir / "music" / "2026-12-03" / "unverified" / folder_name).mkdir(parents=True)
+            with mock.patch.dict(
+                os.environ,
+                {
+                    "HUNTARR_STATE_DIR": str(tmp),
+                    "HUNTARR_QUARANTINE_DIR": str(qdir),
+                    "HUNTARR_YTMUSIC_DROP_DIR": str(drop),
+                    "HUNTARR_GRAB_STALE_SECONDS": "3600",
+                    "HUNTARR_MAX_ATTEMPTS": "3",
+                },
+                clear=True,
+            ):
+                cfg = HuntarrConfig.from_env()
+
+            with HuntarrState(cfg.state_db) as st:
+                # 1. PeersRepo ignores "ytmusic" completely for grabs, outcomes, and autoban
+                st.record_peer_grab("ytmusic")
+                st.record_peer_outcome("ytmusic", False)
+                st.record_peer_outcome("ytmusic", False)
+                st.record_peer_outcome("ytmusic", False)
+                self.assertEqual(st.peer_stat_rows(), [])
+                self.assertEqual(st.peers_to_autoban(1), [])
+
+                # Even if a legacy DB row exists for "ytmusic", peers_to_autoban must NEVER return it
+                st._conn.execute(
+                    "INSERT INTO peer_stats (username, grabs, completed, failed, last_ts)"
+                    " VALUES ('ytmusic', 5, 0, 5, 1000)"
+                )
+                st._conn.commit()
+                self.assertEqual(st.peers_to_autoban(3), [])
+
+                # 2. Stale "ytmusic" grab in reconcile():
+                #    - NEVER calls slskd.cancel_dir()
+                #    - DOES detect beets quarantine via folder basename
+                st.upsert_want("sp:alb:q", "Eidola", "Damballah", 2025, 2, "saved_albums")
+                w = st.want_by_key("sp:alb:q")
+                assert w is not None
+                st.mark_grabbed(w.id, "ytmusic", f"OLAK5uy_eidola01/{folder_name}")
+                st._conn.execute("UPDATE wants SET grabbed_ts=1000 WHERE id=?", (w.id,))
+                st._conn.commit()
+
+                fake_lib = mock.MagicMock()
+                fake_lib.lookup_owned.return_value = mock.MagicMock(owned=False)
+                fake_slskd = mock.MagicMock()
+                fake_slskd.download_states.return_value = {}
+
+                stats = pipeline.reconcile(cfg, st, fake_lib, fake_slskd, now=10_000.0)
+                fake_slskd.cancel_dir.assert_not_called()
+                self.assertEqual(stats["quarantined"], 1)
+                self.assertEqual(stats["reverted"], 1)
+                evts = st.want_events("Eidola", "Damballah")
+                self.assertTrue(any(e["kind"] == "import_failed" for e in evts))
+
+    def test_hunt_skips_ytmusic_search_when_ytdlp_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            drop = tmp / "incoming"
+            drop.mkdir()
+            cfg = _make_cfg(tmp, fallback=True, drop_dir=drop)
+            with HuntarrState(cfg.state_db) as st:
+                st.upsert_want("sp:alb:2", "Artist", "Album", 2024, 5, "saved_albums")
+                w = st.want_by_key("sp:alb:2")
+                assert w is not None
+                # Put want at 4 misses so search_misses + 1 >= ytmusic_after_misses (4)
+                st._conn.execute("UPDATE wants SET search_misses=4 WHERE id=?", (w.id,))
+                st._conn.commit()
+
+                fake_slskd = mock.MagicMock()
+                fake_slskd.search.return_value = []
+
+                with mock.patch("huntarr.ytmusic.ytdlp_available", return_value=False), \
+                     mock.patch("huntarr.ytmusic.search_albums") as mock_search:
+                    stats = pipeline.hunt(
+                        cfg, st, fake_slskd, None, apply=True, limit=2, deadline=9e12
+                    )
+                mock_search.assert_not_called()
+                self.assertEqual(stats["ytmusic"], 0)
+                self.assertEqual(st.tried_candidates(w.id), set())
+
+    def test_save_cookies_uses_lock_and_make_client_uses_timeout_session(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "yt_cookies.txt"
+            hdr = "Cookie: SAPISID=abc123; LOGIN_INFO=xyz"
+            with mock.patch("huntarr.ytmusic.lock.hold", wraps=ytmusic.lock.hold) as m_hold:
+                st = ytmusic.save_cookies(p, hdr)
+            m_hold.assert_called_once()
+            self.assertTrue(st["connected"])
+            self.assertEqual(stat.S_IMODE(p.stat().st_mode), 0o600)
+
+            cfg = _make_cfg(Path(td))
+            captured: dict = {}
+
+            class _FakeYTMusicCls:
+                def __init__(self, *, requests_session=None):
+                    captured["session"] = requests_session
+
+            with mock.patch.dict("sys.modules", {"ytmusicapi": mock.MagicMock(YTMusic=_FakeYTMusicCls)}):
+                ytmusic._make_ytm_client(cfg)
+            sess = captured["session"]
+            self.assertIsNotNone(sess)
+            self.assertEqual(getattr(sess, "_default_timeout", None), 20.0)
 
 
 if __name__ == "__main__":

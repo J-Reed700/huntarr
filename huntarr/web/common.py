@@ -13,7 +13,7 @@ from typing import Any
 
 import requests
 
-from huntarr import domain, http_client, libops, library as library_mod, mb
+from huntarr import domain, http_client, libops, library as library_mod, mb, proc_registry
 from huntarr.config import HuntarrConfig
 from huntarr.jobs import Jobs
 from huntarr.library import BeetsLibrary
@@ -27,9 +27,28 @@ ART_CLIENT = http_client.PoliteClient(
 
 _JOB_FINALIZERS = {"library": libops.on_library_job}
 
-_children_lock = threading.Lock()
-_children: set[subprocess.Popen] = set()
-_children_args: dict[subprocess.Popen, tuple[str, ...]] = {}
+
+class _ChildrenSetView:
+    """Backwards-compatible set view over ``proc_registry``."""
+
+    def add(self, proc: Any) -> None:
+        proc_registry._procs.setdefault(proc, None)
+
+    def discard(self, proc: Any) -> None:
+        proc_registry._procs.pop(proc, None)
+
+    def __iter__(self):
+        return iter(proc_registry._procs)
+
+    def __len__(self) -> int:
+        return len(proc_registry._procs)
+
+    def __contains__(self, proc: Any) -> bool:
+        return proc in proc_registry._procs
+
+
+_children_lock = proc_registry._lock
+_children = _ChildrenSetView()
 
 
 def library(cfg: HuntarrConfig) -> BeetsLibrary | None:
@@ -152,40 +171,27 @@ def jobs(cfg: HuntarrConfig) -> Jobs:
 def _reap_proc(proc: subprocess.Popen) -> None:
     try:
         proc.wait()
-    except Exception:                      # noqa: BLE001
-        pass
+    except (OSError, subprocess.SubprocessError) as exc:
+        log.debug("pass child wait failed: %s", exc)
     finally:
-        with _children_lock:
-            _children.discard(proc)
-            _children_args.pop(proc, None)
+        proc_registry.unregister(proc)
 
 
 def tracked_child_pids() -> set[int]:
-    """PIDs of live background pass subprocesses tracked by the web layer."""
-    with _children_lock:
-        return {p.pid for p in _children if p.poll() is None}
+    """PIDs of live tracked child subprocesses."""
+    return proc_registry.tracked_pids()
 
 
 def reap_children() -> int:
     """Poll tracked spawned child processes and discard exited ones."""
-    with _children_lock:
-        done = [p for p in _children if p.poll() is not None]
-        for p in done:
-            _children.discard(p)
-            _children_args.pop(p, None)
-        return len(done)
+    return proc_registry.reap_exited()
 
 
 def spawn_pass(*extra: str) -> subprocess.Popen | None:
-    key = tuple(extra)
-    with _children_lock:
-        for p in list(_children):
-            if p.poll() is not None:
-                _children.discard(p)
-                _children_args.pop(p, None)
-                continue
-            if _children_args.get(p) == key:
-                return p
+    key = ("web_pass", tuple(extra))
+    existing = proc_registry.find_active_by_tag(key)
+    if existing is not None:
+        return existing
     try:
         proc = subprocess.Popen(
             [sys.executable, "-m", "huntarr.cli", "pass", *extra]
@@ -193,9 +199,7 @@ def spawn_pass(*extra: str) -> subprocess.Popen | None:
     except OSError as exc:
         log.warning("failed to spawn pass: %s", exc)
         return None
-    with _children_lock:
-        _children.add(proc)
-        _children_args[proc] = key
+    proc_registry.register(proc, tag=key)
     threading.Thread(
         target=_reap_proc, args=(proc,), daemon=True, name="pass-reaper"
     ).start()
