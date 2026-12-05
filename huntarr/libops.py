@@ -327,59 +327,88 @@ def _block_artists(cfg: HuntarrConfig, job: dict, artists: list[str]) -> bool:
     return bool(res["ok"])
 
 
+def _asks_block(side: dict) -> bool:
+    return bool(side.get("block") and side.get("artists"))
+
+
+def _changed_library(cfg: HuntarrConfig, job: dict, side: dict, result: dict) -> bool:
+    """Whether the run changed beets — moved a file or dropped an album — by
+    its RESULT or, when it died without one, by the record it left. Only such
+    a run is confirmed; any other is compensated."""
+    if result:
+        return bool(result.get(Result.MOVED) or result.get(Result.ALBUMS_REMOVED))
+    run = _run_for_job(cfg, job, side)
+    return bool(run and (run["moved_count"] or run["albums"]))
+
+
+def _counts(result: dict) -> str:
+    missing = int(result.get(Result.MISSING) or 0)
+    errors = int(result.get(Result.ERRORS) or 0)
+    return (f"{result.get(Result.MOVED, '?')} tracks → quarantine"
+            f" · {result.get(Result.ALBUMS_REMOVED, '?')} albums"
+            f"{f' · {missing} missing files kept in beets' if missing else ''}"
+            f"{f' · {errors} errors' if errors else ''}")
+
+
+def _removal_detail(result: dict, blocked: bool, unfollowed: list[str], side: dict) -> str:
+    """The detail of a confirmed removal's "removed" event."""
+    block = " · blocked" if blocked else " · blocklist update failed" if _asks_block(side) else ""
+    return (f"{_counts(result)}{block}{' · unfollowed' if unfollowed else ''}"
+            f" · by {side.get('requested_by') or 'ui'}{' · ' + side['reason'] if side.get('reason') else ''}")
+
+
+def _job_label(job: dict, side: dict) -> str:
+    return side.get("label") or job.get("title") or job["id"]
+
+
+def _unfollow(st: HuntarrState, side: dict) -> list[str]:
+    if not (side.get("unfollow") and side.get("artists")):
+        return []
+    low = {n.casefold() for n in side["artists"]}
+    return [row["name"] for row in st.followed_artists()
+            if row["name"].casefold() in low and st.unfollow_artist(row["mbid"])]
+
+
+def _confirm(st: HuntarrState, job: dict, side: dict, result: dict, blocked: bool) -> None:
+    label = _job_label(job, side)
+    detail = _removal_detail(result, blocked, _unfollow(st, side), side)
+    for name in side.get("artists") or [None]:
+        st.log_event("removed", name or "", "" if name else label, detail)
+    if job["status"] != "ok" or result.get(Result.OK) is False:
+        st.log_event("removal_incomplete", label, "",
+                     f"job {job['id']} ended {job['status']} after moving files"
+                     " — wants stay parked; check Library → Removed")
+    log.info("removal %s confirmed: %s", job["id"], detail)
+
+
+def _compensate(st: HuntarrState, job: dict, side: dict, result: dict) -> None:
+    label = _job_label(job, side)
+    restored = st.restore_parked(_park_note(job["id"])) if side.get("drop_wants") else 0
+    why = result.get(Result.ERROR) or (_counts(result) if result else (
+        f"job {job['status']}"
+        + (f" (exit {job.get('exit_code')})" if job.get("exit_code") is not None else "")))
+    st.log_event("removal_failed", label, "",
+                 f"{why} · {restored} parked want(s) restored · by {side.get('requested_by') or 'ui'}")
+    log.warning("removal %s failed: %s (%d wants restored)", job["id"], why, restored)
+
+
 def _finish_removal(cfg: HuntarrConfig, job: dict, meta: dict) -> None:
     side = meta.get("side") or {}
     result = job_result(job) or {}
-    label = side.get("label") or job.get("title") or job["id"]
-    who = side.get("requested_by") or "ui"
-    # "touched" = the script got as far as moving files; anything after that
-    # must be confirmed (wants stay parked) even if it ended with errors.
-    touched = bool(result.get(Result.RUN_DIR)) or bool(result.get(Result.MOVED))
-    if not result and job["status"] in ("killed", "lost", "failed"):
-        touched = _run_for_job(cfg, job, side) is not None
-    confirmed = (job["status"] == "ok" and result.get(Result.OK) is not False) or touched
+    confirmed = _changed_library(cfg, job, side, result)
     from huntarr.state import HuntarrState
     with HuntarrState(cfg.state_db) as st:
         if st.get_meta(_finalized_key(job["id"])):
             return
         # outside the transaction: it may exec into the beets container
-        block = bool(confirmed and side.get("block") and side.get("artists"))
-        blocked = block and _block_artists(cfg, job, side["artists"])
+        blocked = confirmed and _asks_block(side) and _block_artists(cfg, job, side["artists"])
         with st.transaction():
             if not _claim_finalization(st, job["id"]):
                 return
             if confirmed:
-                unfollowed: list[str] = []
-                if side.get("unfollow") and side.get("artists"):
-                    low = {n.casefold() for n in side["artists"]}
-                    for row in st.followed_artists():
-                        if row["name"].casefold() in low and st.unfollow_artist(row["mbid"]):
-                            unfollowed.append(row["name"])
-                errors = int(result.get(Result.ERRORS) or 0)
-                missing = int(result.get(Result.MISSING) or 0)
-                detail = (f"{result.get(Result.MOVED, '?')} tracks → quarantine"
-                          f" · {result.get(Result.ALBUMS_REMOVED, '?')} albums"
-                          f"{' · blocked' if blocked else ''}"
-                          f"{' · blocklist update failed' if block and not blocked else ''}"
-                          f"{f' · {missing} missing files kept in beets' if missing else ''}"
-                          f"{f' · {errors} errors' if errors else ''}"
-                          f"{' · unfollowed' if unfollowed else ''}"
-                          f" · by {who}{' · ' + side['reason'] if side.get('reason') else ''}")
-                for name in side.get("artists") or [None]:
-                    st.log_event("removed", name or "", "" if name else label, detail)
-                if job["status"] != "ok" or result.get(Result.OK) is False:
-                    st.log_event("removal_incomplete", label, "",
-                                 f"job {job['id']} ended {job['status']} after moving files"
-                                 " — wants stay parked; check Library → Removed")
-                log.info("removal %s confirmed: %s", job["id"], detail)
+                _confirm(st, job, side, result, blocked)
             else:
-                restored = st.restore_parked(_park_note(job["id"])) if side.get("drop_wants") else 0
-                why = result.get(Result.ERROR) or (
-                    f"job {job['status']}"
-                    + (f" (exit {job.get('exit_code')})" if job.get("exit_code") is not None else ""))
-                st.log_event("removal_failed", label, "",
-                             f"{why} · {restored} parked want(s) restored · by {who}")
-                log.warning("removal %s failed: %s (%d wants restored)", job["id"], why, restored)
+                _compensate(st, job, side, result)
     _invalidate_library()
     blocklist.invalidate()
 
@@ -532,7 +561,7 @@ def _summary(m: dict) -> dict:
         "moved_count": moved_count,
         "albums": res.get(Result.ALBUMS_REMOVED, len(m.get("albums", []))),
         "bytes": res.get(Result.BYTES, plan.get("bytes")), "errors": len(m.get("errors", [])),
-        "blocked": m.get("blocked") or [], "undone_ts": m.get("undone_ts"),
+        "undone_ts": m.get("undone_ts"),
         "complete": bool(res), "targets": m.get("targets"),
     }
 
