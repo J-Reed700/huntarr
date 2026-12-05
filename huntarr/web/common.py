@@ -1,5 +1,8 @@
 """Shared helpers for route modules: the owned-oracle cache, state/DB
 context managers, pass requests, and async MB track-count backfill.
+
+Request paths only read job state; the scheduler settles and finalizes jobs
+and spawns every pass.
 """
 from __future__ import annotations
 
@@ -11,9 +14,7 @@ from typing import Any
 
 import requests
 
-from huntarr import (
-    domain, http_client, libops, library as library_mod, mb, pass_trigger, proc_registry,
-)
+from huntarr import domain, http_client, library as library_mod, mb, pass_trigger
 from huntarr.config import HuntarrConfig
 from huntarr.jobs import Jobs
 from huntarr.library import BeetsLibrary
@@ -25,38 +26,9 @@ ART_CLIENT = http_client.PoliteClient(
     component="huntarr-art", timeout=10.0, min_interval=0.0
 )
 
-_JOB_FINALIZERS = {"library": libops.on_library_job}
-
-
-class _ChildrenSetView:
-    """Backwards-compatible set view over ``proc_registry``."""
-
-    def add(self, proc: Any) -> None:
-        proc_registry._procs.setdefault(proc, None)
-
-    def discard(self, proc: Any) -> None:
-        proc_registry._procs.pop(proc, None)
-
-    def __iter__(self):
-        return iter(proc_registry._procs)
-
-    def __len__(self) -> int:
-        return len(proc_registry._procs)
-
-    def __contains__(self, proc: Any) -> bool:
-        return proc in proc_registry._procs
-
-
-_children_lock = proc_registry._lock
-_children = _ChildrenSetView()
-
 
 def library(cfg: HuntarrConfig) -> BeetsLibrary | None:
     return library_mod.get_cached_library(cfg)
-
-
-def invalidate_library() -> None:
-    library_mod.invalidate_library_cache()
 
 
 def already_have(
@@ -165,17 +137,8 @@ def state(cfg: HuntarrConfig):
 
 
 def jobs(cfg: HuntarrConfig) -> Jobs:
-    return Jobs(cfg, finalizers=_JOB_FINALIZERS)
-
-
-def tracked_child_pids() -> set[int]:
-    """PIDs of live tracked child subprocesses."""
-    return proc_registry.tracked_pids()
-
-
-def reap_children() -> int:
-    """Poll tracked spawned child processes and discard exited ones."""
-    return proc_registry.reap_exited()
+    """A read-and-launch view of the jobs table (never reconciles)."""
+    return Jobs(cfg)
 
 
 def request_pass(cfg: HuntarrConfig) -> bool:

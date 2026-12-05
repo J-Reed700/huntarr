@@ -230,7 +230,12 @@ CREATE TABLE IF NOT EXISTS jobs (
     started_ts INTEGER NOT NULL,
     finished_ts INTEGER,
     meta TEXT NOT NULL DEFAULT '{}',
-    origin TEXT NOT NULL DEFAULT 'ui'
+    origin TEXT NOT NULL DEFAULT 'ui',
+    pid_identity TEXT,
+    finalize_state TEXT NOT NULL DEFAULT 'pending',
+    finalize_attempts INTEGER NOT NULL DEFAULT 0,
+    finalize_next_ts INTEGER NOT NULL DEFAULT 0,
+    finalize_error TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_jobs_started ON jobs(started_ts DESC);
 """
@@ -248,7 +253,21 @@ _COLUMN_MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("playlists", "owner", "TEXT NOT NULL DEFAULT ''"),
     ("playlists", "gen", "INTEGER NOT NULL DEFAULT 0"),
     ("sp_tracks", "album_artist", "TEXT NOT NULL DEFAULT ''"),
+    ("jobs", "pid_identity", "TEXT"),
+    ("jobs", "finalize_state", "TEXT NOT NULL DEFAULT 'pending'"),
+    ("jobs", "finalize_attempts", "INTEGER NOT NULL DEFAULT 0"),
+    ("jobs", "finalize_next_ts", "INTEGER NOT NULL DEFAULT 0"),
+    ("jobs", "finalize_error", "TEXT NOT NULL DEFAULT ''"),
 )
+
+# One-time data fixes that run only in the migration that adds the column.
+_COLUMN_BACKFILLS: dict[tuple[str, str], str] = {
+    # Jobs finalized before the outbox columns existed carry meta.finalized_ts.
+    ("jobs", "finalize_state"): (
+        "UPDATE jobs SET finalize_state='done'"
+        " WHERE json_valid(meta) AND json_extract(meta, '$.finalized_ts') IS NOT NULL"
+    ),
+}
 
 
 def _migrate_columns(conn: sqlite3.Connection) -> None:
@@ -264,6 +283,10 @@ def _migrate_columns(conn: sqlite3.Connection) -> None:
             except sqlite3.OperationalError as exc:
                 if "duplicate column name" not in str(exc).lower():
                     raise
+            else:
+                backfill = _COLUMN_BACKFILLS.get((table, col))
+                if backfill:
+                    conn.execute(backfill)
             cols_by_table[table].add(col)
 
 

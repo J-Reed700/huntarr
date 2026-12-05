@@ -10,19 +10,17 @@ from huntarr.web.context import Ctx
 @get("/api/jobs", role="operator")
 def jobs(ctx: Ctx):
     j = common.jobs(ctx.cfg)
-    j.refresh()
     rows = j.list(
         limit=ctx.qi("limit", 60, 1, 400),
         kind=ctx.q("kind"),
         status=ctx.q("status"),
         offset=ctx.qi("offset", 0, 0),
-        refresh=False,
     )
     running = [r for r in rows if r["status"] == "running"]
     for r in running:
-        t = j.tail(r["id"], lines=30, refresh=False)
+        t = j.tail(r["id"], lines=30)
         r["progress"] = t["progress"] if t else None
-    return ctx.json(200, {"jobs": rows, "running": j.running_count(refresh=False)})
+    return ctx.json(200, {"jobs": rows, "running": j.running_count()})
 
 
 @get("/api/jobs/tail", role="operator")

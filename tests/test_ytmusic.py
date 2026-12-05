@@ -180,7 +180,7 @@ class YtMusicTests(unittest.TestCase):
             })
             with mock.patch("huntarr.ytmusic.ytdlp_available", return_value=True):
                 with mock.patch(
-                    "subprocess.run",
+                    "huntarr.proc_registry.run",
                     return_value=subprocess.CompletedProcess(["yt-dlp"], 0, stdout=prem_payload, stderr=""),
                 ):
                     r_prem = ytmusic.probe_account(cfg)
@@ -189,7 +189,7 @@ class YtMusicTests(unittest.TestCase):
                     self.assertEqual(r_prem["best_format_id"], "141")
 
                 with mock.patch(
-                    "subprocess.run",
+                    "huntarr.proc_registry.run",
                     return_value=subprocess.CompletedProcess(["yt-dlp"], 0, stdout=free_payload, stderr=""),
                 ):
                     r_free = ytmusic.probe_account(cfg)

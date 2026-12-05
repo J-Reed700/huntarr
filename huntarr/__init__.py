@@ -9,7 +9,7 @@ One container, four responsibilities, replacing Lidarr + soularr ×3:
 
 Strict 6-layer DAG architecture (enforced by tests/test_architecture.py):
     Layer 0  domain.py, ports.py, config.py, storage.py, lock.py,
-             pass_trigger.py
+             proc_identity.py, pass_trigger.py
     Layer 1  db.py, http_client.py, dockerctl.py, notify.py, proc_registry.py,
              ttl_cache.py
     Layer 2  repos/ (base, wants, peers, artists, events, spotify), state.py,
@@ -20,8 +20,8 @@ Strict 6-layer DAG architecture (enforced by tests/test_architecture.py):
              listenbrainz.py, subsonic.py, ytmusic.py
     Layer 4  spsync.py, playlist_sync.py, seeding.py, reconcile.py, hunting.py,
              pipeline.py, beetcmd.py, beets_watcher.py, beets_quarantine.py,
-             beets_scripts.py, beetsops.py, jobs.py, libops.py, downloads.py,
-             recovery.py, helpers/library_remove.py
+             beets_scripts.py, beetsops.py, jobs.py, job_finalizers.py, libops.py,
+             downloads.py, recovery.py, helpers/library_remove.py
     Layer 5  __main__.py, cli.py, scheduler.py,
              web/ (context, router, common, server, routes/*)
 """
@@ -37,6 +37,7 @@ LAYER_MAP: dict[str, int] = {
     "huntarr.lock": 0,
     "huntarr.config": 0,
     "huntarr.storage": 0,
+    "huntarr.proc_identity": 0,
     "huntarr.pass_trigger": 0,
     # Layer 1 — infrastructure (DB, HTTP, Docker, notify, process/cache primitives)
     "huntarr.db": 1,
@@ -86,6 +87,7 @@ LAYER_MAP: dict[str, int] = {
     "huntarr.beets_scripts": 4,
     "huntarr.beetsops": 4,
     "huntarr.jobs": 4,
+    "huntarr.job_finalizers": 4,
     "huntarr.libops": 4,
     "huntarr.downloads": 4,
     "huntarr.recovery": 4,
