@@ -35,14 +35,6 @@ def env_get(name: str, legacy_name: str | None = None) -> str | None:
     return None
 
 
-def env_present(name: str, legacy_name: str | None = None) -> bool:
-    """True when `name` or its legacy `HUNTER_*` alias is present in `os.environ`."""
-    if name in os.environ:
-        return True
-    if legacy_name is None and name.startswith("HUNTARR_"):
-        legacy_name = "HUNTER_" + name[len("HUNTARR_"):]
-    return bool(legacy_name and legacy_name in os.environ)
-
 LOSSLESS_FORMATS: frozenset[str] = frozenset({
     "FLAC", "ALAC", "WAV", "AIFF", "APE", "WV", "DSF",
 })
@@ -442,7 +434,6 @@ __all__ = [
     "container_to_host_path",
     "dir_leaf",
     "env_get",
-    "env_present",
     "escape_like",
     "extract_match_tokens",
     "extract_rgid_from_key",

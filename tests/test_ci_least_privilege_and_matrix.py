@@ -83,9 +83,12 @@ class SingleVersionSourceTests(unittest.TestCase):
         )
 
     def test_docs_do_not_repeat_the_version(self) -> None:
+        # G-7: the whole version only, so "15.0.0" or "5.0.0.1" do not count as a repeat of
+        # "5.0.0"; a sentence-ending "5.0.0." still does.
+        version = re.compile(rf"(?<![\d.])v?{re.escape(huntarr.__version__)}(?!\.?\d)")
         for rel in ("README.md", ".env.example"):
             with self.subTest(doc=rel):
-                self.assertNotIn(huntarr.__version__, read(rel), f"CI-9: {rel} duplicates huntarr.__version__")
+                self.assertIsNone(version.search(read(rel)), f"CI-9: {rel} duplicates huntarr.__version__")
 
 
 if __name__ == "__main__":
