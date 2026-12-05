@@ -84,6 +84,10 @@ def _mb_release_after_follow(
     return in_win, fresh
 
 
+# Release types listed on the release calendar, whatever an artist's want types.
+_CALENDAR_TYPES = frozenset({"album", "ep"})
+
+
 def watch_artists(
     cfg: HuntarrConfig,
     state: HuntarrState,
@@ -108,8 +112,7 @@ def watch_artists(
             if t.strip()
         }
         try:
-            # Albums and EPs always feed the release calendar.
-            rgs = mb.artist_release_groups(artist["mbid"], want_types | {"album", "ep"})
+            rgs = mb.artist_release_groups(artist["mbid"], want_types | _CALENDAR_TYPES)
         except Exception as exc:                       # noqa: BLE001
             log.warning("artist check failed for %s: %s", artist["name"], exc)
             continue
@@ -127,7 +130,11 @@ def watch_artists(
             rtype = (rg.get("type") or "album").lower()
             secondary = rg.get("secondary") or []
 
-            if not secondary and _period_end(rg["date"]) >= _date_minus_days(90):
+            if (
+                rtype in _CALENDAR_TYPES
+                and not secondary
+                and _period_end(rg["date"]) >= _date_minus_days(90)
+            ):
                 state.upsert_calendar(
                     rg["rgid"],
                     artist["mbid"],

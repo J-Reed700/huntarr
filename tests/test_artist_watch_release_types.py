@@ -57,6 +57,13 @@ class ArtistWatchReleaseTypeTests(unittest.TestCase):
         self.assertIsNotNone(st.want_by_key("release:rg:rg-single"), "ACQ-7: a wanted single was never auto-wanted")
         self.assertIsNotNone(st.want_by_key("release:rg:rg-album"))
 
+    def test_wanted_singles_stay_off_the_release_calendar(self) -> None:
+        """ACQ-7: singles are fetched for auto-wants only; the release
+        calendar keeps listing albums and EPs."""
+        st = self._watch("album,single")
+        listed = {row["rgid"] for row in st.calendar_rows("0000", "9999")}
+        self.assertEqual(listed, {"rg-album"}, "ACQ-7: a single landed on the album/EP release calendar")
+
     def test_default_types_query_album_and_ep_only(self) -> None:
         """ACQ-7: the default want types keep the album|ep query."""
         st = self._watch("album,ep")
