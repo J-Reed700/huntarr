@@ -321,9 +321,6 @@ class SpotifyClient:
             return {}
         return data if isinstance(data, dict) else {}
 
-    def has_sp_dc(self) -> bool:
-        return bool(self._state().get("sp_dc"))
-
     @staticmethod
     def _totp(server_ts: float) -> tuple[str, int]:
         """(6-digit code, version) from the current secret cipher, RFC-6238

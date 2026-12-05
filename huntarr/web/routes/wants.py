@@ -446,7 +446,7 @@ def resolve_url(ctx: Ctx):
     if m:
         sp_kind, sp_id = m.group(1), m.group(2)
         if sp_kind == "playlist":
-            if cfg.spotify_configured:
+            if cfg.spotify_api_ready:
                 from huntarr.spotify import (
                     SpotifyClient,
                     SpotifyError,
@@ -487,7 +487,7 @@ def resolve_url(ctx: Ctx):
                     "detail": "Connect Spotify first, then paste this link again.",
                 },
             )
-        if not cfg.spotify_configured:
+        if not cfg.spotify_api_ready:
             return ctx.error(400, "connect Spotify to resolve Spotify links")
         from huntarr.spotify import (
             SpotifyClient,

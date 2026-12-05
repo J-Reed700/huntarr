@@ -730,13 +730,16 @@ class HuntarrConfig:
 
     @property
     def spotify_configured(self) -> bool:
-        """True when EITHER auth path is usable: an sp_dc browser cookie
-        (no app creds needed), or the app-creds + refresh-token pair."""
-        if not self.token_file.exists():
-            return False
+        """True when Spotify sync can run: an sp_dc browser cookie is stored.
+        Classic OAuth tokens cannot query the web-player GraphQL that sync
+        uses; they only reach the Web API (see ``spotify_api_ready``)."""
+        return bool(_read_json_dict(self.token_file).get("sp_dc"))
+
+    @property
+    def spotify_api_ready(self) -> bool:
+        """True when the Spotify Web API (link lookups) can be called: an
+        sp_dc cookie, or the app-creds + OAuth refresh-token pair."""
         state = _read_json_dict(self.token_file)
-        if not state:
-            return False
         if state.get("sp_dc"):
             return True
         return bool(
