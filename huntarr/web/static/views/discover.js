@@ -10,6 +10,7 @@ export default {
     let tab = allowedTabs.includes(r.q.tab) ? r.q.tab : "mb";
     let q = r.q.q || "";
     let results = [], nextOffset = 0, lastHasMore = false, manualForm = null, timer = null, retryTimer = null, searchGen = 0, sort = "rel", filt = "all";
+    const rowKey = (x) => kind === "artist" ? x.id : x.rgid;
     scope.onCleanup(() => { clearTimeout(timer); clearTimeout(retryTimer); });
     const input = h("input", { class: "input", placeholder: "Album, artist, song — or paste a MusicBrainz / Spotify URL", value: q, type: "search", enterkeyhint: "search", autocomplete: "off", autofocus: matchMedia("(pointer: fine)").matches });
     const segK = h("div", { class: "seg" });
@@ -46,7 +47,9 @@ export default {
         const r = await api(`/api/search${qs({ kind, q, offset: from })}`);
         if (myGen !== searchGen || !scope.alive()) return;
         nextOffset = r.next_offset;
-        results = more ? results.concat(r.results) : r.results;
+        // a later page can repeat an entity (songs collapse onto their album): keep its first row
+        if (more) { const seen = new Set(results.map(rowKey)); results = results.concat(r.results.filter((x) => !seen.has(rowKey(x)))); }
+        else results = r.results;
         lastHasMore = r.has_more;
         paintResults(lastHasMore);
       } catch (e) {
@@ -70,8 +73,8 @@ export default {
         if (filt === "missing") rows = rows.filter(x => !x.owned && !x.have); else if (filt === "partial") rows = rows.filter(x => !x.owned && x.have); else if (filt === "owned") rows = rows.filter(x => x.owned);
         if (sort === "year") rows.sort((a, b) => (b.year || 0) - (a.year || 0)); else if (sort === "year_asc") rows.sort((a, b) => (a.year || 9999) - (b.year || 9999)); else if (sort === "artist") rows.sort((a, b) => (a.artist || "").localeCompare(b.artist || ""));
       }
-      if (!rows.length) { mount(out, h("div", { class: "empty" }, "No results.")); return; }
       const more = hasMore ? h("button", { class: "btn mt", onClick: (e) => busy(e.currentTarget, go(true)) }, "Load more") : null;
+      if (!rows.length) { mount(out, h("div", { class: "empty" }, hasMore ? "No matches in the results loaded so far." : "No results."), more); return; }
       if (kind === "artist") {
         mount(out, h("div", { class: "list card" }, ...rows.map(a => h("div", { class: "item click", onClick: () => openMbArtist(a.id, a.name) },
           h("div", { class: "main" }, h("div", { class: "t" }, a.name), a.extra ? h("div", { class: "s" }, a.extra) : null),
@@ -82,7 +85,7 @@ export default {
         const key = x.rgid;
         const chk = op ? h("span", { class: "check" + (sel.has(key) ? " on" : ""), onClick: (e) => { e.stopPropagation(); if (x.owned) return toast("owned"); const on = sel.toggle(key, { rgid: x.rgid, artist: x.artist, album: x.album, year: x.year }); chk.classList.toggle("on", on); } }, "✓") : null;
         return h("div", { class: "item" }, chk, cover(artUrl(x.rgid), {}),
-          h("div", { class: "main" }, h("div", { class: "t" }, kind === "song" ? x.title : x.album, kind === "song" ? h("span", { class: "muted" }, ` · ${x.album}`) : null), h("div", { class: "s" }, h("a", { href: "#", onClick: (e) => { e.preventDefault(); if (x.artist_id) openMbArtist(x.artist_id, x.artist); else { input.value = x.artist; kind = "artist"; q = x.artist; paintSegs(); go(); } } }, x.artist), x.year ? ` · ${x.year}` : "", x.type ? ` · ${x.type}` : "", x.tracks ? ` · ${x.tracks} tracks` : "", x.secondary ? ` · ${x.secondary}` : "")),
+          h("div", { class: "main" }, h("div", { class: "t" }, kind === "song" ? x.song : x.album, kind === "song" ? h("span", { class: "muted" }, ` · ${x.album}`) : null), h("div", { class: "s" }, h("a", { href: "#", onClick: (e) => { e.preventDefault(); input.value = x.artist; kind = "artist"; q = x.artist; paintSegs(); go(); } }, x.artist), x.year ? ` · ${x.year}` : "", x.type ? ` · ${x.type}` : "")),
           h("div", { class: "end" }, ownedOrWant(x), requestBtn(x)));
       })), more);
     }

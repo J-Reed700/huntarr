@@ -1,16 +1,23 @@
-/* Discover view (views/discover.js): artist results/paging and the manual form. */
+/* Discover view (views/discover.js): result rows, paging and the manual form. */
 import { test, before } from "node:test";
 import assert from "node:assert/strict";
 import { bootApp, until, tick } from "./support/browser.mjs";
+// Album and song pages exactly as /api/search returns them; a Python test
+// (test_discover_search_paging) keeps this file in step with the route.
+import SEARCH from "./support/search_pages.json" with { type: "json" };
 
 const PAGES = {
-  0: { results: [{ id: "a1", name: "Air", extra: "Group, French duo, France" }], has_more: true, next_offset: 8 },
-  8: { results: [{ id: "a2", name: "Air Supply", extra: "Group" }], has_more: false, next_offset: 9 },
+  ...SEARCH,
+  "artist@0": { results: [{ id: "a1", name: "Air", extra: "Group, French duo, France" }], has_more: true, next_offset: 8 },
+  "artist@8": { results: [{ id: "a2", name: "Air Supply", extra: "Group" }], has_more: false, next_offset: 9 },
 };
 let b;
 before(async () => {
-  b = await bootApp({ hash: "#/discover?kind=artist&q=air", routes: { "/api/search": (url) => PAGES[url.searchParams.get("offset") || "0"] } });
+  b = await bootApp({ hash: "#/discover?kind=artist&q=air", routes: {
+    "/api/search": (url) => PAGES[`${url.searchParams.get("kind")}@${url.searchParams.get("offset") || "0"}`],
+  } });
 });
+const rows = () => b.$$("#view .list .item");
 
 test("UI-5: artist results render the backend's extra field and page by has_more/next_offset", async () => {
   await until(() => /Air/.test(b.$("#view .list")?.textContent || ""), { what: "artist results" });
@@ -24,6 +31,28 @@ test("UI-5: artist results render the backend's extra field and page by has_more
   assert.equal(b.button("Load more"), null, "UI-5: no more pages once has_more is false");
 });
 
+test("R1-F2: song results show the song title the backend sends", async () => {
+  await b.navigate("#/discover?kind=song&q=air", () => rows().length);
+  assert.match(rows()[0].querySelector(".t").textContent, /^La femme d'argent · T1$/, "R1-F2: a song row must lead with its `song` field");
+});
+
+test("R1-F8: a song's album that already showed on an earlier page is not listed again", async () => {
+  await b.navigate("#/discover?kind=song&q=air+songs", () => b.button("Load more"));
+  b.button("Load more").click();
+  await until(() => b.calls("/api/search").at(-1).url.searchParams.get("offset") === "2" && rows().length >= 3, { what: "second song page" });
+  await tick(10);
+  assert.deepEqual(rows().map((r) => r.querySelector(".t").textContent.split(" · ")[1]), ["T1", "T2", "T3"],
+    "R1-F8: each release group must appear once across pages");
+});
+
+test("R1-F3: a page that filters down to no rows still offers the next page", async () => {
+  await b.navigate("#/discover?kind=album&q=air", () => /No matches|No results/.test(b.$("#view").textContent));
+  const more = b.button("Load more");
+  assert.ok(more, "R1-F3: 'No results.' hid Load more while MusicBrainz has more");
+  more.click();
+  await until(() => rows().length === 2, { what: "R1-F3: the next album page" });
+});
+
 test("UI-12: searching from the manual tab keeps the manual form's typed fields", async () => {
   await b.navigate("#/discover?tab=manual", () => b.$$("#view input").find((i) => i.placeholder === "Artist"));
   const field = (ph) => b.$$("#view input").find((i) => i.placeholder === ph);
@@ -34,6 +63,7 @@ test("UI-12: searching from the manual tab keeps the manual form's typed fields"
   b.key(main, "Enter");
   assert.equal(field("Artist").value, "Boards of Canada", "UI-12: the manual form was remounted and lost the typed artist");
   assert.equal(field("Album").value, "Geogaddi", "UI-12: the manual form was remounted and lost the typed album");
-  await tick(500);                          // the debounced search-as-you-type path too
+  b.input(main, "typed on");                // the debounced search-as-you-type path too
+  await until(() => b.location.hash.includes("q=typed"), { what: "the debounced search (R1-F15)" });
   assert.equal(field("Artist").value, "Boards of Canada", "UI-12: the debounced search remounted the manual form");
 });
