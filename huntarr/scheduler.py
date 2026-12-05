@@ -44,6 +44,7 @@ STOP_GRACE = 7.0          # SIGTERM -> SIGKILL at shutdown, which must fit docke
 TIMEOUT_GRACE = 10.0      # seconds to wait after SIGTERM on deadline timeout
 JOB_REFRESH_EVERY = 5.0   # housekeeping cadence, idle or mid-pass
 HOUSEKEEPING_STOP_GRACE = 1.0  # shutdown waits this long for a housekeeping run in progress
+HOUSEKEEPING_STAMP_EVERY_S = 60  # a newer housekeeping stamp is stored at most this often
 REQUEST_POLL_S = 1.0      # idle slice: how fast a UI pass request is noticed
 REQUEST_RETRY_S = 30.0    # first retry of an unserved request; doubles up to the interval
 TRACKED_REAP_TIMEOUT = 1.0  # an exited tracked child is collected within this
@@ -148,13 +149,20 @@ class _SupervisorFile:
     part. The stamp starts at boot and is in every write, the first one
     included, so a first run that never ends shows too. Health reads a
     missing stamp as healthy (a file from before stamps existed), which is
-    safe only because this file always has one."""
+    safe only because this file always has one.
+
+    Every write is durable (fsynced), and a run ends every few seconds, so
+    a run's stamp is only written once the stored one is
+    ``HOUSEKEEPING_STAMP_EVERY_S`` old; until then it waits in memory for
+    that or the next cycle write. The stored stamp lags the last finished
+    run by less than that."""
 
     def __init__(self, cfg: HuntarrConfig) -> None:
         self._dir = cfg.state_dir
         self._lock = threading.Lock()
         self._cycle: dict[str, Any] = {}
         self._housekeeping_ts = int(time.time())
+        self._stored_housekeeping_ts = 0
 
     def set_cycle(self, cycle: dict[str, Any]) -> None:
         with self._lock:
@@ -164,7 +172,8 @@ class _SupervisorFile:
     def housekeeping_done(self) -> None:
         with self._lock:
             self._housekeeping_ts = int(time.time())
-            self._write()
+            if self._housekeeping_ts - self._stored_housekeeping_ts >= HOUSEKEEPING_STAMP_EVERY_S:
+                self._write()
 
     def _write(self) -> None:
         payload = {**self._cycle, "housekeeping_ts": self._housekeeping_ts}
@@ -173,6 +182,8 @@ class _SupervisorFile:
             domain.atomic_write_json(self._dir / "supervisor.json", payload, indent=None)
         except OSError as exc:
             log.warning("supervisor.json write failed: %s", exc)
+            return
+        self._stored_housekeeping_ts = self._housekeeping_ts
 
 
 def _should_alert(streak: int, threshold: int) -> bool:

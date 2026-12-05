@@ -18,7 +18,7 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-from huntarr import cli, scheduler
+from huntarr import cli, domain, scheduler
 from tests.scheduler_harness import make_cfg, run_scheduler
 
 
@@ -62,6 +62,29 @@ class HousekeepingStamp(_StateDir):
         end = self._supervisor()
         self.assertEqual(end.get("rc"), 0)
         self.assertEqual(end.get("housekeeping_ts"), 2_000, "the cycle write dropped the stamp")
+
+    def test_runs_reach_the_file_at_most_once_a_minute(self) -> None:
+        """R3 NIT-2: a stamp write is durable (fsynced) and runs finish every
+        5 s, so a run's stamp is stored only once the stored one is a minute
+        old. Cycle writes are not held back, and carry the newest stamp."""
+        wall = {"t": 0.0}
+        with mock.patch("huntarr.scheduler.time.time", side_effect=lambda: wall["t"]), \
+             mock.patch("huntarr.scheduler.domain.atomic_write_json",
+                        wraps=domain.atomic_write_json) as write:
+            supervisor = scheduler._SupervisorFile(self.cfg)
+            supervisor.set_cycle({"status": "starting"})
+            lag = 0.0
+            for run in range(1, 721):                  # an hour of runs, 5 s apart
+                wall["t"] = run * 5.0
+                supervisor.housekeeping_done()
+                lag = max(lag, wall["t"] - self._supervisor()["housekeeping_ts"])
+            stamp_writes = write.call_count - 1
+            wall["t"] += 1
+            supervisor.set_cycle({"status": "running"})
+        self.assertLessEqual(stamp_writes, 60, "R3 NIT-2: the stamp is stored after every run")
+        self.assertLess(lag, 60, "the stored stamp fell a minute behind the last run")
+        self.assertEqual(self._supervisor(), {"status": "running", "housekeeping_ts": 3600},
+                         "the cycle write did not carry the newest stamp")
 
     def test_the_boot_write_already_has_a_stamp(self) -> None:
         """R3 NIT-1: a first housekeeping run that never ends still shows,
@@ -110,8 +133,9 @@ class HealthFlagsStaleHousekeeping(_StateDir):
 
     def test_a_long_running_finalize_is_still_healthy(self) -> None:
         """A run that has taken ten minutes (a slow finalizer, docker calls at
-        their timeout) is slow, not stuck."""
-        rc, out = self._health(600)
+        their timeout) is slow, not stuck, even read through a stored stamp
+        that lags the run before it by all the write throttle allows (R3 NIT-2)."""
+        rc, out = self._health(600 + scheduler.HOUSEKEEPING_STAMP_EVERY_S)
         self.assertEqual(rc, 0, out["problems"])
 
 

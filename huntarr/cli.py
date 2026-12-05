@@ -318,8 +318,10 @@ def cmd_user(cfg: HuntarrConfig, args: argparse.Namespace) -> int:
 
 # Housekeeping starts a run every 5 s and a run normally takes well under a
 # second; the slowest legitimate one (docker calls at their 30 s timeout, a
-# backlog of finalizers) takes a few minutes. 15 minutes without a finished
-# run means it is stuck, not slow.
+# backlog of finalizers) takes a few minutes. The stamp read here can also
+# lag the last finished run by up to a minute, as the scheduler stores it at
+# most that often (scheduler.HOUSEKEEPING_STAMP_EVERY_S). 15 minutes without
+# a newer stamp means it is stuck, not slow.
 HOUSEKEEPING_STALE_S = 900
 
 
