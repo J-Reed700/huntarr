@@ -640,8 +640,12 @@ async function boot(afterGate = false) {
 // a failed background load used to leave a skeleton with no explanation
 let lastRej = 0;
 window.addEventListener("unhandledrejection", (e) => { const now = Date.now(); if (now - lastRej < 1500) return; lastRej = now; const r = e.reason; if (r?.status === 401) return; errToast(r?.message ? r : new Error(String(r))); });
-// browser state from before sessions were per account: the old API token and
-// the console history every account on this browser used to share
-ls.remove("huntarr_token");
-ls.remove("beet_hist");
+// Browser state from before sessions were per account, dropped at every boot.
+// huntarr_token is the API credential an older version kept here: left in
+// storage it stays readable by any script on this origin long after anyone
+// uses it, so clearing it is a security property, not tidying (SEC-11).
+// beet_hist is the console history every account on this browser shared.
+const LEGACY_STORAGE_KEYS = ["huntarr_token", "beet_hist"];
+function dropLegacyStorage() { for (const k of LEGACY_STORAGE_KEYS) ls.remove(k); }
+dropLegacyStorage();
 boot();
