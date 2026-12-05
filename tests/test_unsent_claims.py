@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import config, hunting, reconcile, ytmusic
+from huntarr import config, hunting, reconcile, scheduler, ytmusic
 from huntarr.db import reset_schema_cache
 from huntarr.slskd_client import SlskdClient, norm_dir
 from huntarr.state import HuntarrState
@@ -113,13 +113,36 @@ class UnsentClaimsTest(unittest.TestCase):
             hunting._ytmusic_fallback(self.cfg, self.st, want, True, set())
         self._assert_released("R1-E7: an interrupted download stranded the claim")
 
+    def test_unsent_bound_outlasts_any_sender(self) -> None:
+        """DATA-8 (R1-E7): the bound is past a killed pass's last download, at any deadline."""
+        for deadline in (60, 1200, 7200):
+            cfg = dataclasses.replace(self.cfg, pass_deadline=deadline)
+            longest = deadline + scheduler.KILL_GRACE + ytmusic.MAX_DOWNLOAD_SECONDS
+            self.assertGreater(reconcile.unsent_claim_seconds(cfg), longest, f"R1-E7: bound below a sender at {deadline}s")
+
     def test_reconcile_releases_a_claim_no_process_sent(self) -> None:
-        """DATA-8 (R1-E7): a claim older than any send can take, with no grab recorded and
-        no transfer in slskd, goes back to the queue without a peer outcome."""
+        """DATA-8 (R1-E7): a claim past the unsent bound, with no grab recorded and no
+        transfer in slskd, goes back to the queue without a peer outcome; not a second
+        sooner."""
         self.assertTrue(self.st.claim_grab(self.wid, "p1", "U2/War"))
-        reconcile.reconcile(self.cfg, self.st, self.lib, self.slskd, now=time.time() + self.cfg.pass_deadline)
+        bound_ts = self.st.get_want(self.wid).grabbed_ts + reconcile.unsent_claim_seconds(self.cfg)
+        reconcile.reconcile(self.cfg, self.st, self.lib, self.slskd, now=bound_ts)
         self.assertEqual(self.st.get_want(self.wid).status, "grabbed", "R1-E7: released a claim a pass may still send")
-        reconcile.reconcile(self.cfg, self.st, self.lib, self.slskd, now=self._half_stale())
+        reconcile.reconcile(self.cfg, self.st, self.lib, self.slskd, now=bound_ts + 1)
+        self._assert_released("R1-E7: an unsent claim stranded the want")
+        self.assertEqual(self._peer_outcomes(), [], "R1-E7: an unsent claim charged the peer")
+
+    def test_no_claim_goes_stale_before_the_unsent_bound(self) -> None:
+        """DATA-8 (R1-E7): a stale timeout shorter than the unsent bound neither fails a
+        claim a sender may still hold nor charges its peer."""
+        cfg = dataclasses.replace(self.cfg, grab_stale_seconds=3600)
+        self.assertTrue(self.st.claim_grab(self.wid, "p1", "U2/War"))
+        claimed_ts = self.st.get_want(self.wid).grabbed_ts
+        self.assertGreater(reconcile.unsent_claim_seconds(cfg), 3601)
+        reconcile.reconcile(cfg, self.st, self.lib, self.slskd, now=claimed_ts + 3601)
+        self.assertEqual(self.st.get_want(self.wid).status, "grabbed", "R1-E7: a claim went stale inside the unsent bound")
+        self.assertEqual(self._peer_outcomes(), [], "R1-E7: a claim never sent charged the peer")
+        reconcile.reconcile(cfg, self.st, self.lib, self.slskd, now=claimed_ts + reconcile.unsent_claim_seconds(cfg) + 1)
         self._assert_released("R1-E7: an unsent claim stranded the want")
         self.assertEqual(self._peer_outcomes(), [], "R1-E7: an unsent claim charged the peer")
 

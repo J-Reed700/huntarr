@@ -58,11 +58,20 @@ INSERT INTO wants (spotify_album_id, artist, album, source, status, note, parked
     ('alb-blk', 'B', 'Album B', 'playlist:Off', 'skipped', 'blocked', '', 1, 1),
     ('alb-gone', 'F', 'Album F', 'playlist:Gone', 'skipped', 're-requested', '', 1, 1),
     ('alb-rm', 'R', 'Album R', 'playlist:Off', 'skipped', 'parked by removal job j1', 'wanted', 1, 1),
-    -- gapfill paused by the old code beside a finished want; upgrade running, one skipped.
+    -- Wanted though no hunted playlist holds them: a pick from a playlist that does not
+    -- hunt, and one from a playlist since forgotten. The old code hunted both.
+    ('alb-pick', 'K', 'Album K', 'playlist:Off', 'wanted', '', '', 1, 1),
+    ('alb-lost', 'L', 'Album L', 'playlist:Gone', 'wanted', '', '', 1, 1),
+    -- gapfill paused by the old code beside a finished want and a want requested since;
+    -- upgrade running, one skipped.
     ('gapfill:beets:1', 'G', 'Album G1', 'gapfill', 'done', '', '', 1, 1),
     ('gapfill:beets:2', 'G', 'Album G2', 'gapfill', 'skipped', '', '', 1, 1),
+    ('gapfill:beets:3', 'G', 'Album G3', 'gapfill', 'wanted', '', '', 1, 1),
     ('upgrade:beets:7', 'U', 'Album U7', 'upgrade', 'wanted', '', '', 1, 1),
     ('upgrade:beets:8', 'U', 'Album U8', 'upgrade', 'skipped', '', '', 1, 1);
+INSERT INTO events (ts, kind, detail) VALUES
+    (1, 'automation', 'gapfill resumed (0 wants back)'),
+    (2, 'automation', 'gapfill paused (1 wants parked)');
 """
 
 
@@ -71,6 +80,14 @@ def _legacy_db(path: Path) -> None:
     conn = sqlite3.connect(path)
     conn.executescript(_BASE_SCHEMA + _LEGACY_ROWS)
     conn.close()
+
+
+def _schema(path: Path) -> list[tuple]:
+    conn = sqlite3.connect(path)
+    try:
+        return conn.execute("SELECT type, name, sql FROM sqlite_master ORDER BY type, name").fetchall()
+    finally:
+        conn.close()
 
 
 def _columns(path: Path) -> set[str]:
@@ -122,6 +139,16 @@ class LegacySourceBackfillTest(unittest.TestCase):
         self.st._conn.commit()
         return wid in {w.id for w in self.st.eligible_for_hunt(1000)}
 
+    def _open_legacy(self, rows: str) -> HuntarrState:
+        """Another DB as the f3384de release left it, holding only ``rows``, upgraded."""
+        path = self.state_dir / "other.db"
+        conn = sqlite3.connect(path)
+        conn.executescript(_BASE_SCHEMA + rows)
+        conn.close()
+        st = HuntarrState(path)
+        self.addCleanup(st.close)
+        return st
+
     def test_legacy_playlist_labels_become_playlist_links(self) -> None:
         """ACQ-3: backfilled wants follow playlists by id, including hunted playlists the
         first-writer-wins label lost, and same-named playlists stay apart."""
@@ -161,10 +188,12 @@ class LegacySourceBackfillTest(unittest.TestCase):
         self.assertTrue(self._hunted("alb-off"), "R1-E4: hunt on did not hunt the legacy park")
 
     def test_paused_program_stays_paused(self) -> None:
-        """ACQ-3 (R1-E4): a program the old code paused (nothing left wanted) is paused, its
-        parked want waits for resume, its finished want stays done."""
+        """ACQ-3 (R1-E4): a program whose last Pause/Resume/Clear in the old code was Pause is
+        paused: its parked want waits for resume, a want the old code hunted since keeps
+        hunting, its finished want stays done."""
         self.assertEqual(self._status("gapfill:beets:2"), "wanted", "R1-E4: a legacy paused want stayed skipped")
         self.assertFalse(self._hunted("gapfill:beets:2"), "R1-E4: the paused program hunts")
+        self.assertTrue(self._hunted("gapfill:beets:3"), "R1-E4: a want the old code hunted stopped")
         resp = automation_routes.automation(Ctx(mock.Mock(), self.cfg, "GET", "/", {}, {}))
         self.assertIs(json.loads(resp.body)["programs"].get("gapfill_paused"), True, "R1-E4: pause not migrated")
         self._post(automation_routes.program, {"program": "gapfill", "action": "resume"})
@@ -179,6 +208,27 @@ class LegacySourceBackfillTest(unittest.TestCase):
         self._post(automation_routes.program, {"program": "upgrade", "action": "resume"})
         self.assertEqual(self._status("upgrade:beets:8"), "skipped", "R1-E4: resume revived a running program's skip")
         self.assertTrue(self._hunted("upgrade:beets:7"))
+
+    def test_cleared_program_is_not_paused(self) -> None:
+        """ACQ-3 (R1-E4): a program the old code last cleared is not paused, and its cleared
+        wants stay skipped."""
+        st = self._open_legacy(
+            "INSERT INTO events (ts, kind, detail) VALUES"
+            " (1, 'automation', 'upgrade paused (1 wants parked)'),"
+            " (2, 'automation', 'upgrade CLEARED via ui (1 wants skipped)');"
+            "INSERT INTO wants (spotify_album_id, artist, album, source, status, created_ts, updated_ts)"
+            " VALUES ('upgrade:beets:5', 'U', 'Album U5', 'upgrade', 'skipped', 1, 1);"
+        )
+        self.assertEqual(st.want_by_key("upgrade:beets:5").status, "skipped", "R1-E4: a cleared want came back")
+        self.assertFalse(st.program_paused("upgrade"), "R1-E4: a cleared program was taken for paused")
+
+    def test_wanted_albums_no_hunted_playlist_holds_keep_hunting(self) -> None:
+        """ACQ-3 (R1-E3): an album the old code hunted though no hunted playlist holds it (a
+        pick from a playlist that does not hunt, a playlist since forgotten) keeps hunting as
+        the user's own want, under its label."""
+        self.assertTrue(self._hunted("alb-pick"), "R1-E3: a legacy pick from a hunt-off playlist stopped hunting")
+        self.assertTrue(self._hunted("alb-lost"), "R1-E3: a legacy want of a forgotten playlist stopped hunting")
+        self.assertEqual(self.st.want_row(self.st.want_id_by_key("alb-pick"))["source"], "playlist:Off")
 
     def test_backfill_keeps_explicit_skips(self) -> None:
         """ACQ-3: a legacy user drop or blocklist skip does not return with its playlist."""
@@ -243,6 +293,13 @@ class LegacySourceBackfillTest(unittest.TestCase):
         reset_schema_cache()
         self.st = HuntarrState(self.cfg.state_db)
         self.assertEqual(backup.read_bytes(), before, "R1-E5: reopening rewrote the backup")
+
+    def test_backup_is_the_legacy_db_before_any_change(self) -> None:
+        """ACQ-3 (R1-E5): the backup is taken before the upgrade changes the schema."""
+        reference = self.state_dir / "reference.db"
+        _legacy_db(reference)
+        backup = self.cfg.state_db.with_name("huntarr.db.pre-want-sources")
+        self.assertEqual(_schema(backup), _schema(reference), "R1-E5: the backup holds upgraded schema")
 
     def test_upgrade_never_overwrites_a_backup(self) -> None:
         """ACQ-3 (R1-E5): an existing backup is kept as it is."""

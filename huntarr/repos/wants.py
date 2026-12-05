@@ -398,13 +398,12 @@ class WantsRepo:
         where, expected = _status_in(from_statuses)
         if grabbed_by is not None:
             where += " AND grabbed_username IS ? AND grabbed_dir IS ?"
-            expected = [*expected, *grabbed_by]
         row = self._db.execute(
             "SELECT artist, album FROM wants WHERE id=?", (want_id,)
         ).fetchone()
         cur = self._db.execute(
             f"UPDATE wants SET status=?, note=?, updated_ts=? WHERE id=? AND {where}",
-            (_check_status(status), note, int(time.time()), want_id, *expected),
+            (_check_status(status), note, int(time.time()), want_id, *expected, *(grabbed_by or ())),
         )
         self._db.commit()
         if cur.rowcount and row and status in ("done", "exhausted", "skipped"):
@@ -423,6 +422,16 @@ class WantsRepo:
         compare-and-set ``from_statuses`` → grabbed. False means the want changed
         (dropped, retried, grabbed elsewhere) and the grab must not be sent."""
         where, expected = _status_in(from_statuses)
+        return self._claim(want_id, username, dir_, where, expected)
+
+    def claim_hunted(self, want_id: int, username: str, dir_: str) -> bool:
+        """The hunter's ``claim_grab``: wanted → grabbed only while some source still
+        wants the album, so a source turned off during the search stops the grab."""
+        return self._claim(want_id, username, dir_, f"status='wanted' AND {ACTIVE_WANT_SQL}", [])
+
+    def _claim(
+        self, want_id: int, username: str, dir_: str, where: str, expected: list[str]
+    ) -> bool:
         now = int(time.time())
         cur = self._db.execute(
             "UPDATE wants SET status='grabbed',"

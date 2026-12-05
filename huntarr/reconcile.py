@@ -164,6 +164,8 @@ def reconcile(
     }
     now_ts = time.time() if now is None else float(now)
     unsent_after = unsent_claim_seconds(cfg)
+    # Never sooner than a claim can be known unsent: a sender may still hold it.
+    stale_after = max(cfg.grab_stale_seconds, unsent_after)
 
     dl_states: dict[tuple[str, str], dict] | None = None
     if slskd is not None:
@@ -274,7 +276,7 @@ def reconcile(
         if (
             want.status == "grabbed"
             and want.grabbed_ts
-            and now_ts - want.grabbed_ts > cfg.grab_stale_seconds
+            and now_ts - want.grabbed_ts > stale_after
         ):
             leaf = domain.dir_leaf(want.grabbed_dir or "")
             q_reason = get_qindex().get(leaf) if leaf else None

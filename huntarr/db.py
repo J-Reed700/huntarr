@@ -327,14 +327,53 @@ def _check_upgrade_supported(conn: sqlite3.Connection) -> None:
         )
 
 
+def _back_up_legacy(conn: sqlite3.Connection, path: Path) -> None:
+    """Copy a legacy DB to ``<db>.pre-want-sources`` before anything changes it, unless
+    that file exists: under the write lock, so a concurrent opener waits, then finds the
+    copy made."""
+    if not _has_legacy_source(conn):
+        return
+    backup = path.with_name(path.name + ".pre-want-sources")
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        if _has_legacy_source(conn) and not backup.exists():
+            backup_sqlite(path, backup)
+    finally:
+        conn.rollback()
+
+
+# The old code logged each program action as one of these (the program's kind in each).
+# Automation events are never pruned, so the last of them is the program's state.
+_LEGACY_PROGRAM_ACTIONS = (
+    "{} paused (%",
+    "{} resumed (%",
+    "{} CLEARED via ui (%",
+    "source '{}' CLEARED via ui:%",
+)
+
+
+def _paused_by_legacy(conn: sqlite3.Connection, kind: str) -> bool:
+    """Whether the old code's last Pause, Resume or Clear of the program was a Pause."""
+    patterns = [p.format(kind) for p in _LEGACY_PROGRAM_ACTIONS]
+    row = conn.execute(
+        "SELECT detail FROM events WHERE kind = 'automation' AND ("
+        + " OR ".join("detail LIKE ?" for _ in patterns)
+        + ") ORDER BY id DESC LIMIT 1",
+        patterns,
+    ).fetchone()
+    return row is not None and row[0].startswith(f"{kind} paused (")
+
+
 class _LegacySources:
-    """What the legacy labels resolve against: playlists by name, artists by name and
-    the playlists holding each album, read once."""
+    """What the legacy labels resolve against, read once: playlists by name, artists by
+    name, the playlists holding each album, and the programs the old code left paused."""
 
     def __init__(self, conn: sqlite3.Connection) -> None:
         self.playlists = conn.execute(
             "SELECT spotify_id, name, hunt FROM playlists ORDER BY rowid"
         ).fetchall()
+        self.hunted = {p["spotify_id"] for p in self.playlists if p["hunt"]}
+        self.paused_programs = {k for k in domain.PROGRAM_KINDS if _paused_by_legacy(conn, k)}
         self.artists: dict[str, list[str]] = {}
         for mbid, name in conn.execute("SELECT mbid, name FROM artists ORDER BY rowid"):
             self.artists.setdefault(name, []).append(mbid)
@@ -365,7 +404,7 @@ class _LegacySources:
         hunted = [
             ("playlist", p["spotify_id"], p["name"])
             for p in self.playlists
-            if p["hunt"] and p["spotify_id"] in holding
+            if p["spotify_id"] in self.hunted and p["spotify_id"] in holding
         ]
         return [(kind, ref, ref_name) for ref, ref_name in refs] + hunted
 
@@ -386,37 +425,43 @@ def _parked_by_its_source(want: sqlite3.Row) -> bool:
     )
 
 
-def _migrate_want_sources(conn: sqlite3.Connection, path: Path) -> None:
+def _migrate_want_sources(conn: sqlite3.Connection) -> None:
     """Replace the legacy ``wants.source`` label (first writer wins, keyed by display
     name) with ``want_sources`` links and backfill each want's album identity
-    (``ident_rgid``, ``ident_names``). The old code parked a turned-off source's wants as
-    skipped; now a source's activity decides, so those wants return to ``wanted`` and a
-    program the old code paused (it parked every wanted want) is paused.
+    (``ident_rgid``, ``ident_names``), keeping what the old code hunted:
 
-    One-way: the legacy DB is first copied to ``<db>.pre-want-sources`` unless that
-    exists. Idempotent: it runs while the column exists and drops it, under the write
-    lock, so concurrent openers wait and then find nothing to do. The caller commits."""
+    - A program whose last action was Pause is paused, and the wants that Pause parked
+      return to ``wanted``, idle; so do the parks of a hunt-off or forgotten playlist.
+    - The old code hunted every wanted want. One no source would hunt now (a pick from a
+      playlist that does not hunt, a want of a paused program) keeps hunting as the
+      user's own (``manual``); a release of an artist no longer followed does not
+      (ACQ-10).
+
+    One-way (``_back_up_legacy`` copied the DB first). Idempotent: it runs while the
+    column exists and drops it, under the write lock, so concurrent openers wait and then
+    find nothing to do. The caller commits."""
     if not _has_legacy_source(conn):
         return
     conn.execute("BEGIN IMMEDIATE")
     if not _has_legacy_source(conn):
         return
-    backup = path.with_name(path.name + ".pre-want-sources")
-    if not backup.exists():
-        backup_sqlite(path, backup)
     legacy = _LegacySources(conn)
+    conn.executemany(
+        "INSERT OR IGNORE INTO paused_programs (kind, paused_ts) VALUES (?, ?)",
+        [(kind, int(time.time())) for kind in sorted(legacy.paused_programs)],
+    )
     wants = conn.execute(
         "SELECT id, spotify_album_id, artist, album, year, source, status, note,"
         " parked_prev_status FROM wants ORDER BY id"
     ).fetchall()
     revive: list[int] = []
-    parked_by_program: dict[str, list[int]] = {k: [] for k in domain.PROGRAM_KINDS}
-    running: set[str] = set()
+    keep_hunting: list[int] = []
     for want in wants:
         kind, name = domain.split_source_label(want["source"])
+        links = legacy.links(want, kind, name)
         conn.executemany(
             "INSERT OR IGNORE INTO want_sources (want_id, kind, ref, name) VALUES (?,?,?,?)",
-            [(want["id"], *link) for link in legacy.links(want, kind, name)],
+            [(want["id"], *link) for link in links],
         )
         ident = domain.AlbumIdentity.of(
             want["spotify_album_id"], want["artist"], want["album"], want["year"]
@@ -425,25 +470,22 @@ def _migrate_want_sources(conn: sqlite3.Connection, path: Path) -> None:
             "UPDATE wants SET ident_rgid = ?, ident_names = ? WHERE id = ?",
             (ident.rgid, ident.names, want["id"]),
         )
-        if kind in parked_by_program:
-            if want["status"] == "wanted":
-                running.add(kind)
-            elif _parked_by_its_source(want):
-                parked_by_program[kind].append(want["id"])
-        elif (
-            kind == "playlist"
-            and _parked_by_its_source(want)
-            and not legacy.hunts_playlist_named(name)
-        ):
+        if kind in domain.PROGRAM_KINDS:
+            idle = revivable = kind in legacy.paused_programs
+        elif kind == "playlist":
+            idle = not any(ref in legacy.hunted for _, ref, _ in links)
+            revivable = not legacy.hunts_playlist_named(name)
+        else:
+            continue
+        if idle and want["status"] == "wanted":
+            keep_hunting.append(want["id"])
+        elif revivable and _parked_by_its_source(want):
             revive.append(want["id"])
-    for kind, ids in parked_by_program.items():
-        if ids and kind not in running:
-            conn.execute(
-                "INSERT OR IGNORE INTO paused_programs (kind, paused_ts) VALUES (?, ?)",
-                (kind, int(time.time())),
-            )
-            revive += ids
     conn.executemany("UPDATE wants SET status = 'wanted' WHERE id = ?", [(i,) for i in revive])
+    conn.executemany(
+        "INSERT OR IGNORE INTO want_sources (want_id, kind, ref, name) VALUES (?, 'manual', '', '')",
+        [(i,) for i in keep_hunting],
+    )
     conn.execute("ALTER TABLE wants DROP COLUMN source")
 
 
@@ -481,10 +523,11 @@ def open_huntarr_db(path: Path, timeout: float = 30.0) -> sqlite3.Connection:
             conn = _connect_rw(path, timeout)
             try:
                 _check_upgrade_supported(conn)
+                _back_up_legacy(conn, path)
                 conn.execute("PRAGMA journal_mode = WAL")
                 conn.executescript(_SCHEMA)
                 _migrate_columns(conn)
-                _migrate_want_sources(conn, path)
+                _migrate_want_sources(conn)
                 for ddl in _WANTS_IDENT_INDEXES:
                     conn.execute(ddl)
                 conn.commit()

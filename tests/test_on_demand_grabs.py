@@ -66,7 +66,7 @@ class OnDemandGrabsTest(unittest.TestCase):
 
         def download(*_a, **_k):
             with HuntarrState(self.cfg.state_db) as hunter:
-                hunter_claims.append(hunter.claim_grab(self.wid, "p1", "U2/War"))
+                hunter_claims.append(hunter.claim_hunted(self.wid, "p1", "U2/War"))
             return self._landed()
 
         self.assertEqual(self._yt_grab(download), 0)
