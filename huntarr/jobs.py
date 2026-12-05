@@ -366,27 +366,14 @@ class Jobs:
                     return None
         return None
 
-    def _insert(self, rec: dict) -> dict:
-        c = _conn(self.db)
-        try:
-            c.execute(
-                "INSERT INTO jobs (id, kind, title, argv, mode, runner, exec_id,"
-                " pid, log, status, exit_code, started_ts, finished_ts, meta,"
-                " origin, pid_identity) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (rec["id"], rec["kind"], rec["title"], json.dumps(rec["argv"]),
-                 rec["mode"], rec["runner"], rec.get("exec_id"), rec.get("pid"),
-                 rec["log"], "running", None, rec["started_ts"], None,
-                 json.dumps(rec.get("meta") or {}), rec.get("origin", "ui"),
-                 rec.get("pid_identity")))
-            # bounded history (never drop a row whose finalizer is still owed)
-            c.execute("DELETE FROM jobs WHERE id IN (SELECT id FROM jobs"
-                      " WHERE status!='running' AND finalize_state!='pending'"
-                      " ORDER BY started_ts DESC LIMIT -1 OFFSET ?)", (_KEEP_ROWS,))
-            c.commit()
-            return _row(c.execute("SELECT * FROM jobs WHERE id=?",
-                                  (rec["id"],)).fetchone())
-        finally:
-            c.close()
+    @staticmethod
+    def _prune_history(c: sqlite3.Connection) -> None:
+        """Bounded history: keep the newest ``_KEEP_ROWS`` finished rows. An
+        active row, or one whose finalizer is still owed, is never dropped."""
+        c.execute("DELETE FROM jobs WHERE id IN (SELECT id FROM jobs"
+                  " WHERE status NOT IN ('running', 'starting')"
+                  " AND finalize_state!='pending' ORDER BY started_ts DESC"
+                  " LIMIT -1 OFFSET ?)", (_KEEP_ROWS,))
 
     def new_id(self, kind: str) -> str:
         return f"{time.strftime('%Y%m%d_%H%M%S')}_{kind}_{uuid.uuid4().hex[:6]}"
@@ -445,11 +432,7 @@ class Jobs:
                 " pid=COALESCE(?, pid), pid_identity=COALESCE(?, pid_identity) WHERE id=?",
                 (exec_id, pid, pid_identity, job_id),
             )
-            # bounded history (never drop a row whose finalizer is still owed)
-            c.execute("DELETE FROM jobs WHERE id IN (SELECT id FROM jobs"
-                      " WHERE status NOT IN ('running', 'starting')"
-                      " AND finalize_state!='pending' ORDER BY started_ts DESC"
-                      " LIMIT -1 OFFSET ?)", (_KEEP_ROWS,))
+            self._prune_history(c)
             c.commit()
             return _row(c.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone())
         finally:

@@ -8,6 +8,7 @@ from unittest import mock
 
 from huntarr import jobs as jobs_mod, proc_registry
 from huntarr.jobs import Jobs
+from tests.job_rows import seed_job
 
 
 def _cfg(d: str):
@@ -32,9 +33,8 @@ class FinalizerTests(unittest.TestCase):
     def _insert_finished_local_job(self, job_id="j1", rc=3):
         log = Path(self.tmp.name) / f"{job_id}.log"
         log.write_text(f"# huntarr job {job_id}\nRESULT {{\"ok\": false}}\n# finished\nexit={rc}\n")
-        Jobs(self.cfg)._insert({"id": job_id, "kind": "library", "title": "t", "argv": ["x"],
-                                "mode": "apply", "runner": "local", "pid": None, "log": str(log),
-                                "started_ts": 1, "meta": {"op": "remove"}, "origin": "ui"})
+        seed_job(self.cfg.state_db, id=job_id, kind="library", argv=["x"], mode="apply",
+                 runner="local", log=str(log), started_ts=1, meta={"op": "remove"})
         return job_id
 
     def test_refresh_settles_and_finalizes_exactly_once(self):
@@ -81,11 +81,9 @@ class FinalizerTests(unittest.TestCase):
         log_dir = self.cfg.beets_automation_dir / "logs" / "jobs"
         log_dir.mkdir(parents=True)
         (log_dir / "j_beets.log").write_text("# running\nexit=0\n")
+        seed_job(self.cfg.state_db, id="j_beets", kind="beet", argv=["beet", "ls"],
+                 runner="beets", exec_id="ex1", log=str(log_dir / "j_beets.log"))
         j = Jobs(self.cfg)
-        j._insert({"id": "j_beets", "kind": "beet", "title": "t", "argv": ["beet", "ls"],
-                   "mode": "run", "runner": "beets", "exec_id": "ex1",
-                   "log": str(log_dir / "j_beets.log"), "started_ts": int(time.time()),
-                   "meta": {}, "origin": "ui"})
         with mock.patch.object(j.docker, "exec_inspect", return_value={"running": True}):
             j.refresh()
             self.assertEqual(j.get("j_beets")["status"], "running")
@@ -140,20 +138,17 @@ class FinalizerTests(unittest.TestCase):
         self.assertTrue(ro_log.exists())
         self.assertFalse(local_old.exists())
 
-        j._insert({"id": "jb2", "kind": "beet", "title": "t", "argv": ["x"],
-                   "mode": "run", "runner": "beets", "exec_id": "e2",
-                   "log": str(ro_log), "started_ts": int(time.time()), "meta": {}, "origin": "ui"})
+        seed_job(self.cfg.state_db, id="jb2", kind="beet", argv=["x"], runner="beets",
+                 exec_id="e2", log=str(ro_log))
         with mock.patch.object(j.docker, "exec_inspect", return_value={"running": True}), \
              mock.patch.object(j.docker, "exec_run", return_value={"exit_code": 1, "output": "no-pid"}):
             c_res = j.cancel("jb2")
             self.assertFalse(c_res["ok"])
 
     def test_reads_never_inspect_exec(self):
+        seed_job(self.cfg.state_db, id="jb3", kind="beet", argv=["x"], runner="beets",
+                 exec_id="e3", log=str(self.cfg.beets_automation_dir / "x.log"))
         j = Jobs(self.cfg)
-        j._insert({"id": "jb3", "kind": "beet", "title": "t", "argv": ["x"],
-                   "mode": "run", "runner": "beets", "exec_id": "e3",
-                   "log": str(self.cfg.beets_automation_dir / "x.log"),
-                   "started_ts": int(time.time()), "meta": {}, "origin": "ui"})
         with mock.patch.object(j.docker, "exec_inspect") as insp:
             got = j.get("jb3")
             self.assertEqual(got["status"], "running")

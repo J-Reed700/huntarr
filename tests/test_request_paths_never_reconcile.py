@@ -17,17 +17,15 @@ from types import SimpleNamespace
 from unittest import mock
 
 from huntarr.jobs import Jobs
+from tests.job_rows import seed_job
 from tests.http_harness import LiveServer
 
 
 def _insert_finished_running_row(cfg, job_id: str, kind: str = "huntarr", meta: dict | None = None) -> None:
     log = Path(cfg.state_db).parent / f"{job_id}.log"
     log.write_text(f"# huntarr job {job_id}\n# finished\nexit=0\n", encoding="utf-8")
-    Jobs(cfg)._insert({
-        "id": job_id, "kind": kind, "title": "t", "argv": ["x"], "mode": "run",
-        "runner": "local", "pid": None, "log": str(log), "started_ts": int(time.time()),
-        "meta": meta or {}, "origin": "ui",
-    })
+    seed_job(cfg.state_db, id=job_id, kind=kind, argv=["x"], runner="local", log=str(log),
+             meta=meta or {})
 
 
 def _row(cfg, job_id: str) -> dict:
