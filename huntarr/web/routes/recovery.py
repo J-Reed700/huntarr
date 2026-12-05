@@ -39,7 +39,8 @@ def missing_keys(ctx: Ctx):
 
 
 @post("/api/recovery/requeue")
-def requeue(ctx: Ctx):
+@common.reports_pass_request
+def requeue(ctx: Ctx, ask_for_pass: common.PassAsker):
     """Re-request the chosen missing tracks with operator priority (-50)."""
     body = ctx.body or {}
     if body.get("all"):
@@ -111,13 +112,13 @@ def requeue(ctx: Ctx):
 
     with common.state(ctx.cfg) as st:
         added, skipped = recovery.requeue_albums(ctx.cfg, st, still_gone)
-    pass_queued = common.request_pass(ctx.cfg) if added else False
+    if added:
+        ask_for_pass()
     return ctx.json(
         200,
         {
             "ok": True,
             "queued": added,
-            "pass_queued": pass_queued,
             "skipped": skipped,
             "tracks": len(still_gone),
             "returned": returned,

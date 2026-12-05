@@ -6,7 +6,11 @@ and spawns every pass.
 """
 from __future__ import annotations
 
+import enum
+import functools
+import json
 import logging
+from collections.abc import Callable
 from contextlib import contextmanager
 from typing import Any
 
@@ -15,6 +19,7 @@ from huntarr.config import HuntarrConfig
 from huntarr.jobs import Jobs
 from huntarr.library import BeetsLibrary
 from huntarr.state import HuntarrState
+from huntarr.web.context import Ctx, Response
 
 log = logging.getLogger("huntarr.webui")
 
@@ -139,5 +144,44 @@ def jobs(cfg: HuntarrConfig) -> Jobs:
 
 def request_pass(cfg: HuntarrConfig) -> bool:
     """Ask the scheduler for a pass: it starts one promptly, or right after
-    the one in flight. Requests coalesce; False if it could not be recorded."""
+    the one in flight. Requests coalesce; False if it could not be recorded.
+    Routes ask through ``PassAsker``, so that their responses say so."""
     return pass_trigger.request(cfg.state_dir)
+
+
+class PassRequest(enum.StrEnum):
+    """What a route did about a pass: its responses' ``pass_request``."""
+
+    QUEUED = "queued"          # it asked for one, and the request is recorded
+    FAILED = "failed"          # it asked for one, and the request could not be recorded
+    NOT_NEEDED = "not_needed"  # it did not ask: nothing changed that a pass acts on
+
+
+class PassAsker:
+    """Asks for a pass on behalf of one request to a route, and keeps what
+    came of it for that request's response."""
+
+    def __init__(self, cfg: HuntarrConfig) -> None:
+        self._cfg = cfg
+        self.outcome = PassRequest.NOT_NEEDED
+
+    def __call__(self) -> PassRequest:
+        self.outcome = PassRequest.QUEUED if request_pass(self._cfg) else PassRequest.FAILED
+        return self.outcome
+
+
+def reports_pass_request(route: Callable[[Ctx, PassAsker], Response]) -> Callable[[Ctx], Response]:
+    """Decorate a route that may ask for a pass. The route is handed a
+    ``PassAsker``, and every JSON response it returns, errors and early
+    returns included, gets a ``pass_request`` field with the asker's outcome.
+    The field is added to the response the route built, so no return in the
+    route can leave it out."""
+
+    @functools.wraps(route)
+    def handler(ctx: Ctx) -> Response:
+        ask_for_pass = PassAsker(ctx.cfg)
+        resp = route(ctx, ask_for_pass)
+        payload = {**json.loads(resp.body), "pass_request": ask_for_pass.outcome}
+        return Ctx.json(resp.code, payload, resp.headers)
+
+    return handler

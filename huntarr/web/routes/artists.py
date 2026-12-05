@@ -111,13 +111,15 @@ def unfollow(ctx: Ctx):
 
 
 @post("/api/artist_check")
-def artist_check(ctx: Ctx):
+@common.reports_pass_request
+def artist_check(ctx: Ctx, ask_for_pass: common.PassAsker):
     """Force a release check for one followed artist on the next pass."""
     mbid = ctx.b("mbid")
     with common.state(ctx.cfg) as st:
         ok = st.reset_artist_check(mbid)
-    pass_queued = common.request_pass(ctx.cfg) if ok else False
-    return ctx.json(200 if ok else 404, {"queued": ok, "pass_queued": pass_queued})
+    if ok:
+        ask_for_pass()
+    return ctx.json(200 if ok else 404, {"queued": ok})
 
 
 @get("/api/canon")

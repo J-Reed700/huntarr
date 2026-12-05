@@ -295,7 +295,8 @@ def sync(ctx: Ctx):
 
 
 @post("/api/spotify/request")
-def request(ctx: Ctx):
+@common.reports_pass_request
+def request(ctx: Ctx, ask_for_pass: common.PassAsker):
     cfg = ctx.cfg
     items = ctx.body.get("items")
     if not isinstance(items, list) or not items or len(items) > 500:
@@ -345,7 +346,8 @@ def request(ctx: Ctx):
             if st.upsert_want(key, artist, album, year, total, source, resurrect=True, cfg=cfg):
                 added += 1
                 st.log_event("request", artist, album, "spotify pick via ui")
-    pass_queued = common.request_pass(ctx.cfg) if added else False
+    if added:
+        ask_for_pass()
     log.info(
         "spotify pick: %d/%d album(s) requested, %d already owned",
         added,
@@ -359,7 +361,6 @@ def request(ctx: Ctx):
             "skipped_owned": len(skipped_rows),
             "skipped_blocked": blocked,
             "skipped": skipped_rows[:20],
-            "pass_queued": pass_queued,
         },
     )
 
@@ -381,7 +382,8 @@ def sp_drop(ctx: Ctx):
 
 
 @post("/api/playlist_toggle")
-def playlist_toggle(ctx: Ctx):
+@common.reports_pass_request
+def playlist_toggle(ctx: Ctx, ask_for_pass: common.PassAsker):
     cfg = ctx.cfg
     pid, field, value = ctx.b("id"), ctx.b("field"), ctx.bb("value")
     if not pid or field not in ("hunt", "mirror"):
@@ -391,7 +393,6 @@ def playlist_toggle(ctx: Ctx):
         if name is None:
             return ctx.error(404, "unknown playlist")
         moved = added = 0
-        pass_queued = False
         if field == "hunt":
             src = f"playlist:{name}"
             if value:
@@ -406,7 +407,7 @@ def playlist_toggle(ctx: Ctx):
                         f" {moved} resurrected"
                     ),
                 )
-                pass_queued = common.request_pass(ctx.cfg)
+                ask_for_pass()
             else:
                 moved = st.set_source_status(src, "wanted", "skipped")
     log.info(
@@ -417,8 +418,7 @@ def playlist_toggle(ctx: Ctx):
         moved,
         added,
     )
-    return ctx.json(200, {"name": name, "moved": moved, "added": added,
-                          "pass_queued": pass_queued})
+    return ctx.json(200, {"name": name, "moved": moved, "added": added})
 
 
 @post("/api/spotify/playlist_forget")
@@ -442,7 +442,8 @@ def playlist_forget(ctx: Ctx):
 
 
 @post("/api/spotify/spdc", audit=False)
-def spdc(ctx: Ctx):
+@common.reports_pass_request
+def spdc(ctx: Ctx, ask_for_pass: common.PassAsker):
     cfg = ctx.cfg
     sp_dc = ctx.b("sp_dc").strip('"')
     if not sp_dc:
@@ -469,8 +470,8 @@ def spdc(ctx: Ctx):
         with ctx.auth() as a:
             a.audit(ctx.user, "POST /api/spotify/spdc", f"user={name}", "", ctx.ip)
     log.info("spotify connected via sp_dc cookie (user %s)", name)
-    pass_queued = common.request_pass(ctx.cfg)
-    return ctx.json(200, {"connected": True, "user": name, "pass_queued": pass_queued})
+    ask_for_pass()
+    return ctx.json(200, {"connected": True, "user": name})
 
 
 @post("/api/spotify/creds")
@@ -493,7 +494,8 @@ def auth_url(ctx: Ctx):
 
 
 @post("/api/spotify/exchange", audit=False)
-def exchange(ctx: Ctx):
+@common.reports_pass_request
+def exchange(ctx: Ctx, ask_for_pass: common.PassAsker):
     cfg = ctx.cfg
     code = spotify_mod.extract_oauth_code(ctx.b("url"))
     if not code:
@@ -517,8 +519,8 @@ def exchange(ctx: Ctx):
     if ctx.user:
         with ctx.auth() as a:
             a.audit(ctx.user, "POST /api/spotify/exchange", "oauth", "", ctx.ip)
-    pass_queued = common.request_pass(ctx.cfg)
-    return ctx.json(200, {"connected": True, "pass_queued": pass_queued})
+    ask_for_pass()
+    return ctx.json(200, {"connected": True})
 
 
 @post("/api/spotify/disconnect")

@@ -274,7 +274,8 @@ def art(ctx: Ctx):
 
 
 @post("/api/pass")
-def run_pass(ctx: Ctx):
+@common.reports_pass_request
+def run_pass(ctx: Ctx, ask_for_pass: common.PassAsker):
     """Run a pass now: plain -> ask the scheduler (it runs one promptly, or
     right after the current one); with flags -> a tracked job with a log."""
     flags = []
@@ -306,10 +307,9 @@ def run_pass(ctx: Ctx):
         if not res["ok"]:
             return ctx.json(409, {"error": res["error"], "detail": res["error"]})
         return ctx.json(200, {"detail": "pass started", "job": res["job"]})
-    if not common.request_pass(ctx.cfg):
+    if ask_for_pass() is common.PassRequest.FAILED:
         return ctx.error(503, "pass request could not be recorded")
-    return ctx.json(200, {"detail": "pass requested (runs now or right after the current pass)",
-                          "pass_queued": True})
+    return ctx.json(200, {"detail": "pass requested (runs now or right after the current pass)"})
 
 
 @post("/api/apply")
