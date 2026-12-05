@@ -59,10 +59,15 @@ class StateDB:
 
     @contextmanager
     def transaction(self) -> Iterator[None]:
-        """Batch multiple mutator calls into a single SQLite transaction."""
+        """Batch multiple mutator calls into a single SQLite transaction.
+
+        The outermost level takes the write lock up front: in WAL mode a deferred
+        transaction that reads and then writes fails at once with "database is locked"
+        (ignoring ``busy_timeout``) if another connection committed in between.
+        """
         if self._tx_depth == 0:
             if not self.conn.in_transaction:
-                self.conn.execute("BEGIN")
+                self.conn.execute("BEGIN IMMEDIATE")
             self._tx_depth += 1
             try:
                 yield
