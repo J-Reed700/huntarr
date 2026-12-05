@@ -65,7 +65,8 @@ class RemovalResultContractTests(unittest.TestCase):
 
     def test_undo_result_reaches_libops_when_a_path_is_not_utf8(self) -> None:
         """OPS-7: beets paths are bytes; an undo that reports a non-UTF-8 path
-        must still print its RESULT on a strict UTF-8 stdout."""
+        must still print its RESULT on a strict UTF-8 stdout, and libops must
+        be able to record it."""
         self.lib.run("--artist=A", "--apply")
         run_dir = self.lib.manifest().parent
         raw = str(self.lib.music).encode() + b"/ghost/caf\xe9.flac"
@@ -85,9 +86,23 @@ class RemovalResultContractTests(unittest.TestCase):
             self.fail(f"OPS-7: undo crashed before printing its RESULT: {exc}")
 
         stdout.flush()
-        res = libops._parse_result_json(stdout.buffer.getvalue().decode())
+        output = stdout.buffer.getvalue().decode()
+        res = libops._parse_result_json(output)
         self.assertEqual(res.get("missing"), 1, res)
         self.assertEqual(res.get("items_restored"), 2, res)
+
+        log = self.lib.root / "undo.log"
+        log.write_text(f"# job\n{output}exit=1\n", encoding="utf-8")
+        job = {"id": "library_undo", "kind": "library", "title": "Undo", "status": "failed",
+               "exit_code": 1, "log": str(log), "started_ts": int(time.time()),
+               "meta": {"op": "undo", "removal": run_dir.name, "requested_by": "t"}}
+        try:
+            libops.on_library_job(SimpleNamespace(cfg=self.cfg), job)
+        except UnicodeEncodeError as exc:
+            self.fail(f"OPS-7: the undo finalizer could not record the helper's RESULT: {exc}")
+        with HuntarrState(self.cfg.state_db) as st:
+            failed = [r["detail"] for r in st.events(20) if r["kind"] == "undo_failed"]
+        self.assertEqual(len(failed), 1, "OPS-7: undo_failed not recorded")
 
 
 if __name__ == "__main__":

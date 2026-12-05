@@ -133,6 +133,65 @@ class RemovalCrashConsistencyTests(unittest.TestCase):
             self.assertEqual(path.read_bytes(), b"audio")
         self.assertEqual(self._item_ids(), [iid for iid, _ in self.tracks])
 
+    def test_a_filesystem_that_refuses_the_rename_still_gets_moved(self) -> None:
+        """DATA-1: some FUSE and network filesystems refuse a cross-mount rename
+        with an errno other than EXDEV; the move still falls back to a copy."""
+        real_rename = os.rename
+        music = str(self.lib.music)
+
+        def refusing_rename(src, dst):
+            if str(src).startswith(music) != str(dst).startswith(music):
+                raise PermissionError(errno.EPERM, "Operation not permitted")
+            return real_rename(src, dst)
+
+        with mock.patch("os.rename", refusing_rename):
+            _, res = self.lib.run("--artist=A", "--apply")
+            self.assertEqual(res.get("moved"), 3, f"DATA-1: no copy fallback for a refused rename: {res}")
+            _, res = self.lib.undo()
+
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(self._item_ids(), [iid for iid, _ in self.tracks])
+
+    def _copy_then_die(self, target: Path):
+        """A _move_exact killed after its cross-filesystem copy reached *target*
+        but before the source was deleted."""
+        real_move = library_remove._move_exact
+
+        def move(src, dst):
+            if target in (Path(src), Path(dst)):
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, dst)
+                raise KeyboardInterrupt("simulated SIGKILL between copy and delete")
+            return real_move(src, dst)
+
+        return mock.patch.object(library_remove, "_move_exact", move)
+
+    def test_a_removal_killed_between_copy_and_delete_stays_undoable(self) -> None:
+        """DATA-1: the file is in both places; undo drops the identical quarantine
+        copy instead of reporting a conflict forever."""
+        with self._copy_then_die(self.tracks[0][1]), self.assertRaises(KeyboardInterrupt):
+            self.lib.run("--artist=A", "--apply")
+
+        _, res = self.lib.undo()
+
+        self.assertTrue(res["ok"], f"DATA-1: a removal killed mid-move can never be undone: {res}")
+        self.assertEqual(sorted(self.lib.quarantine.rglob("*.flac")), [])
+        self.assertEqual(self._item_ids(), [iid for iid, _ in self.tracks])
+
+    def test_an_undo_killed_between_copy_and_delete_can_be_rerun(self) -> None:
+        """DATA-1: the file is back but its row is not; re-running undo brings
+        the row back instead of reporting a conflict forever."""
+        _, res = self.lib.run("--artist=A", "--apply")
+        self.assertTrue(res["ok"], res)
+        with self._copy_then_die(self.tracks[0][1]), self.assertRaises(KeyboardInterrupt):
+            self.lib.undo()
+
+        _, res = self.lib.undo()
+
+        self.assertTrue(res["ok"], f"DATA-1: an undo killed mid-move cannot be re-run: {res}")
+        self.assertEqual(sorted(self.lib.quarantine.rglob("*.flac")), [])
+        self.assertEqual(self._item_ids(), [iid for iid, _ in self.tracks])
+
     def test_undo_restores_rows_a_pre_journal_run_deleted_for_missing_files(self) -> None:
         """DATA-1: removals from before the journal deleted the row of a track
         whose file was already gone (moved: false, no error); undo brings it back."""

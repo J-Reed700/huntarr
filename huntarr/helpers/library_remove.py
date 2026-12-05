@@ -31,7 +31,7 @@ import argparse
 import base64
 import contextlib
 import datetime as _dt
-import errno
+import filecmp
 import hashlib
 import json
 import os
@@ -116,8 +116,10 @@ def _slug(s: str) -> str:
 
 
 def _emit_result(payload: dict) -> None:
-    # ASCII escapes: messages carry beets paths, which may hold undecodable bytes
-    print("RESULT " + json.dumps(payload), flush=True)
+    # Messages carry beets paths, whose undecodable bytes _dec keeps as lone
+    # surrogates; no reader can print or store those, so they go out as U+FFFD.
+    text = json.dumps(payload, ensure_ascii=False)
+    print("RESULT " + text.encode("utf-8", "surrogateescape").decode("utf-8", "replace"), flush=True)
 
 
 def _fsync_dir(path: Path) -> None:
@@ -338,11 +340,10 @@ def _move_exact(src: Path, dst: Path) -> None:
     try:
         os.rename(src, dst)
         return
-    except OSError as exc:
-        if exc.errno != errno.EXDEV:
-            raise
-    # Across filesystems a move is a copy: make it under a temporary name, so an
-    # interrupted copy never sits at *dst*, and take it back if *src* stays.
+    except OSError:
+        pass        # across filesystems, or on one that refuses the rename
+    # Copy instead: under a temporary name, so an interrupted copy never sits
+    # at *dst*, and take the copy back if *src* cannot go.
     fd, tmp = tempfile.mkstemp(prefix=".huntarr-move-", suffix=".partial", dir=str(dst.parent))
     os.close(fd)
     try:
@@ -707,7 +708,12 @@ class _Undo:
         source, quarantined = Path(src), Path(dst)
         if quarantined.is_file():
             if source.exists():
-                raise _Refused(Result.CONFLICTS, f"{src} exists again — the removed copy stays at {dst}")
+                if not (source.is_file() and filecmp.cmp(source, quarantined, shallow=False)):
+                    raise _Refused(Result.CONFLICTS, f"{src} exists again — the removed copy stays at {dst}")
+                # A move killed between its copy and its delete: the file is in
+                # place, and the quarantined one is a byte-identical duplicate.
+                quarantined.unlink()
+                return
             _move_exact(quarantined, source)
             self.counts[Result.FILES] += 1
         elif not source.is_file():
