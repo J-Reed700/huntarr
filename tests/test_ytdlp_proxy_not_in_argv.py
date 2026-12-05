@@ -1,0 +1,93 @@
+"""SEC-12: the YouTube Music proxy URL (which may embed credentials) reaches
+yt-dlp through its environment, never its argv."""
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from huntarr import ytmusic
+from huntarr.config import HuntarrConfig
+from tests.fake_ytdlp import WRITE_ONE_TRACK, install_fake_ytdlp
+
+PROXY = "socks5://vpnuser:s3cret-pw@gluetun:1080"
+_PROXY_VARS = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy")
+
+RECORD_ARGV_AND_PROXY_ENV = """
+import json, os, pathlib, sys
+pathlib.Path(os.environ["FAKE_YTDLP_RECORD"]).write_text(json.dumps({
+    "argv": sys.argv[1:],
+    "env": {k: v for k, v in os.environ.items() if k.lower().endswith("_proxy")},
+}))
+if "--dump-single-json" in sys.argv:
+    print(json.dumps({"formats": []}))
+    raise SystemExit(0)
+""" + WRITE_ONE_TRACK
+
+
+class YtDlpProxyEnvTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._td.name)
+        self.drop = self.tmp / "incoming"
+        self.drop.mkdir()
+        self.record = self.tmp / "record.json"
+        with mock.patch.dict(
+            os.environ,
+            {
+                "HUNTARR_STATE_DIR": str(self.tmp),
+                "HUNTARR_YTMUSIC_DROP_DIR": str(self.drop),
+                "HUNTARR_YTMUSIC_SLEEP_SECONDS": "0",
+                "HUNTARR_YTMUSIC_PROXY": PROXY,
+            },
+            clear=True,
+        ):
+            self.cfg = HuntarrConfig.from_env()
+        env = {
+            **install_fake_ytdlp(self.tmp / "bin", RECORD_ARGV_AND_PROXY_ENV),
+            "FAKE_YTDLP_RECORD": str(self.record),
+        }
+        self._env = mock.patch.dict(os.environ, env)
+        self._env.start()
+        for var in _PROXY_VARS:
+            os.environ.pop(var, None)
+
+    def tearDown(self) -> None:
+        self._env.stop()
+        self._td.cleanup()
+
+    def _assert_proxy_only_in_env(self) -> None:
+        seen = json.loads(self.record.read_text())
+        leaked = [a for a in seen["argv"] if "s3cret-pw" in a]
+        self.assertEqual(leaked, [], "SEC-12: proxy credentials leaked into yt-dlp argv")
+        self.assertNotIn("--proxy", seen["argv"], "SEC-12: proxy passed on the command line")
+        for var in _PROXY_VARS:
+            self.assertEqual(seen["env"].get(var), PROXY, f"SEC-12: {var} not set for yt-dlp")
+
+    def test_download_passes_proxy_via_environment_only(self) -> None:
+        """SEC-12: download_album hands the proxy to yt-dlp via HTTP(S)_PROXY/ALL_PROXY."""
+        cand = ytmusic.YtAlbumCandidate(
+            browse_id="MPREb_p",
+            playlist_id="OLAK5uy_proxy01",
+            title="Album",
+            artist="Artist",
+            year=2024,
+            track_count=1,
+            kind="album",
+            url="https://music.youtube.com/playlist?list=OLAK5uy_proxy01",
+            score=95.0,
+        )
+        ytmusic.download_album(self.cfg, cand)
+        self._assert_proxy_only_in_env()
+
+    def test_probe_passes_proxy_via_environment_only(self) -> None:
+        """SEC-12: probe_account hands the proxy to yt-dlp via HTTP(S)_PROXY/ALL_PROXY."""
+        ytmusic.probe_account(self.cfg)
+        self._assert_proxy_only_in_env()
+
+
+if __name__ == "__main__":
+    unittest.main()
