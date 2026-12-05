@@ -435,10 +435,11 @@ def _prune_empty_parents(start: Path, stop_at: Path) -> None:
         cur = cur.parent
 
 
-def _dirs_with_items(conn: sqlite3.Connection, dirs: set[Path]) -> set[Path]:
-    """The subset of *dirs* that still hold, at any depth, a file beets tracks."""
+def _dirs_in_use(conn: sqlite3.Connection, dirs: set[Path]) -> set[Path]:
+    """The subset of *dirs* that still hold, at any depth, a file beets
+    tracks: an item, or the art of an album."""
     live: set[Path] = set()
-    for r in conn.execute("SELECT path FROM items"):
+    for r in conn.execute("SELECT path FROM items UNION ALL SELECT artpath FROM albums WHERE artpath IS NOT NULL"):
         live.update(p for p in Path(_dec(r[0])).parents if p in dirs)
     return live
 
@@ -576,9 +577,8 @@ def _run_remove(
 
         journal = _Journal(run_dir / JOURNAL_NAME)
         try:
-            result = _remove_journaled(
-                conn, journal, music_root, run_dir, target_items,
-                {aid: target_albums[aid] for aid in full_album_ids if aid in target_albums},
+            result = _Removal(conn, journal, music_root, run_dir).run(
+                target_items, {aid: target_albums[aid] for aid in full_album_ids if aid in target_albums},
             )
         finally:
             journal.close()
@@ -591,118 +591,147 @@ def _run_remove(
         conn.close()
 
 
-def _remove_journaled(
-    conn: sqlite3.Connection,
-    journal: _Journal,
-    music_root: Path,
-    run_dir: Path,
-    target_items: dict[int, sqlite3.Row],
-    full_albums: dict[int, sqlite3.Row],
-) -> dict:
-    """Quarantine the resolved items, then the albums they emptied, then the
-    sidecars of directories left with nothing beets tracks. Each change is
-    journaled first; a failure is journaled and the run carries on."""
-    claimed: set[Path] = set()
-    total_n = len(target_items)
-    moved_count = 0
-    missing = 0
-    moved_bytes = 0
-    touched_dirs: set[Path] = set()
+def _leftovers(folder: Path) -> list[Path] | None:
+    """The files to sweep out of *folder*, or None when it still holds audio
+    or other folders, or cannot be read."""
+    if not folder.is_dir():
+        return None
+    try:
+        children = list(folder.iterdir())
+    except OSError:
+        return None
+    if any(c.is_dir() or (c.is_file() and c.suffix.lower() in AUDIO_EXTS) for c in children):
+        return None
+    return [c for c in children if c.is_file()]
 
-    album_cols = ", ".join(c for c in _ALBUM_RECORD if c in _columns(conn, "albums"))
-    for idx, (iid, row) in enumerate(sorted(target_items.items()), 1):
+
+class _Removal:
+    """Quarantines a resolved removal: the items, then the albums they emptied,
+    then the sidecars of folders left with nothing beets tracks. Each change is
+    journaled first; a failure is journaled and the run carries on."""
+
+    def __init__(self, conn: sqlite3.Connection, journal: _Journal, music_root: Path, run_dir: Path) -> None:
+        self._conn = conn
+        self._journal = journal
+        self._music_root = music_root
+        self._run_dir = run_dir
+        self._claimed: set[Path] = set()
+        self._touched: set[Path] = set()         # music folders files left
+        self._album_cols = ", ".join(c for c in _ALBUM_RECORD if c in _columns(conn, "albums"))
+        self.counts = {Result.MOVED: 0, Result.MISSING: 0, Result.ALBUMS_REMOVED: 0, Result.BYTES: 0}
+
+    def run(self, items: dict[int, sqlite3.Row], full_albums: dict[int, sqlite3.Row]) -> dict:
+        self._quarantine_items(items)
+        self._drop_emptied_albums(full_albums)
+        self._sweep_extras()
+        errors = len(self._journal.errors)
+        return {Result.OK: not errors, Result.RUN_DIR: str(self._run_dir), **self.counts, Result.ERRORS: errors}
+
+    def _dest(self, src: Path) -> Path:
+        return _free_dest(self._run_dir / "files" / _safe_rel(src, self._music_root), self._claimed)
+
+    def _drop(self, kind: str, row_id: int, moved: tuple[Path, Path] | None) -> str:
+        """Delete beets' *kind* row *row_id* with its attributes; when that fails
+        the row stays, and so does its file: *moved* goes back. Returns why it
+        failed, or ''."""
+        try:
+            self._conn.execute(f"DELETE FROM {kind}_attributes WHERE entity_id=?", (row_id,))
+            self._conn.execute(f"DELETE FROM {kind}s WHERE id=?", (row_id,))
+            self._conn.commit()
+            return ""
+        except sqlite3.Error as exc:
+            self._conn.rollback()
+            why = str(exc)
+        if moved:
+            try:
+                _move_exact(moved[1], moved[0])
+            except OSError as exc:
+                why += f"; its file stays at {moved[1]}: {exc}"
+        return why
+
+    def _quarantine_items(self, items: dict[int, sqlite3.Row]) -> None:
+        for idx, (iid, row) in enumerate(sorted(items.items()), 1):
+            self._quarantine_item(iid, row)
+            if idx % 20 == 0 or idx == len(items):
+                print(f"[{idx}/{len(items)}] moved {self.counts[Result.MOVED]} files", flush=True)
+
+    def _quarantine_item(self, iid: int, row: sqlite3.Row) -> None:
         src_str = _dec(row["path"])
         src = Path(src_str)
         if not src.is_file():
-            missing += 1
-            journal.error(f"item:{iid}", f"item {iid}: source file missing — beets row kept: {src_str}")
-            continue
+            self.counts[Result.MISSING] += 1
+            self._journal.error(f"item:{iid}", f"item {iid}: source file missing — beets row kept: {src_str}")
+            return
         try:
             size = src.stat().st_size
-            dst = _free_dest(run_dir / "files" / _safe_rel(src, music_root), claimed)
+            dst = self._dest(src)
             attrs = [
                 _enc_row(a)
-                for a in conn.execute("SELECT key, value FROM item_attributes WHERE entity_id=?", (iid,))
+                for a in self._conn.execute("SELECT key, value FROM item_attributes WHERE entity_id=?", (iid,))
             ]
-            album = conn.execute(f"SELECT {album_cols} FROM albums WHERE id=?", (row["album_id"],)).fetchone()
-            journal.write({"op": "item", "item_id": iid, "src": src_str, "dst": str(dst),
-                           "row": _enc_row(row), "attrs": attrs,
-                           "album": _enc_row(album) if album else None})
+            album = self._conn.execute(
+                f"SELECT {self._album_cols} FROM albums WHERE id=?", (row["album_id"],)
+            ).fetchone()
+            self._journal.write({"op": "item", "item_id": iid, "src": src_str, "dst": str(dst),
+                                 "row": _enc_row(row), "attrs": attrs,
+                                 "album": _enc_row(album) if album else None})
             _move_exact(src, dst)
-            moved_count += 1
-            moved_bytes += size
-            touched_dirs.add(src.parent)
-            conn.execute("DELETE FROM item_attributes WHERE entity_id=?", (iid,))
-            conn.execute("DELETE FROM items WHERE id=?", (iid,))
-            conn.commit()
         except (OSError, sqlite3.Error) as exc:
-            conn.rollback()
-            journal.error(f"item:{iid}", f"item {iid}: {exc}")
-        if idx % 20 == 0 or idx == total_n:
-            print(f"[{idx}/{total_n}] moved {moved_count} files", flush=True)
+            self._journal.error(f"item:{iid}", f"item {iid}: {exc}")
+            return
+        why = self._drop("item", iid, (src, dst))
+        if why:
+            self._journal.error(f"item:{iid}", f"item {iid}: {why}")
+            return
+        self.counts[Result.MOVED] += 1
+        self.counts[Result.BYTES] += size
+        self._touched.add(src.parent)
 
-    albums_removed = 0
-    for aid, ar in sorted(full_albums.items()):
-        if conn.execute("SELECT COUNT(*) FROM items WHERE album_id=?", (aid,)).fetchone()[0]:
-            continue
-        art_src = _dec(ar["artpath"])
-        art_dst = None
-        if art_src and Path(art_src).is_file():
-            art_dst = _free_dest(run_dir / "files" / _safe_rel(Path(art_src), music_root), claimed)
-        a_attrs = [
+    def _drop_emptied_albums(self, full_albums: dict[int, sqlite3.Row]) -> None:
+        for aid, row in sorted(full_albums.items()):
+            if not self._conn.execute("SELECT COUNT(*) FROM items WHERE album_id=?", (aid,)).fetchone()[0]:
+                self._drop_album(aid, row)
+
+    def _drop_album(self, aid: int, row: sqlite3.Row) -> None:
+        art_src = _dec(row["artpath"])
+        art_dst = self._dest(Path(art_src)) if art_src and Path(art_src).is_file() else None
+        attrs = [
             _enc_row(a)
-            for a in conn.execute("SELECT key, value FROM album_attributes WHERE entity_id=?", (aid,))
+            for a in self._conn.execute("SELECT key, value FROM album_attributes WHERE entity_id=?", (aid,))
         ]
-        journal.write({"op": "album", "album_id": aid, "row": _enc_row(ar), "attrs": a_attrs,
-                       "art_src": art_src or None, "art_dst": str(art_dst) if art_dst else None})
+        self._journal.write({"op": "album", "album_id": aid, "row": _enc_row(row), "attrs": attrs,
+                             "art_src": art_src or None, "art_dst": str(art_dst) if art_dst else None})
+        moved = None
         if art_dst:
             try:
                 _move_exact(Path(art_src), art_dst)
-                touched_dirs.add(Path(art_src).parent)
+                moved = (Path(art_src), art_dst)
             except OSError as exc:
-                journal.error(f"art:{aid}", f"art {aid}: {exc}")
-        try:
-            conn.execute("DELETE FROM album_attributes WHERE entity_id=?", (aid,))
-            conn.execute("DELETE FROM albums WHERE id=?", (aid,))
-            conn.commit()
-            albums_removed += 1
-        except sqlite3.Error as exc:
-            conn.rollback()
-            journal.error(f"album:{aid}", f"album {aid}: {exc}")
+                self._journal.error(f"art:{aid}", f"art {aid}: {exc}")
+        why = self._drop("album", aid, moved)
+        if why:
+            self._journal.error(f"album:{aid}", f"album {aid}: {why}")
+            return
+        self.counts[Result.ALBUMS_REMOVED] += 1
+        if moved:
+            self._touched.add(moved[0].parent)
 
-    # Move non-audio leftovers out of directories that no longer hold anything
-    # beets tracks (at any depth), and prune empty parents.
-    live_dirs = _dirs_with_items(conn, touched_dirs)
-    for d in sorted(touched_dirs - live_dirs, key=lambda p: len(p.parts), reverse=True):
-        if not d.is_dir():
-            continue
-        try:
-            children = list(d.iterdir())
-        except OSError:
-            continue
-        if any(c.is_file() and c.suffix.lower() in AUDIO_EXTS for c in children):
-            continue
-        if any(c.is_dir() for c in children):
-            continue
-        for c in children:
-            if c.is_file():
-                edst = _free_dest(run_dir / "files" / _safe_rel(c, music_root), claimed)
-                journal.write({"op": "extra", "src": str(c), "dst": str(edst)})
+    def _sweep_extras(self) -> None:
+        """Move what is left in folders that no longer hold anything beets
+        tracks (at any depth) into quarantine, and prune empty parents."""
+        live = _dirs_in_use(self._conn, self._touched)
+        for folder in sorted(self._touched - live, key=lambda p: len(p.parts), reverse=True):
+            files = _leftovers(folder)
+            if files is None:
+                continue
+            for f in files:
+                dst = self._dest(f)
+                self._journal.write({"op": "extra", "src": str(f), "dst": str(dst)})
                 try:
-                    _move_exact(c, edst)
+                    _move_exact(f, dst)
                 except OSError as exc:
-                    journal.error(f"extra:{c}", f"extra {c.name}: {exc}")
-        _prune_empty_parents(d, music_root)
-
-    return {
-        Result.OK: not journal.errors,
-        Result.RUN_DIR: str(run_dir),
-        Result.MOVED: moved_count,
-        Result.MISSING: missing,
-        Result.ALBUMS_REMOVED: albums_removed,
-        Result.BYTES: moved_bytes,
-        Result.ERRORS: len(journal.errors),
-    }
+                    self._journal.error(f"extra:{f}", f"extra {f.name}: {exc}")
+            _prune_empty_parents(folder, self._music_root)
 
 
 def _columns(conn: sqlite3.Connection, table: str) -> list[str]:
