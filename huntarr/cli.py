@@ -317,9 +317,28 @@ def cmd_user(cfg: HuntarrConfig, args: argparse.Namespace) -> int:
 
 
 def cmd_health(cfg: HuntarrConfig) -> int:
-    """Compose healthcheck (`huntarr health`). Runs BEFORE logging setup."""
+    """Compose healthcheck (`huntarr health`). Runs BEFORE logging setup.
+
+    Grace window: a freshly booted scheduler records ``status: "starting"``
+    with ``starting_until`` (boot + pass deadline + kill/timeout grace, i.e.
+    the longest its first pass may take). Until then the heartbeat age is not
+    a problem, as there is no fresh heartbeat before the first pass ends;
+    every other check still applies.
+    """
     problems: list[str] = []
     now = time.time()
+    try:
+        sup = json.loads((cfg.state_dir / "supervisor.json").read_text(encoding="utf-8"))
+        if not isinstance(sup, dict):
+            sup = {}
+    except (OSError, ValueError):
+        sup = {}
+    try:
+        starting_until = float(sup.get("starting_until") or 0)
+    except (TypeError, ValueError):
+        starting_until = 0.0
+    starting = sup.get("status") == "starting" and now <= starting_until
+
     try:
         hb = json.loads((cfg.state_dir / "heartbeat.json").read_text(encoding="utf-8"))
         if not isinstance(hb, dict):
@@ -332,17 +351,11 @@ def cmd_health(cfg: HuntarrConfig) -> int:
     except (TypeError, ValueError):
         hb_ts = 0.0
     age = now - hb_ts
-    if age > limit:
+    if age > limit and not starting:
         problems.append(f"heartbeat {int(age)}s old (limit {limit}s)")
     if hb.get("status") == "crashed":
         problems.append(f"last pass crashed: {hb.get('error', 'unknown')}")
 
-    try:
-        sup = json.loads((cfg.state_dir / "supervisor.json").read_text(encoding="utf-8"))
-        if not isinstance(sup, dict):
-            sup = {}
-    except (OSError, ValueError):
-        sup = {}
     try:
         failures = int(sup.get("consecutive_failures") or 0)
     except (TypeError, ValueError):
@@ -365,6 +378,7 @@ def cmd_health(cfg: HuntarrConfig) -> int:
             "ok": not problems,
             "problems": problems,
             "heartbeat_age_s": int(age),
+            "starting": starting,
             "consecutive_failures": failures,
             "lock_busy_streak": busy_streak,
             "storage": {
