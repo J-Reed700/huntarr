@@ -1,9 +1,15 @@
 """ACQ-9: (a) the release calendar compares MusicBrainz dates after
 normalizing their precision, so year-only and year-month dates are kept;
 (b) an invalid playlist-exclude regex is logged and ignored instead of
-breaking every mirror pass."""
+breaking every mirror pass.
+
+Review D-3: the calendar's read path (``/api/calendar``, ``/calendar.ics``)
+uses the same period-end rule, so a stored year-only release is shown.
+Review D-19: the exclude compiler lives in ``domain``."""
 from __future__ import annotations
 
+import ast
+import json
 import os
 import tempfile
 import time
@@ -11,10 +17,12 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import mb, pipeline
+from huntarr import domain, mb, pipeline, playlist_sync
 from huntarr.config import HuntarrConfig
 from huntarr.spotify import SpAlbum, SpPlaylist, SpTrack
 from huntarr.state import HuntarrState
+from huntarr.web.context import Ctx
+from huntarr.web.routes import discover
 
 MBID = "5b11f4ce-a62d-471e-81fc-a69a8278c7da"
 
@@ -46,6 +54,54 @@ class CalendarDatePrecisionTests(unittest.TestCase):
         self.assertIn("rg-year", stored, "ACQ-9: a year-only release date dropped out of the calendar")
         self.assertIn("rg-month", stored, "ACQ-9: a year-month release date dropped out of the calendar")
         self.assertNotIn("rg-old", stored)
+
+
+class CalendarRouteDatePrecisionTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.addCleanup(self._td.cleanup)
+        self.cfg = _cfg(self._td.name)
+        year = int(time.strftime("%Y"))
+        with HuntarrState(self.cfg.state_db) as st:
+            for rgid, date in [
+                ("rg-year", str(year)),
+                ("rg-month", time.strftime("%Y-%m")),
+                ("rg-next", str(year + 1)),
+                ("rg-gone", str(year - 2)),
+            ]:
+                st.upsert_calendar(rgid, MBID, "Band", rgid, date, "album")
+        patcher = mock.patch("huntarr.web.common.annotate_owned", lambda *_a, **_k: None)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_calendar_route_lists_year_and_month_precision_releases(self) -> None:
+        """D-3: a current-year "YYYY" and current-month "YYYY-MM" release are shown."""
+        body = json.loads(discover.calendar(Ctx(None, self.cfg, "GET", "/api/calendar", {}, {})).body)
+        self.assertEqual([r["rgid"] for r in body["upcoming"]], ["rg-next"])
+        self.assertCountEqual(
+            [r["rgid"] for r in body["recent"]],
+            ["rg-year", "rg-month"],
+            "D-3: a stored year- or month-precision release is missing from /api/calendar",
+        )
+
+    def test_ics_feed_keeps_releases_whose_period_has_not_ended(self) -> None:
+        """D-3: the iCal feed (today onwards) keeps this year's and this month's releases."""
+        body = discover.calendar_ics(Ctx(None, self.cfg, "GET", "/calendar.ics", {}, {})).body.decode()
+        self.assertEqual(
+            sorted(line[4:].split("@")[0] for line in body.split("\r\n") if line.startswith("UID:")),
+            ["rg-month", "rg-next", "rg-year"],
+        )
+
+
+class PlaylistExcludeHomeTests(unittest.TestCase):
+    def test_exclude_regex_compiler_lives_in_domain(self) -> None:
+        """D-19: playlist_sync gets the compiler from domain (L0), not from its peer spsync."""
+        self.assertIsNone(domain.compile_playlist_exclude("[unclosed"))
+        self.assertIsNotNone(domain.compile_playlist_exclude("^daily").match("Daily Mix"))
+        tree = ast.parse(Path(playlist_sync.__file__).read_text())
+        imported = {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
+        imported |= {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
+        self.assertNotIn("huntarr.spsync", imported)
 
 
 class InvalidExcludeRegexTests(unittest.TestCase):

@@ -6,6 +6,7 @@ Layer 0 — imports stdlib only.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import secrets
@@ -15,6 +16,8 @@ from pathlib import Path
 from typing import Any, TypeVar
 
 T = TypeVar("T")
+
+log = logging.getLogger(__name__)
 
 
 def env_get(name: str, legacy_name: str | None = None) -> str | None:
@@ -160,6 +163,25 @@ def blocklist_norm(text: str | None) -> str:
     if _PUNCT_UNDERSCORE_RE.sub("", candidate):
         s = candidate
     return _PUNCT_UNDERSCORE_RE.sub("", s)
+
+
+def period_end(mb_date: str) -> str:
+    """Last day a year- or month-precision MusicBrainz date can mean
+    ("2026" -> "2026-12-31", "2026-09" -> "2026-09-31"), comparable as a
+    string with full dates."""
+    d = mb_date[:10]
+    return d + "0000-12-31"[len(d):]
+
+
+def compile_playlist_exclude(pattern: str) -> re.Pattern[str] | None:
+    """Compile HUNTARR_PLAYLIST_EXCLUDE; an invalid regex is logged and ignored."""
+    if not pattern:
+        return None
+    try:
+        return re.compile(pattern, re.IGNORECASE)
+    except re.error as exc:
+        log.warning("ignoring invalid HUNTARR_PLAYLIST_EXCLUDE regex %r: %s", pattern, exc)
+        return None
 
 
 def extract_match_tokens(norm_text: str | None) -> list[str]:
@@ -456,6 +478,7 @@ __all__ = [
     "atomic_write_text",
     "blocklist_norm",
     "chunked",
+    "compile_playlist_exclude",
     "container_to_host_path",
     "dir_leaf",
     "env_get",
@@ -469,6 +492,7 @@ __all__ = [
     "norm_album",
     "norm_artist",
     "normalize",
+    "period_end",
     "resolve_under",
     "strip_feat",
     "tail_file",
