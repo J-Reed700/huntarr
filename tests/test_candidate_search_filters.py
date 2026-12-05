@@ -1,7 +1,11 @@
 """ACQ-6: the manual candidate picker (``POST /api/candidates``) searches
 exactly like the hunter: same tiers, same strict artist filter on the
 album-only tier, lossless-only for upgrade wants, and a rejected (4xx) tier
-falls through to the next one."""
+falls through to the next one.
+
+Review D-1/D-12: text the operator types is trusted (no artist filter, so an
+alias or transliteration finds the folder), and slskd's rejection of it is
+reported instead of an empty list."""
 from __future__ import annotations
 
 import json
@@ -86,17 +90,37 @@ class CandidateRouteFilterTests(unittest.TestCase):
             "ACQ-6: the picker offered Simply Red for a Red Hot Chili Peppers want",
         )
 
-    def test_custom_query_without_the_artist_is_artist_filtered(self) -> None:
-        """ACQ-6: a typed query that omits the artist gets the same artist filter."""
-        want_id = self._want("Red Hot Chili Peppers", "Greatest Hits", "request")
-        self.slskd.search.return_value = [
-            _peer("simply", "Simply Red\\Greatest Hits", "flac"),
-            _peer("rhcp", "Red Hot Chili Peppers\\Greatest Hits", "flac"),
-        ]
-        code, body = self._post({"id": want_id, "text": "Greatest Hits"})
+    def test_custom_query_is_not_artist_filtered(self) -> None:
+        """D-1: typed text is the operator's alias escape hatch ("Pink" for P!nk)."""
+        want_id = self._want("P!nk", "Funhouse", "request")
+        self.slskd.search.return_value = [_peer("u", "Pink - Funhouse (2008)", "flac")]
+        code, body = self._post({"id": want_id, "text": "Pink Funhouse"})
         self.assertEqual(code, 200)
-        self.assertEqual([c["username"] for c in body["candidates"]], ["rhcp"])
-        self.assertEqual(body["query"], "Greatest Hits")
+        self.assertEqual(
+            [c["username"] for c in body["candidates"]],
+            ["u"],
+            "D-1: the artist filter hid the folder the operator searched for",
+        )
+        self.assertEqual(body["query"], "Pink Funhouse")
+
+    def test_custom_query_keeps_the_upgrade_lossless_rule(self) -> None:
+        """D-1: dropping the artist filter does not drop the lossless-only rule."""
+        want_id = self._want("P!nk", "Funhouse", "upgrade")
+        self.slskd.search.return_value = [
+            _peer("mp3peer", "Pink - Funhouse", "mp3"),
+            _peer("flacpeer", "Pink - Funhouse", "flac"),
+        ]
+        code, body = self._post({"id": want_id, "text": "Pink Funhouse"})
+        self.assertEqual(code, 200)
+        self.assertEqual([c["username"] for c in body["candidates"]], ["flacpeer"])
+
+    def test_custom_query_rejected_by_slskd_reports_its_message(self) -> None:
+        """D-12: a 4xx on the operator's text is shown, not an empty 200."""
+        want_id = self._want("Portishead", "Dummy", "request")
+        self.slskd.search.side_effect = SlskdError("slskd 400: query too short", status=400)
+        code, body = self._post({"id": want_id, "text": "du"})
+        self.assertEqual(code, 502, f"D-12: slskd's rejection was swallowed: {body}")
+        self.assertIn("query too short", body["error"])
 
     def test_rejected_tier_falls_through_like_the_hunter(self) -> None:
         """ACQ-6: a 4xx on one tier moves on to the next tier instead of failing."""

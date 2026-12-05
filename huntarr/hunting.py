@@ -41,12 +41,13 @@ def search_texts_for_want(want: Want) -> list[tuple[str, bool]]:
 @dataclass(frozen=True)
 class CandidateSearch:
     """Outcome of one want's slskd search: the ranked candidates of the first
-    tier that produced any, the last query sent, and the transport error that
-    stopped the search, if any."""
+    tier that produced any, the last query sent, the transport error that
+    stopped the search, if any, and the last query slskd rejected (4xx)."""
 
     candidates: list[Candidate]
     query: str
     transport_error: SlskdError | None = None
+    rejected: SlskdError | None = None
 
 
 def find_candidates(
@@ -62,22 +63,26 @@ def find_candidates(
 ) -> CandidateSearch:
     """Search slskd for *want*, tightest tier first (or only the custom *text*).
 
-    A query without the artist keeps only folders by the wanted artist, and
-    an upgrade want keeps only lossless folders. A 4xx rejects just that
-    query; a transport error stops the search.
+    A tier query without the artist keeps only folders by the wanted artist;
+    the operator's custom *text* is trusted as is, so an alias finds the
+    folder. An upgrade want keeps only lossless folders. A 4xx rejects just
+    that query; a transport error stops the search.
     """
-    tiers = [(text, matching.artist_matches(want.artist, text))] if text else search_texts_for_want(want)
+    # Custom text counts as naming the artist: the operator chose it.
+    tiers = [(text, True)] if text else search_texts_for_want(want)
     ranked: list[Candidate] = []
     query = ""
+    rejected: SlskdError | None = None
     for query, has_artist in tiers:
         try:
             responses = slskd.search(query, timeout)
         except SlskdError as exc:
             if exc.status is not None and 400 <= exc.status < 500:
                 log.warning("slskd rejected query %r (%s) — trying next tier", query, exc)
+                rejected = exc
                 continue
             log.error("slskd search failed for %r: %s", query, exc)
-            return CandidateSearch([], query, exc)
+            return CandidateSearch([], query, exc, rejected)
         ranked = rank_candidates(
             responses,
             want.track_count,
@@ -95,7 +100,7 @@ def find_candidates(
             ranked = [c for c in ranked if c.lossless]
         if ranked:
             break
-    return CandidateSearch(ranked, query)
+    return CandidateSearch(ranked, query, rejected=rejected)
 
 
 def _ytmusic_already_tried(tried: set[tuple[str, str]], playlist_id: str) -> bool:
