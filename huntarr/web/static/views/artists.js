@@ -121,7 +121,7 @@ export async function followedRoster(scope, out) {
           h("td", {}, h("div", { class: "chips" }, chip("album"), chip("ep"), chip("single"), chip("live"))),
           h("td", { class: "muted small" }, fmt.date(a.followed_ts)), h("td", { class: "muted small" }, a.last_check_ts ? fmt.ago(a.last_check_ts) : "never"),
           h("td", { class: "num" }, a.open_wants ? h("a", { href: link("queue", { q: a.name }) }, a.open_wants) : "0"),
-          h("td", {}, h("div", { class: "actions" }, op ? h("button", { class: "btn xs", title: "check for releases on the next pass", onClick: action(null, async () => { await api("/api/artist_check", { mbid: a.mbid }); toast("Check queued — pass spawned", "ok"); }) }, "Check now") : null,
+          h("td", {}, h("div", { class: "actions" }, op ? h("button", { class: "btn xs", title: "check for releases on the next pass", onClick: action(null, async () => { await api("/api/artist_check", { mbid: a.mbid }); toast("Check queued — a pass will start shortly", "ok"); }) }, "Check now") : null,
             h("button", { class: "btn xs", onClick: () => openLibArtist(a.name) }, "Shelf"),
             op ? h("button", { class: "btn xs danger", onClick: action(null, async () => { await api("/api/unfollow", { id: a.mbid }); r.artists = r.artists.filter(x => x !== a); paint(); }) }, "Unfollow") : null)));
       })))) : h("div", { class: "empty" }, h("div", { class: "big" }, "♫"), "Nobody followed yet. Follow from Discover → Artists, from the Spotify tab, or from a library artist's shelf."));
