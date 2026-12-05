@@ -186,7 +186,7 @@ def summary(cfg) -> dict:
     if why_music:
         errors.append(f"merged: {why_music}")
 
-    if not getattr(cfg, "quarantine_enabled", True):
+    if not cfg.quarantine_enabled:
         out["quarantine"] = {
             "path": str(cfg.quarantine_dir),
             "configured": False,
