@@ -63,10 +63,21 @@ class ImageGatedOnTestsTests(unittest.TestCase):
                     smoke = body[: body.index("push: ${{")]
                     self.assertIn("load: true", smoke, "G-6: build a local image to test before pushing")
                     # R2-1: `docker exec` runs as root, so only it reaches the wrapper's own drop.
-                    checks = ("PUID=1234", "1234 1234 1234:1234", "--group-add", "id -G", "huntarr health", "docker exec")
+                    checks = (
+                        "PUID=1234", "1234 1234 1234:1234", "--group-add", "id -G", "huntarr health", "docker exec",
+                        "huntarr user list", 'sudo find "$state" -user 0',
+                    )
                     for check in checks:
-                        self.assertIn(check, smoke, f"G-6: smoke test is missing {check!r}")
+                        self.assertIn(check, smoke, f"G-6/R3-3: smoke test is missing {check!r}")
                     self.assertRegex(smoke, r"(?m)^\s+docker exec \S+ huntarr health", "R2-1: health via docker exec")
+                    self.assertRegex(
+                        smoke, r"(?m)^\s+docker exec \S+ huntarr user list\b",
+                        "R3-3: a CLI command that writes under /state must run through the wrapper",
+                    )
+                    self.assertRegex(
+                        smoke, r'(?m)^\s+test -z "\$\(sudo find "\$state" -user 0\)" \|\|',
+                        "R3-3: the smoke test must fail on any root-owned file under the state dir",
+                    )
                     for step in re.split(r"(?m)^      - ", smoke):
                         if "load: true" in step or "huntarr health" in step:
                             self.assertNotRegex(step, r"(?m)^        if:", "G-6: the smoke test runs on every event")

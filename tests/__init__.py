@@ -1,10 +1,10 @@
-"""Huntarr's tests.
+"""Huntarr's tests. Run them as CI does: ``python -m unittest discover -s tests -t .``
 
-``python -m unittest discover -s tests`` does not import this package for discovery
-itself, but every test run imports it before the first test starts: module runs
-(``tests.test_x``) through the package, and discovery through the modules that import
-``tests.support``, which it loads in full before running any of them.
-``test_storage_mount_table_injection`` is one of those and checks that the guard is on.
+With the repo root as the top-level directory, discovery imports this package before any
+test module, as module runs (``python -m unittest tests.test_x``) do, so the guard below is
+on in every run, single-module ``-p`` runs included. Plain ``discover -s tests`` imports it
+only through modules that import ``tests.support``.
+``test_storage_mount_table_injection`` checks that the guard is on.
 """
 from tests.support.mountinfo import forbid_host_mount_table
 
