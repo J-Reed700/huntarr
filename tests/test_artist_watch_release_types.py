@@ -1,0 +1,68 @@
+"""ACQ-7: a followed artist's release types (e.g. "single") reach the
+MusicBrainz release-group query, so wanting singles actually finds them."""
+from __future__ import annotations
+
+import os
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+from huntarr import mb, pipeline
+from huntarr.config import HuntarrConfig
+from huntarr.state import HuntarrState
+
+MBID = "a74b1b7f-71a5-4011-9441-d0b5e4122711"
+
+
+class ArtistWatchReleaseTypeTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.addCleanup(self._td.cleanup)
+        with mock.patch.dict(os.environ, {"HUNTARR_STATE_DIR": self._td.name}, clear=True):
+            self.cfg = HuntarrConfig.from_env()
+        self.queries: list[dict] = []
+        today = time.strftime("%Y-%m-%d")
+        self.catalogue = [
+            {"id": "rg-album", "title": "LP", "primary-type": "Album", "first-release-date": today},
+            {"id": "rg-single", "title": "Hit Single", "primary-type": "Single", "first-release-date": today},
+        ]
+
+    def _mb_get(self, path: str, params: dict, **_kw) -> dict:
+        self.queries.append(dict(params))
+        types = {t.lower() for t in params["type"].split("|")}
+        page = [rg for rg in self.catalogue if rg["primary-type"].lower() in types]
+        return {"release-groups": page, "release-group-count": len(page)}
+
+    def _watch(self, want_types: str) -> HuntarrState:
+        st = HuntarrState(self.cfg.state_db)
+        self.addCleanup(st.close)
+        st.follow_artist(MBID, "Band")
+        st.set_artist_option(MBID, want_types=want_types)
+        st._conn.execute("UPDATE artists SET followed_ts=?", (int(time.time()) - 30 * 86_400,))
+        st._conn.commit()
+        with mock.patch.object(mb, "mb_get", side_effect=self._mb_get), \
+             mock.patch.object(mb, "rg_track_count", return_value=10):
+            pipeline.watch_artists(self.cfg, st, None, time.time() + 60)
+        return st
+
+    def _queried_types(self) -> set[str]:
+        self.assertTrue(self.queries, "MusicBrainz was never queried")
+        return {t for q in self.queries for t in q["type"].split("|")}
+
+    def test_single_want_type_is_sent_to_musicbrainz(self) -> None:
+        """ACQ-7: want_types "album,single" queries MB for singles too."""
+        st = self._watch("album,single")
+        self.assertIn("single", self._queried_types(), "ACQ-7: singles were never requested from MusicBrainz")
+        self.assertIsNotNone(st.want_by_key("release:rg:rg-single"), "ACQ-7: a wanted single was never auto-wanted")
+        self.assertIsNotNone(st.want_by_key("release:rg:rg-album"))
+
+    def test_default_types_query_album_and_ep_only(self) -> None:
+        """ACQ-7: the default want types keep the album|ep query."""
+        st = self._watch("album,ep")
+        self.assertEqual(self._queried_types(), {"album", "ep"})
+        self.assertIsNone(st.want_by_key("release:rg:rg-single"))
+
+
+if __name__ == "__main__":
+    unittest.main()

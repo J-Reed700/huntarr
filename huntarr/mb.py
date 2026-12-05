@@ -13,6 +13,7 @@ import threading
 import time
 import urllib.parse
 from collections import Counter, OrderedDict
+from collections.abc import Iterable
 
 from huntarr.config import HuntarrConfig
 from huntarr.domain import extract_year
@@ -36,6 +37,8 @@ _client = PoliteClient(timeout=MB_TIMEOUT, min_interval=_MIN_INTERVAL)
 _cache_lock = threading.Lock()
 _cache: OrderedDict[str, tuple[float, object]] = OrderedDict()
 
+# Release-group primary types MusicBrainz filters on ("live" is a secondary type).
+_PRIMARY_TYPES = ("album", "single", "ep", "broadcast", "other")
 _LUCENE_SPECIAL_RE = re.compile(r'([+\-!(){}[\]^"~*?:\\/])')
 _LUCENE_BOOL_RE = re.compile(r"\b(AND|OR|NOT)\b")
 
@@ -239,15 +242,20 @@ def search(kind: str, query: str, offset: int = 0) -> list[dict]:
         and (rg.get("primary-type") or "Album") in ("Album", "EP", "Single")]
 
 
-def artist_release_groups(artist_id: str) -> list[dict]:
-    """Album/EP release-groups for an artist (paginated up to 500),
-    studio-first then newest."""
+def artist_release_groups(artist_id: str, types: Iterable[str] = ("album", "ep")) -> list[dict]:
+    """An artist's release-groups of the given primary *types* (paginated up
+    to 500), studio-first then newest. Other names, such as the secondary
+    type "live", are ignored; no primary type at all returns nothing."""
+    wanted = set(types)
+    type_filter = "|".join(t for t in _PRIMARY_TYPES if t in wanted)
+    if not type_filter:
+        return []
     rgs: list[dict] = []
     seen_ids: set[str] = set()
     for offset in range(0, 500, 100):
         data = mb_get(
             "/release-group",
-            {"artist": artist_id, "type": "album|ep", "limit": 100, "offset": offset},
+            {"artist": artist_id, "type": type_filter, "limit": 100, "offset": offset},
         )
         page = data.get("release-groups") or []
         for rg in page:
