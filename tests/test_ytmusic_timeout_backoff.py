@@ -130,8 +130,8 @@ class YtMusicTimeoutBackoffTests(unittest.TestCase):
         self.assertGreater(want.next_attempt_ts, time.time())
 
     def test_unrunnable_ytdlp_is_a_ytmusic_miss_not_a_hunt_crash(self) -> None:
-        """ACQ-1: an OSError starting yt-dlp is a YtMusicError: every want
-        records backoff, the hunt carries on, and the playlist is not
+        """ACQ-1: yt-dlp that cannot be executed never crashes the hunt: every
+        want records backoff, the hunt carries on, and the playlist is not
         blamed for a broken yt-dlp install."""
         path_env = install_fake_ytdlp(self.bin, "", interpreter="/nonexistent/interpreter")
         first, second = self._want("sp:1"), self._want("sp:2")
@@ -145,6 +145,55 @@ class YtMusicTimeoutBackoffTests(unittest.TestCase):
             self._assert_backed_off_once(want_id)
             self.assertEqual(self.st.tried_candidates(want_id), set())
         self.assertEqual(list(self.drop.glob(".huntarr_yt_*")), [])
+
+    def test_unrunnable_ytdlp_warns_once_and_skips_the_tier_for_the_pass(self) -> None:
+        """Review D-7: yt-dlp that cannot be executed is a misconfiguration,
+        not a miss to retry quietly: one WARNING, and no further YouTube
+        Music attempt for the rest of the pass."""
+        path_env = install_fake_ytdlp(self.bin, "", interpreter="/nonexistent/interpreter")
+        self._want("sp:1")
+        self._want("sp:2")
+        slskd = mock.MagicMock()
+        slskd.search.return_value = []
+        with (
+            mock.patch.dict(os.environ, path_env),
+            mock.patch.object(ytmusic, "search_albums", return_value=[_candidate()]) as search,
+            self.assertLogs("huntarr", "INFO") as logs,
+        ):
+            hunting.hunt(self.cfg, self.st, slskd, None, True, 2, time.time() + 600)
+        self.assertEqual(search.call_count, 1, "D-7: the YouTube Music tier ran again after yt-dlp could not start")
+        unrunnable = [r.levelname for r in logs.records if "could not run yt-dlp" in r.getMessage()]
+        self.assertEqual(unrunnable, ["WARNING"], logs.output)
+
+    def test_environment_errors_are_unavailable_not_a_failed_candidate(self) -> None:
+        """Review D-7: no yt-dlp on PATH, or no drop folder, says nothing
+        about the candidate: YtMusicUnavailable, never a plain YtMusicError."""
+        empty_bin = self.tmp / "empty-bin"
+        empty_bin.mkdir()
+        with mock.patch.dict(os.environ, {"PATH": str(empty_bin)}):
+            with self.assertRaises(ytmusic.YtMusicUnavailable, msg="D-7: missing yt-dlp"):
+                ytmusic.download_album(self.cfg, _candidate())
+        self.drop.rmdir()
+        try:
+            with mock.patch.dict(os.environ, install_fake_ytdlp(self.bin, WRITE_ONE_TRACK)):
+                with self.assertRaises(ytmusic.YtMusicUnavailable, msg="D-7: missing drop folder"):
+                    ytmusic.download_album(self.cfg, _candidate())
+        finally:
+            self.drop.mkdir()
+
+    @unittest.skipIf(os.geteuid() == 0, "root can write to a read-only folder")
+    def test_read_only_drop_folder_does_not_blame_the_playlist(self) -> None:
+        """Review D-7: an unwritable drop folder backs the want off without
+        marking the playlist tried."""
+        want_id = self._want("sp:1")
+        self.drop.chmod(0o555)
+        try:
+            with mock.patch.dict(os.environ, install_fake_ytdlp(self.bin, WRITE_ONE_TRACK)):
+                self._hunt(time.time() + 600)
+        finally:
+            self.drop.chmod(0o755)
+        self.assertEqual(self.st.tried_candidates(want_id), set())
+        self._assert_backed_off_once(want_id)
 
     def test_local_error_after_download_fails_the_candidate_not_the_hunt(self) -> None:
         """ACQ-1: an OSError once yt-dlp has run (here the staging folder
@@ -212,9 +261,9 @@ class YtMusicTimeoutBackoffTests(unittest.TestCase):
         pids_file = self.tmp / "pids"
         want_id = self._want("sp:1")
         env = {**install_fake_ytdlp(self.bin, HANG_WITH_GRANDCHILD), "FAKE_YTDLP_PIDS": str(pids_file)}
-        with mock.patch.dict(os.environ, env):
+        with mock.patch.dict(os.environ, env), mock.patch.object(ytmusic, "_DEADLINE_MARGIN_S", 0.0):
             started = time.monotonic()
-            self._hunt(time.time() + ytmusic._DEADLINE_MARGIN_S + 3.0)
+            self._hunt(time.time() + 3.0)
             elapsed = time.monotonic() - started
         ytdlp_pid, grandchild_pid = _read_pids(pids_file)
         self.pids += [ytdlp_pid, grandchild_pid]
@@ -224,6 +273,24 @@ class YtMusicTimeoutBackoffTests(unittest.TestCase):
         self.assertEqual(list(self.drop.glob(".huntarr_yt_*")), [])
         self.assertEqual(self.st.tried_candidates(want_id), set())
         self._assert_backed_off_once(want_id)
+
+    def test_timeout_with_a_distant_deadline_fails_the_candidate(self) -> None:
+        """Review D-8: yt-dlp outliving its own time limit, with the pass
+        deadline far off, is a failed candidate (tried, WARNING "timed out"),
+        not a deferral that retries the same stuck playlist every pass."""
+        pids_file = self.tmp / "pids"
+        want_id = self._want("sp:1")
+        env = {**install_fake_ytdlp(self.bin, HANG_WITH_GRANDCHILD), "FAKE_YTDLP_PIDS": str(pids_file)}
+        with (
+            mock.patch.dict(os.environ, env),
+            mock.patch.object(ytmusic, "_download_timeout_s", return_value=1.0),
+            self.assertLogs("huntarr", "WARNING") as logs,
+        ):
+            self._hunt(time.time() + 600)
+        self.pids += list(_read_pids(pids_file))
+        self.assertEqual(self.st.tried_candidates(want_id), {("ytmusic", PLAYLIST_ID)})
+        self.assertTrue(any("timed out" in line for line in logs.output), logs.output)
+        self.assertEqual(list(self.drop.glob(".huntarr_yt_*")), [])
 
     def test_stale_staging_folders_are_swept_before_a_download(self) -> None:
         """ACQ-1: staging folders orphaned by a killed run are swept once past
