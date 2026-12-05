@@ -15,6 +15,7 @@ from huntarr.config import HuntarrConfig, clear_config_cache
 from huntarr.dockerctl import DockerClient
 from huntarr.jobs import Jobs
 from huntarr.web import server as web_server
+from tests.support.mountinfo import fake_mountinfo
 
 
 def _http_req(
@@ -59,6 +60,7 @@ class PortabilityTests(unittest.TestCase):
             "HUNTARR_STATE_DIR": str(self.state_dir),
             "HUNTARR_MUSIC_ROOT": str(self.music_dir),
             "HUNTARR_UI_PORT": "0",
+            "HUNTARR_MOUNTINFO": fake_mountinfo(self.root),
         }
         orig_exists = Path.exists
 
@@ -202,6 +204,7 @@ class PortabilityTests(unittest.TestCase):
                 srv.server_close()
 
     def test_quarantine_enabled_env_and_docker_exec_empty_user(self) -> None:
+        orig_exists = Path.exists
         with mock.patch.dict(
             os.environ,
             {
@@ -210,9 +213,13 @@ class PortabilityTests(unittest.TestCase):
                 "HUNTARR_QUARANTINE_DIR": "",
             },
             clear=True,
+        ), mock.patch.object(
+            Path, "exists", autospec=True,
+            side_effect=lambda p: str(p) != "/quarantine" and orig_exists(p),
         ):
             clear_config_cache()
             cfg = HuntarrConfig.from_env()
+            # Empty means unset (CI-6): disabled because no /quarantine is mounted.
             self.assertFalse(cfg.quarantine_enabled)
 
         q_dir = self.root / "q"

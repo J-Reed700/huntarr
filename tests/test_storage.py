@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from huntarr.storage import MountProbe, enclosing_mount, probe, summary
+from tests.support.mountinfo import fake_mountinfo
 
 MOUNTINFO = """\
 22 1 0:21 / / rw,relatime - overlay overlay rw
@@ -39,7 +40,7 @@ class EnclosingMountTests(unittest.TestCase):
 class ProbeTests(unittest.TestCase):
     def test_missing_leaf_under_live_ancestor(self):
         with tempfile.TemporaryDirectory() as d:
-            p = probe(os.path.join(d, "not", "here"))
+            p = probe(os.path.join(d, "not", "here"), mountinfo=fake_mountinfo(d))
             self.assertTrue(p.live)
             self.assertFalse(p.exists)
             self.assertIn("does not exist", p.reason(None) or "")
