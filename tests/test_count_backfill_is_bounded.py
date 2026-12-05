@@ -13,7 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from huntarr.web import common
+from huntarr import count_backfill
 
 
 def _backfill_threads() -> list[threading.Thread]:
@@ -53,20 +53,20 @@ class CountBackfill(unittest.TestCase):
     def test_burst_of_requests_uses_one_worker(self) -> None:
         """OPS-9: N concurrent backfill requests must not start N threads."""
         for i in range(8):
-            common.fetch_counts_async(self.cfg, [(f"k{i}", f"rg{i}")])
+            count_backfill.submit(self.cfg, [(f"k{i}", f"rg{i}")])
         self.assertLessEqual(len(_backfill_threads()), 1, "OPS-9: one thread per request")
         self._drain(8)
 
     def test_duplicate_requests_are_fetched_once(self) -> None:
         """OPS-9: the same release group queued repeatedly is looked up once."""
         for _ in range(5):
-            common.fetch_counts_async(self.cfg, [("k1", "rg1")])
+            count_backfill.submit(self.cfg, [("k1", "rg1")])
         self._drain(1)
         self.assertEqual(self.calls.count("rg1"), 1, "OPS-9: duplicate MusicBrainz lookups")
 
     def test_queue_is_bounded(self) -> None:
         """OPS-9: a flood of distinct requests is capped, not queued without limit."""
-        common.fetch_counts_async(self.cfg, [(f"k{i}", f"rg{i}") for i in range(5000)])
+        count_backfill.submit(self.cfg, [(f"k{i}", f"rg{i}") for i in range(5000)])
         self._drain(1)
         self.assertLess(len(self.calls), 5000, "OPS-9: unbounded backfill queue")
 
