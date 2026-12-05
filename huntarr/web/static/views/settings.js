@@ -1,6 +1,10 @@
 import { api, h, mount, fmt, toast, action, confirm, refreshStatusSoon, session, can, isAdmin, logout, modal, uid, isSafeHref } from "../app.js";
 import { field, blockButton, createTabs, debouncedInput } from "./_shared.js";
 
+// Spotify sync runs only on the sp_dc cookie (sync_ready); a developer app's
+// refresh token reaches the Web API alone (api_ready).
+const APP_ONLY = "Developer app linked — sync needs an sp_dc cookie";
+
 export default {
   async render(root, r, scope) {
     const op = can("operator");
@@ -57,16 +61,20 @@ export default {
       // the label says what a press does next (Show/Hide); it carries the state, so no aria-pressed on top
       const reveal = h("button", { class: "btn ghost", type: "button", "aria-controls": spdc.id, onClick: () => { const show = spdc.type === "password"; spdc.type = show ? "text" : "password"; reveal.textContent = show ? "Hide" : "Show"; } }, "Show");
       const cid = h("input", { class: "input", placeholder: "Client ID" }), csec = h("input", { class: "input", type: "password", placeholder: "Client Secret" }), paste = h("input", { class: "input", placeholder: "Paste the 127.0.0.1/callback?code=… URL" });
-      const status = sp.connected ? (sp.last_sync?.error ? h("div", { class: "notice bad mb" }, h("div", { class: "body" }, h("b", {}, "Connected, but the last sync failed: "), sp.last_sync.error)) : h("div", { class: "notice good mb" }, h("div", { class: "body" }, h("b", {}, "Connected "), `via ${sp.cookie_auth ? "sp_dc cookie" : "developer app"}`, sp.last_sync ? ` · last sync ${sp.last_sync.status}${sp.last_sync.requests ? ` (${sp.last_sync.requests} requests)` : ""}` : ""))) : h("div", { class: "notice warn mb" }, h("div", { class: "body" }, h("b", {}, "Not connected.")));
+      const lastSync = sp.last_sync ? ` · last sync ${sp.last_sync.status}${sp.last_sync.requests ? ` (${sp.last_sync.requests} requests)` : ""}` : "";
+      const status = !sp.sync_ready ? h("div", { class: "notice warn mb" }, h("div", { class: "body" }, h("b", {}, sp.api_ready ? APP_ONLY : "Not connected.")))
+        : sp.last_sync?.error ? h("div", { class: "notice bad mb" }, h("div", { class: "body" }, h("b", {}, "Connected, but the last sync failed: "), sp.last_sync.error))
+        : h("div", { class: "notice good mb" }, h("div", { class: "body" }, h("b", {}, "Connected"), lastSync));
       mount(out, status,
         h("div", { class: "grid c2" },
           h("div", { class: "card accent" }, h("h3", {}, "Browser cookie (recommended)"), h("div", { class: "hint mb" }, "No dev app, no Premium gate. On a computer logged into ", h("b", {}, "open.spotify.com"), ": DevTools (F12) → Application → Cookies → https://open.spotify.com → copy ", h("b", {}, "sp_dc"), ". Lasts about a year. ", sp.proxy ? "Spotify traffic egresses through the VPN proxy." : ""),
             h("div", { class: "row nowrap" }, spdc, reveal, h("button", { class: "btn primary", onClick: action(null, async () => { const r = await api("/api/spotify/spdc", { sp_dc: spdc.value.trim() }); toast(`Connected as ${r.user} — syncing`, "ok"); reload(); refreshStatusSoon(); }) }, "Connect"))),
           h("div", { class: "card" }, h("h3", {}, "Developer app"), h("div", { class: "hint mb" }, "Create an app at developer.spotify.com/dashboard with redirect URI exactly ", h("code", { class: "mono" }, "http://127.0.0.1:8888/callback"), " (Spotify rejects localhost / https / trailing slash)."),
-            h("div", { class: "stack" }, h("div", { class: "row nowrap" }, cid, csec, h("button", { class: "btn", onClick: action(null, async () => { await api("/api/spotify/creds", { client_id: cid.value.trim(), client_secret: csec.value.trim() }); toast("Saved", "ok"); }) }, "Save")),
+            h("div", { class: "stack" }, h("div", { class: "row nowrap" }, cid, csec, h("button", { class: "btn", onClick: action(null, async () => { await api("/api/spotify/creds", { client_id: cid.value.trim(), client_secret: csec.value.trim() }); toast("Saved", "ok"); reload(); }) }, "Save")),
+              sp.creds_saved ? h("button", { class: "btn sm ghost danger", onClick: action(null, async () => { if (await confirm({ title: "Clear saved app credentials?", body: "Forgets the Client ID and Secret saved here. A pair set in the environment still applies.", ok: "Clear", danger: true })) { await api("/api/spotify/creds/clear", {}); toast("App credentials cleared", "ok"); reload(); } }) }, "Clear saved app credentials") : null,
               h("button", { class: "btn ghost", onClick: action(null, async () => { const r = await api("/api/spotify/auth_url"); if (!isSafeHref(r.url)) throw new Error("Spotify sent an approval URL that is not http(s)"); window.open(r.url, "_blank", "noopener,noreferrer"); toast(h("span", {}, "Opened Spotify approval — ", h("a", { href: r.url, target: "_blank", rel: "noopener noreferrer", class: "acc" }, "open link if blocked")), "ok", 10000); }) }, "Open Spotify approval…"),
-              h("div", { class: "row nowrap" }, paste, h("button", { class: "btn", onClick: action(null, async () => { await api("/api/spotify/exchange", { url: paste.value.trim() }); toast("Connected", "ok"); reload(); }) }, "Connect"))))),
-        sp.connected ? h("div", { class: "row mt" }, h("button", { class: "btn sm danger", onClick: action(null, async () => { if (await confirm({ title: "Disconnect Spotify?", body: "Removes the stored token/cookie. The cache stays.", ok: "Disconnect", danger: true })) { await api("/api/spotify/disconnect", {}); reload(); } }) }, "Disconnect")) : null);
+              h("div", { class: "row nowrap" }, paste, h("button", { class: "btn", onClick: action(null, async () => { const r = await api("/api/spotify/exchange", { url: paste.value.trim() }); toast(r.sync_ready ? "Connected" : APP_ONLY, "ok"); reload(); }) }, "Connect"))))),
+        sp.api_ready || sp.sync_ready ? h("div", { class: "row mt" }, h("button", { class: "btn sm danger", onClick: action(null, async () => { if (await confirm({ title: "Disconnect Spotify?", body: "Removes the stored token/cookie. The cache stays.", ok: "Disconnect", danger: true })) { await api("/api/spotify/disconnect", {}); reload(); } }) }, "Disconnect")) : null);
     }
 
     async function ytmusic(scope, out, reload) {
@@ -267,7 +275,7 @@ export default {
               : "free tier (drop dir ready)";
       mount(out, h("div", { class: "grid c2" },
         h("div", { class: "card" }, h("h3", {}, "Connections"),
-          conn("Spotify", st.spotify.connected, st.spotify.connected ? (st.spotify.cookie_auth ? "sp_dc cookie" : "dev app") : ""),
+          conn("Spotify", st.spotify.sync_ready, st.spotify.sync_ready ? "sp_dc cookie" : st.spotify.api_ready ? "developer app — sync needs sp_dc" : ""),
           conn("YouTube Music", Boolean(yt.configured && yt.ytdlp_available), ytDetail),
           conn("slskd", st.slskd.configured, st.slskd.url),
           conn("Navidrome", st.navidrome.configured, st.navidrome.url),
