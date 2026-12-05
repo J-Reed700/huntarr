@@ -26,7 +26,6 @@ import logging
 import threading
 import time
 import zlib
-from collections import Counter
 from pathlib import Path
 from typing import TYPE_CHECKING
 
