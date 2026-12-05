@@ -19,7 +19,7 @@ from unittest import mock
 from huntarr import db as huntarr_db, scheduler
 from huntarr.jobs import Jobs
 from tests.job_rows import seed_job
-from tests.scheduler_harness import make_cfg
+from tests.scheduler_harness import FakeClock, make_cfg, run_scheduler
 
 
 class _PassChild:
@@ -117,6 +117,15 @@ class HousekeeperThread(unittest.TestCase):
         housekeeper.wake()
         self.assertTrue(ran.acquire(timeout=5), "housekeeping died after a failing run")
         housekeeper.stop(1.0)
+
+    def test_every_cycle_wakes_housekeeping_once(self) -> None:
+        """R2 NIT-1: the supervisor wakes housekeeping once per finished cycle."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        cfg = make_cfg(Path(tmp.name), interval=300)
+        with mock.patch.object(scheduler._Housekeeper, "wake", autospec=True) as wake:
+            run_scheduler(cfg, cycles=3, clock=FakeClock(stop_at=10_000))
+        self.assertEqual(wake.call_count, 3, "R2 NIT-1: housekeeping not woken once per cycle")
 
 
 class IdleReconcile(unittest.TestCase):
