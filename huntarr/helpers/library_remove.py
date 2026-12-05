@@ -118,8 +118,10 @@ class Entry:
     ALBUM = "album"
     ART_SRC = "art_src"
     ART_DST = "art_dst"
-    MOVED = "moved"
+    MOVED = "moved"     # no error recorded: its file may be in quarantine
+    DONE = "done"       # the run dropped its beets row (known from a journal)
     ERROR = "error"
+    REF = "ref"         # journal marks: the entry an error or a done is about
 
 
 def space_needed(nbytes: int) -> int:
@@ -260,7 +262,8 @@ class _Journal:
     """Append-only JSONL record of a removal run. Every record is fsynced
     before the change it describes, so undo can replay a run that died
     part-way. Records: ``item`` / ``album`` / ``extra`` intents (each with
-    the exact quarantine destination) and ``error`` reports."""
+    the exact quarantine destination), ``error`` reports, and ``done`` marks
+    once beets' row of an item or album is gone."""
 
     def __init__(self, path: Path) -> None:
         self._fh = open(path, "a", encoding="utf-8")
@@ -275,7 +278,10 @@ class _Journal:
 
     def error(self, ref: str, message: str) -> None:
         self.errors.append(message)
-        self.write({Entry.OP: "error", "ref": ref, Entry.ERROR: message})
+        self.write({Entry.OP: "error", Entry.REF: ref, Entry.ERROR: message})
+
+    def done(self, ref: str) -> None:
+        self.write({Entry.OP: "done", Entry.REF: ref})
 
     def close(self) -> None:
         self._fh.close()
@@ -291,12 +297,14 @@ def _entry_ref(op: str, entry: dict) -> str:
 
 def _run_entries(manifest: dict, run_dir: Path) -> dict:
     """``items`` / ``albums`` / ``extras`` / ``errors`` of a run: replayed from
-    its journal, or read inline from a manifest that predates the journal."""
+    its journal, or read inline from a manifest that predates the journal
+    (written whole, with its result, so it needs no ``done``)."""
     journal = run_dir / JOURNAL_NAME
     if not journal.is_file():
         return {k: manifest.get(k) or [] for k in (Entry.ITEMS, Entry.ALBUMS, Entry.EXTRAS, Entry.ERRORS)}
     out: dict = {Entry.ITEMS: [], Entry.ALBUMS: [], Entry.EXTRAS: [], Entry.ERRORS: []}
     failed: dict[str, str] = {}
+    done: set[str] = set()
     with open(journal, encoding="utf-8") as fh:
         for line in fh:
             try:
@@ -306,13 +314,17 @@ def _run_entries(manifest: dict, run_dir: Path) -> dict:
             op = rec.get(Entry.OP)
             if op == "error":
                 out[Entry.ERRORS].append(rec[Entry.ERROR])
-                failed[rec["ref"]] = rec[Entry.ERROR]
+                failed[rec[Entry.REF]] = rec[Entry.ERROR]
+            elif op == "done":
+                done.add(rec[Entry.REF])
             elif op in _ENTRY_LISTS:
                 out[_ENTRY_LISTS[op]].append(rec)
     for op, name in _ENTRY_LISTS.items():
         for entry in out[name]:
             entry[Entry.ERROR] = failed.get(_entry_ref(op, entry))
             entry[Entry.MOVED] = entry[Entry.ERROR] is None
+            if op != "extra":
+                entry[Entry.DONE] = _entry_ref(op, entry) in done
     return out
 
 
@@ -715,6 +727,7 @@ class _Removal:
             self._conn.execute(f"DELETE FROM {kind}_attributes WHERE entity_id=?", (row_id,))
             self._conn.execute(f"DELETE FROM {kind}s WHERE id=?", (row_id,))
             self._conn.commit()
+            self._journal.done(f"{kind}:{row_id}")
             return ""
         except sqlite3.Error as exc:
             self._conn.rollback()
