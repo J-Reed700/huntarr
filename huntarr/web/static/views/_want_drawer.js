@@ -1,6 +1,6 @@
 /* Want detail drawer, want editor, request actions, and MusicBrainz artist drawer. */
-import { api, h, mount, fmt, toast, busy, action, drawer, modal, confirm, cover, artUrl, navigate, link, qs, refreshStatusSoon, can } from "../app.js";
-import { statusBadge, ownedBadge, field, passToast } from "./_primitives.js";
+import { api, h, mount, fmt, toast, busy, action, drawer, modal, confirm, cover, artUrl, navigate, link, qs, refreshStatusSoon, can, passToast } from "../app.js";
+import { statusBadge, ownedBadge, field } from "./_primitives.js";
 import { pickCandidates, pickYtMusic } from "./_pickers.js";
 import { openAlbum } from "./_library_drawers.js";
 
@@ -16,7 +16,7 @@ export function ownedOrWant(x) {
 
 export async function requestAlbum(btn, x, force = false) {
   const r = await busy(btn, api("/api/request", { rgid: x.rgid, artist: x.artist, album: x.album, year: x.year, force }));
-  if (r.added) { toast(`Requested ${x.artist} — ${x.album}`, "ok"); refreshStatusSoon(); if (btn) { btn.textContent = "Requested"; btn.disabled = true; } return true; }
+  if (r.added) { passToast(`Requested ${x.artist} — ${x.album}`, r); refreshStatusSoon(); if (btn) { btn.textContent = "Requested"; btn.disabled = true; } return true; }
   if (r.owned) { toast(`Already owned (${r.have}/${r.expected}) — tap again to force`, "warn"); if (btn) { btn.textContent = "Force"; btn.onclick = action(btn, () => requestAlbum(btn, x, true)); } return false; }
   toast("Already in the queue", ""); return false;
 }
@@ -104,7 +104,7 @@ export async function openMbArtist(id, name) {
       h("div", { class: "chips" }, ...types.map(t => { const c = h("span", { class: "chip" + (filt.has(t) ? " active" : ""), onClick: () => { filt.has(t) ? filt.delete(t) : filt.add(t); c.classList.toggle("active"); render(); } }, t, h("span", { class: "n" }, albums.filter(a => (a.type || "other").toLowerCase() === t).length)); return c; })),
       h("span", { class: "ml-auto" }),
       can("operator") ? h("button", { class: "btn sm", onClick: action(null, async () => { const r = await api("/api/follow", { id, name }); toast(r.added ? `Following ${name} — new releases auto-want` : "Already following", "ok"); }) }, "Follow") : null,
-      can("operator") ? h("button", { class: "btn sm primary", onClick: action(null, async () => { if (!(await confirm({ title: `Request all ${[...filt].join("/")} releases?`, body: "Owned albums are skipped automatically.", ok: "Request" }))) return; const r = await api("/api/request_artist", { id, name, types: [...filt] }); toast(`${r.added} queued · ${r.skipped_owned} already owned`, "ok"); refreshStatusSoon(); }) }, "Request all") : null),
+      can("operator") ? h("button", { class: "btn sm primary", onClick: action(null, async () => { if (!(await confirm({ title: `Request all ${[...filt].join("/")} releases?`, body: "Owned albums are skipped automatically.", ok: "Request" }))) return; const r = await api("/api/request_artist", { id, name, types: [...filt] }); passToast(`${r.added} queued · ${r.skipped_owned} already owned`, r); refreshStatusSoon(); }) }, "Request all") : null),
     list);
   render();
 }

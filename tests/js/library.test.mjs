@@ -126,3 +126,23 @@ test("X2: the removal drawer shows no blocked badge and its undo confirm leaves 
   assert.match(text, /blocklist is not changed/i, "X2: the undo confirm must say the blocklist is left as it is");
   b.overlay.closeAllOverlays();
 });
+
+test("R2-6: a batch sent one request at a time words the pass by its worst answer", async () => {
+  let failing = 0;
+  b.route("/api/library/want", (_url, body) => ({ added: true, pass_request: body.album_id === failing ? "failed" : "queued" }));
+  await b.navigate("#/library?tab=albums&r26=1", () => b.app.sel.label === "albums");
+  const toasts = () => b.$$("#toasts .toast");
+  const complete = async () => {
+    b.app.sel.set(1, { id: 1 }, true);
+    b.app.sel.set(2, { id: 2 }, true);
+    const n = toasts().length;
+    b.button("Complete", b.$("#selbar")).click();
+    return until(() => toasts().length > n && toasts().at(-1), { what: "the batch toast" });
+  };
+  let t = await complete();
+  assert.equal(t.textContent, "2 gap-fill wants. A pass is queued");
+  failing = 2;
+  t = await complete();
+  assert.equal(t.textContent, "Saved, but no pass could be queued — see the logs", "R2-6: one request of the batch could not queue its pass");
+  assert.ok(t.classList.contains("warn"));
+});

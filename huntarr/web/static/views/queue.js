@@ -1,5 +1,5 @@
-import { api, h, mount, fmt, toast, action, busy, sel, setQuery, confirm, refreshStatusSoon, setTopActions, store, can } from "../app.js";
-import { openWant, pickCandidates, pickYtMusic, openJob, statusBadge, debouncedInput, passToast } from "./_shared.js";
+import { api, h, mount, fmt, toast, action, busy, sel, setQuery, confirm, refreshStatusSoon, setTopActions, store, can, passToast } from "../app.js";
+import { openWant, pickCandidates, pickYtMusic, openJob, statusBadge, debouncedInput } from "./_shared.js";
 
 const STATUSES = ["wanted", "grabbed", "exhausted", "done", "skipped"];
 
@@ -13,7 +13,7 @@ export default {
     const sortSel = h("select", { class: "select sm" }, ...[["updated", "Recently updated"], ["created", "Newest"], ["artist", "Artist"], ["attempts", "Most attempts"], ["status", "Status"]].map(([v, l]) => h("option", { value: v, selected: sort === v }, l)));
     const table = h("div", {});
     const head = h("div", { class: "row between mb" });
-    if (op) setTopActions(h("button", { class: "btn sm primary", onClick: action(null, async () => { const r = await api("/api/pass", {}); toast(r.detail); }) }, "Run pass"));
+    if (op) setTopActions(h("button", { class: "btn sm primary", onClick: action(null, async () => { passToast("", await api("/api/pass", {})); }) }, "Run pass"));
     mount(root,
       h("div", { class: "page-head" }, h("div", {}, h("h1", {}, "Queue"), h("div", { class: "sub" }, "Every want and where it is in its life. Grabbed wants show live slskd progress; exhausted ones need a manual pick."))),
       h("div", { class: "filterbar" }, input, chips, srcSel, sortSel, h("button", { class: "btn sm ghost ml-auto", onClick: () => load() }, "↻")),

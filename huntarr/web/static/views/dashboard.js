@@ -1,10 +1,10 @@
-import { api, h, mount, fmt, toast, action, link, cover, artUrl, setTopActions, refreshStatusSoon, can } from "../app.js";
+import { api, h, mount, fmt, action, link, cover, artUrl, setTopActions, refreshStatusSoon, can, passToast } from "../app.js";
 import { openWant, openJob, statusBadge, statCard } from "./_shared.js";
 
 export default {
   async render(root, r, scope) {
     const op = can("operator");
-    if (op) setTopActions(h("button", { class: "btn sm primary", onClick: action(null, async () => { const r = await api("/api/pass", {}); toast(r.detail); refreshStatusSoon(); }) }, "Run pass"));
+    if (op) setTopActions(h("button", { class: "btn sm primary", onClick: action(null, async () => { passToast("", await api("/api/pass", {})); refreshStatusSoon(); }) }, "Run pass"));
     const stats = h("div", { class: "stats mb" });
     const left = h("div", { class: "stack" }), right = h("div", { class: "stack" });
     mount(root, stats, h("div", { class: "spread" }, left, right));

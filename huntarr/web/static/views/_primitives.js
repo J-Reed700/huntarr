@@ -96,14 +96,6 @@ export async function confirmBeetsRun(body, label = "Run") {
   return res;
 }
 
-// /api/add, /api/retry and /api/artist_check ask the hunt loop for a pass and
-// answer pass_queued. `done` says what was saved; the rest says, in the same
-// words everywhere, whether a pass is coming.
-export function passToast(done, r) {
-  if (r?.pass_queued === true) toast(`${done} — a pass is queued`, "ok");
-  else toast("Saved, but no pass could be queued — see the logs", "warn", 6000);
-}
-
 export async function queueDownload({ title, item_ids = [], album_ids = [], artists = [] }) {
   const est = await api("/api/downloads/estimate", { item_ids, album_ids, artists });
   if (!est.count) { toast("Nothing on disk to download", "warn"); return null; }

@@ -1,7 +1,7 @@
 /* App core (huntarr/web/static/app.js) booted in the fake browser. */
 import { test, before, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { bootApp, until, sameNode } from "./support/browser.mjs";
+import { bootApp, until, sameNode, reply } from "./support/browser.mjs";
 
 // what an older version left in this browser's storage
 const LEGACY = { huntarr_token: "stale-token", beet_hist: JSON.stringify([{ cmd: "beet ls", ts: 1 }]), lib_view: "list" };
@@ -112,4 +112,23 @@ test("UI-6: drawer() is labelled by its title, takes focus, traps Tab and restor
   await until(() => !box.isConnected, { what: "drawer teardown" });
   sameNode(b.document.activeElement, opener, "UI-6: closing the drawer must return focus to the opener");
   opener.remove();
+});
+
+test("R2-6: Run pass words the pass as pass_request says, and a 503 is an error, not a save", async () => {
+  let res = { detail: "pass requested (runs now or right after the current pass)", pass_request: "queued" };
+  b.route("/api/pass", () => res);
+  const run = await until(() => b.button("Run pass", b.$("#side-status")), { what: "the side panel's Run pass" });
+  const toasts = () => b.$$("#toasts .toast");
+  const press = async () => {
+    const n = toasts().length;
+    run.click();
+    return until(() => toasts().length > n && toasts().at(-1), { what: "the Run pass toast" });
+  };
+  let t = await press();
+  assert.equal(t.textContent, "A pass is queued", "R2-6: the server queued the pass, in the shared words");
+  assert.ok(t.classList.contains("ok"));
+  res = reply(503, { error: "pass request could not be recorded", pass_request: "failed" });
+  t = await press();
+  assert.equal(t.textContent, "pass request could not be recorded", "R2-6: nothing was saved, so the failure is the server's error");
+  assert.ok(t.classList.contains("bad"));
 });

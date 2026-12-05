@@ -15,13 +15,18 @@ test("X1: no message says a pass was spawned; actions only ask for one", () => {
   assert.deepEqual(stale, [], "X1: a pass is requested and starts shortly (or after the running one); nothing spawns it");
 });
 
-test("R2-6: one helper words whether a pass is queued, and every request that queues one reports through it", () => {
+// Every route that can ask the hunt loop for a pass, each answering pass_request.
+const ASKS_FOR_A_PASS = /api\("\/api\/(pass|add|request|retry|artist_check|request_artist|request_bulk|recovery\/requeue|spotify\/request|spotify\/spdc|spotify\/exchange|library\/want|playlist_toggle|resolve_url)"/g;
+
+test("R2-6: one helper words what came of a pass request, and every route that can ask for one reports through it", () => {
   const lines = sources(STATIC).flatMap((f) => readFileSync(f, "utf8").split("\n").map((line, i) => [`${f.slice(STATIC.length)}:${i + 1}`, line]));
   const where = (re) => lines.filter(([, line]) => re.test(line)).map(([at]) => at);
-  assert.equal(where(/a pass is queued/).length, 1, `R2-6: the phrase must be defined once, found at ${where(/a pass is queued/)}`);
-  assert.deepEqual(where(/pass will start shortly/), [], "R2-6: no message may promise a pass the server did not confirm");
+  assert.equal(where(/pass is queued/i).length, 1, `R2-6: the queued phrase must be written once, found at ${where(/pass is queued/i)}`);
+  assert.equal(where(/no pass could be queued/i).length, 1, `R2-6: the failed phrase must be written once, found at ${where(/no pass could be queued/i)}`);
+  assert.deepEqual(where(/pass_queued/), [], "R2-6: the server answers pass_request now; pass_queued is gone");
+  assert.deepEqual(where(/pass will start shortly|— syncing/), [], "R2-6: no message may promise a pass the server did not confirm");
   const count = (src, re) => (src.match(re) || []).length;
   const unreported = sources(STATIC).map((f) => [f.slice(STATIC.length), readFileSync(f, "utf8")])
-    .filter(([, src]) => count(src, /api\("\/api\/(add|retry|artist_check)"/g) > count(src, /passToast\(/g)).map(([f]) => f);
-  assert.deepEqual(unreported, [], "R2-6: these files ask for a pass more often than they report pass_queued with passToast");
+    .filter(([, src]) => count(src, ASKS_FOR_A_PASS) > count(src, /passToast\(/g)).map(([f]) => f);
+  assert.deepEqual(unreported, [], "R2-6: these files call a pass-requesting route more often than they report its pass_request with passToast");
 });
