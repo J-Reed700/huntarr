@@ -36,13 +36,15 @@ from huntarr.pipeline import FAILURE_ALERT_AFTER, is_pass_busy
 log = logging.getLogger("huntarr.scheduler")
 
 KILL_GRACE = 120          # seconds past the pass deadline before SIGTERM -> SIGKILL
-STOP_GRACE = 8.0          # seconds to wait after SIGTERM on shutdown before SIGKILL
+STOP_GRACE = 7.0          # SIGTERM -> SIGKILL on shutdown; all of shutdown must stay under docker stop's 10 s
 TIMEOUT_GRACE = 10.0      # seconds to wait after SIGTERM on deadline timeout
 JOB_REFRESH_EVERY = 5.0   # housekeeping cadence, idle or mid-pass
 HOUSEKEEPING_STOP_GRACE = 1.0  # shutdown waits this long for a housekeeping run in progress
 REQUEST_POLL_S = 1.0      # idle slice: how fast a UI pass request is noticed
 REQUEST_RETRY_S = 30.0    # first retry of a requested pass that could not run; doubles to the interval
 TRACKED_REAP_TIMEOUT = 1.0  # an exited tracked child is collected within this
+PASS_POLL_S = 0.5         # a running pass is checked (and SIGTERM noticed) this often
+TERMINATE_POLL_S = 0.2    # a terminated child is checked for its exit this often
 
 _stop_event = threading.Event()
 
@@ -161,7 +163,7 @@ def _terminate_proc(
         rc = proc.poll()
         if rc is not None:
             return rc
-        time.sleep(0.2)
+        time.sleep(TERMINATE_POLL_S)
     try:
         proc.kill()
     except OSError:
@@ -171,7 +173,7 @@ def _terminate_proc(
 
 
 def _wait_for_pass(proc: subprocess.Popen[bytes], budget_s: float) -> int:
-    """Wait for *proc* in 0.5s slices, forwarding SIGTERM on shutdown or timeout."""
+    """Wait for *proc* in PASS_POLL_S slices, forwarding SIGTERM on shutdown or timeout."""
     deadline = time.monotonic() + budget_s
     while True:
         rc = proc.poll()
@@ -189,7 +191,7 @@ def _wait_for_pass(proc: subprocess.Popen[bytes], budget_s: float) -> int:
                 log.error("pass ignored SIGTERM — SIGKILL")
             return rc
 
-        _stop_event.wait(0.5)
+        _stop_event.wait(PASS_POLL_S)
 
 
 def _run_pass_child(cfg: HuntarrConfig) -> int | None:
