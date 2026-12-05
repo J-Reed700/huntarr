@@ -1,0 +1,249 @@
+"""B1, n1, n2, m3: a quarantine move survives power loss and SIGKILL — the
+source goes only once its copy is on disk, a file that appears at the
+destination is never replaced, and a copy cut short never outlives the
+next run."""
+from __future__ import annotations
+
+import contextlib
+import errno
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from huntarr.helpers import library_remove
+from library_fixture import BeetsLibrary
+
+ROOT = Path(__file__).resolve().parents[1]
+
+# Runs the helper's CLI with every move across music/quarantine forced through
+# the cross-device copy, SIGKILLed after the copy wrote its first bytes.
+_KILLED_MID_COPY = """
+import errno, os, shutil, signal, sys
+sys.path.insert(0, sys.argv.pop(1))
+music = sys.argv.pop(1)
+from huntarr.helpers import library_remove
+
+def across(real):
+    def call(a, b, *args, **kw):
+        if str(a).startswith(music) != str(b).startswith(music):
+            raise OSError(errno.EXDEV, "Invalid cross-device link")
+        return real(a, b, *args, **kw)
+    return call
+
+def die(fsrc, fdst, *args, **kw):
+    fdst.write(fsrc.read(3))
+    fdst.flush()
+    os.kill(os.getpid(), signal.SIGKILL)
+
+def die_copying(src, dst, *args, **kw):
+    with open(src, "rb") as fsrc, open(dst, "wb") as fdst:
+        die(fsrc, fdst)
+
+os.rename, os.link = across(os.rename), across(os.link)
+shutil.copyfileobj, shutil.copyfile = die, die_copying
+sys.exit(library_remove.main(sys.argv[1:]))
+"""
+
+
+def _inode(path: Path) -> tuple[int, int]:
+    st = os.stat(path)
+    return st.st_dev, st.st_ino
+
+
+class _SyncTrace:
+    """Records, in order, which inodes were fsynced and which paths unlinked."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, object]] = []
+        self._fsync, self._unlink = os.fsync, os.unlink
+
+    def fsync(self, fd: int) -> None:
+        st = os.fstat(fd)
+        self.calls.append(("fsync", (st.st_dev, st.st_ino)))
+        self._fsync(fd)
+
+    def unlink(self, path, *args, **kw) -> None:
+        self.calls.append(("unlink", os.fspath(path)))
+        self._unlink(path, *args, **kw)
+
+    def patches(self):
+        return mock.patch("os.fsync", self.fsync), mock.patch("os.unlink", self.unlink)
+
+    def index(self, call: tuple[str, object]) -> int:
+        return self.calls.index(call) if call in self.calls else len(self.calls) + 1
+
+
+class DurableMoveTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        root = Path(self._td.name)
+        self.music, self.quarantine = root / "music", root / "quarantine"
+        self.quarantine.mkdir()
+        self.src = self.music / "A" / "x.flac"
+        self.src.parent.mkdir(parents=True)
+        self.src.write_bytes(b"audio" * 1000)
+        self.dst = self.quarantine / "files" / "A" / "B" / "x.flac"
+
+    def tearDown(self) -> None:
+        self._td.cleanup()
+
+    def _across(self, real):
+        music = str(self.music)
+
+        def call(a, b, *args, **kw):
+            if str(a).startswith(music) != str(b).startswith(music):
+                raise OSError(errno.EXDEV, "Invalid cross-device link")
+            return real(a, b, *args, **kw)
+        return call
+
+    def _move(self, trace: _SyncTrace, *, cross_device: bool) -> None:
+        with contextlib.ExitStack() as stack:
+            for patch in trace.patches():
+                stack.enter_context(patch)
+            if cross_device:
+                stack.enter_context(mock.patch("os.rename", self._across(os.rename)))
+                stack.enter_context(mock.patch("os.link", self._across(os.link)))
+            library_remove._move_exact(self.src, self.dst)
+
+    def _new_dirs(self) -> list[Path]:
+        """Where the move's new entries live: the destination folder, and the
+        parent of every folder the move had to create."""
+        return [self.dst.parent, self.dst.parent.parent, self.quarantine / "files", self.quarantine]
+
+    def test_a_cross_device_move_syncs_the_copy_before_dropping_the_source(self) -> None:
+        """B1: the copy's data and its directory entries reach the disk before
+        the source is unlinked, and the source's removal is synced after."""
+        trace = _SyncTrace()
+        self._move(trace, cross_device=True)
+
+        self.assertEqual(self.dst.read_bytes(), b"audio" * 1000)
+        gone = trace.index(("unlink", str(self.src)))
+        self.assertLessEqual(gone, len(trace.calls), "B1: the source was never unlinked")
+        self.assertLess(trace.index(("fsync", _inode(self.dst))), gone,
+                        "B1: the source was unlinked before its copy's data was fsynced")
+        for d in self._new_dirs():
+            self.assertLess(trace.index(("fsync", _inode(d))), gone,
+                            f"B1: the source was unlinked before {d} was fsynced")
+        self.assertGreater(trace.index(("fsync", _inode(self.src.parent))), gone,
+                           "B1: the source's removal was never fsynced")
+
+    def test_a_same_filesystem_move_syncs_the_folders_it_created(self) -> None:
+        """n1: a rename on one filesystem is on disk when the move returns,
+        the folders it created included."""
+        trace = _SyncTrace()
+        self._move(trace, cross_device=False)
+
+        self.assertFalse(self.src.exists())
+        for d in self._new_dirs():
+            self.assertIn(("fsync", _inode(d)), trace.calls, f"n1: {d} was never fsynced")
+
+    def test_a_move_never_replaces_a_file_that_appears_at_its_destination(self) -> None:
+        """n2: a file created at the destination after any check the move made
+        is refused, not overwritten."""
+        dst = self.dst
+        planted: list[bool] = []
+
+        def racing(real):
+            def call(a, b, *args, **kw):
+                if Path(b) == dst and not planted:
+                    planted.append(True)
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    dst.write_bytes(b"stranger")
+                return real(a, b, *args, **kw)
+            return call
+
+        with mock.patch("os.rename", racing(os.rename)), mock.patch("os.link", racing(os.link)), \
+                contextlib.suppress(FileExistsError):
+            library_remove._move_exact(self.src, dst)
+
+        self.assertEqual(dst.read_bytes(), b"stranger", "n2: the move replaced a file at its destination")
+        self.assertEqual(self.src.read_bytes(), b"audio" * 1000, "n2: the source was dropped")
+
+
+class DurableRunTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.lib = BeetsLibrary(Path(self._td.name))
+        self.album_id = self.lib.add_album("A", "Alb")
+        self.tracks = [self.lib.add_item(self.album_id, "A", "Alb", f"0{i}") for i in (1, 2)]
+
+    def tearDown(self) -> None:
+        self._td.cleanup()
+
+    def _item_ids(self) -> list[int]:
+        return sorted(r[0] for r in self.lib.sql("SELECT id FROM items"))
+
+    def _partials(self) -> list[str]:
+        return sorted(str(p.relative_to(self.lib.root)) for p in self.lib.root.rglob("*partial"))
+
+    def _killed_mid_copy(self, *args: str) -> None:
+        script = self.lib.root / "killed_mid_copy.py"
+        script.write_text(_KILLED_MID_COPY)
+        proc = subprocess.run(
+            [sys.executable, str(script), str(ROOT), str(self.lib.music), "--db", str(self.lib.db),
+             "--music-root", str(self.lib.music), "--quarantine-root", str(self.lib.quarantine), *args],
+            capture_output=True, text=True, timeout=60)
+        self.assertEqual(proc.returncode, -9, f"the run was not killed mid-copy: {proc.stdout}{proc.stderr}")
+
+    def test_the_first_run_syncs_the_quarantine_root(self) -> None:
+        """n1: creating <quarantine>/library_prune is a new entry in the
+        quarantine root, which must reach the disk with the run."""
+        trace = _SyncTrace()
+        fsync, unlink = trace.patches()
+        with fsync, unlink:
+            _, res = self.lib.run("--artist=A", "--apply")
+        self.assertTrue(res["ok"], res)
+        self.assertIn(("fsync", _inode(self.lib.quarantine)), trace.calls,
+                      "n1: the quarantine root was never fsynced after library_prune was created")
+
+    def test_an_undo_killed_between_link_and_unlink_can_be_rerun(self) -> None:
+        """n2: a move on one filesystem links the destination before it drops
+        the source; killed in between, both names are the same file, and
+        re-running undo keeps it instead of refusing a conflict forever."""
+        _, res = self.lib.run("--artist=A", "--apply")
+        self.assertTrue(res["ok"], res)
+        _, path = self.tracks[0]
+        (quarantined,) = self.lib.quarantine.rglob(path.name)
+        path.parent.mkdir(parents=True)
+        os.link(quarantined, path)
+
+        _, res = self.lib.undo()
+
+        self.assertTrue(res["ok"], f"n2: a hard-linked pair left by a killed move is a conflict: {res}")
+        self.assertEqual([p.read_bytes() for _, p in self.tracks], [b"audio", b"audio"])
+        self.assertEqual(sorted(self.lib.quarantine.rglob("*.flac")), [])
+        self.assertEqual(self._item_ids(), [iid for iid, _ in self.tracks])
+
+    def test_a_removal_killed_mid_copy_leaves_nothing_behind_its_undo(self) -> None:
+        """m3: SIGKILL skips every cleanup handler; the partial copy it leaves
+        in quarantine is gone once the run is undone."""
+        self._killed_mid_copy("--artist=A", "--apply")
+
+        _, res = self.lib.undo()
+
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(self._partials(), [], "m3: a killed copy left a partial file behind")
+        self.assertEqual([p.read_bytes() for _, p in self.tracks], [b"audio", b"audio"])
+        self.assertEqual(self._item_ids(), [iid for iid, _ in self.tracks])
+
+    def test_an_undo_killed_mid_copy_leaves_nothing_in_the_music_folder(self) -> None:
+        """m3: an undo killed mid-copy leaves its partial in the live music
+        folder; re-running the undo removes it."""
+        _, res = self.lib.run("--artist=A", "--apply")
+        self.assertTrue(res["ok"], res)
+        self._killed_mid_copy("--undo", str(self.lib.manifest()), "--apply")
+
+        _, res = self.lib.undo()
+
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(self._partials(), [], "m3: a killed undo left a partial file in the music folder")
+        self.assertEqual([p.read_bytes() for _, p in self.tracks], [b"audio", b"audio"])
+        self.assertEqual(self._item_ids(), [iid for iid, _ in self.tracks])
+
+
+if __name__ == "__main__":
+    unittest.main()
