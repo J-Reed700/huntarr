@@ -155,13 +155,20 @@ The image starts as root only long enough to:
 
 1. give its `huntarr` account the numeric `PUID`/`PGID` (default `1000:1000`),
 2. hand files under the state directory that it does not already own to that user (no symlinks followed, no other mounts crossed; the music library and other volumes are never chowned),
-3. add the account to the group that owns the Docker socket, if one is mounted,
+3. add the account to the group that owns the Docker socket, if one is mounted, and to every group the container was given with compose `group_add` (Docker gives those to root, and `su-exec` would otherwise drop them),
 
 and then runs Huntarr as that user (`su-exec`), so the scheduler remains PID 1. `docker exec huntarr huntarr <command>` and the healthcheck drop to the same user. Root-owned `/state` data left by older images is handed over on the first start.
 
-- Set `PUID`/`PGID` to the host user that should own `./state`. That user also needs read access to the music library and the beets/Navidrome databases, and write access to the YouTube Music drop folder if you use one.
-- `PUID=0` keeps everything running as root and logs a warning at start. It is not recommended.
+- Set `PUID`/`PGID` to the host user that should own `./state`. That user also needs read access to the music library and the Navidrome database, and write access to the YouTube Music drop folder if you use one.
+- The directory holding the beets database (`/beets` in the example compose file) must be **writable** by `PUID`:`PGID`. Huntarr opens the database read-only and never writes it, but SQLite creates the `-shm`/`-wal` files next to it even for readers. The simplest setup uses the same `PUID`/`PGID` as your beets container. The entrypoint logs a warning at start when the directory is not writable.
+- `PUID=0` keeps everything running as root and logs a warning at start. It is not recommended. `PGID=0` is allowed but also logs a warning. Ids must be plain decimal numbers (`1000`, not `01000`).
 - Starting the container as a non-root user (compose `user:`) skips this setup; you then manage `./state` ownership and the socket group (`group_add`) yourself.
+- Always use the `huntarr` command for `docker exec` (`docker exec huntarr huntarr <command>`). `docker exec huntarr python3 -m huntarr.cli <command>` bypasses that wrapper, runs as root and can leave root-owned files in `./state` that Huntarr then cannot write.
+
+**Upgrading from images that ran as root.** Only `/state` is handed over automatically. Other writable mounts keep whatever root created in them:
+
+- `/beets`: root-owned `musiclibrary.db-shm`/`-wal` files left by an older Huntarr can make the new user's reads fail. Make the directory and those files writable by `PUID`:`PGID` (or delete the two files while beets and Huntarr are stopped; SQLite recreates them).
+- The YouTube Music drop folder: albums written there by older images, and any leftover `.huntarr_yt_*` staging folders, stay root-owned. `chown -R PUID:PGID` them on the host, or let your importer move them away.
 
 ---
 
@@ -181,6 +188,8 @@ Huntarr makes only these Docker API calls (`huntarr/dockerctl.py`, unversioned p
 | `POST /exec/{id}/start` | Run that command and collect its output |
 | `GET /exec/{id}/json` | Read the command's exit code |
 
+Huntarr joins the socket's group only when that group may write the socket and is not group `0` (root). Rootless Docker and Docker Desktop usually expose a socket that fails one of those tests; the entrypoint then logs a warning and the Docker features stay off. Use a socket proxy whose socket is group-writable by a non-root group, or `PUID=0` (not recommended).
+
 Recommended: put a **socket proxy** between Huntarr and Docker that allows only those method/path pairs (ideally only for the container names Huntarr manages: `BEETS_CONTAINER` and the services you monitor) and denies everything else, notably `POST /containers/create`. Huntarr's Docker client connects only to a **Unix socket** at `DOCKER_SOCK`, so the proxy must expose a Unix socket (one that listens only on TCP cannot be used); mount that socket into Huntarr and point `DOCKER_SOCK` at it. Even behind a proxy, `exec` lets Huntarr run commands inside the allowed containers, so restrict container names wherever your proxy supports it.
 
 ---
@@ -198,7 +207,7 @@ Huntarr's built-in HTTP server supports running behind any reverse proxy (Nginx,
 
 ## CLI Commands
 
-Run commands inside the container via `docker exec huntarr huntarr <command>`:
+Run commands inside the container via `docker exec huntarr huntarr <command>` (the `huntarr` wrapper runs them as `PUID`:`PGID`; see [Container User](#container-user-puidpgid)):
 
 ```sh
 huntarr status                                   # Print want counts and open wants

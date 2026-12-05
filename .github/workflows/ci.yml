@@ -54,6 +54,45 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
+      # Smoke-test the image before anything is published (pull requests too).
+      - name: Build the image for the smoke test
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          tags: huntarr:smoke
+          cache-from: type=gha
+
+      - name: Smoke-test the privilege drop and the healthcheck
+        run: |
+          set -eu
+          img=huntarr:smoke
+          state="$RUNNER_TEMP/state"
+          music="$RUNNER_TEMP/music"
+          mkdir -p "$state" "$music"
+          # Seeded now: once the container hands $state to 1234:1234 the runner cannot write it.
+          printf '{"ts": %s, "status": "ok"}\n' "$(date +%s)" > "$state/heartbeat.json"
+
+          # PUID/PGID: the app runs as 1234:1234 and the state dir is handed to it.
+          got="$(docker run --rm -e PUID=1234 -e PGID=1234 -v "$state:/state" "$img" \
+            sh -c 'id -u; id -g; stat -c %u:%g /state' | tr '\n' ' ')"
+          test "$got" = "1234 1234 1234:1234 " || { echo "privilege drop: got '$got'"; exit 1; }
+
+          # The Docker socket's gid and a compose group_add gid survive the drop.
+          sock_gid="$(stat -c %g /var/run/docker.sock)"
+          groups="$(docker run --rm -e PUID=1234 -e PGID=1234 --group-add 4242 \
+            -v /var/run/docker.sock:/var/run/docker.sock "$img" id -G)"
+          for gid in "$sock_gid" 4242; do
+            case " $groups " in *" $gid "*) ;; *) echo "gid $gid missing from: $groups"; exit 1 ;; esac
+          done
+
+          # The healthcheck passes against a fresh heartbeat and a mounted library, and
+          # nothing under the state dir ends up owned by root.
+          docker run --rm -e PUID=1234 -e PGID=1234 -v "$state:/state" -v "$music:/music:ro" \
+            "$img" huntarr health
+          test -z "$(sudo find "$state" -user 0)" || { echo "root-owned files under the state dir"; exit 1; }
+
       - name: Log in to GitHub Container Registry
         if: github.event_name != 'pull_request'
         uses: docker/login-action@v3
