@@ -106,6 +106,7 @@ export function authGate(mode) {
 }
 export async function logout() {
   try { await api("/api/auth/logout", {}); } catch {}
+  ls.removePrefix(userKey(""));
   session.me = null; location.reload();
 }
 
@@ -236,7 +237,11 @@ export const ls = {
   get(k, d = null) { try { const v = localStorage.getItem(k); return v === null ? d : v; } catch { return d; } },
   set(k, v) { try { localStorage.setItem(k, v); } catch {} },
   remove(k) { try { localStorage.removeItem(k); } catch {} },
+  removePrefix(prefix) { try { for (let i = localStorage.length - 1; i >= 0; i--) { const k = localStorage.key(i); if (k?.startsWith(prefix)) localStorage.removeItem(k); } } catch {} },
 };
+// Browser state private to the signed-in account (console history, …);
+// logout() drops every key under the account's prefix.
+export const userKey = (k) => `user:${session.me?.username || ""}:${k}`;
 export function confirm({ title = "Are you sure?", body = "", ok = "Confirm", danger = false, typed = "" }) {
   return new Promise((resolve) => {
     let settled = false;
@@ -624,6 +629,8 @@ async function boot(afterGate = false) {
 // a failed background load used to leave a skeleton with no explanation
 let lastRej = 0;
 window.addEventListener("unhandledrejection", (e) => { const now = Date.now(); if (now - lastRej < 1500) return; lastRej = now; const r = e.reason; if (r?.status === 401) return; errToast(r?.message ? r : new Error(String(r))); });
-// the API token from before cookie sessions: never sent, so drop it
+// browser state from before sessions were per account: the old API token and
+// the console history every account on this browser used to share
 ls.remove("huntarr_token");
+ls.remove("beet_hist");
 boot();
