@@ -2,6 +2,8 @@
 YouTube Music), so one rule decides whether a candidate is the wanted artist."""
 from __future__ import annotations
 
+import itertools
+
 from huntarr import domain
 
 
@@ -19,5 +21,8 @@ def artist_matches(want_artist: str, candidate: str) -> bool:
     wanted = domain.norm_artist(want_artist)
     hay = domain.normalize(candidate)
     if wanted == "the":
-        return bool(hay) and f" {domain.normalize(want_artist)} " in f" {hay} "
+        # The name without its "feat." tail is "the" or "the the": the
+        # leading run of "the" words (a feat. tail starts with "feat"/"ft").
+        name = " ".join(itertools.takewhile("the".__eq__, domain.normalize(want_artist).split()))
+        return f" {name} " in f" {hay} "
     return domain.tokens_match_path(domain.extract_match_tokens(wanted), hay, require_all=True)
