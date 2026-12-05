@@ -23,4 +23,4 @@ huntarr = "huntarr.cli:main"
 include = ["huntarr*"]
 
 [tool.setuptools.package-data]
-huntarr = ["web/static/*", "web/static/views/*"]
+huntarr = ["web/static/*", "web/static/core/*", "web/static/views/*"]
