@@ -7,7 +7,7 @@ let b;
 before(async () => {
   b = await bootApp({ hash: "#/jobs", storage: { huntarr_token: "stale-token" }, routes: { "/api/jobs": () => ({ jobs: [] }) } });
 });
-afterEach(() => b.app.closeDrawers());   // a failed test must not leak its overlay
+afterEach(() => b.overlay.closeAllOverlays());   // a failed test must not leak its overlay
 
 test("SEC-11: a stale huntarr_token is never sent as X-Huntarr-Token and is removed at boot", () => {
   assert.ok(b.requests.length >= 2, "boot made no requests");

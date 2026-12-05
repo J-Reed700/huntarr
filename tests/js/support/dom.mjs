@@ -1,7 +1,7 @@
 /* A small in-memory DOM for exercising the zero-build SPA under `node --test`.
    It implements only what huntarr/web/static uses: element trees, attributes,
    classList/dataset/style, events with bubbling, focus, and a CSS selector
-   subset (tag, #id, .class, [attr], [attr=v], :not(), :scope, descendant and
+   subset (tag, #id, .class, [attr], [attr=v], :not(), :scope, :first-of-type, descendant and
    child combinators, selector lists). */
 
 export class FakeEvent {
@@ -270,7 +270,7 @@ function splitTop(s, sep) {
 }
 
 function parseCompound(src) {
-  const c = { tag: null, ids: [], classes: [], attrs: [], nots: [], scope: false };
+  const c = { tag: null, ids: [], classes: [], attrs: [], nots: [], scope: false, firstOfType: false };
   let i = 0;
   const ident = () => { const m = /^[-\w]+/.exec(src.slice(i)); if (!m) throw new Error(`bad selector near "${src.slice(i)}"`); i += m[0].length; return m[0]; };
   if (src[i] === "*") i++;
@@ -289,6 +289,7 @@ function parseCompound(src) {
       for (; j < src.length; j++) { if (src[j] === "(") depth++; else if (src[j] === ")" && --depth === 0) break; }
       c.nots.push(parseSelector(src.slice(i + 5, j))); i = j + 1;
     } else if (src.startsWith(":scope", i)) { c.scope = true; i += 6; }
+    else if (src.startsWith(":first-of-type", i)) { c.firstOfType = true; i += 14; }
     else throw new Error(`unsupported selector "${src}"`);
   }
   return c;
@@ -312,6 +313,7 @@ export function parseSelector(selector) {
 
 function matchCompound(el, c, scope) {
   if (c.scope && el !== scope) return false;
+  if (c.firstOfType && el.parentElement?.children.find((s) => s.tagName === el.tagName) !== el) return false;
   if (c.tag && el.tagName !== c.tag) return false;
   for (const id of c.ids) if (el.id !== id) return false;
   for (const cls of c.classes) if (!el.classList.contains(cls)) return false;

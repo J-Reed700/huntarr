@@ -10,7 +10,7 @@ before(async () => {
   b = await bootApp({ hash: "#/jobs", routes: { "/api/jobs": () => ({ jobs: [] }), "/api/library/album": () => ALBUM } });
   drawers = await b.import("_library_drawers.js");
 });
-beforeEach(async () => { b.app.closeDrawers(); await tick(5); });   // a failed test must not leak its drawer
+beforeEach(async () => { b.overlay.closeAllOverlays(); await tick(5); });   // a failed test must not leak its drawer
 const open = () => b.$$("#drawer-host .drawer");
 
 test("UI-8: openTrack opens the drawer at once with a loading state", async () => {
@@ -29,7 +29,7 @@ test("UI-8: a track that loads after its drawer was torn down is not painted ove
   b.route("/api/library/track", () => d.promise);
   drawers.openTrack(8);
   await tick();
-  b.app.closeDrawers();                   // a route change tears overlays down
+  b.overlay.closeAllOverlays();                   // a route change tears overlays down
   d.resolve(TRACK);
   await tick(10);
   assert.equal(open().length, 0, "UI-8: a late track response opened a drawer over the new view");
