@@ -323,6 +323,21 @@ def _file_identity(path: Path) -> tuple[int, int] | None:
         return None
 
 
+def _enable_wal(conn: sqlite3.Connection, timeout: float) -> None:
+    """Switch a new database to WAL. The switch needs an exclusive lock, and
+    when two processes create the file at once SQLite can refuse it at once
+    (SQLITE_BUSY without consulting busy_timeout), so retry until *timeout*."""
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            conn.execute("PRAGMA journal_mode = WAL")
+            return
+        except sqlite3.OperationalError as exc:
+            if "locked" not in str(exc).lower() or time.monotonic() >= deadline:
+                raise
+            time.sleep(0.05)
+
+
 def open_huntarr_db(path: Path, timeout: float = 30.0) -> sqlite3.Connection:
     """Open ``huntarr.db`` with WAL, foreign keys, busy_timeout, and one-time
     thread-safe DDL + per-column idempotent migrations per DB inode per process."""
@@ -335,7 +350,7 @@ def open_huntarr_db(path: Path, timeout: float = 30.0) -> sqlite3.Connection:
             path.parent.mkdir(parents=True, exist_ok=True)
             conn = _connect_rw(path, timeout)
             try:
-                conn.execute("PRAGMA journal_mode = WAL")
+                _enable_wal(conn, timeout)
                 conn.executescript(_SCHEMA)
                 _migrate_columns(conn)
                 conn.commit()
