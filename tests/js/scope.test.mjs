@@ -56,3 +56,15 @@ test("UI-4: poll reports a failed tick to the scope and clears the report once a
   assert.deepEqual(seen.slice(0, 2), ["boom", null], "UI-4: poll must report errors to its scope instead of only console.warn");
   assert.equal(seen.length, 2, "UI-4: success after success must not re-report");
 });
+
+test("UI-4: a poll that stops while failing withdraws its report", async () => {
+  const seen = [];
+  const view = createScope({ onError: (e) => seen.push(e ? e.message : null) });
+  const tab = view.child();
+  tab.poll(() => { throw new Error("tab down"); }, 5);
+  await wait(15);
+  tab.dispose();
+  assert.equal(seen[0], "tab down");
+  assert.equal(seen.at(-1), null, "UI-4: leaving a failing tab must not leave its 'Refresh failed' note behind");
+  view.dispose();
+});
