@@ -117,6 +117,19 @@ test("R2-2: two stacked drawers close one per Escape, even pressed back to back"
   assert.equal(b.history.index, start, "R2-2: two quick Escapes on two drawers left a history entry behind");
 });
 
+test("R2-2: a sheet whose close was overtaken by a newer sheet can still be closed", async () => {
+  const { hash } = await freshView("overtaken");
+  b.app.drawer({ title: "Album", body: b.app.h("button", {}, "x") });
+  press("Escape");                               // its Back is pending...
+  b.app.drawer({ title: "Job", body: b.app.h("button", {}, "y") });   // ...when a newer sheet pushes over it
+  await until(() => b.$$("#drawer-host .drawer").length === 1, { what: "the Back to land on the newer sheet" });
+  await tick(10);
+  press("Escape");
+  await tick(20);
+  assert.equal(b.$$("#drawer-host .drawer").length, 0, "R2-2: the sheet left open still counted as closing, so Escape could not close it");
+  assert.equal(b.location.hash, hash);
+});
+
 test("R2-2: pressing Enter twice in promptText answers once and stays on the view", async () => {
   const { hash, start } = await freshView("enter");
   const answer = b.app.promptText({ title: "Playlist name", value: "Picks" });
