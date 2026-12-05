@@ -114,7 +114,10 @@ def requeue(ctx: Ctx):
     try:
         with common.state(ctx.cfg) as st:
             added, skipped = recovery.requeue_albums(ctx.cfg, st, still_gone)
-    except sqlite3.OperationalError:     # locked or busy: requeue_albums queues all or nothing
+    except sqlite3.OperationalError as exc:
+        # only a lock passes; requeue_albums queues all or nothing
+        if getattr(exc, "sqlite_errorcode", 0) & 0xFF not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            raise
         return ctx.error(503, "state DB busy — nothing was queued; retry")
     if added:
         common.spawn_pass()
