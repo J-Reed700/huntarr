@@ -125,10 +125,13 @@ def _ytmusic_fallback(
     want: Want,
     apply: bool,
     tried: set[tuple[str, str]],
+    *,
+    deadline: float,
 ) -> str | None:
     """Last-resort official YouTube Music album/single fallback after repeated misses.
 
-    Never fires for lossless upgrade wants (`source == "upgrade"`).
+    Never fires for lossless upgrade wants (`source == "upgrade"`). The
+    download is capped by the pass *deadline*.
     Returns ``"grabbed"``, ``"would_grab"``, or ``None``.
     """
     if want.source == "upgrade":
@@ -172,7 +175,11 @@ def _ytmusic_fallback(
             best,
             artist_override=want.artist,
             album_override=want.album,
+            deadline=deadline,
         )
+    except ytmusic.YtMusicDeferred as exc:
+        log.info("ytmusic download deferred for %s — %s (%s): %s", want.artist, want.album, best.playlist_id, exc)
+        return None
     except ytmusic.YtMusicError as exc:
         log.warning("ytmusic download failed for %s — %s (%s): %s", want.artist, want.album, best.playlist_id, exc)
         state.note_tried(want.id, "ytmusic", best.playlist_id)
@@ -448,7 +455,7 @@ def hunt(
             and want.search_misses + 1 >= cfg.ytmusic_after_misses
             and yt_used < cfg.ytmusic_max_per_pass
         ):
-            yt = _ytmusic_fallback(cfg, state, want, apply, tried)
+            yt = _ytmusic_fallback(cfg, state, want, apply, tried, deadline=deadline)
             if yt == "grabbed":
                 stats["ytmusic"] += 1
                 continue

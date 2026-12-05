@@ -24,9 +24,12 @@ import os
 import re
 import secrets
 import shutil
+import signal
 import subprocess
 import threading
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -65,9 +68,22 @@ _JUNK_WORDS = frozenset({
 
 _SAFE_NAME_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
 
+# A pass-driven download must end this long before the pass deadline so the
+# rest of the pass (sync, artist watch, mirror) still runs.
+_DEADLINE_MARGIN_S = 60.0
+_STAGING_PREFIX = ".huntarr_yt_"
+# Far beyond the longest possible download (900 s), so only folders orphaned
+# by a killed process are swept.
+_STALE_STAGING_S = 3600.0
+
 
 class YtMusicError(RuntimeError):
     """Raised when YouTube Music search, probe, or download fails."""
+
+
+class YtMusicDeferred(YtMusicError):
+    """No verdict on the candidate (the pass deadline cut the download short,
+    or yt-dlp could not be run): retry later without marking it tried."""
 
 
 @dataclass(frozen=True)
@@ -302,6 +318,61 @@ def _base_ytdlp_cmd(cfg: HuntarrConfig) -> list[str]:
     return cmd
 
 
+@contextmanager
+def _sigterm_raises_exit() -> Iterator[None]:
+    """While yt-dlp runs in its own session, turn SIGTERM (job cancel,
+    scheduler deadline kill) into ``SystemExit`` so callers' cleanup kills
+    yt-dlp and removes staging. Handlers can only be set on the main thread."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def _exit(signum: int, _frame: object) -> None:
+        raise SystemExit(128 + signum)
+
+    previous = signal.signal(signal.SIGTERM, _exit)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, signal.SIG_DFL if previous is None else previous)
+
+
+def _run_ytdlp(cfg: HuntarrConfig, args: list[str], *, timeout: float) -> subprocess.CompletedProcess[str]:
+    """Run yt-dlp in its own session. On timeout or interruption the whole
+    process group (ffmpeg, JS runtime) is killed before the exception propagates."""
+    cmd = _base_ytdlp_cmd(cfg) + args
+    with _sigterm_raises_exit():
+        with subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+        ) as proc:
+            try:
+                out, err = proc.communicate(timeout=timeout)
+            except BaseException:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                raise
+    return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+
+
+def _sweep_stale_staging(drop: Path) -> None:
+    """Remove staging folders orphaned by a process that was killed mid-download."""
+    cutoff = time.time() - _STALE_STAGING_S
+    for path in drop.glob(f"{_STAGING_PREFIX}*"):
+        try:
+            stale = path.is_dir() and path.stat().st_mtime < cutoff
+        except OSError:
+            continue
+        if stale:
+            log.info("removing orphaned YouTube Music staging folder %s", path)
+            shutil.rmtree(path, ignore_errors=True)
+
+
 def _make_ytm_client(cfg: HuntarrConfig):
     try:
         from ytmusicapi import YTMusic
@@ -338,22 +409,18 @@ def probe_account(cfg: HuntarrConfig, *, test_url: str = _PROBE_TRACK_URL) -> di
     if not ytdlp_available():
         return _probe_fail(cfg, "yt-dlp binary is not installed in this container", signed_in)
 
-    cmd = _base_ytdlp_cmd(cfg) + [
+    args = [
         "--dump-single-json",
         "--no-download",
         "--no-playlist",
         test_url,
     ]
     try:
-        proc = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            timeout=45,
-            check=False,
-        )
+        proc = _run_ytdlp(cfg, args, timeout=45)
     except subprocess.TimeoutExpired:
         return _probe_fail(cfg, "yt-dlp probe timed out (45s)", signed_in)
+    except OSError as exc:
+        return _probe_fail(cfg, f"could not run yt-dlp: {exc}", signed_in)
 
     if proc.returncode != 0:
         err = (proc.stderr or proc.stdout or "yt-dlp probe failed").strip().splitlines()
@@ -663,11 +730,15 @@ def download_album(
     artist_override: str | None = None,
     album_override: str | None = None,
     dry_run: bool = False,
+    deadline: float | None = None,
 ) -> YtGrabResult:
     """Download a verified YouTube Music album/single into `cfg.ytmusic_drop_dir` atomically.
 
     Downloads into a dot-prefixed temp folder first so external beets watchers
     cannot pick up half-finished albums; renames into place once complete.
+    With a pass *deadline* (epoch seconds) the download is capped to end
+    ``_DEADLINE_MARGIN_S`` before it; a cut-short or never-started download
+    raises ``YtMusicDeferred``.
     """
     if not ytdlp_available():
         raise YtMusicError("yt-dlp is not installed in this container")
@@ -700,15 +771,24 @@ def download_album(
             format_note="dry-run",
         )
 
-    staging = drop / f".huntarr_yt_{secrets.token_hex(6)}"
+    timeout_s = float(min(900, max(180, max(candidate.track_count, 1) * 45)))
+    capped = False
+    if deadline is not None:
+        budget = deadline - time.time() - _DEADLINE_MARGIN_S
+        if budget <= 0:
+            raise YtMusicDeferred("too close to the pass deadline to start a YouTube Music download")
+        if budget < timeout_s:
+            timeout_s, capped = budget, True
+
+    _sweep_stale_staging(drop)
+    staging = drop / f"{_STAGING_PREFIX}{secrets.token_hex(6)}"
     staging.mkdir(parents=True, exist_ok=False)
 
-    timeout_s = min(900, max(180, max(candidate.track_count, 1) * 45))
     sleep_s = max(0.0, float(cfg.ytmusic_sleep_seconds))
 
     # Prefer 141 (YouTube Premium 256k AAC native m4a) -> 251 (160k Opus) -> 140 (128k AAC) -> bestaudio.
     # Extract audio with `--audio-format best` so native m4a/opus are kept without lossy transcoding!
-    cmd = _base_ytdlp_cmd(cfg) + [
+    args = [
         "-f", "141/251/140/bestaudio[ext=m4a]/bestaudio",
         "--extract-audio",
         "--audio-format", "best",
@@ -722,17 +802,20 @@ def download_album(
         "-o", str(staging / "%(playlist_index)02d - %(title).120B.%(ext)s"),
     ]
     if sleep_s > 0:
-        cmd.extend(["--sleep-interval", f"{sleep_s:.1f}", "--max-sleep-interval", f"{sleep_s + 2.0:.1f}"])
-    cmd.append(candidate.url)
+        args.extend(["--sleep-interval", f"{sleep_s:.1f}", "--max-sleep-interval", f"{sleep_s + 2.0:.1f}"])
+    args.append(candidate.url)
 
     try:
-        proc = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            timeout=timeout_s,
-            check=False,
-        )
+        try:
+            proc = _run_ytdlp(cfg, args, timeout=timeout_s)
+        except subprocess.TimeoutExpired as exc:
+            if capped:
+                raise YtMusicDeferred(
+                    f"yt-dlp stopped after {timeout_s:.0f}s to honour the pass deadline"
+                ) from exc
+            raise YtMusicError(f"yt-dlp timed out after {timeout_s:.0f}s") from exc
+        except OSError as exc:
+            raise YtMusicDeferred(f"could not run yt-dlp: {exc}") from exc
         audio_files = sorted(
             p.name
             for p in staging.iterdir()
@@ -776,6 +859,6 @@ def download_album(
             premium_audio=premium,
             format_note=fmt_note,
         )
-    except Exception:
+    except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
         raise
