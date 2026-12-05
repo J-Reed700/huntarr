@@ -236,7 +236,11 @@ def reconcile(
             q_reason = get_qindex().get(leaf) if leaf else None
             fail_grab(want, fast=False, q_reason=q_reason)
             return
-        if want.status == "wanted" and want.search_misses >= cfg.search_miss_cap:
+        if (
+            want.status == "wanted"
+            and want.search_misses >= cfg.search_miss_cap
+            and not want.in_drop_window(now_ts)
+        ):
             state.set_status(want.id, "exhausted", miss_reason)
             stats["exhausted"] += 1
             if log_unfindable:

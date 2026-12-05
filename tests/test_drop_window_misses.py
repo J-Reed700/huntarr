@@ -1,0 +1,87 @@
+"""New-release (drop-window) wants keep hunting for the whole window."""
+from __future__ import annotations
+
+import dataclasses
+import os
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from huntarr import config, hunting, reconcile
+from huntarr.db import reset_schema_cache
+from huntarr.slskd_client import SlskdClient
+from huntarr.state import HuntarrState
+
+
+def _cfg(state_dir: Path) -> config.HuntarrConfig:
+    with mock.patch.dict(os.environ, {"HUNTARR_STATE_DIR": str(state_dir)}):
+        config.clear_config_cache()
+        cfg = config.HuntarrConfig.from_env()
+    return dataclasses.replace(
+        cfg,
+        state_db=state_dir / "huntarr.db",
+        search_miss_cap=3,
+        backoff_seconds=(60, 120),
+        drop_window_hours=48,
+        ytmusic_fallback=False,
+    )
+
+
+class DropWindowMissesTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.cfg = _cfg(Path(self._tmp.name))
+        self.st = HuntarrState(self.cfg.state_db)
+        self.st.upsert_want("release:rg:rg-new", "Band", "Brand New", 2026, 10, "drop")
+        self.wid = self.st.want_id_by_key("release:rg:rg-new")
+        self.slskd = mock.MagicMock(spec=SlskdClient)
+        self.slskd.search.return_value = []
+        self.lib = mock.MagicMock()
+        self.lib.lookup_owned.return_value.owned = False
+
+    def tearDown(self) -> None:
+        self.st.close()
+        reset_schema_cache()
+        config.clear_config_cache()
+        self._tmp.cleanup()
+
+    def _set(self, **cols: int) -> None:
+        sets = ", ".join(f"{k}=?" for k in cols)
+        self.st._conn.execute(f"UPDATE wants SET {sets} WHERE id=?", (*cols.values(), self.wid))
+        self.st._conn.commit()
+
+    def _hunt(self) -> None:
+        hunting.hunt(self.cfg, self.st, self.slskd, None, True, 2, time.time() + 60)
+
+    def test_empty_search_inside_window_is_not_a_miss(self) -> None:
+        """ACQ-4: a drop-window want re-searched every pass must not burn its miss budget."""
+        self.st.open_drop_window(self.wid, 3600)
+        self._hunt()
+        self._hunt()
+        self.assertEqual(
+            self.st.get_want(self.wid).search_misses, 0, "ACQ-4: misses counted inside the drop window"
+        )
+
+    def test_reconcile_does_not_exhaust_inside_window(self) -> None:
+        """ACQ-4: reconcile must not exhaust a want while its drop window is open."""
+        self.st.open_drop_window(self.wid, 3600)
+        self._set(search_misses=self.cfg.search_miss_cap)
+        reconcile.reconcile(self.cfg, self.st, self.lib, None, now=time.time())
+        self.assertEqual(
+            self.st.get_want(self.wid).status, "wanted", "ACQ-4: exhausted inside the drop window"
+        )
+
+    def test_counting_resumes_after_window(self) -> None:
+        """ACQ-4: once the window has closed, misses count and the cap exhausts as usual."""
+        self._set(drop_window_until=int(time.time()) - 1)
+        self._hunt()
+        self.assertEqual(self.st.get_want(self.wid).search_misses, 1, "ACQ-4: miss not counted after window")
+        self._set(search_misses=self.cfg.search_miss_cap)
+        reconcile.reconcile(self.cfg, self.st, self.lib, None, now=time.time())
+        self.assertEqual(self.st.get_want(self.wid).status, "exhausted", "ACQ-4: cap ignored after window")
+
+
+if __name__ == "__main__":
+    unittest.main()
