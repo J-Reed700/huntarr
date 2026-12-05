@@ -62,6 +62,34 @@ Huntarr never deletes or modifies your media files directly. It enqueues downloa
 
 ---
 
+## Upgrading: Want Sources
+
+This release replaces each want's single `source` label with links to every source that wants the album: playlists by Spotify id, followed artists by MBID, the gap-fill/upgrade programs, requests. The first start converts the state DB, one way:
+
+- **Backup first.** Before changing anything, Huntarr copies the state DB to `huntarr.db.pre-want-sources` beside it. An existing file of that name is never overwritten.
+- **SQLite ≥ 3.35.** The conversion drops a column. The Docker image ships a new enough SQLite; on an older platform Huntarr refuses to start with `huntarr's schema upgrade needs SQLite ≥ 3.35 (found X); use the Docker image or a newer platform` and leaves the DB as it was.
+- **Rolling back.** Stop Huntarr, delete `huntarr.db-wal` and `huntarr.db-shm`, and copy `huntarr.db.pre-want-sources` over `huntarr.db`. Changes made since the upgrade are lost.
+- **What carries over.** Wants the old release parked because their playlist's hunt was off, or their program paused, return as `wanted` but idle, and are hunted again when that source is turned back on. A program the old release had paused (none of its wants left `wanted`) stays paused. Explicit drops, blocklist skips and removal-job parks stay as they were.
+
+### How sources decide what is hunted
+- A want is hunted while it is `wanted` and one of its sources is active: a playlist with hunt on, a followed artist, an unpaused program, or a source without a switch (request, manual, saved albums).
+- Turning a source off (hunt off, forgetting a playlist, unfollowing an artist, pausing a program) changes no want's status: its wants stay `wanted`, idle, until it or another source wants them again. `skipped` means an explicit drop, a Clear, a blocklist hit or a removal job.
+- **Retry** on an idle want makes it the user's own (a `manual` source), so it is hunted.
+- **Clear** (a program's Clear, or `/api/drop_source` with `kind:name` or a bare kind for all sources of that kind) unlinks that source from every want, then skips the open wants no other source wants, noted `cleared: <source>`. Clearing a program also lifts its pause.
+- A grab is claimed before it is sent; a failed send hands the claim back. A claim whose process died before sending is released by reconcile once it is older than 2 × (`HUNTARR_PASS_DEADLINE` + 900 s), if nothing was recorded for it and slskd shows no transfer.
+
+### API changes
+- `/api/wants` and `/api/want` rows add `active` (bool): whether a source hunts the want now. `source` stays the label of the want's first source.
+- `/api/status` adds `open_statuses` (`["wanted", "grabbed", "exhausted"]`): what counts as open in the queue, the Spotify views and `huntarr status`.
+- `/api/automation` adds `programs.gapfill_paused` and `programs.upgrade_paused` (bool). Program and `sources` counts count each want once per source kind.
+- `/api/automation/program`: `pause` returns `paused` (wants that stopped hunting) and `resume` returns `resumed` (wants that started again).
+- `/api/drop` returns in `dropped` the wants actually dropped (open ones), not the number of ids sent.
+- `/api/grab` answers 409 `already grabbed from <peer> — Retry to release it first` for a want already grabbed, and 409 `want changed meanwhile — reload and try again` if it changed during the request; `/api/slskd_download` answers the same for a folder whose want is already grabbed.
+- `/api/playlist_toggle` with hunt on returns `moved` (wants already linked to the playlist that it queues again; with hunt off, the ones it idles) and `added` (albums its sync then queues: new wants, or existing ones newly linked to it). `/api/spotify/playlist_forget`'s `parked` counts the wants that stopped hunting.
+- `/api/spotify/request` with `source: "playlist:<name>"` records the albums as a request (`request:<name>`); the playlist itself wants only what its sync links.
+
+---
+
 ## Architecture Overview
 
 Huntarr is organized into strict, acyclic layers under `huntarr/`:

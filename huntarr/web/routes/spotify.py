@@ -99,14 +99,14 @@ def playlist_tracks(ctx: Ctx):
         "wanted": sum(
             1
             for t in tracks
-            if (t["want"] or {}).get("status") in ("wanted", "grabbed")
+            if (t["want"] or {}).get("status") in OPEN_STATUSES
         ),
         "albums": len(albums),
         "albums_owned": sum(1 for a in albums.values() if a.get("owned")),
         "albums_wanted": sum(
             1
             for a in albums.values()
-            if (a["want"] or {}).get("status") in ("wanted", "grabbed")
+            if (a["want"] or {}).get("status") in OPEN_STATUSES
         ),
     }
     return ctx.json(
@@ -134,13 +134,13 @@ def _filter_rows(rows: list[dict], filt: str) -> list[dict]:
             r
             for r in rows
             if not r.get("owned")
-            and (r.get("want") or {}).get("status") not in ("wanted", "grabbed")
+            and (r.get("want") or {}).get("status") not in OPEN_STATUSES
         ]
     if filt == "wanted":
         return [
             r
             for r in rows
-            if (r.get("want") or {}).get("status") in ("wanted", "grabbed")
+            if (r.get("want") or {}).get("status") in OPEN_STATUSES
         ]
     if filt == "partial":
         return [r for r in rows if not r.get("owned") and (r.get("have") or 0) > 0]
@@ -302,11 +302,11 @@ def request(ctx: Ctx):
         return ctx.error(400, "items: 1-500 required")
     force = ctx.bb("force")
     source = ctx.b("source") or "request"
-    if not (
-        source == "request"
-        or source.startswith("playlist:")
-        or source in ("saved_albums", "liked")
-    ):
+    if source.startswith("playlist:"):
+        # A pick from a playlist view is the user's request; the playlist itself wants
+        # only what its sync links by id.
+        source = "request:" + source.removeprefix("playlist:")
+    elif source not in ("saved_albums", "liked"):
         source = "request"
     skipped_rows: list[dict] = []
     added = blocked = 0
@@ -388,26 +388,27 @@ def playlist_toggle(ctx: Ctx):
     if not pid or field not in ("hunt", "mirror"):
         return ctx.error(400, "id + field (hunt|mirror) required")
     with common.state(cfg) as st:
-        name = st.set_playlist_flag(pid, field, value)
+        # ``moved``: wants already linked to the playlist that hunt on queues (or hunt
+        # off idles); ``added``: albums its sync then queues (new, or newly linked).
+        with st.transaction():
+            before = st.queued_count("playlist", pid)
+            name = st.set_playlist_flag(pid, field, value)
+            moved = abs(st.queued_count("playlist", pid) - before)
         if name is None:
             return ctx.error(404, "unknown playlist")
-        moved = added = 0
-        if field == "hunt":
-            if value:
-                from huntarr import spsync
+        added = 0
+        if field == "hunt" and value:
+            from huntarr import spsync
 
-                added = spsync.ingest_playlist_wants(cfg, st, pid, name)
-                moved = st.resume_source("playlist", pid)
-                st.log_event(
-                    "automation",
-                    detail=(
-                        f"hunt ON for playlist {name!r}: {added} new want(s),"
-                        f" {moved} resurrected"
-                    ),
-                )
-                common.spawn_pass()
-            else:
-                moved = st.park_source("playlist", pid)
+            added = spsync.ingest_playlist_wants(cfg, st, pid, name)
+            st.log_event(
+                "automation",
+                detail=(
+                    f"hunt ON for playlist {name!r}: {added} new want(s),"
+                    f" {moved} back in the queue"
+                ),
+            )
+            common.spawn_pass()
     log.info(
         "playlist %r %s=%s (%d wants moved, %d new)",
         name,
@@ -428,10 +429,12 @@ def playlist_forget(ctx: Ctx):
         if not meta:
             return ctx.error(404, "unknown playlist")
         name = meta["name"]
-        st.sp_delete_playlist(pid)
-        n = st.park_source("playlist", pid)
+        with st.transaction():
+            before = st.queued_count("playlist", pid)
+            st.sp_delete_playlist(pid)
+            n = before - st.queued_count("playlist", pid)
         st.log_event(
-            "automation", detail=f"playlist {name!r} forgotten via ui ({n} wants parked)"
+            "automation", detail=f"playlist {name!r} forgotten via ui ({n} wants idle)"
         )
     return ctx.json(200, {"forgotten": name, "parked": n})
 

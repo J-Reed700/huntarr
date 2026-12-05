@@ -34,7 +34,8 @@ class DropWindowMissesTest(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.cfg = _cfg(Path(self._tmp.name))
         self.st = HuntarrState(self.cfg.state_db)
-        self.st.upsert_want("release:rg:rg-new", "Band", "Brand New", 2026, 10, "drop")
+        self.st.follow_artist("mbid-band", "Band")
+        self.st.upsert_want("release:rg:rg-new", "Band", "Brand New", 2026, 10, "drop", source_ref="mbid-band")
         self.wid = self.st.want_id_by_key("release:rg:rg-new")
         self.slskd = mock.MagicMock(spec=SlskdClient)
         self.slskd.search.return_value = []
@@ -58,10 +59,12 @@ class DropWindowMissesTest(unittest.TestCase):
     def test_empty_search_inside_window_is_not_a_miss(self) -> None:
         """ACQ-4: a drop-window want re-searched every pass must not burn its miss budget."""
         self.st.open_drop_window(self.wid, 3600)
-        self._hunt()
-        self._hunt()
+        for _ in range(self.cfg.search_miss_cap):
+            self._hunt()
+        self._set(drop_window_until=int(time.time()) - 1)
+        reconcile.reconcile(self.cfg, self.st, self.lib, None, now=time.time())
         self.assertEqual(
-            self.st.get_want(self.wid).search_misses, 0, "ACQ-4: misses counted inside the drop window"
+            self.st.get_want(self.wid).status, "wanted", "ACQ-4: misses inside the drop window spent the budget"
         )
 
     def test_reconcile_does_not_exhaust_inside_window(self) -> None:

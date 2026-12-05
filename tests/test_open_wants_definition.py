@@ -1,6 +1,7 @@
 """Every "open wants" count agrees on what open means."""
 from __future__ import annotations
 
+import json
 import os
 import tempfile
 import time
@@ -8,9 +9,12 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import config, reconcile
+from huntarr import config, domain, reconcile
 from huntarr.db import reset_schema_cache
 from huntarr.state import HuntarrState
+from huntarr.web.context import Ctx
+from huntarr.web.routes import core as core_routes
+from huntarr.web.routes import spotify as spotify_routes
 
 
 class OpenWantsDefinitionTest(unittest.TestCase):
@@ -55,6 +59,31 @@ class OpenWantsDefinitionTest(unittest.TestCase):
         """WANT-OPEN: the repo's all_open() returns exactly the wants the artist counts call open."""
         statuses = sorted(w.status for w in self.st.all_open())
         self.assertEqual(statuses, ["exhausted", "grabbed", "wanted"], "WANT-OPEN: all_open disagrees")
+
+    def test_spotify_views_call_the_same_wants_open(self) -> None:
+        """WANT-OPEN (R1-E9): the Spotify playlist filters use the one open definition."""
+        rows = [{"owned": False, "want": {"status": s}} for s in domain.WANT_STATUSES]
+        wanted = sorted(r["want"]["status"] for r in spotify_routes._filter_rows(rows, "wanted"))
+        missing = sorted(r["want"]["status"] for r in spotify_routes._filter_rows(rows, "missing"))
+        self.assertEqual(wanted, sorted(domain.OPEN_STATUSES), "R1-E9: the 'wanted' filter disagrees on open")
+        self.assertEqual(missing, ["done", "skipped"], "R1-E9: the 'missing' filter disagrees on open")
+
+    def test_status_api_publishes_the_open_statuses(self) -> None:
+        """WANT-OPEN (R1-E9): the frontend reads what open means from /api/status."""
+        with mock.patch.dict(os.environ, {"HUNTARR_STATE_DIR": self._tmp.name}):
+            config.clear_config_cache()
+            cfg = config.HuntarrConfig.from_env()
+        self.addCleanup(config.clear_config_cache)
+        ctx = Ctx(mock.Mock(), cfg, "GET", "/api/status", {}, {})
+        ctx.user = None
+        body = json.loads(core_routes.status(ctx).body)
+        self.assertEqual(body.get("open_statuses"), list(domain.OPEN_STATUSES), "R1-E9: /api/status lacks open_statuses")
+
+    def test_cli_status_lists_open_wants_only(self) -> None:
+        """WANT-OPEN (R1-E9): `huntarr status` lists the wants still to be acquired
+        (wanted, grabbed, exhausted), not dropped or finished ones."""
+        statuses = sorted(r["status"] for r in self.st.recent_open(limit=40))
+        self.assertEqual(statuses, sorted(domain.OPEN_STATUSES), "R1-E9: recent_open disagrees on open")
 
 
 if __name__ == "__main__":

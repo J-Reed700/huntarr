@@ -71,9 +71,25 @@ PRIORITY_MAX = 100
 # dismissed (skipped).
 WANT_STATUSES = ("wanted", "grabbed", "done", "exhausted", "skipped")
 OPEN_STATUSES = ("wanted", "grabbed", "exhausted")
-# Note of a want skipped because no linked source wants it any more. Only such wants
-# return when a source wants them again; a user drop or a removal park never does.
-SOURCE_PARK_NOTE = "parked: no active source"
+
+# Want source kinds. A release-watch link's ref is the followed artist's MBID; a playlist
+# link's the Spotify playlist id; a program's links have none and follow its pause.
+ARTIST_SOURCE_KINDS = ("release", "drop")
+PROGRAM_KINDS = ("gapfill", "upgrade")
+# Hunt order among wanted albums: the most urgent source wanting one (lower is sooner).
+SOURCE_KIND_RANK: dict[str, int] = {
+    "request": 0, "manual": 0, "drop": 0, "gapfill": 2, "upgrade": 3,
+}
+DEFAULT_SOURCE_KIND_RANK = 1
+
+
+def misses_exhausted(
+    search_misses: int, window_misses: int, *, in_drop_window: bool, cap: int
+) -> bool:
+    """Whether a want has missed enough searches to be unfindable: ``cap`` empty searches
+    outside its drop window. Empty searches inside the window count toward the fallbacks
+    (``search_misses``) but never toward this cap (``window_misses``)."""
+    return not in_drop_window and search_misses - window_misses >= cap
 
 _FEAT_RE = re.compile(
     r"\s*[(\[]\s*(?:feat\.?|ft\.?|featuring)\b.*$|"
@@ -96,6 +112,9 @@ _DASH_EDITION_RE = re.compile(
 )
 _PUNCT_UNDERSCORE_RE = re.compile(r"[\W_]+", re.UNICODE)
 _WS_RE = re.compile(r"\s+")
+_APOSTROPHE_RE = re.compile(r"['\u2018\u2019`]")
+_AND_WORDS = frozenset({"&", "+", "and"})
+_COMPILATION_ARTISTS = frozenset({"various artists", "various", "va"})
 
 _NUMWORDS: dict[str, str] = {
     "zero": "0", "one": "1", "two": "2", "three": "3", "four": "4",
@@ -148,6 +167,17 @@ def norm_album(album: str | None) -> str:
     stripped = _PARENS_EDITION_RE.sub("", album)
     stripped = _DASH_EDITION_RE.sub("", stripped)
     return normalize(stripped)
+
+
+def identity_name(text: str | None) -> str:
+    """A name as album identity compares it: folded, apostrophes dropped, ``&``, ``+``
+    and ``and`` one word when they stand alone, other punctuation a space. Unlike
+    ``norm_artist``/``norm_album`` it keeps edition qualifiers and a leading "the", which
+    tell albums and artists apart."""
+    if not text:
+        return ""
+    words = _APOSTROPHE_RE.sub("", _fold(text)).split()
+    return normalize(" ".join("and" if w in _AND_WORDS else w for w in words))
 
 
 def blocklist_norm(text: str | None) -> str:
@@ -318,6 +348,16 @@ def extract_rgid_from_key(key: str | None) -> str | None:
     return None
 
 
+def bound_kind(key: str) -> str:
+    """What a bound want key is for (``'upgrade'``, ``'gapfill'``, ``'recovery'``,
+    ``'browse'``), or ``''`` for an album wanted as such. Its key, not its sources, says
+    so: clearing an upgrade want's program never makes it a lossy hunt."""
+    for prefix in _BOUND_KEY_PREFIXES:
+        if key.startswith(prefix):
+            return prefix[:-1]
+    return ""
+
+
 def split_source_label(label: str) -> tuple[str, str]:
     """A want source label is ``kind`` or ``kind:name``: ``'playlist:Road Trip'`` →
     ``('playlist', 'Road Trip')``, ``'drop'`` → ``('drop', '')``."""
@@ -328,9 +368,9 @@ def split_source_label(label: str) -> tuple[str, str]:
 @dataclass(frozen=True)
 class AlbumIdentity:
     """Canonical identity of a wanted album across its want keys: the MusicBrainz
-    release group when known (``rgid``), else normalized artist + album (``names``) of
-    the same year, so an artist's same-titled albums stay apart. Empty fields and year 0
-    are unknown; a bound key's identity is all unknown and matches nothing."""
+    release group (``rgid``), or artist + title (``names``, see ``identity_name``) and
+    ``year``. Empty fields and year 0 are unknown. A compilation, a name that normalises
+    to nothing and a bound key have no name identity; a bound key matches nothing."""
 
     rgid: str
     names: str
@@ -340,14 +380,17 @@ class AlbumIdentity:
     def of(cls, key: str, artist: str, album: str, year: int) -> AlbumIdentity:
         if key.startswith(_BOUND_KEY_PREFIXES):
             return cls("", "", 0)
-        a, b = norm_artist(artist), norm_album(album)
-        return cls(extract_rgid_from_key(key) or "", f"{a}|{b}" if a and b else "", year or 0)
+        a = identity_name(_FEAT_RE.sub("", artist or ""))
+        b = identity_name(album)
+        named = a and b and a not in _COMPILATION_ARTISTS
+        return cls(extract_rgid_from_key(key) or "", f"{a}|{b}" if named else "", year or 0)
 
     def matches(self, other: AlbumIdentity) -> bool:
+        """The same album: the same release group when both know theirs, else the same
+        names in the same known year."""
         if self.rgid and other.rgid:
             return self.rgid == other.rgid
-        same_year = not self.year or not other.year or self.year == other.year
-        return bool(self.names) and self.names == other.names and same_year
+        return bool(self.names) and self.names == other.names and 0 != self.year == other.year
 
 
 def grab_provider(username: str | None) -> str:
@@ -483,7 +526,9 @@ def atomic_write_json(
 
 
 __all__ = [
+    "ARTIST_SOURCE_KINDS",
     "AUDIO_EXTENSIONS",
+    "DEFAULT_SOURCE_KIND_RANK",
     "LOSSLESS_EXTENSIONS",
     "LOSSLESS_FORMATS",
     "LOSSLESS_SQL",
@@ -493,13 +538,15 @@ __all__ = [
     "PRIORITY_MIN",
     "PRIORITY_OPERATOR",
     "PRIORITY_URGENT",
-    "SOURCE_PARK_NOTE",
+    "PROGRAM_KINDS",
+    "SOURCE_KIND_RANK",
     "WANT_STATUSES",
     "AlbumIdentity",
     "atomic_write_bytes",
     "atomic_write_json",
     "atomic_write_text",
     "blocklist_norm",
+    "bound_kind",
     "chunked",
     "container_to_host_path",
     "dir_leaf",
@@ -510,7 +557,9 @@ __all__ = [
     "extract_rgid_from_key",
     "extract_year",
     "grab_provider",
+    "identity_name",
     "is_external_grab",
+    "misses_exhausted",
     "norm_album",
     "norm_artist",
     "normalize",

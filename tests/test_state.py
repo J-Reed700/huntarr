@@ -153,7 +153,7 @@ class StateTests(unittest.TestCase):
         self.st.upsert_want("m1", "Art", "Alb", 2020, 10, "saved_albums")
         wid = self.st.want_id_by_key("m1")
         assert wid is not None
-        self.assertTrue(self.st.source_active("saved_albums"))
+        self.assertTrue(self.st.hunted(wid))
         self.assertTrue(self.st.update_want_fields(wid, artist="Art2", track_count=12))
         self.assertEqual(self.st.want_row(wid)["artist"], "Art2")  # type: ignore[index]
         self.assertEqual(self.st.bulk_set_priority([(wid, -50)]), 1)

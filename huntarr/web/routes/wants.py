@@ -31,9 +31,7 @@ def wants(ctx: Ctx):
         )
         total = st.wants_count_filtered(statuses=statuses, source=source, text=text)
         sources = st.want_sources()
-    return ctx.json(
-        200, {"wants": [dict(r) for r in rows], "total": total, "sources": sources}
-    )
+    return ctx.json(200, {"wants": rows, "total": total, "sources": sources})
 
 
 @get("/api/want")
@@ -251,22 +249,23 @@ def drop(ctx: Ctx):
         ids = [want_id]
     else:
         return ctx.error(400, "id or ids required")
-    with common.state(ctx.cfg) as st:
-        with st.transaction():
-            n = sum(
-                st.set_status(i, "skipped", "dropped via ui", from_statuses=domain.OPEN_STATUSES)
-                for i in ids
-            )
+    with common.state(ctx.cfg) as st, st.transaction():
+        n = sum(
+            st.set_status(i, "skipped", "dropped via ui", from_statuses=domain.OPEN_STATUSES)
+            for i in ids
+        )
     return ctx.json(200, {"dropped": n})
 
 
 @post("/api/drop_source")
 def drop_source(ctx: Ctx):
+    """Clear a source (``kind:name``, or a bare kind for all of it): it no longer wants
+    any album, and open wants no other source wants are skipped."""
     src = ctx.b("source")
     if not src:
         return ctx.error(400, "source required")
     with common.state(ctx.cfg) as st:
-        n = st.drop_wants("%", "%", src, literal=True)
+        n = st.clear_source(src)
         st.log_event(
             "automation", detail=f"source {src!r} CLEARED via ui: {n} wants skipped"
         )
@@ -411,20 +410,21 @@ def grab(ctx: Ctx):
         w = st.get_want(want_id)
         if w is None:
             return ctx.error(404, "unknown want")
-        if w.status == "grabbed" or not st.claim_grab(
-            want_id, username, dir_, from_statuses=(w.status,)
-        ):
-            return ctx.error(409, "want is already grabbed or changed meanwhile")
+        if w.status == "grabbed":
+            return ctx.error(409, f"already grabbed from {w.grabbed_username} — Retry to release it first")
+        if not st.claim_grab(want_id, username, dir_, from_statuses=(w.status,)):
+            return ctx.error(409, "want changed meanwhile — reload and try again")
     from huntarr.slskd_client import SlskdClient, SlskdError
 
-    try:
-        with SlskdClient(cfg.slskd_url, cfg.slskd_api_key) as slskd:
-            slskd.enqueue(username, files)
-    except SlskdError as exc:
-        with common.state(cfg) as st:
-            st.release_grab(want_id, username, dir_, to_status=w.status)
-        return ctx.error(502, f"slskd: {exc}")
     with common.state(cfg) as st:
+        try:
+            with (
+                st.claim_held(want_id, username, dir_, to_status=w.status),
+                SlskdClient(cfg.slskd_url, cfg.slskd_api_key) as slskd,
+            ):
+                slskd.enqueue(username, files)
+        except SlskdError as exc:
+            return ctx.error(502, f"slskd: {exc}")
         st.record_grab(want_id, username, dir_)
         st.record_peer_grab(username)
     log.info("manual grab via ui: want %d from %s", want_id, username)

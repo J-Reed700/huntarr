@@ -63,27 +63,34 @@ class UnfollowParksWantsTest(unittest.TestCase):
     def _status(self, rgid: str) -> str:
         return self.st.want_by_key(f"release:rg:{rgid}").status
 
+    def _hunted(self, rgid: str) -> bool:
+        """Whether the hunter would search for the release now, backoff aside."""
+        wid = self.st.want_id_by_key(f"release:rg:{rgid}")
+        self.st._conn.execute("UPDATE wants SET next_attempt_ts=0 WHERE id=?", (wid,))
+        self.st._conn.commit()
+        return wid in {w.id for w in self.st.eligible_for_hunt(1000)}
+
     def test_unfollow_parks_release_wants_without_another_source(self) -> None:
         """ACQ-10: unfollow parks the artist's release and drop wants, but not one the user
         also requested."""
         self._post(artists_routes.unfollow, {"id": "mbid-band"})
-        self.assertEqual(self._status("rg-drop"), "skipped", "ACQ-10: drop want kept hunting after unfollow")
-        self.assertEqual(self._status("rg-old"), "skipped", "ACQ-10: release want kept hunting after unfollow")
-        self.assertEqual(self._status("rg-req"), "wanted", "ACQ-10: parked a want the user requested")
+        self.assertFalse(self._hunted("rg-drop"), "ACQ-10: drop want kept hunting after unfollow")
+        self.assertFalse(self._hunted("rg-old"), "ACQ-10: release want kept hunting after unfollow")
+        self.assertTrue(self._hunted("rg-req"), "ACQ-10: parked a want the user requested")
 
     def test_follow_again_resumes_parked_release_wants(self) -> None:
         """ACQ-10: following the artist again resumes what unfollow parked."""
         self._post(artists_routes.unfollow, {"id": "mbid-band"})
         self._post(artists_routes.follow, {"id": "mbid-band", "name": "Band"})
         for rgid in ("rg-drop", "rg-old", "rg-req"):
-            self.assertEqual(self._status(rgid), "wanted", f"ACQ-10: {rgid} not resumed by follow")
+            self.assertTrue(self._hunted(rgid), f"ACQ-10: {rgid} not resumed by follow")
 
     def test_follow_again_keeps_a_user_drop(self) -> None:
         """ACQ-10: following again resumes what unfollow parked, not what the user dropped."""
         self._post(wants_routes.drop, {"id": self.st.want_id_by_key("release:rg:rg-old")})
         self._post(artists_routes.unfollow, {"id": "mbid-band"})
         self._post(artists_routes.follow, {"id": "mbid-band", "name": "Band"})
-        self.assertEqual(self._status("rg-drop"), "wanted")
+        self.assertTrue(self._hunted("rg-drop"))
         self.assertEqual(self._status("rg-old"), "skipped", "ACQ-10: follow resurrected a user drop")
 
     def test_failed_grab_after_unfollow_is_parked(self) -> None:
@@ -98,7 +105,7 @@ class UnfollowParksWantsTest(unittest.TestCase):
         lib = mock.MagicMock()
         lib.lookup_owned.return_value.owned = False
         reconcile.reconcile(cfg, self.st, lib, None, now=time.time())
-        self.assertEqual(self._status("rg-old"), "skipped", "ACQ-10: failed grab of an unfollowed artist re-queued")
+        self.assertFalse(self._hunted("rg-old"), "ACQ-10: failed grab of an unfollowed artist re-queued")
 
     def test_unsent_grab_leaves_a_retried_want_queued(self) -> None:
         """ACQ-10/DATA-8: undoing a grab that was never sent leaves the want as it was, even
@@ -108,7 +115,7 @@ class UnfollowParksWantsTest(unittest.TestCase):
         self._post(wants_routes.retry, {"id": wid})
         self.assertTrue(self.st.claim_grab(wid, "p1", "Band/Older"))
         self.assertTrue(self.st.release_grab(wid, "p1", "Band/Older"))
-        self.assertEqual(self._status("rg-old"), "wanted", "DATA-8: undoing an unsent grab parked the want")
+        self.assertTrue(self._hunted("rg-old"), "DATA-8: undoing an unsent grab parked the want")
 
 
 if __name__ == "__main__":

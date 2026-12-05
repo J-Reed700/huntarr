@@ -1,7 +1,10 @@
-"""Opening a pre-link state DB turns every legacy ``wants.source`` label into stable source links."""
+"""Opening a state DB built by the last label-keyed release (f3384de) turns every legacy
+``wants.source`` label into stable source links, keeps what that release would have
+hunted, and backs the old DB up first."""
 from __future__ import annotations
 
 import dataclasses
+import json
 import os
 import sqlite3
 import tempfile
@@ -9,119 +12,85 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import config, db
+from huntarr import config, db, spsync
 from huntarr.db import reset_schema_cache
 from huntarr.state import HuntarrState
 from huntarr.web import common
 from huntarr.web.context import Ctx
 from huntarr.web.routes import artists as artists_routes
+from huntarr.web.routes import automation as automation_routes
 from huntarr.web.routes import spotify as spotify_routes
 
-_LEGACY = """
-CREATE TABLE wants (
-    id INTEGER PRIMARY KEY,
-    spotify_album_id TEXT UNIQUE NOT NULL,
-    artist TEXT NOT NULL,
-    album TEXT NOT NULL,
-    year INTEGER NOT NULL DEFAULT 0,
-    track_count INTEGER,
-    source TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'wanted',
-    attempts INTEGER NOT NULL DEFAULT 0,
-    next_attempt_ts INTEGER NOT NULL DEFAULT 0,
-    grabbed_ts INTEGER,
-    grabbed_username TEXT,
-    grabbed_dir TEXT,
-    note TEXT NOT NULL DEFAULT '',
-    parked_prev_status TEXT NOT NULL DEFAULT '',
-    created_ts INTEGER NOT NULL,
-    updated_ts INTEGER NOT NULL
-);
-CREATE TABLE artists (
-    mbid TEXT PRIMARY KEY,
-    name TEXT NOT NULL,
-    followed_ts INTEGER NOT NULL,
-    last_check_ts INTEGER NOT NULL DEFAULT 0
-);
-CREATE TABLE playlists (
-    spotify_id TEXT PRIMARY KEY,
-    name TEXT NOT NULL,
-    track_count INTEGER NOT NULL DEFAULT 0,
-    hunt INTEGER NOT NULL DEFAULT 0,
-    mirror INTEGER NOT NULL DEFAULT 1,
-    last_seen_ts INTEGER NOT NULL
-);
-CREATE TABLE sp_tracks (
-    track_id TEXT PRIMARY KEY,
-    title TEXT NOT NULL,
-    artist TEXT NOT NULL,
-    album TEXT NOT NULL,
-    album_id TEXT NOT NULL DEFAULT '',
-    year INTEGER NOT NULL DEFAULT 0,
-    duration_s INTEGER NOT NULL DEFAULT 0,
-    album_total INTEGER NOT NULL DEFAULT 0,
-    liked_gen INTEGER NOT NULL DEFAULT 0
-);
-CREATE TABLE sp_playlist_tracks (
-    playlist_id TEXT NOT NULL,
-    track_id TEXT NOT NULL,
-    pos INTEGER NOT NULL DEFAULT 0,
-    gen INTEGER NOT NULL DEFAULT 0,
-    PRIMARY KEY (playlist_id, track_id)
-);
-INSERT INTO artists VALUES ('mbid-band', 'Band', 1, 0);
+_BASE_SCHEMA = (Path(__file__).with_name("base_f3384de_schema.sql")).read_text(encoding="utf-8")
+
+_LEGACY_ROWS = """
+INSERT INTO artists (mbid, name, followed_ts) VALUES ('mbid-band', 'Band', 1);
 INSERT INTO playlists (spotify_id, name, hunt, last_seen_ts) VALUES
     ('pl-road', 'Road Trip', 1, 1), ('pl-gym', 'Gym', 1, 1),
-    ('pl-fav-1', 'Favorites', 1, 1), ('pl-fav-2', 'Favorites', 1, 1);
+    ('pl-fav-1', 'Favorites', 1, 1), ('pl-fav-2', 'Favorites', 1, 1),
+    ('pl-off', 'Off', 0, 1), ('pl-new', 'New Name', 1, 1);
 INSERT INTO sp_tracks (track_id, title, artist, album, album_id) VALUES
     ('t1', 'Song', 'X', 'Album X', 'alb-x'), ('t2', 'Song', 'X', 'Album X', 'alb-x'),
-    ('t3', 'Song', 'P', 'Album P', 'alb-p'), ('t4', 'Song', 'Q', 'Album Q', 'alb-q');
+    ('t3', 'Song', 'P', 'Album P', 'alb-p'), ('t4', 'Song', 'Q', 'Album Q', 'alb-q'),
+    ('t5', 'Song', 'O', 'Album O', 'alb-off'), ('t6', 'Song', 'R', 'Album R', 'alb-rm'),
+    ('t7', 'Song', 'N', 'Album N', 'alb-ren');
 INSERT INTO sp_playlist_tracks (playlist_id, track_id) VALUES
-    ('pl-road', 't1'), ('pl-gym', 't2'), ('pl-fav-1', 't3'), ('pl-fav-2', 't4');
-INSERT INTO wants (spotify_album_id, artist, album, source, created_ts, updated_ts) VALUES
-    ('alb-x', 'X', 'Album X', 'playlist:Road Trip', 1, 1),
-    ('alb-p', 'P', 'Album P', 'playlist:Favorites', 1, 1),
-    ('alb-q', 'Q', 'Album Q', 'playlist:Favorites', 1, 1),
-    ('release:rg:rg-1', 'Band', 'Release One', 'release:Band', 1, 1),
-    ('release:rg:rg-2', 'Band', 'Fresh Drop', 'drop', 1, 1),
-    ('sp-saved', 'Band', 'Saved One', 'saved_albums', 1, 1);
--- Parked by the old code: a playlist with hunt off and a paused upgrade program.
-INSERT INTO playlists (spotify_id, name, hunt, last_seen_ts) VALUES ('pl-off', 'Off', 0, 1);
-INSERT INTO sp_tracks (track_id, title, artist, album, album_id) VALUES ('t5', 'Song', 'O', 'Album O', 'alb-off');
-INSERT INTO sp_playlist_tracks (playlist_id, track_id) VALUES ('pl-off', 't5');
-INSERT INTO wants (spotify_album_id, artist, album, source, status, created_ts, updated_ts) VALUES
-    ('alb-off', 'O', 'Album O', 'playlist:Off', 'skipped', 1, 1),
-    ('upgrade:beets:7', 'U', 'Album U', 'upgrade', 'skipped', 1, 1);
--- Program wants: one done, one parked by the old pause.
-INSERT INTO wants (spotify_album_id, artist, album, source, status, created_ts, updated_ts) VALUES
-    ('gapfill:beets:1', 'G', 'Album G1', 'gapfill', 'done', 1, 1),
-    ('gapfill:beets:2', 'G', 'Album G2', 'gapfill', 'skipped', 1, 1);
--- Explicit skips on the hunt-off playlist, and a park on a playlist since forgotten.
-INSERT INTO wants (spotify_album_id, artist, album, source, status, note, created_ts, updated_ts) VALUES
-    ('alb-drop', 'D', 'Album D', 'playlist:Off', 'skipped', 'dropped via ui', 1, 1),
-    ('alb-blk', 'B', 'Album B', 'playlist:Off', 'skipped', 'blocked', 1, 1),
-    ('alb-gone', 'F', 'Album F', 'playlist:Gone', 'skipped', 're-requested', 1, 1);
--- Parked by a removal job that is still running.
-INSERT INTO sp_tracks (track_id, title, artist, album, album_id) VALUES ('t6', 'Song', 'R', 'Album R', 'alb-rm');
-INSERT INTO sp_playlist_tracks (playlist_id, track_id) VALUES ('pl-off', 't6');
+    ('pl-road', 't1'), ('pl-gym', 't2'), ('pl-fav-1', 't3'), ('pl-fav-2', 't4'),
+    ('pl-off', 't5'), ('pl-off', 't6'), ('pl-new', 't7');
 INSERT INTO wants (spotify_album_id, artist, album, source, status, note, parked_prev_status,
                    created_ts, updated_ts) VALUES
-    ('alb-rm', 'R', 'Album R', 'playlist:Off', 'skipped', 'parked by removal job j1', 'wanted', 1, 1);
+    -- Hunted by label; 'Favorites' names two playlists.
+    ('alb-x', 'X', 'Album X', 'playlist:Road Trip', 'wanted', '', '', 1, 1),
+    ('alb-p', 'P', 'Album P', 'playlist:Favorites', 'wanted', '', '', 1, 1),
+    ('alb-q', 'Q', 'Album Q', 'playlist:Favorites', 'wanted', '', '', 1, 1),
+    -- A playlist renamed since its wants were labelled.
+    ('alb-ren', 'N', 'Album N', 'playlist:Old Name', 'wanted', '', '', 1, 1),
+    -- The release watch of a followed artist, and of one unfollowed since.
+    ('release:rg:rg-1', 'Band', 'Release One', 'release:Band', 'wanted', '', '', 1, 1),
+    ('release:rg:rg-2', 'Band', 'Fresh Drop', 'drop', 'wanted', '', '', 1, 1),
+    ('release:rg:rg-gone', 'Gone Band', 'Old Single', 'release:Gone Band', 'wanted', '', '', 1, 1),
+    ('release:rg:rg-gd', 'Gone Band', 'Gone Drop', 'drop', 'wanted', '', '', 1, 1),
+    ('sp-saved', 'Band', 'Saved One', 'saved_albums', 'wanted', '', '', 1, 1),
+    -- Parked by the old hunt off, which kept the note; explicit skips; a playlist since
+    -- forgotten; and a removal job's park, still running.
+    ('alb-off', 'O', 'Album O', 'playlist:Off', 'skipped', 'retry forced via ui', '', 1, 1),
+    ('alb-drop', 'D', 'Album D', 'playlist:Off', 'skipped', 'dropped via ui', '', 1, 1),
+    ('alb-blk', 'B', 'Album B', 'playlist:Off', 'skipped', 'blocked', '', 1, 1),
+    ('alb-gone', 'F', 'Album F', 'playlist:Gone', 'skipped', 're-requested', '', 1, 1),
+    ('alb-rm', 'R', 'Album R', 'playlist:Off', 'skipped', 'parked by removal job j1', 'wanted', 1, 1),
+    -- gapfill paused by the old code beside a finished want; upgrade running, one skipped.
+    ('gapfill:beets:1', 'G', 'Album G1', 'gapfill', 'done', '', '', 1, 1),
+    ('gapfill:beets:2', 'G', 'Album G2', 'gapfill', 'skipped', '', '', 1, 1),
+    ('upgrade:beets:7', 'U', 'Album U7', 'upgrade', 'wanted', '', '', 1, 1),
+    ('upgrade:beets:8', 'U', 'Album U8', 'upgrade', 'skipped', '', '', 1, 1);
 """
+
+
+def _legacy_db(path: Path) -> None:
+    """A state DB as the f3384de release left it."""
+    conn = sqlite3.connect(path)
+    conn.executescript(_BASE_SCHEMA + _LEGACY_ROWS)
+    conn.close()
+
+
+def _columns(path: Path) -> set[str]:
+    conn = sqlite3.connect(path)
+    try:
+        return {r[1] for r in conn.execute("PRAGMA table_info(wants)")}
+    finally:
+        conn.close()
 
 
 class LegacySourceBackfillTest(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
-        state_dir = Path(self._tmp.name)
-        with mock.patch.dict(os.environ, {"HUNTARR_STATE_DIR": str(state_dir)}):
+        self.state_dir = Path(self._tmp.name)
+        with mock.patch.dict(os.environ, {"HUNTARR_STATE_DIR": str(self.state_dir)}):
             config.clear_config_cache()
             self.cfg = dataclasses.replace(
-                config.HuntarrConfig.from_env(), state_db=state_dir / "huntarr.db"
+                config.HuntarrConfig.from_env(), state_db=self.state_dir / "huntarr.db"
             )
-        legacy = sqlite3.connect(self.cfg.state_db)
-        legacy.executescript(_LEGACY)
-        legacy.close()
+        _legacy_db(self.cfg.state_db)
         reset_schema_cache()
         self.st = HuntarrState(self.cfg.state_db)
         for p in (
@@ -137,52 +106,100 @@ class LegacySourceBackfillTest(unittest.TestCase):
         config.clear_config_cache()
         self._tmp.cleanup()
 
-    def _post(self, handler, body: dict) -> None:
-        handler(Ctx(mock.Mock(), self.cfg, "POST", "/", {}, body))
+    def _post(self, handler, body: dict) -> dict:
+        return json.loads(handler(Ctx(mock.Mock(), self.cfg, "POST", "/", {}, body)).body)
+
+    def _toggle_hunt(self, pid: str, value: bool) -> None:
+        self._post(spotify_routes.playlist_toggle, {"id": pid, "field": "hunt", "value": value})
 
     def _status(self, key: str) -> str:
         return self.st.want_by_key(key).status
 
+    def _hunted(self, key: str) -> bool:
+        """Whether the hunter would search for the album now, backoff aside."""
+        wid = self.st.want_id_by_key(key)
+        self.st._conn.execute("UPDATE wants SET next_attempt_ts=0 WHERE id=?", (wid,))
+        self.st._conn.commit()
+        return wid in {w.id for w in self.st.eligible_for_hunt(1000)}
+
     def test_legacy_playlist_labels_become_playlist_links(self) -> None:
         """ACQ-3: backfilled wants follow playlists by id, including hunted playlists the
         first-writer-wins label lost, and same-named playlists stay apart."""
-        self._post(spotify_routes.playlist_toggle, {"id": "pl-road", "field": "hunt", "value": False})
-        self.assertEqual(self._status("alb-x"), "wanted", "ACQ-3: backfill lost the 'Gym' link")
-        self._post(spotify_routes.playlist_toggle, {"id": "pl-fav-1", "field": "hunt", "value": False})
-        self.assertEqual(self._status("alb-p"), "skipped")
-        self.assertEqual(self._status("alb-q"), "wanted", "ACQ-3: backfill merged same-named playlists")
+        self._toggle_hunt("pl-road", False)
+        self.assertTrue(self._hunted("alb-x"), "ACQ-3: backfill lost the 'Gym' link")
+        self._toggle_hunt("pl-fav-1", False)
+        self.assertFalse(self._hunted("alb-p"))
+        self.assertTrue(self._hunted("alb-q"), "ACQ-3: backfill merged same-named playlists")
 
     def test_legacy_release_labels_follow_the_artist(self) -> None:
         """ACQ-3/ACQ-10: backfilled release and drop wants belong to the followed artist."""
+        self.assertTrue(self._hunted("release:rg:rg-1"))
         self._post(artists_routes.unfollow, {"id": "mbid-band"})
-        self.assertEqual(self._status("release:rg:rg-1"), "skipped", "ACQ-10: release want kept hunting")
-        self.assertEqual(self._status("release:rg:rg-2"), "skipped", "ACQ-10: drop want kept hunting")
-        self.assertEqual(self._status("sp-saved"), "wanted")
+        self.assertFalse(self._hunted("release:rg:rg-1"), "ACQ-10: release want kept hunting")
+        self.assertFalse(self._hunted("release:rg:rg-2"), "ACQ-10: drop want kept hunting")
+        self.assertTrue(self._hunted("sp-saved"))
 
-    def test_legacy_parked_wants_resume_with_their_source(self) -> None:
-        """ACQ-3: wants the old code parked (hunt off, program paused) still come back when
-        their source is turned on again."""
-        self._post(spotify_routes.playlist_toggle, {"id": "pl-off", "field": "hunt", "value": True})
-        self.assertEqual(self._status("alb-off"), "wanted", "ACQ-3: legacy hunt-off park not resumed")
-        self.assertEqual(self.st.resume_source("upgrade"), 1, "ACQ-3: legacy paused program not resumed")
+    def test_releases_of_an_artist_unfollowed_before_the_upgrade_are_not_hunted(self) -> None:
+        """ACQ-10 (R1-E3): release and drop wants of an artist no longer followed belong to
+        no followed artist, so they are not hunted."""
+        self.assertFalse(self._hunted("release:rg:rg-gone"), "R1-E3: an unfollowed artist's release hunts on")
+        self.assertFalse(self._hunted("release:rg:rg-gd"), "R1-E3: an unfollowed artist's drop hunts on")
 
-    def test_legacy_paused_program_resumes_beside_done_wants(self) -> None:
-        """ACQ-3: a program paused by the old code resumes even though some of its wants
-        are done."""
-        self.assertEqual(self.st.resume_source("gapfill"), 1, "ACQ-3: legacy paused program not resumed")
+    def test_renamed_legacy_playlist_is_found_by_its_albums(self) -> None:
+        """ACQ-3 (R1-E3): a label naming no current playlist links to the playlists that
+        hold the album, so hunt off on the renamed playlist stops it."""
+        self.assertTrue(self._hunted("alb-ren"))
+        self._toggle_hunt("pl-new", False)
+        self.assertFalse(self._hunted("alb-ren"), "R1-E3: hunt off on a renamed playlist left its want hunting")
+
+    def test_hunt_off_park_becomes_an_idle_want(self) -> None:
+        """ACQ-3 (R1-E4): a want the old hunt off skipped is wanted by an idle playlist and
+        hunted when the playlist hunts again."""
+        self.assertEqual(self._status("alb-off"), "wanted", "R1-E4: a legacy hunt-off park stayed skipped")
+        self.assertFalse(self._hunted("alb-off"))
+        self._toggle_hunt("pl-off", True)
+        self.assertTrue(self._hunted("alb-off"), "R1-E4: hunt on did not hunt the legacy park")
+
+    def test_paused_program_stays_paused(self) -> None:
+        """ACQ-3 (R1-E4): a program the old code paused (nothing left wanted) is paused, its
+        parked want waits for resume, its finished want stays done."""
+        self.assertEqual(self._status("gapfill:beets:2"), "wanted", "R1-E4: a legacy paused want stayed skipped")
+        self.assertFalse(self._hunted("gapfill:beets:2"), "R1-E4: the paused program hunts")
+        resp = automation_routes.automation(Ctx(mock.Mock(), self.cfg, "GET", "/", {}, {}))
+        self.assertIs(json.loads(resp.body)["programs"].get("gapfill_paused"), True, "R1-E4: pause not migrated")
+        self._post(automation_routes.program, {"program": "gapfill", "action": "resume"})
+        self.assertTrue(self._hunted("gapfill:beets:2"), "R1-E4: resume did not hunt the paused want")
         self.assertEqual(self._status("gapfill:beets:1"), "done")
+
+    def test_skips_of_a_running_program_stay_skipped(self) -> None:
+        """ACQ-3 (R1-E4): a skipped want of a program that was still hunting stays skipped,
+        resume or not."""
+        self.assertEqual(self._status("upgrade:beets:8"), "skipped")
+        self._post(automation_routes.program, {"program": "upgrade", "action": "pause"})
+        self._post(automation_routes.program, {"program": "upgrade", "action": "resume"})
+        self.assertEqual(self._status("upgrade:beets:8"), "skipped", "R1-E4: resume revived a running program's skip")
+        self.assertTrue(self._hunted("upgrade:beets:7"))
 
     def test_backfill_keeps_explicit_skips(self) -> None:
         """ACQ-3: a legacy user drop or blocklist skip does not return with its playlist."""
-        self._post(spotify_routes.playlist_toggle, {"id": "pl-off", "field": "hunt", "value": True})
+        self._toggle_hunt("pl-off", True)
         self.assertEqual(self._status("alb-drop"), "skipped", "ACQ-3: legacy user drop resurrected")
         self.assertEqual(self._status("alb-blk"), "skipped", "ACQ-3: legacy blocklist skip resurrected")
 
     def test_legacy_park_on_a_forgotten_playlist_returns_with_it(self) -> None:
-        """ACQ-3: an album parked by a playlist since forgotten comes back when the playlist
-        is synced and hunted again."""
-        self.st.upsert_want("alb-gone", "F", "Album F", 0, None, "playlist:Gone", source_ref="pl-gone")
-        self.assertEqual(self._status("alb-gone"), "wanted", "ACQ-3: legacy park of a forgotten playlist lost")
+        """ACQ-3 (R1-E3): an album parked by a playlist since forgotten waits, idle, and is
+        hunted once the playlist is synced and hunted again."""
+        self.assertEqual(self._status("alb-gone"), "wanted", "R1-E3: legacy park of a forgotten playlist lost")
+        self.assertFalse(self._hunted("alb-gone"), "R1-E3: a forgotten playlist's want is hunted")
+        self.st.upsert_playlist("pl-gone", "Gone", 1)
+        self.st.set_playlist_flag("pl-gone", "hunt", True)
+        self.st._conn.execute(
+            "INSERT INTO sp_tracks (track_id, title, artist, album, album_id) VALUES ('t9', 'Song', 'F', 'Album F', 'alb-gone')"
+        )
+        self.st._conn.execute("INSERT INTO sp_playlist_tracks (playlist_id, track_id) VALUES ('pl-gone', 't9')")
+        self.st._conn.commit()
+        spsync.ingest_playlist_wants(self.cfg, self.st, "pl-gone", "Gone")
+        self.assertTrue(self._hunted("alb-gone"), "R1-E3: the returning playlist did not hunt its album")
 
     def test_backfill_keeps_a_removal_park(self) -> None:
         """ACQ-3: the backfill leaves a removal job's parked wants for that job to restore."""
@@ -206,10 +223,68 @@ class LegacySourceBackfillTest(unittest.TestCase):
             writer.close()
 
     def test_labels_survive_the_backfill(self) -> None:
-        """ACQ-3: a want still reports the label of the source that first wanted it."""
-        self.assertEqual(self.st.want_by_key("alb-x").source, "playlist:Road Trip")
-        self.assertEqual(self.st.want_by_key("release:rg:rg-2").source, "drop")
-        self.assertEqual(self.st.want_by_key("sp-saved").source, "saved_albums")
+        """ACQ-3: a want still shows the label of the source that first wanted it."""
+        def label(key: str) -> str:
+            return self.st.want_row(self.st.want_id_by_key(key))["source"]
+
+        self.assertEqual(label("alb-x"), "playlist:Road Trip")
+        self.assertEqual(label("release:rg:rg-2"), "drop")
+        self.assertEqual(label("sp-saved"), "saved_albums")
+
+    # --- E5: a one-way upgrade -------------------------------------------------------
+
+    def test_upgrade_backs_up_the_legacy_db_once(self) -> None:
+        """ACQ-3 (R1-E5): the upgrade first copies the legacy DB beside it, once."""
+        backup = self.cfg.state_db.with_name("huntarr.db.pre-want-sources")
+        self.assertTrue(backup.exists(), "R1-E5: no backup of the legacy DB")
+        self.assertIn("source", _columns(backup), "R1-E5: the backup is not the legacy DB")
+        before = backup.read_bytes()
+        self.st.close()
+        reset_schema_cache()
+        self.st = HuntarrState(self.cfg.state_db)
+        self.assertEqual(backup.read_bytes(), before, "R1-E5: reopening rewrote the backup")
+
+    def test_upgrade_never_overwrites_a_backup(self) -> None:
+        """ACQ-3 (R1-E5): an existing backup is kept as it is."""
+        other = self.state_dir / "other.db"
+        _legacy_db(other)
+        backup = other.with_name("other.db.pre-want-sources")
+        backup.write_bytes(b"kept")
+        db.open_huntarr_db(other).close()
+        self.assertNotIn("source", _columns(other))
+        self.assertEqual(backup.read_bytes(), b"kept", "R1-E5: the upgrade overwrote a backup")
+
+    def test_old_sqlite_stops_the_upgrade_before_any_change(self) -> None:
+        """ACQ-3 (R1-E5): on SQLite older than 3.35 the upgrade refuses before touching the DB."""
+        other = self.state_dir / "other.db"
+        _legacy_db(other)
+        before = other.read_bytes()
+        with mock.patch.object(sqlite3, "sqlite_version_info", (3, 34, 1)):
+            with self.assertRaisesRegex(RuntimeError, r"SQLite ≥ 3\.35 \(found 3\.34\.1\)"):
+                db.open_huntarr_db(other)
+            fresh = self.state_dir / "fresh.db"
+            db.open_huntarr_db(fresh).close()
+        self.assertEqual(other.read_bytes(), before, "R1-E5: the refused upgrade changed the DB")
+        self.assertFalse(other.with_name("other.db.pre-want-sources").exists())
+
+    # --- E11: one pass over playlist membership -----------------------------------
+
+    def test_backfill_reads_playlist_membership_once(self) -> None:
+        """ACQ-3 (R1-E11): the backfill reads playlist membership in one query, not one per want."""
+        other = self.state_dir / "other.db"
+        _legacy_db(other)
+        statements: list[str] = []
+        connect = db._connect_rw
+
+        def traced(path, timeout):
+            conn = connect(path, timeout)
+            conn.set_trace_callback(statements.append)
+            return conn
+
+        with mock.patch.object(db, "_connect_rw", side_effect=traced):
+            db.open_huntarr_db(other).close()
+        reads = [s for s in statements if "sp_playlist_tracks" in s and not s.lstrip().upper().startswith("CREATE")]
+        self.assertEqual(len(reads), 1, f"R1-E11: {len(reads)} playlist membership queries")
 
 
 if __name__ == "__main__":

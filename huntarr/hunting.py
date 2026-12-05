@@ -7,6 +7,7 @@ from __future__ import annotations
 import logging
 import os
 import time
+from contextlib import nullcontext
 
 from huntarr import domain
 from huntarr.config import HuntarrConfig
@@ -64,7 +65,7 @@ def _prowlarr_fallback(
     Returns ``"grabbed"``, ``"would_grab"``, ``"changed"`` (the want changed during the
     search, so nothing was sent), or ``None``.
     """
-    lossless_only = want.source == "upgrade"
+    lossless_only = want.bound_kind == "upgrade"
     for text, has_artist in search_texts_for_want(want):
         if not has_artist:
             continue
@@ -102,10 +103,10 @@ def _prowlarr_fallback(
                 log.info("%s — %s changed during the search — not grabbing", want.artist, want.album)
                 return "changed"
             try:
-                prowlarr.grab(rel)
+                with state.claim_held(want.id, *rel.key):
+                    prowlarr.grab(rel)
             except ProwlarrError as exc:
                 log.warning("prowlarr grab failed on %s: %s — trying next", rel.indexer, exc)
-                state.release_grab(want.id, *rel.key)
                 state.note_tried(want.id, *rel.key)
                 tried.add(rel.key)
                 continue
@@ -133,11 +134,11 @@ def _ytmusic_fallback(
 ) -> str | None:
     """Last-resort official YouTube Music album/single fallback after repeated misses.
 
-    Never fires for lossless upgrade wants (`source == "upgrade"`).
+    Never fires for lossless upgrade wants.
     Returns ``"grabbed"``, ``"would_grab"``, ``"changed"`` (the want changed during the
     search or the download, so the download is not tracked), or ``None``.
     """
-    if want.source == "upgrade":
+    if want.bound_kind == "upgrade":
         return None
     from huntarr import ytmusic
 
@@ -178,15 +179,15 @@ def _ytmusic_fallback(
         log.info("%s — %s changed during the search — not downloading", want.artist, want.album)
         return "changed"
     try:
-        res = ytmusic.download_album(
-            cfg,
-            best,
-            artist_override=want.artist,
-            album_override=want.album,
-        )
+        with state.claim_held(want.id, "ytmusic", claimed_dir):
+            res = ytmusic.download_album(
+                cfg,
+                best,
+                artist_override=want.artist,
+                album_override=want.album,
+            )
     except ytmusic.YtMusicError as exc:
         log.warning("ytmusic download failed for %s — %s (%s): %s", want.artist, want.album, best.playlist_id, exc)
-        state.release_grab(want.id, "ytmusic", claimed_dir)
         state.note_tried(want.id, "ytmusic", best.playlist_id)
         tried.add(("ytmusic", best.playlist_id))
         return None
@@ -220,7 +221,11 @@ def ytmusic_grab_wants(
     playlist_id: str | None = None,
     dry_run: bool = False,
 ) -> int:
-    """On-demand YouTube Music grab for one or more wants (called via CLI / Jobs)."""
+    """On-demand YouTube Music grab for one or more wants (called via CLI / Jobs).
+
+    Each want is claimed before its download, so the hunter leaves it alone meanwhile,
+    and handed back to its earlier status if the download fails (DATA-8). A want already
+    grabbed is refused: Retry releases its grab first."""
     from huntarr import ytmusic
 
     if not cfg.ytmusic_configured:
@@ -239,8 +244,18 @@ def ytmusic_grab_wants(
                 log.warning("want #%d not found — skipping", wid)
                 failed += 1
                 continue
-            if want.source == "upgrade":
+            if want.bound_kind == "upgrade":
                 log.warning("want #%d (%s — %s) is a lossless upgrade — YouTube Music skipped", wid, want.artist, want.album)
+                failed += 1
+                continue
+            if want.status == "grabbed":
+                log.warning(
+                    "want #%d (%s — %s) is already grabbed from %s — Retry it to release the grab first",
+                    wid,
+                    want.artist,
+                    want.album,
+                    want.grabbed_username,
+                )
                 failed += 1
                 continue
             cand = None
@@ -285,14 +300,27 @@ def ytmusic_grab_wants(
                 cand.track_count,
                 cand.score,
             )
+            claimed_dir = cand.playlist_id
+            if not dry_run and not state.claim_grab(
+                wid, "ytmusic", claimed_dir, from_statuses=(want.status,)
+            ):
+                log.warning("want #%d (%s — %s) changed meanwhile — not downloading", wid, want.artist, want.album)
+                failed += 1
+                continue
+            held = (
+                nullcontext()
+                if dry_run
+                else state.claim_held(wid, "ytmusic", claimed_dir, to_status=want.status)
+            )
             try:
-                res = ytmusic.download_album(
-                    cfg,
-                    cand,
-                    artist_override=want.artist,
-                    album_override=want.album,
-                    dry_run=dry_run,
-                )
+                with held:
+                    res = ytmusic.download_album(
+                        cfg,
+                        cand,
+                        artist_override=want.artist,
+                        album_override=want.album,
+                        dry_run=dry_run,
+                    )
             except ytmusic.YtMusicError as exc:
                 log.error("download failed for #%d (%s — %s): %s", wid, want.artist, want.album, exc)
                 failed += 1
@@ -300,7 +328,11 @@ def ytmusic_grab_wants(
 
             if not dry_run:
                 grab_dir = _ytmusic_grab_dir(cand.playlist_id, res.dir_path)
-                state.mark_grabbed(wid, "ytmusic", grab_dir, from_statuses=domain.WANT_STATUSES)
+                if not state.set_grab_dir(wid, "ytmusic", claimed_dir, grab_dir):
+                    log.warning("want #%d (%s — %s) changed during the download — not tracking it", wid, want.artist, want.album)
+                    failed += 1
+                    continue
+                state.record_grab(wid, "ytmusic", grab_dir)
                 state.log_event(
                     "ytmusic",
                     want.artist,
@@ -405,7 +437,7 @@ def hunt(
                             artist_tokens, domain.normalize(c.dir), require_all=False
                         )
                     ]
-            if want.source == "upgrade":
+            if want.bound_kind == "upgrade":
                 ranked = [c for c in ranked if c.lossless]
             if ranked:
                 best = ranked[0]
@@ -461,7 +493,7 @@ def hunt(
         if (
             not ranked
             and yt_ready
-            and want.source != "upgrade"
+            and want.bound_kind != "upgrade"
             and want.search_misses + 1 >= cfg.ytmusic_after_misses
             and yt_used < cfg.ytmusic_max_per_pass
         ):
@@ -479,7 +511,7 @@ def hunt(
             state.bump_backoff(
                 want.id,
                 _backoff(cfg, want.search_misses + 1),
-                count_attempt=apply and not want.in_drop_window(time.time()),
+                count_attempt=apply,
             )
             stats["no_candidate"] += 1
             log.info(
@@ -508,7 +540,8 @@ def hunt(
                 log.info("%s — %s changed during the search — not grabbing", want.artist, want.album)
                 break
             try:
-                slskd.enqueue(cand.username, list(cand.files))
+                with state.claim_held(want.id, cand.username, cand.dir):
+                    slskd.enqueue(cand.username, list(cand.files))
             except (SlskdError, KeyError) as exc:
                 log.warning(
                     "enqueue failed %s/%s: %s — trying next candidate",
@@ -516,7 +549,6 @@ def hunt(
                     cand.dir,
                     exc,
                 )
-                state.release_grab(want.id, cand.username, cand.dir)
                 state.note_tried(want.id, cand.username, cand.dir)
                 tried.add((cand.username, cand.dir))
                 continue

@@ -80,13 +80,20 @@ class WantSourcesTest(unittest.TestCase):
     def _status(self, key: str) -> str:
         return self.st.want_by_key(key).status
 
+    def _hunted(self, key: str) -> bool:
+        """Whether the hunter would search for the album now, backoff aside."""
+        wid = self.st.want_id_by_key(key)
+        self.st._conn.execute("UPDATE wants SET next_attempt_ts=0 WHERE id=?", (wid,))
+        self.st._conn.commit()
+        return wid in {w.id for w in self.st.eligible_for_hunt(1000)}
+
     def test_album_on_two_hunted_playlists_survives_one_hunt_off(self) -> None:
         """ACQ-3(a): turning hunt off on one playlist must not park an album another hunted
         playlist still wants."""
         self._playlist("pl-road", "Road Trip", ["alb-x"], hunt=True)
         self._playlist("pl-gym", "Gym", ["alb-x"], hunt=True)
         self._toggle_hunt("pl-road", False)
-        self.assertEqual(self._status("alb-x"), "wanted", "ACQ-3(a): parked although 'Gym' still hunts it")
+        self.assertTrue(self._hunted("alb-x"), "ACQ-3(a): parked although 'Gym' still hunts it")
 
     def test_hunt_on_for_second_playlist_resurrects_parked_album(self) -> None:
         """ACQ-3(a): an album parked by one playlist comes back when another playlist that
@@ -94,26 +101,26 @@ class WantSourcesTest(unittest.TestCase):
         self._playlist("pl-road", "Road Trip", ["alb-x"], hunt=True)
         self._playlist("pl-gym", "Gym", ["alb-x"], hunt=False)
         self._toggle_hunt("pl-road", False)
-        self.assertEqual(self._status("alb-x"), "skipped")
+        self.assertFalse(self._hunted("alb-x"))
         self._toggle_hunt("pl-gym", True)
-        self.assertEqual(self._status("alb-x"), "wanted", "ACQ-3(a): hunt ON for 'Gym' resurrected nothing")
+        self.assertTrue(self._hunted("alb-x"), "ACQ-3(a): hunt ON for 'Gym' resurrected nothing")
 
     def test_same_named_playlists_toggle_independently(self) -> None:
         """ACQ-3(c): two playlists named 'Favorites' are two sources."""
         self._playlist("pl-fav-1", "Favorites", ["alb-p"], hunt=True)
         self._playlist("pl-fav-2", "Favorites", ["alb-q"], hunt=True)
         self._toggle_hunt("pl-fav-1", False)
-        self.assertEqual(self._status("alb-p"), "skipped")
-        self.assertEqual(self._status("alb-q"), "wanted", "ACQ-3(c): the other 'Favorites' was parked too")
+        self.assertFalse(self._hunted("alb-p"))
+        self.assertTrue(self._hunted("alb-q"), "ACQ-3(c): the other 'Favorites' was parked too")
 
     def test_renamed_playlist_keeps_its_wants(self) -> None:
         """ACQ-3(c): a renamed playlist still controls the wants it created (linked by id)."""
         self._playlist("pl-1", "Old Name", ["alb-r"], hunt=True)
         self.st.upsert_playlist("pl-1", "New Name", 1)
         self._toggle_hunt("pl-1", False)
-        self.assertEqual(self._status("alb-r"), "skipped", "ACQ-3(c): rename orphaned the playlist's wants")
+        self.assertFalse(self._hunted("alb-r"), "ACQ-3(c): rename orphaned the playlist's wants")
         self._toggle_hunt("pl-1", True)
-        self.assertEqual(self._status("alb-r"), "wanted", "ACQ-3(c): hunt ON after rename resurrected nothing")
+        self.assertTrue(self._hunted("alb-r"), "ACQ-3(c): hunt ON after rename resurrected nothing")
 
     def test_forgotten_playlist_parks_only_its_own_wants(self) -> None:
         """ACQ-3: forgetting a playlist parks the albums no other active source wants."""
@@ -123,8 +130,8 @@ class WantSourcesTest(unittest.TestCase):
         spotify_routes.playlist_forget(
             Ctx(mock.Mock(), self.cfg, "POST", "/api/spotify/playlist_forget", {}, body)
         )
-        self.assertEqual(self._status("alb-1"), "skipped")
-        self.assertEqual(self._status("alb-2"), "wanted", "ACQ-3: forget parked an album 'pl-b' still wants")
+        self.assertFalse(self._hunted("alb-1"))
+        self.assertTrue(self._hunted("alb-2"), "ACQ-3: forget parked an album 'pl-b' still wants")
 
     def test_one_album_under_two_keys_is_hunted_once(self) -> None:
         """ACQ-3(b): a saved Spotify album and the same followed-artist release are one want."""
@@ -141,7 +148,7 @@ class WantSourcesTest(unittest.TestCase):
         wants_routes.drop(Ctx(mock.Mock(), self.cfg, "POST", "/api/drop", {}, drop))
         self._toggle_hunt("pl-road", False)
         self._toggle_hunt("pl-road", True)
-        self.assertEqual(self._status("alb-x"), "wanted")
+        self.assertTrue(self._hunted("alb-x"))
         self.assertEqual(self._status("alb-y"), "skipped", "ACQ-3: hunt ON resurrected a user drop")
 
     def test_an_active_source_unparks_a_parked_album(self) -> None:
@@ -153,7 +160,7 @@ class WantSourcesTest(unittest.TestCase):
         self._toggle_hunt("pl-road", False)
         self.st.upsert_want("alb-x", "Artist alb-x", "Album alb-x", 2024, 10, "saved_albums")
         self.st.upsert_want("alb-y", "Artist alb-y", "Album alb-y", 2024, 10, "saved_albums")
-        self.assertEqual(self._status("alb-x"), "wanted", "ACQ-3: saved album left parked")
+        self.assertTrue(self._hunted("alb-x"), "ACQ-3: saved album left parked")
         self.assertEqual(self._status("alb-y"), "skipped", "ACQ-3: a new source resurrected a user drop")
 
     def test_same_title_albums_from_different_years_stay_apart(self) -> None:
@@ -237,14 +244,15 @@ class WantSourcesTest(unittest.TestCase):
         self.assertEqual(self.st.restore_parked("parked by removal job 2"), 1)
         self._toggle_hunt("pl-road", True)
         self.assertEqual(self._status("alb-x"), "skipped", "ACQ-3: hunt ON resurrected a removed album")
-        self.assertEqual(self._status("alb-y"), "wanted", "ACQ-3: a failed removal kept the album from its source")
+        self.assertTrue(self._hunted("alb-y"), "ACQ-3: a failed removal kept the album from its source")
 
     def test_hunter_grabs_an_album_once_per_pass(self) -> None:
         """ACQ-3(b): two open wants for one album (legacy duplicates) are grabbed once."""
         self.st.upsert_want("sp_album_2", "U2", "War", 1983, 2, "saved_albums")
         self.st._conn.execute("UPDATE wants SET status='skipped' WHERE spotify_album_id='sp_album_2'")
         self.st._conn.commit()
-        self.st.upsert_want("release:rg:rg-war", "U2", "War", 1983, 2, "release:U2")
+        self.st.follow_artist("mbid-u2", "U2")
+        self.st.upsert_want("release:rg:rg-war", "U2", "War", 1983, 2, "release:U2", source_ref="mbid-u2")
         self.st._conn.execute("UPDATE wants SET status='wanted' WHERE spotify_album_id='sp_album_2'")
         self.st._conn.commit()
         slskd = mock.MagicMock(spec=SlskdClient)

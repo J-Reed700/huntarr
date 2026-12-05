@@ -184,7 +184,7 @@ class TestPipelineQueriesAndWeights(unittest.TestCase):
             with HuntarrState(cfg.state_db) as st:
                 # Paused upgrade program (all skipped) -> auto_reseed must NOT reseed it
                 st.upsert_want("upgrade:beets:99", "Old", "OldAlb", 2019, 4, "upgrade")
-                st.park_source("upgrade")
+                st.pause_program("upgrade")
                 reseeded = pipeline.auto_reseed(cfg, st)
                 self.assertEqual(reseeded, {})
 
@@ -247,8 +247,8 @@ class TestReconcileHuntWatch(unittest.TestCase):
             slskd.cancel_dir.return_value = 1
 
             with HuntarrState(cfg.state_db) as st:
-                st.upsert_want("rec:1", "RecArt", "MissingAlb", 2020, 1, "recovery")
-                st.upsert_want("rec:2", "RecArt2", "RestoredAlb", 2020, 1, "recovery")
+                st.upsert_want("recovery:1", "RecArt", "MissingAlb", 2020, 1, "recovery")
+                st.upsert_want("recovery:2", "RecArt2", "RestoredAlb", 2020, 1, "recovery")
                 st.upsert_want("upgrade:beets:999", "Gone", "DeletedAlb", 2020, 4, "upgrade")
                 st.upsert_want("req:fastfail", "Band", "Partial", 2020, 10, "request")
                 wid_ff = st.want_id_by_key("req:fastfail")
@@ -256,8 +256,8 @@ class TestReconcileHuntWatch(unittest.TestCase):
 
                 stats = pipeline.reconcile(cfg, st, lib, slskd, now=time.time())
                 # Missing recovery stays wanted; restored recovery & deleted upgrade -> done; partial-error -> failed_fast
-                self.assertEqual(st.want_by_key("rec:1").status, "wanted")
-                self.assertEqual(st.want_by_key("rec:2").status, "done")
+                self.assertEqual(st.want_by_key("recovery:1").status, "wanted")
+                self.assertEqual(st.want_by_key("recovery:2").status, "done")
                 self.assertEqual(st.want_by_key("upgrade:beets:999").status, "done")
                 self.assertEqual(st.want_by_key("req:fastfail").status, "wanted")
                 self.assertEqual(stats["failed_fast"], 1)
