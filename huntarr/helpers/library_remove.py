@@ -31,6 +31,7 @@ import argparse
 import base64
 import contextlib
 import datetime as _dt
+import errno
 import filecmp
 import hashlib
 import json
@@ -46,6 +47,9 @@ from pathlib import Path
 
 HUGE = 5000
 JOURNAL_NAME = "journal.jsonl"
+# A copy in progress sits beside its destination under this suffix, so a
+# copy cut short never sits at the destination and the next run can find it.
+PARTIAL_SUFFIX = ".huntarr-partial"
 # What identifies an album across a removal and its undo: beets reuses ids.
 _ALBUM_KEY = ("albumartist", "album", "added")
 # Equal to huntarr.domain.AUDIO_EXTENSIONS (a test pins it): this helper runs
@@ -331,34 +335,84 @@ def _free_dest(dst: Path, claimed: set[Path]) -> Path:
     return cand
 
 
+def _make_dirs(path: Path) -> list[Path]:
+    """Create *path* and its missing parents. Returns the directories to fsync
+    for an entry in *path* to survive a crash: *path* and the parent of every
+    directory created."""
+    created = []
+    cur = path
+    while not cur.exists():
+        created.append(cur)
+        cur = cur.parent
+    path.mkdir(parents=True, exist_ok=True)
+    return [path, *(d.parent for d in created)]
+
+
 def _move_exact(src: Path, dst: Path) -> None:
-    """Move *src* to exactly *dst*: never over an existing file, never renamed,
-    and never leaving a copy, whole or partial, at *dst* when the move fails."""
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    if dst.exists():
-        raise FileExistsError(f"{dst} already exists")
+    """Move *src* to exactly *dst*: never over an existing file, never under
+    another name, never leaving a copy, whole or partial, at *dst* when the
+    move fails, and never dropping *src* before *dst* is on disk."""
+    synced = _make_dirs(dst.parent)
     try:
-        os.rename(src, dst)
-        return
-    except OSError:
-        pass        # across filesystems, or on one that refuses the rename
-    # Copy instead: under a temporary name, so an interrupted copy never sits
-    # at *dst*, and take the copy back if *src* cannot go.
-    fd, tmp = tempfile.mkstemp(prefix=".huntarr-move-", suffix=".partial", dir=str(dst.parent))
-    os.close(fd)
-    try:
-        shutil.copy2(src, tmp)
-        os.rename(tmp, dst)
-    except BaseException:
-        with contextlib.suppress(OSError):
-            os.unlink(tmp)
+        os.link(src, dst, follow_symlinks=False)    # atomic, and never over a file
+    except FileExistsError:
         raise
+    except OSError:     # across filesystems, or on one without hard links
+        _copy_new(src, dst)
     try:
+        for d in synced:
+            _fsync_dir(d)
         os.unlink(src)
     except BaseException:
         with contextlib.suppress(OSError):
             os.unlink(dst)
         raise
+    _fsync_dir(src.parent)
+
+
+def _copy_new(src: Path, dst: Path) -> None:
+    """Copy *src* to *dst*, which must not exist, by way of a synced partial
+    file beside it, so *dst* only ever appears whole."""
+    part = dst.with_name(f".{dst.name}{PARTIAL_SUFFIX}")
+    # A killed run's partial may be a second name for a finished copy: drop
+    # the name, never truncate the file.
+    with contextlib.suppress(FileNotFoundError):
+        part.unlink()
+    try:
+        with open(src, "rb") as fsrc, open(part, "xb") as fdst:
+            shutil.copyfileobj(fsrc, fdst)
+            fdst.flush()
+            os.fsync(fdst.fileno())
+        shutil.copystat(src, part)
+        _rename_new(part, dst)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            part.unlink()
+        raise
+
+
+def _rename_new(path: Path, new: Path) -> None:
+    """Rename *path* to *new* on one filesystem, failing rather than replacing
+    an existing *new*: atomically where the filesystem has hard links."""
+    try:
+        os.link(path, new)
+    except FileExistsError:
+        raise
+    except OSError:     # no hard links here: check, then rename
+        if os.path.lexists(new):
+            raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(new)) from None
+        os.rename(path, new)
+    else:
+        os.unlink(path)
+
+
+def _drop_partials(dirs: set[Path]) -> None:
+    """Delete the partial copies runs killed mid-copy left in *dirs*: only
+    this helper makes them, and one run of it writes at a time."""
+    for d in dirs:
+        for part in d.glob(f".*{PARTIAL_SUFFIX}"):
+            with contextlib.suppress(OSError):
+                part.unlink()
 
 
 def _prune_empty_parents(start: Path, stop_at: Path) -> None:
@@ -486,13 +540,15 @@ def _run_remove(
             })
             return 1
 
+        # where an undo killed mid-copy left the partial of a file it restored
+        _drop_partials({Path(_dec(r["path"])).parent for r in target_items.values()})
         label_seed = artists[0] if artists else (
             next((_dec(a["albumartist"]) for a in target_albums.values() if a["albumartist"]), "selection")
         )
         run_id = f"{_dt.datetime.now():%Y%m%d_%H%M%S}_{secrets.token_hex(2)}_{_slug(label_seed)}"
         run_dir = quarantine_root / "library_prune" / run_id
-        run_dir.mkdir(parents=True, exist_ok=True)
-        _fsync_dir(run_dir.parent)
+        for d in _make_dirs(run_dir):
+            _fsync_dir(d)
         manifest_path = run_dir / "manifest.json"
 
         plan_artists = sorted({
@@ -660,6 +716,15 @@ def _insert_row(conn: sqlite3.Connection, table: str, row_dict: dict) -> int:
     return cur.lastrowid
 
 
+def _holds_copy(path: Path, quarantined: Path) -> bool:
+    """*path* holds the bytes of *quarantined* under a name of its own, as a
+    move killed between its copy (or link) and its delete leaves them; not
+    another file, nor *quarantined* itself reached through a symlink."""
+    if not path.is_file() or os.path.realpath(path) == os.path.realpath(quarantined):
+        return False
+    return os.path.samefile(path, quarantined) or filecmp.cmp(path, quarantined, shallow=False)
+
+
 class _Refused(Exception):
     """An entry undo leaves where it is; ``kind`` is the Result counter it bumps."""
 
@@ -708,12 +773,8 @@ class _Undo:
         source, quarantined = Path(src), Path(dst)
         if quarantined.is_file():
             if source.exists():
-                if not (source.is_file() and not os.path.samefile(source, quarantined)
-                        and filecmp.cmp(source, quarantined, shallow=False)):
+                if not _holds_copy(source, quarantined):
                     raise _Refused(Result.CONFLICTS, f"{src} exists again — the removed copy stays at {dst}")
-                # A move killed between its copy and its delete: the file is in
-                # place, and the quarantined one is a byte-identical duplicate
-                # (not the same file reached through a link).
                 quarantined.unlink()
                 return
             _move_exact(quarantined, source)
@@ -788,6 +849,13 @@ class _Undo:
         self._restore_file(entry["src"], entry["dst"])
 
 
+def _entry_dirs(entries: dict) -> set[Path]:
+    """Every directory a run's moves, or their undo, wrote to."""
+    pairs = [(e["src"], e["dst"]) for e in entries["items"] + entries["extras"]]
+    pairs += [(a["art_src"], a["art_dst"]) for a in entries["albums"] if a.get("art_dst")]
+    return {Path(p).parent for pair in pairs for p in pair}
+
+
 def _run_undo(db_path: Path, manifest_path: Path, *, apply: bool) -> int:
     if not manifest_path.is_file():
         _emit_result({Result.OK: False, Result.ERROR: f"manifest not found: {manifest_path}"})
@@ -810,6 +878,7 @@ def _run_undo(db_path: Path, manifest_path: Path, *, apply: bool) -> int:
         })
         return 0
 
+    _drop_partials(_entry_dirs(entries))
     conn = sqlite3.connect(str(db_path), timeout=30.0)
     try:
         undo = _Undo(conn)

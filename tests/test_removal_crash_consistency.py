@@ -32,16 +32,16 @@ class RemovalCrashConsistencyTests(unittest.TestCase):
     def test_undo_after_a_crash_restores_every_item_moved_before_it(self) -> None:
         """DATA-1: kill the removal after N file moves; undo must put those N back."""
         n = 2
-        real_rename = os.rename
+        real_move = library_remove._move_exact
         calls: list[str] = []
 
-        def dying_rename(src, dst):
+        def dying_move(src, dst):
             calls.append(str(src))
             if len(calls) > n:
                 raise KeyboardInterrupt("simulated SIGKILL mid-removal")
-            return real_rename(src, dst)
+            return real_move(src, dst)
 
-        with mock.patch("os.rename", dying_rename), self.assertRaises(KeyboardInterrupt):
+        with mock.patch.object(library_remove, "_move_exact", dying_move), self.assertRaises(KeyboardInterrupt):
             self.lib.run("--artist=A", "--apply")
         self.assertEqual(sum(1 for _, p in self.tracks if not p.exists()), n)
 
@@ -105,22 +105,24 @@ class RemovalCrashConsistencyTests(unittest.TestCase):
     def test_an_interrupted_cross_device_copy_never_sits_at_its_destination(self) -> None:
         """DATA-1: across filesystems a move is a copy; one that fails part-way
         leaves nothing at the recorded destination, and the others still round-trip."""
-        real_rename, real_copyfile = os.rename, shutil.copyfile
+        real_copyfileobj = shutil.copyfileobj
         music = str(self.lib.music)
 
-        def cross_device_rename(src, dst):
-            if str(src).startswith(music) != str(dst).startswith(music):
-                raise OSError(errno.EXDEV, "Invalid cross-device link")
-            return real_rename(src, dst)
+        def cross_device(real):
+            def call(src, dst, *args, **kw):
+                if str(src).startswith(music) != str(dst).startswith(music):
+                    raise OSError(errno.EXDEV, "Invalid cross-device link")
+                return real(src, dst, *args, **kw)
+            return call
 
-        def disk_full_on_first_track(src, dst, **kw):
-            if Path(src).name == "01.flac":
-                Path(dst).write_bytes(b"par")
+        def disk_full_on_first_track(fsrc, fdst, *args, **kw):
+            if Path(fsrc.name).name == "01.flac":
+                fdst.write(b"par")
                 raise OSError(errno.ENOSPC, "No space left on device")
-            return real_copyfile(src, dst, **kw)
+            return real_copyfileobj(fsrc, fdst, *args, **kw)
 
-        with mock.patch("os.rename", cross_device_rename), \
-                mock.patch("shutil.copyfile", disk_full_on_first_track):
+        with mock.patch("os.rename", cross_device(os.rename)), mock.patch("os.link", cross_device(os.link)), \
+                mock.patch("shutil.copyfileobj", disk_full_on_first_track):
             _, res = self.lib.run("--artist=A", "--apply")
             self.assertEqual(res.get("moved"), 2, res)
             self.assertEqual(sorted(p.name for p in self.lib.quarantine.rglob("*.flac")),
@@ -136,15 +138,16 @@ class RemovalCrashConsistencyTests(unittest.TestCase):
     def test_a_filesystem_that_refuses_the_rename_still_gets_moved(self) -> None:
         """DATA-1: some FUSE and network filesystems refuse a cross-mount rename
         with an errno other than EXDEV; the move still falls back to a copy."""
-        real_rename = os.rename
         music = str(self.lib.music)
 
-        def refusing_rename(src, dst):
-            if str(src).startswith(music) != str(dst).startswith(music):
-                raise PermissionError(errno.EPERM, "Operation not permitted")
-            return real_rename(src, dst)
+        def refusing(real):
+            def call(src, dst, *args, **kw):
+                if str(src).startswith(music) != str(dst).startswith(music):
+                    raise PermissionError(errno.EPERM, "Operation not permitted")
+                return real(src, dst, *args, **kw)
+            return call
 
-        with mock.patch("os.rename", refusing_rename):
+        with mock.patch("os.rename", refusing(os.rename)), mock.patch("os.link", refusing(os.link)):
             _, res = self.lib.run("--artist=A", "--apply")
             self.assertEqual(res.get("moved"), 3, f"DATA-1: no copy fallback for a refused rename: {res}")
             _, res = self.lib.undo()
