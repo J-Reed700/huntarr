@@ -7,6 +7,7 @@ export {
   createTabs,
   scopedLoader,
   confirmBeetsRun,
+  passToast,
   queueDownload,
   statusBadge,
   modeBadge,

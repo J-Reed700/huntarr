@@ -1,6 +1,6 @@
 /* Want detail drawer, want editor, request actions, and MusicBrainz artist drawer. */
 import { api, h, mount, fmt, toast, busy, action, drawer, modal, confirm, cover, artUrl, navigate, link, qs, refreshStatusSoon, can } from "../app.js";
-import { statusBadge, ownedBadge, field } from "./_primitives.js";
+import { statusBadge, ownedBadge, field, passToast } from "./_primitives.js";
 import { pickCandidates, pickYtMusic } from "./_pickers.js";
 import { openAlbum } from "./_library_drawers.js";
 
@@ -47,7 +47,7 @@ export async function openWant(id) {
           data.owned ? h("div", { class: "row small" }, data.owned.owned ? h("span", { class: "badge ok" }, `owned ${data.owned.have}/${data.owned.expected || "?"}`) : h("span", { class: "badge dim" }, `library: ${data.owned.have}/${data.owned.expected || "?"}`),
             data.owned.album_id ? h("a", { class: "btn xs ghost", href: "#", onClick: (e) => { e.preventDefault(); d.close().then(() => openAlbum(data.owned.album_id)); } }, "Open in library") : null) : null)),
       h("div", { class: "row mb" },
-        op ? h("button", { class: "btn sm primary", onClick: action(null, async () => { await api("/api/retry", { id }); toast("Retrying — a pass will start shortly", "ok"); refreshStatusSoon(); load(); }) }, "Retry now") : null,
+        op ? h("button", { class: "btn sm primary", onClick: action(null, async () => { passToast("Retrying", await api("/api/retry", { id })); refreshStatusSoon(); load(); }) }, "Retry now") : null,
         op ? h("button", { class: "btn sm", onClick: () => pickCandidates(id, { title: `${w.artist} — ${w.album}`, tracks: w.track_count }) }, "Pick source…") : null,
         op && w.source !== "upgrade" ? h("button", { class: "btn sm", onClick: () => pickYtMusic(id, { title: `${w.artist} — ${w.album}`, artist: w.artist, album: w.album }) }, "YouTube Music…") : null,
         op ? h("button", { class: "btn sm", onClick: () => editWant(w, load) }, "Edit") : null,
