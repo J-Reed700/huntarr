@@ -45,12 +45,23 @@ def _candidate() -> ytmusic.YtAlbumCandidate:
     )
 
 
+def _is_zombie(pid: int) -> bool:
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+    except OSError:
+        return False
+    return stat.rsplit(")", 1)[1].split()[0] == "Z"
+
+
 def _gone(pid: int, within: float = 3.0) -> bool:
+    """True once *pid* has exited; a zombie still awaiting its reaper counts."""
     end = time.monotonic() + within
     while time.monotonic() < end:
         try:
             os.kill(pid, 0)
         except ProcessLookupError:
+            return True
+        if _is_zombie(pid):
             return True
         time.sleep(0.02)
     return False
@@ -135,6 +146,26 @@ class YtMusicTimeoutBackoffTests(unittest.TestCase):
             self.assertEqual(self.st.tried_candidates(want_id), set())
         self.assertEqual(list(self.drop.glob(".huntarr_yt_*")), [])
 
+    def test_local_filesystem_error_defers_instead_of_crashing_the_hunt(self) -> None:
+        """ACQ-1: an OSError around the download (here the staging folder
+        vanishes under yt-dlp) defers the want: the hunt carries on and the
+        playlist is not blamed for a local fault."""
+        body = (
+            "import pathlib, shutil, sys\n"
+            "_args = sys.argv[1:]\n"
+            "shutil.rmtree(pathlib.Path(_args[_args.index('-o') + 1]).parent)\n"
+        )
+        first, second = self._want("sp:1"), self._want("sp:2")
+        with mock.patch.dict(os.environ, install_fake_ytdlp(self.bin, body)):
+            try:
+                stats = self._hunt(time.time() + 600)
+            except OSError as exc:
+                self.fail(f"ACQ-1: hunt crashed on a local filesystem error: {exc!r}")
+        self.assertEqual(stats["no_candidate"], 2)
+        for want_id in (first, second):
+            self._assert_backed_off_once(want_id)
+            self.assertEqual(self.st.tried_candidates(want_id), set())
+
     def test_no_download_starts_when_the_pass_deadline_leaves_no_budget(self) -> None:
         """ACQ-1: yt-dlp never starts once the pass deadline (minus its margin)
         has no room left; the want backs off without blacklisting the playlist."""
@@ -164,7 +195,7 @@ class YtMusicTimeoutBackoffTests(unittest.TestCase):
         env = {**install_fake_ytdlp(self.bin, HANG_WITH_GRANDCHILD), "FAKE_YTDLP_PIDS": str(pids_file)}
         with mock.patch.dict(os.environ, env):
             started = time.monotonic()
-            self._hunt(time.time() + ytmusic._DEADLINE_MARGIN_S + 1.0)
+            self._hunt(time.time() + ytmusic._DEADLINE_MARGIN_S + 3.0)
             elapsed = time.monotonic() - started
         ytdlp_pid, grandchild_pid = _read_pids(pids_file)
         self.pids += [ytdlp_pid, grandchild_pid]
@@ -191,9 +222,9 @@ class YtMusicTimeoutBackoffTests(unittest.TestCase):
         self.assertTrue(live.is_dir())
         self.assertTrue(Path(res.dir_path).is_dir())
 
-    def test_job_cancel_sigterm_kills_ytdlp_and_removes_staging(self) -> None:
-        """ACQ-1: cancelling a yt-grab job (SIGTERM to the job's process group)
-        takes yt-dlp's own process group down and leaves no staging folder."""
+    def _start_grab_job(self) -> tuple[subprocess.Popen[bytes], int, int]:
+        """Start a yt-grab job in its own process group, as ``jobs`` does; return
+        it once yt-dlp and yt-dlp's child are running."""
         pids_file = self.tmp / "pids"
         script = textwrap.dedent(
             f"""
@@ -215,15 +246,17 @@ class YtMusicTimeoutBackoffTests(unittest.TestCase):
             [sys.executable, "-c", script], cwd=os.getcwd(), env=env, start_new_session=True
         )
         self.pids.append(job.pid)
-        try:
-            ytdlp_pid, grandchild_pid = _read_pids(pids_file)
-            self.pids += [ytdlp_pid, grandchild_pid]
-            os.killpg(job.pid, signal.SIGTERM)
-            job.wait(timeout=10)
-        finally:
-            if job.poll() is None:
-                os.killpg(job.pid, signal.SIGKILL)
-                job.wait()
+        self.addCleanup(job.wait)
+        ytdlp_pid, grandchild_pid = _read_pids(pids_file)
+        self.pids += [ytdlp_pid, grandchild_pid]
+        return job, ytdlp_pid, grandchild_pid
+
+    def test_job_cancel_sigterm_kills_ytdlp_and_removes_staging(self) -> None:
+        """ACQ-1: cancelling a yt-grab job (SIGTERM to the job's process group)
+        takes yt-dlp's own process group down and leaves no staging folder."""
+        job, ytdlp_pid, grandchild_pid = self._start_grab_job()
+        os.killpg(job.pid, signal.SIGTERM)
+        job.wait(timeout=10)
         self.assertTrue(_gone(ytdlp_pid), "ACQ-1: yt-dlp outlived the cancelled job")
         self.assertTrue(_gone(grandchild_pid), "ACQ-1: yt-dlp's child outlived the cancelled job")
         self.assertEqual(
@@ -231,6 +264,15 @@ class YtMusicTimeoutBackoffTests(unittest.TestCase):
             [],
             "ACQ-1: a cancelled job leaked its staging folder",
         )
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "parent-death signals are Linux-only")
+    def test_force_cancel_sigkill_still_kills_ytdlp(self) -> None:
+        """ACQ-1: a force cancel SIGKILLs only the job's process group, which
+        yt-dlp's own session is outside of; yt-dlp must still die with the job."""
+        job, ytdlp_pid, _grandchild_pid = self._start_grab_job()
+        os.killpg(job.pid, signal.SIGKILL)
+        job.wait(timeout=10)
+        self.assertTrue(_gone(ytdlp_pid), "ACQ-1: yt-dlp outlived the force-cancelled job")
 
 
 if __name__ == "__main__":

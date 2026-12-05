@@ -1,6 +1,7 @@
 """DATA-9: yt-dlp rewrites its ``--cookies`` jar on exit. Every run must use a
-private 0600 copy that is deleted afterwards, so the user's canonical cookie
-file is never rewritten, and a cookie save during a download is never lost.
+private 0600 copy that is deleted afterwards (or swept by a later run if its
+process is killed), so the user's canonical cookie file is never rewritten,
+and a cookie save during a download is never lost.
 
 The fake yt-dlp drives the real ``yt_dlp`` library's cookie jar (local file
 I/O only), so the write-back is the genuine one."""
@@ -8,7 +9,10 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import stat
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -45,6 +49,15 @@ if "--dump-single-json" in _args:
     raise SystemExit(0)
 """ + WRITE_ONE_TRACK
 
+# Records its cookie jar and pid, then hangs like a long download.
+HANG_HOLDING_JAR = """
+import json, os, pathlib, sys, time
+_args = sys.argv[1:]
+pathlib.Path(os.environ["FAKE_YTDLP_RECORD"]).write_text(json.dumps(
+    {"jar": _args[_args.index("--cookies") + 1], "pid": os.getpid()}))
+time.sleep(60)
+"""
+
 
 def _candidate() -> ytmusic.YtAlbumCandidate:
     return ytmusic.YtAlbumCandidate(
@@ -67,15 +80,12 @@ class YtDlpCookieJarIsolationTests(unittest.TestCase):
         self.drop = self.tmp / "incoming"
         self.drop.mkdir()
         self.record = self.tmp / "record.json"
-        with mock.patch.dict(
-            os.environ,
-            {
-                "HUNTARR_STATE_DIR": str(self.tmp),
-                "HUNTARR_YTMUSIC_DROP_DIR": str(self.drop),
-                "HUNTARR_YTMUSIC_SLEEP_SECONDS": "0",
-            },
-            clear=True,
-        ):
+        self.base_env = {
+            "HUNTARR_STATE_DIR": str(self.tmp),
+            "HUNTARR_YTMUSIC_DROP_DIR": str(self.drop),
+            "HUNTARR_YTMUSIC_SLEEP_SECONDS": "0",
+        }
+        with mock.patch.dict(os.environ, self.base_env, clear=True):
             self.cfg = HuntarrConfig.from_env()
         self.jar = self.cfg.ytmusic_cookies_file
         assert self.jar is not None
@@ -104,6 +114,63 @@ class YtDlpCookieJarIsolationTests(unittest.TestCase):
         self.assertNotEqual(Path(seen["jar"]), self.jar, "DATA-9: yt-dlp got the canonical jar")
         self.assertEqual(seen["mode"], 0o600)
         self.assertFalse(Path(seen["jar"]).exists(), "DATA-9: the temp cookie copy was left behind")
+
+    def _await_record(self, within: float = 10.0) -> dict:
+        end = time.monotonic() + within
+        while time.monotonic() < end:
+            try:
+                return json.loads(self.record.read_text())
+            except (OSError, ValueError):
+                time.sleep(0.02)
+        raise AssertionError("fake yt-dlp never started")
+
+    def test_cookie_copies_stay_out_of_the_shared_temp_dir(self) -> None:
+        """DATA-9: the copy lives beside the canonical jar, so a leftover
+        never sits in the world-shared temp dir."""
+        with mock.patch.dict(os.environ, self.env):
+            ytmusic.probe_account(self.cfg)
+        jar = Path(json.loads(self.record.read_text())["jar"]).resolve()
+        self.assertIn(self.cfg.state_dir.resolve(), jar.parents, "DATA-9: cookie copy left the state dir")
+
+    def test_cookie_copy_orphaned_by_a_killed_run_is_swept(self) -> None:
+        """DATA-9: a run SIGKILLed mid-download cannot delete its cookie copy;
+        a later run sweeps it once it is older than any run can last."""
+        script = (
+            "from huntarr import ytmusic\n"
+            "from huntarr.config import HuntarrConfig\n"
+            "ytmusic.probe_account(HuntarrConfig.from_env())\n"
+        )
+        env = {
+            **os.environ,
+            **self.base_env,
+            **install_fake_ytdlp(self.tmp / "hang-bin", HANG_HOLDING_JAR),
+            "FAKE_YTDLP_RECORD": str(self.record),
+        }
+        job = subprocess.Popen(
+            [sys.executable, "-c", script], cwd=os.getcwd(), env=env, start_new_session=True
+        )
+        seen: dict = {}
+        try:
+            seen = self._await_record()
+            os.killpg(job.pid, signal.SIGKILL)
+            job.wait(timeout=10)
+        finally:
+            if job.poll() is None:
+                os.killpg(job.pid, signal.SIGKILL)
+                job.wait()
+            if seen:
+                try:
+                    os.kill(seen["pid"], signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+        orphan = Path(seen["jar"])
+        self.addCleanup(orphan.unlink, missing_ok=True)
+        self.assertTrue(orphan.exists(), "a SIGKILLed run cannot have removed its own copy")
+        old = time.time() - 6 * 3600
+        os.utime(orphan, (old, old))
+        with mock.patch.dict(os.environ, self.env):
+            ytmusic.probe_account(self.cfg)
+        self.assertFalse(orphan.exists(), "DATA-9: a cookie copy orphaned by a killed run was never swept")
 
     def test_cookies_saved_during_a_download_survive_it(self) -> None:
         """DATA-9: a cookie save racing a download is not clobbered when yt-dlp exits."""
