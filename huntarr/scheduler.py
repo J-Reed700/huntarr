@@ -131,7 +131,7 @@ class _Housekeeper:
         while not self._stop.is_set():
             try:
                 self._fn()
-            except Exception:                      # noqa: BLE001
+            except Exception:
                 log.exception("housekeeping failed")
             self._wake.wait(self._period_s)
             self._wake.clear()

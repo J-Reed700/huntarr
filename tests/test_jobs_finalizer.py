@@ -6,7 +6,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from huntarr import jobs as jobs_mod, proc_registry
+from huntarr import jobs as jobs_mod
+from huntarr import proc_registry
 from huntarr.jobs import Jobs
 from tests.job_rows import seed_job
 

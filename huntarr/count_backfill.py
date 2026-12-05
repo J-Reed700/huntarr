@@ -58,7 +58,7 @@ class CountBackfill:
                 pair, cfg = next(iter(self._pending.items()))
             try:
                 self._fetch(cfg, *pair)
-            except Exception:                    # noqa: BLE001 - keep draining the queue
+            except Exception:                    # keep draining the queue
                 log.exception("count backfill failed for %s", pair[1])
             finally:
                 with self._lock:

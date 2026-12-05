@@ -16,7 +16,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from huntarr import db as huntarr_db, scheduler
+from huntarr import db as huntarr_db
+from huntarr import scheduler
 from huntarr.jobs import Jobs
 from tests.job_rows import seed_job
 from tests.scheduler_harness import FakeClock, make_cfg, run_scheduler
