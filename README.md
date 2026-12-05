@@ -168,8 +168,8 @@ huntarr health                                   # JSON healthcheck output (used
 ### User Management (`huntarr user`)
 ```sh
 huntarr user list
-huntarr user add <username> [--role viewer|operator|admin]
-huntarr user passwd <username>
+huntarr user add <username> [--role viewer|operator|admin] [--password-stdin]
+huntarr user passwd <username> [--password-stdin]   # prompts on a TTY; never takes the password from argv
 huntarr user role <username> <viewer|operator|admin>
 huntarr user enable|disable|delete|revoke <username>
 ```
