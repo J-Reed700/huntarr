@@ -17,26 +17,28 @@ export function debouncedInput(scope, { placeholder = "", value = "", delay = 30
   return inp;
 }
 
-// Returns run(): each call disposes the previous run's child of `parent` and
-// runs load(child, reload) in a fresh one, so only the latest load can paint
-// or poll. reload() runs it again, unless that load's child is already gone.
-// A load that throws leaves the error in `out` with a Retry that runs again.
+// Returns run(opts): each call disposes the previous run's child of `parent`
+// and runs load(child, reload, opts) in a fresh one, so only the latest load
+// can paint or poll. reload(opts) runs it again, unless that load's child is
+// already gone; opts reach that one load only. A load that throws leaves the
+// error in `out` with a Retry that runs again with the same opts.
 export function scopedLoader(parent, out, load) {
   let current = null;
-  const run = async () => {
+  const run = async (opts = {}) => {
     current?.dispose();
     const s = current = parent.child();
-    const reload = () => { if (s.alive()) run(); };
-    try { await load(s, reload); }
-    catch (e) { if (s.alive()) mount(out, loadError(e, run)); }
+    const reload = (next) => { if (s.alive()) run(next); };
+    try { await load(s, reload, opts); }
+    catch (e) { if (s.alive()) mount(out, loadError(e, () => run(opts))); }
   };
   return run;
 }
 
 // defs: [key, label, ownedQueryKeys?]. Each tab owns the query keys it reads,
 // and switching tabs drops every owned key, so one tab's filters never leak
-// into another. onSwitch(tab, { out, scope, reload }) runs in a child scope that
-// dies when the tab is left or the view goes; reload() loads that tab afresh.
+// into another. onSwitch(tab, { out, scope, reload, opts }) runs in a child
+// scope that dies when the tab is left or the view goes; reload(opts) loads
+// that tab afresh, handing it opts.
 export function createTabs(scope, defs, initialTab, onSwitch) {
   let tab = defs.some(([k]) => k === initialTab) ? initialTab : defs[0][0];
   let lastCounts = null;
@@ -63,7 +65,7 @@ export function createTabs(scope, defs, initialTab, onSwitch) {
       else { badge.textContent = ""; badge.hidden = true; }
     }
   };
-  const go = scopedLoader(scope, out, (s, reload) => { sel.clear(); return onSwitch(tab, { out, scope: s, reload }); });
+  const go = scopedLoader(scope, out, (s, reload, opts) => { sel.clear(); return onSwitch(tab, { out, scope: s, reload, opts }); });
   const switchTo = (k, extraQuery = {}) => {
     if (!defs.some(([id]) => id === k)) return;
     tab = k;
