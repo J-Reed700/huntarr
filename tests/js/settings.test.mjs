@@ -1,16 +1,32 @@
-/* Settings view (views/settings.js): the Spotify tab. */
+/* Settings view (views/settings.js): the Spotify tab and the System tab's connections. */
 import { test, before } from "node:test";
 import assert from "node:assert/strict";
 import { bootApp, until, reply } from "./support/browser.mjs";
 
-let b, settingsDown = false;
+// /api/settings's spotify block: the readiness flags, and whether app credentials were saved in the UI
+const NOT_CONNECTED = { sync_ready: false, api_ready: false, creds_saved: false, cookie_auth: false, last_sync: null, proxy: false };
+// the rest of /api/settings, as far as the System tab reads it
+const SYSTEM = { ytmusic: {}, slskd: {}, navidrome: {}, prowlarr: {}, audiomuse: {}, webhook: false, console: false, paths: {} };
+let b, settingsDown = false, spotify = NOT_CONNECTED;
 before(async () => {
   b = await bootApp({ hash: "#/settings?tab=spotify", routes: {
-    "/api/settings": () => (settingsDown ? reply(500, { error: "settings unavailable" }) : { spotify: { connected: false, proxy: false } }),
-    "/api/spotify/spdc": () => ({ ok: true, user: "listener" }),
+    "/api/settings": () => (settingsDown ? reply(500, { error: "settings unavailable" }) : { ...SYSTEM, spotify }),
+    "/api/spotify/spdc": () => ({ sync_ready: true, api_ready: true, user: "listener" }),
+    "/api/backups": () => ({ state_db_size: 0, beets_db_size: 0, huntarr: [], beets: [] }),
   } });
 });
 const spdcField = () => until(() => b.$$("#view input").find((i) => i.placeholder === "sp_dc cookie value"), { what: "sp_dc field" });
+
+// Opens `tab` afresh against this spotify block and waits for it to paint.
+async function openTab(tab, sp, ready) {
+  spotify = { ...NOT_CONNECTED, ...sp };
+  const n = b.calls("/api/settings").length;
+  await b.navigate(`#/settings?tab=${tab}&fresh=${n}`);
+  return until(() => b.calls("/api/settings").length > n && ready(), { what: `the ${tab} tab` });
+}
+// the tab's own status notice, not the view's poll banner
+const spotifyNotice = (sp) => openTab("spotify", sp, () => b.$("#view .notice:not([role=status])"));
+const view = () => b.$("#view");
 
 test("UI-14: the sp_dc cookie field is masked and has a reveal toggle", async () => {
   const inp = await spdcField();
@@ -63,4 +79,57 @@ test("R1-F18: only an http(s) Spotify approval URL is opened", async () => {
   approve().click();
   await until(() => opened.length, { what: "the https approval URL opens" });
   assert.equal(opened[0], "https://accounts.spotify.com/authorize?x=1");
+});
+
+test("X7: a linked developer app without an sp_dc cookie says sync still needs the cookie", async () => {
+  const notice = await spotifyNotice({ api_ready: true, cookie_auth: false });
+  assert.equal(notice.textContent, "Developer app linked — sync needs an sp_dc cookie", "X7: api_ready alone must not read as connected or as not connected");
+  assert.ok(b.button("Disconnect", view()), "X7: a linked app's token can be removed");
+});
+
+test("X7: an sp_dc cookie reads as connected; no credentials at all read as not connected", async () => {
+  let notice = await spotifyNotice({ sync_ready: true, api_ready: true, cookie_auth: true, last_sync: { status: "ok", requests: 3 } });
+  assert.ok(notice.classList.contains("good"), "X7: sync_ready must read as connected");
+  assert.equal(notice.textContent, "Connected · last sync ok (3 requests)", "X7: sync_ready is what makes Spotify connected");
+  assert.ok(b.button("Disconnect", view()));
+  notice = await spotifyNotice({});
+  assert.equal(notice.textContent, "Not connected.");
+  assert.equal(b.button("Disconnect", view()), null, "X7: nothing stored, nothing to disconnect");
+});
+
+test("X7: saved app credentials can be cleared, after a confirm, and the tab reloads", async () => {
+  await spotifyNotice({});
+  assert.equal(b.button("Clear saved app credentials", view()), null, "X7: nothing saved, nothing to clear");
+  await spotifyNotice({ creds_saved: true });
+  const cleared = [];
+  b.route("/api/spotify/creds/clear", (_url, body) => { cleared.push(body); return { cleared: true }; });
+  const clear = b.button("Clear saved app credentials", view());
+  assert.ok(clear, "X7: saved app credentials need a way to clear them");
+  clear.click();
+  const dialog = await until(() => b.$("#modal-host .modal"), { what: "the confirm" });
+  const loads = b.calls("/api/settings").length;
+  b.button("Clear", dialog).click();
+  await until(() => cleared.length && b.calls("/api/settings").length > loads, { what: "X7: the clear and the reload" });
+  assert.equal(b.calls("/api/spotify/creds/clear").at(-1).method, "POST");
+});
+
+test("X7: linking the developer app says sync still needs the cookie", async () => {
+  await spotifyNotice({});
+  b.route("/api/spotify/exchange", () => ({ sync_ready: false, api_ready: true }));
+  const paste = b.$$("#view input").find((i) => i.placeholder.startsWith("Paste the 127.0.0.1/callback"));
+  b.input(paste, "http://127.0.0.1:8888/callback?code=abc");
+  const toasts = () => b.$$("#toasts .toast"), n = toasts().length;
+  b.button("Connect", paste.parentNode).click();
+  const t = await until(() => toasts().length > n && toasts().at(-1), { what: "the link toast" });
+  assert.equal(t.textContent, "Developer app linked — sync needs an sp_dc cookie", "X7: a refresh token alone cannot sync, so the toast must not say connected");
+});
+
+test("X7: the System tab's Spotify row is green only when sync is ready", async () => {
+  const row = () => b.$$("#view .svc").find((r) => r.querySelector(".nm")?.textContent === "Spotify");
+  let r = await openTab("system", { api_ready: true }, row);
+  assert.ok(r.querySelector(".dot").classList.contains("bad"), "X7: a developer app alone cannot sync");
+  assert.equal(r.querySelector(".st").textContent, "developer app — sync needs sp_dc");
+  r = await openTab("system", { sync_ready: true, api_ready: true, cookie_auth: true }, row);
+  assert.ok(r.querySelector(".dot").classList.contains("ok"));
+  assert.equal(r.querySelector(".st").textContent, "sp_dc cookie");
 });
