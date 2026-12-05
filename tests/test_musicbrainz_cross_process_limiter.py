@@ -33,6 +33,7 @@ CHILD_REQUEST = textwrap.dedent(
 
     slept = []
     with mock.patch("huntarr.http_client.time.sleep", side_effect=slept.append), \\
+         mock.patch("huntarr.http_client.time.monotonic", return_value=1000.0), \\
          mock.patch.object(mb._session(), "get", return_value=_Resp()):
         mb.mb_get("/artist", {"query": "ops9"})
     print(json.dumps(sum(slept)))
@@ -77,17 +78,19 @@ class MusicBrainzCrossProcessLimiterTests(unittest.TestCase):
     def test_another_process_waits_for_this_processes_slot(self) -> None:
         """OPS-9: a request reserved here pushes the next process's request
         back by the MusicBrainz minimum interval."""
-        mb._limiter().acquire()
+        with mock.patch("huntarr.http_client.time.monotonic", return_value=1000.0):
+            mb._limiter().acquire()
         waited = self._child_wait()
-        self.assertGreaterEqual(
-            waited, mb._MIN_INTERVAL - 0.3, "OPS-9: a second process ignored the shared 1 req/s budget"
+        self.assertAlmostEqual(
+            waited, mb._MIN_INTERVAL, places=6, msg="OPS-9: a second process ignored the shared 1 req/s budget"
         )
 
     def test_retry_after_back_off_is_honoured_by_other_processes(self) -> None:
         """OPS-9: a 503/Retry-After push-back here also holds back other processes."""
-        mb._limiter().push_back(20.0)
+        with mock.patch("huntarr.http_client.time.monotonic", return_value=1000.0):
+            mb._limiter().push_back(20.0)
         waited = self._child_wait()
-        self.assertGreaterEqual(waited, 19.0, "OPS-9: another process ignored MusicBrainz's Retry-After")
+        self.assertAlmostEqual(waited, 20.0, places=6, msg="OPS-9: another process ignored MusicBrainz's Retry-After")
 
     def test_slot_far_beyond_any_retry_after_is_stale(self) -> None:
         """Review D-14: MusicBrainz's Retry-After is capped at 30 s, so a slot
