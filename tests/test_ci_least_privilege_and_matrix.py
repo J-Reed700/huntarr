@@ -1,0 +1,92 @@
+"""CI-9: workflows default to read-only tokens, the test matrix covers every supported
+CPython plus Node for the frontend tests, and the version has one source of truth."""
+from __future__ import annotations
+
+import re
+import tomllib
+import unittest
+
+import huntarr
+from tests.support.repo_files import read, top_level_block, workflow_jobs, workflow_texts
+
+_SUPPORTED_PYTHONS = ("3.11", "3.12", "3.13", "3.14")
+
+
+def _steps(job_block: str) -> list[str]:
+    return re.split(r"(?m)^      - ", job_block)[1:]
+
+
+def _test_jobs() -> list[tuple[str, str, str]]:
+    return [
+        (name, jid, body)
+        for name, text in workflow_texts().items()
+        for jid, body in workflow_jobs(text).items()
+        if "unittest discover" in body
+    ]
+
+
+class TokenPermissionTests(unittest.TestCase):
+    def test_every_workflow_defaults_to_read_only_contents(self) -> None:
+        for name, text in workflow_texts().items():
+            with self.subTest(workflow=name):
+                perms = top_level_block(text, "permissions")
+                self.assertIsNotNone(perms, f"CI-9: {name} has no top-level permissions block")
+                self.assertEqual(
+                    [line.strip() for line in perms.splitlines() if line.strip()],
+                    ["contents: read"],
+                    f"CI-9: {name} top-level token must be contents: read only",
+                )
+
+    def test_packages_write_only_on_the_image_job(self) -> None:
+        for name, text in workflow_texts().items():
+            for jid, body in workflow_jobs(text).items():
+                if "packages: write" in body:
+                    with self.subTest(workflow=name, job=jid):
+                        self.assertIn("docker/build-push-action@", body, "CI-9: packages: write outside the image job")
+            with self.subTest(workflow=name):
+                self.assertNotIn("packages: write", top_level_block(text, "permissions") or "")
+
+
+class TestMatrixTests(unittest.TestCase):
+    def test_there_is_a_test_job(self) -> None:
+        self.assertTrue(_test_jobs())
+
+    def test_matrix_covers_every_supported_python(self) -> None:
+        for name, jid, body in _test_jobs():
+            with self.subTest(workflow=name, job=jid):
+                m = re.search(r"python-version:\s*\[([^\]]*)\]", body)
+                self.assertIsNotNone(m, "CI-9: python-version matrix missing")
+                versions = tuple(v.strip().strip("'\"") for v in m.group(1).split(","))
+                self.assertEqual(versions, _SUPPORTED_PYTHONS, "CI-9: test every supported CPython")
+
+    def test_node_is_installed_and_required_by_the_suite(self) -> None:
+        for name, jid, body in _test_jobs():
+            with self.subTest(workflow=name, job=jid):
+                self.assertIn("uses: actions/setup-node@", body, "CI-9: frontend tests need Node")
+                runner = [s for s in _steps(body) if "unittest discover" in s]
+                self.assertEqual(len(runner), 1)
+                self.assertRegex(
+                    runner[0],
+                    r"(?m)^        env:\n(?:          .*\n)*?          HUNTARR_REQUIRE_NODE: [\"']1[\"']",
+                    "CI-9: the unittest step must set HUNTARR_REQUIRE_NODE=1 so JS tests cannot skip",
+                )
+
+
+class SingleVersionSourceTests(unittest.TestCase):
+    def test_pyproject_reads_the_package_version(self) -> None:
+        meta = tomllib.loads(read("pyproject.toml"))
+        self.assertNotIn("version", meta["project"], "CI-9: pyproject must not hard-code the version")
+        self.assertIn("version", meta["project"].get("dynamic", []))
+        self.assertEqual(
+            meta.get("tool", {}).get("setuptools", {}).get("dynamic", {}).get("version"),
+            {"attr": "huntarr.__version__"},
+        )
+
+    def test_docs_do_not_repeat_the_version(self) -> None:
+        for rel in ("README.md", ".env.example"):
+            with self.subTest(doc=rel):
+                self.assertNotIn(huntarr.__version__, read(rel), f"CI-9: {rel} duplicates huntarr.__version__")
+
+
+if __name__ == "__main__":
+    unittest.main()
