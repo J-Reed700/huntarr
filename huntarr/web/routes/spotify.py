@@ -476,7 +476,7 @@ def spdc(ctx: Ctx):
             a.audit(ctx.user, "POST /api/spotify/spdc", f"user={name}", "", ctx.ip)
     log.info("spotify connected via sp_dc cookie (user %s)", name)
     common.spawn_pass()
-    return ctx.json(200, {"connected": True, "user": name})
+    return ctx.json(200, {**cfg.spotify_readiness, "user": name})
 
 
 @post("/api/spotify/creds")
@@ -486,6 +486,13 @@ def creds(ctx: Ctx):
         return ctx.error(400, "client_id and client_secret required")
     config_mod.save_spotify_app(ctx.cfg, cid, secret)
     return ctx.json(200, {"saved": True})
+
+
+@post("/api/spotify/creds/clear")
+def clear_creds(ctx: Ctx):
+    """Forget the app credentials saved in the UI; the env pair, if set, applies."""
+    config_mod.delete_spotify_app(ctx.cfg)
+    return ctx.json(200, {"cleared": True})
 
 
 @get("/api/spotify/auth_url", role="operator")
@@ -524,13 +531,14 @@ def exchange(ctx: Ctx):
         with ctx.auth() as a:
             a.audit(ctx.user, "POST /api/spotify/exchange", "oauth", "", ctx.ip)
     common.spawn_pass()
-    return ctx.json(200, {"connected": True})
+    return ctx.json(200, cfg.spotify_readiness)
 
 
 @post("/api/spotify/disconnect")
 def disconnect(ctx: Ctx):
+    """Remove the sp_dc cookie and the OAuth refresh token (both flags)."""
     config_mod.delete_spotify_token(ctx.cfg)
-    return ctx.json(200, {"connected": False})
+    return ctx.json(200, ctx.cfg.spotify_readiness)
 
 
 # ---- Navidrome playlists / radio ------------------------------------------
