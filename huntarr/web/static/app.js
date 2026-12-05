@@ -1,7 +1,7 @@
 /* huntarr — app core: API client, DOM builder, hash router, view lifecycle,
    polling, overlays (drawer / modal / toast / palette), selection bar. */
 import { createScope } from "./core/scope.js";
-import { overlayOpen, overlayClose, overlayDestroy, topOverlay, closeAllOverlays, focusables, trapFocus } from "./core/overlay.js";
+import { overlayOpen, overlayClose, topOverlay, closeAllOverlays, focusables, trapFocus } from "./core/overlay.js";
 
 // ---------- API + session ----------
 // Who am I. Filled by boot() from /api/auth/me; every 401 re-opens the gate.
@@ -449,7 +449,13 @@ function buildNav() {
   tabs.appendChild(h("button", { class: "more", type: "button", "aria-label": "More pages", onClick: openMenu }, h("span", { class: "ico" }, "☰"), "More"));
   if (!navBound) {
     navBound = true;
-    nav.addEventListener("click", (e) => { if (e.target.closest(".nav-item") && menuCtl) overlayDestroy(menuCtl); });
+    // with the phone menu open, pop its history entry before following the link
+    nav.addEventListener("click", (e) => {
+      const a = e.target.closest(".nav-item");
+      if (!a || !menuCtl) return;
+      e.preventDefault();
+      overlayClose(menuCtl).then(() => navigate(a.getAttribute("href")));
+    });
   }
 }
 // the sidebar as a sheet on small screens — Back / scrim / picking a page all close it
@@ -581,7 +587,9 @@ function openPalette() {
     }
     if (palCtl) renderOpts();
   };
-  const opt = (ico, t, s, go) => h("div", { class: "opt", onClick: () => { if (palCtl) overlayDestroy(palCtl); go(); } }, h("span", { class: "ico" }, ico), h("span", { class: "t" }, t), h("span", { class: "s" }, s));
+  // the palette's history entry goes before the jump, and only the first pick counts
+  let picked = false;
+  const opt = (ico, t, s, go) => h("div", { class: "opt", onClick: () => { if (picked) return; picked = true; overlayClose(palCtl).then(go); } }, h("span", { class: "ico" }, ico), h("span", { class: "t" }, t), h("span", { class: "s" }, s));
   inp.addEventListener("input", () => { clearTimeout(palTimer); palTimer = setTimeout(run, 220); });
   inp.addEventListener("keydown", (e) => {
     const opts = [...res.querySelectorAll(".opt")];
