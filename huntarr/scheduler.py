@@ -7,13 +7,15 @@ retry is held back 30 s (``REQUEST_RETRY_S``), doubling with each further
 miss up to the interval. The back-off lives in memory only: it ends once a
 pass runs and resets on restart. A cycle whose pass lock is held by a live
 UI pass job spawns no pass and does not count toward the wedge streak
-(``lock_busy_streak``); an unknown holder does. Every few seconds, idle or mid-pass, a housekeeping thread does the work no
+(``lock_busy_streak``); an unknown holder does.
+
+Every few seconds, idle or mid-pass, a housekeeping thread does the work no
 request path may do. It reaps exited children so PID 1 never accumulates
 zombies, settles finished jobs and drains their finalizers (`Jobs.refresh()`
 with `job_finalizers.REGISTRY`), and expires download bundles. A slow run
-there never delays the supervisor. Recovers interrupted bundles on startup, reports
-"starting" to `huntarr health` until the first pass ends, and shuts down the
-HTTP UI server cleanly on SIGTERM/SIGINT.
+there never delays the supervisor. Recovers interrupted bundles on startup,
+reports "starting" to `huntarr health` until the first pass ends, and shuts
+down the HTTP UI server cleanly on SIGTERM/SIGINT.
 """
 from __future__ import annotations
 
@@ -36,12 +38,12 @@ from huntarr.pipeline import FAILURE_ALERT_AFTER, is_pass_busy
 log = logging.getLogger("huntarr.scheduler")
 
 KILL_GRACE = 120          # seconds past the pass deadline before SIGTERM -> SIGKILL
-STOP_GRACE = 7.0          # SIGTERM -> SIGKILL on shutdown; all of shutdown must stay under docker stop's 10 s
+STOP_GRACE = 7.0          # SIGTERM -> SIGKILL at shutdown, which must fit docker stop's 10 s
 TIMEOUT_GRACE = 10.0      # seconds to wait after SIGTERM on deadline timeout
 JOB_REFRESH_EVERY = 5.0   # housekeeping cadence, idle or mid-pass
 HOUSEKEEPING_STOP_GRACE = 1.0  # shutdown waits this long for a housekeeping run in progress
 REQUEST_POLL_S = 1.0      # idle slice: how fast a UI pass request is noticed
-REQUEST_RETRY_S = 30.0    # first retry of a requested pass that could not run; doubles to the interval
+REQUEST_RETRY_S = 30.0    # first retry of an unserved request; doubles up to the interval
 TRACKED_REAP_TIMEOUT = 1.0  # an exited tracked child is collected within this
 PASS_POLL_S = 0.5         # a running pass is checked (and SIGTERM noticed) this often
 TERMINATE_POLL_S = 0.2    # a terminated child is checked for its exit this often
