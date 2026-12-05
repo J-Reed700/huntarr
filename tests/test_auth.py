@@ -1,6 +1,7 @@
 """Tests for huntarr.auth (atomic setup, timing resistance, bounded lockout, cookies)."""
 from __future__ import annotations
 
+import sqlite3
 import tempfile
 import threading
 import unittest
@@ -11,10 +12,9 @@ from huntarr import auth as auth_mod
 from huntarr.auth import (
     Auth,
     AuthError,
-    check_token_lockout,
     clear_cookie,
     clear_token_failure,
-    record_token_failure,
+    reserve_token_attempt,
     session_cookie,
     summarize_body,
 )
@@ -89,13 +89,28 @@ class AuthTests(unittest.TestCase):
         # Fill above capacity: must evict oldest entries without wiping recent lockouts
         with mock.patch.object(auth_mod, "_MAX_THROTTLE_ENTRIES", 5):
             for i in range(6):
-                record_token_failure(f"10.0.0.{i}")
+                self.assertEqual(reserve_token_attempt(f"10.0.0.{i}"), 0)
             for _ in range(auth_mod.LOCKOUT_AFTER):
-                record_token_failure("10.0.0.99")
-            self.assertGreater(check_token_lockout("10.0.0.99"), 0)
+                self.assertEqual(reserve_token_attempt("10.0.0.99"), 0)
+            self.assertGreater(reserve_token_attempt("10.0.0.99"), 0)
             self.assertEqual(len(auth_mod._fails), 5)
             clear_token_failure("10.0.0.99")
-            self.assertEqual(check_token_lockout("10.0.0.99"), 0)
+            self.assertEqual(reserve_token_attempt("10.0.0.99"), 0)
+
+    def test_audit_is_best_effort(self):
+        """SEC-9: a failing audit insert is logged and leaves no open transaction."""
+        with Auth(self.db_path) as a:
+            a._conn.execute(
+                "CREATE TRIGGER audit_broken BEFORE INSERT ON audit"
+                " BEGIN SELECT RAISE(ABORT, 'audit broken'); END"
+            )
+            a._conn.commit()
+            with self.assertLogs("huntarr.auth", level="ERROR"):
+                try:
+                    a.audit(None, "auth.login", "alice", "", "127.0.0.1")
+                except sqlite3.Error as exc:
+                    self.fail(f"SEC-9: audit write failure raised to the caller: {exc!r}")
+            self.assertFalse(a._conn.in_transaction)
 
     def test_cookies_secure_flag_session_escape_and_audit_redact(self):
         self.assertIn("; Secure", session_cookie("tok", 60, secure=True))

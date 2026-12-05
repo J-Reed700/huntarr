@@ -1,6 +1,7 @@
-"""Request gating in the web server: body-after-auth, setup token, Host
-allowlist, trusted-proxy defaults, audit resilience, role-gated raw data and
-session hygiene (SEC-BODY, SEC-2, SEC-3, SEC-9, SEC-10, SEC-13)."""
+"""Request gating in the web server: body-after-auth and request framing,
+setup token, Host allowlist, trusted-proxy defaults, UI-token throttle, audit
+resilience, role-gated raw data and session hygiene (SEC-BODY, SEC-2, SEC-3,
+SEC-9, SEC-10, SEC-13)."""
 from __future__ import annotations
 
 import hashlib
@@ -11,6 +12,7 @@ import socket
 import sqlite3
 import stat
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -158,6 +160,110 @@ class BodyAfterAuthTests(_WithUsers):
         )
         self.assertEqual(st, 403, f"SEC-BODY: body parsed before authorization: {data!r}")
 
+    def _exchange(self, raw: bytes, *, wait: float = 2.0) -> tuple[bytes, bool]:
+        """Send *raw*; return everything received and whether the server closed."""
+        with socket.create_connection(("127.0.0.1", self.port), timeout=wait) as s:
+            s.sendall(raw)
+            got = b""
+            try:
+                while chunk := s.recv(65536):
+                    got += chunk
+            except socket.timeout:
+                return got, False
+            except ConnectionResetError:
+                return got, True
+        return got, True
+
+    def test_unparsable_target_cannot_smuggle_its_body(self) -> None:
+        """SEC-BODY: a request that fails early still frames (and closes on) its body."""
+        smuggled = b"GET /healthz HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+        with mock.patch.object(server_mod, "_IDLE_TIMEOUT_S", 0.5):
+            got, closed = self._exchange(
+                b"POST http://[/a HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                b"Content-Type: application/json\r\n"
+                b"Content-Length: %d\r\n\r\n%s" % (len(smuggled), smuggled)
+            )
+        self.assertEqual(
+            got.count(b"HTTP/1.1 "), 1, f"SEC-BODY: the body was answered as a request: {got!r}"
+        )
+        self.assertTrue(closed, "SEC-BODY: connection kept open after an unframed failure")
+
+    def test_content_length_must_be_plain_digits(self) -> None:
+        """SEC-BODY: '+N' / '1_0' / non-ASCII digits are refused, not parsed by int()."""
+        for value in ("+2", "0_2", "\u00b2"):
+            with self.subTest(value=value):
+                got, closed = self._exchange(
+                    b"POST /api/auth/login HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                    b"Content-Type: application/json\r\n"
+                    b"Content-Length: " + value.encode("latin-1") + b"\r\n\r\n{}"
+                )
+                self.assertTrue(
+                    got.startswith(b"HTTP/1.1 400") and b"invalid Content-Length" in got,
+                    f"SEC-BODY: Content-Length {value!r} was accepted: {got[:80]!r}",
+                )
+                self.assertTrue(closed)
+
+    def test_refused_body_is_drained_so_the_response_survives(self) -> None:
+        """SEC-BODY: a refusal sent before the body is read ends in FIN, not RST."""
+        body = json.dumps({"x": "a" * 200_000}).encode()
+        request = (
+            b"POST /api/apply HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+            b"Content-Type: application/json\r\n"
+            b"Content-Length: %d\r\n\r\n%s" % (len(body), body)
+        )
+        for _ in range(5):
+            got = b""
+            with socket.create_connection(("127.0.0.1", self.port), timeout=5) as s:
+                try:
+                    s.sendall(request)
+                    while chunk := s.recv(65536):
+                        got += chunk
+                except (ConnectionResetError, BrokenPipeError):
+                    self.fail(
+                        "SEC-BODY: connection reset after the refusal (body not drained);"
+                        f" received {got[:40]!r}"
+                    )
+            self.assertTrue(got.startswith(b"HTTP/1.1 401"), got[:80])
+
+    def test_continue_is_sent_only_when_the_body_is_wanted(self) -> None:
+        """SEC-BODY: 'Expect: 100-continue' is answered by the refusal, not by 100."""
+        with socket.create_connection(("127.0.0.1", self.port), timeout=3) as s:
+            s.sendall(
+                b"POST /api/apply HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                b"Content-Type: application/json\r\nExpect: 100-continue\r\n"
+                b"Content-Length: 64\r\n\r\n"
+            )
+            head = s.recv(4096)
+        self.assertTrue(
+            head.startswith(b"HTTP/1.1 401"), f"SEC-BODY: 100 Continue invited the body: {head!r}"
+        )
+        body = json.dumps({"username": "view1", "password": "view-pass-12345"}).encode()
+        with socket.create_connection(("127.0.0.1", self.port), timeout=3) as s:
+            s.sendall(
+                b"POST /api/auth/login HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                b"Content-Type: application/json\r\nExpect: 100-continue\r\n"
+                b"Content-Length: %d\r\nConnection: close\r\n\r\n" % len(body)
+            )
+            self.assertTrue(s.recv(4096).startswith(b"HTTP/1.1 100 Continue"))
+            s.sendall(body)
+            got = b""
+            while chunk := s.recv(65536):
+                got += chunk
+        self.assertTrue(got.startswith(b"HTTP/1.1 200"), got[:80])
+
+    def test_slow_body_gets_408(self) -> None:
+        """SEC-BODY: a body that stalls past the body deadline is answered 408."""
+        with mock.patch.object(server_mod, "_SOCKET_TIMEOUT_S", 0.3):
+            got, closed = self._exchange(
+                b"POST /api/auth/login HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                b"Content-Type: application/json\r\nContent-Length: 100\r\n\r\n{\"user",
+                wait=3.0,
+            )
+        self.assertTrue(
+            got.startswith(b"HTTP/1.1 408"), f"SEC-BODY: stalled body not answered 408: {got[:80]!r}"
+        )
+        self.assertTrue(closed)
+
     def test_public_login_still_reads_its_bounded_body(self) -> None:
         """SEC-BODY: public routes (login) still read and validate the body."""
         st, _h, data = _http_req(
@@ -192,6 +298,83 @@ class AuditFailureTests(_WithUsers):
         self.assertEqual(st, 200, f"SEC-9: audit failure leaked to the client: {data!r}")
         self.assertEqual(json.loads(data), {"apply": True})
         self.assertEqual((self.state_dir / "apply_override").read_text(), "1")
+
+
+    def test_login_survives_a_failing_audit_table(self) -> None:
+        """SEC-9: Auth.audit is best-effort; a broken audit log cannot block sign-in."""
+        conn = sqlite3.connect(self.cfg.state_db)
+        try:
+            conn.execute(
+                "CREATE TRIGGER audit_broken BEFORE INSERT ON audit"
+                " BEGIN SELECT RAISE(ABORT, 'audit broken'); END"
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        with self.assertLogs("huntarr.auth", level="ERROR"):
+            st, hdrs, data = _http_req(
+                self.port,
+                "POST",
+                "/api/auth/login",
+                body={"username": "view1", "password": "view-pass-12345"},
+                headers=self._origin(),
+            )
+            self.assertEqual(st, 200, f"SEC-9: failing audit write broke sign-in: {data!r}")
+            self.assertIn("set-cookie", hdrs)
+            st_bad, _h, data_bad = _http_req(
+                self.port,
+                "POST",
+                "/api/auth/login",
+                body={"username": "view1", "password": "wrong-pass-0000"},
+                headers=self._origin(),
+            )
+        self.assertEqual(st_bad, 401, data_bad)
+
+
+class UiTokenThrottleTests(_WithUsers):
+    def test_concurrent_wrong_tokens_cannot_exceed_the_threshold(self) -> None:
+        """SEC-2: a UI-token attempt is charged before the token is compared."""
+        n = authmod.LOCKOUT_AFTER + 4
+        real_compare = server_mod.hmac.compare_digest
+        expected = self.cfg.ui_token.encode()
+        cond = threading.Condition()
+        state = {"compared": 0, "done": 0}
+        release = threading.Event()
+        codes: list[int] = []
+
+        def gated_compare(a, b):
+            if b == expected:
+                with cond:
+                    state["compared"] += 1
+                    cond.notify_all()
+                release.wait(3)
+            return real_compare(a, b)
+
+        def guess() -> None:
+            st, _h, _d = _http_req(
+                self.port, "GET", "/api/transfers", headers={"X-Huntarr-Token": "wrong-token-00"}
+            )
+            with cond:
+                codes.append(st)
+                state["done"] += 1
+                cond.notify_all()
+
+        with mock.patch.object(server_mod.hmac, "compare_digest", side_effect=gated_compare):
+            threads = [threading.Thread(target=guess) for _ in range(n)]
+            for t in threads:
+                t.start()
+            with cond:
+                cond.wait_for(lambda: state["compared"] + state["done"] >= n, timeout=5)
+                compared = state["compared"]
+            release.set()
+            for t in threads:
+                t.join(5)
+        self.assertLessEqual(
+            compared,
+            authmod.LOCKOUT_AFTER,
+            f"SEC-2: {compared} concurrent token guesses were compared (limit {authmod.LOCKOUT_AFTER})",
+        )
+        self.assertEqual(sorted(codes), [401] * authmod.LOCKOUT_AFTER + [429] * (n - authmod.LOCKOUT_AFTER))
 
 
 class TransfersRawRoleTests(_WithUsers):
@@ -322,6 +505,16 @@ class TrustedProxyDefaultTests(_LiveServer):
         loop = self._handler("127.0.0.1", {"X-Forwarded-For": "203.0.113.9"})
         self.assertEqual(loop._client_ip(self.cfg), "203.0.113.9")
 
+    def test_unparsable_forwarded_hop_ends_the_walk(self) -> None:
+        """SEC-2: an unparsable X-Forwarded-For hop cannot launder an address to its left."""
+        for xff in ("203.0.113.9, unknown", "203.0.113.9, _hidden, 198.51.100.4"):
+            with self.subTest(xff=xff):
+                h = self._handler("127.0.0.1", {"X-Forwarded-For": xff})
+                expected = "198.51.100.4" if xff.endswith("198.51.100.4") else "127.0.0.1"
+                self.assertEqual(
+                    h._client_ip(self.cfg), expected, "SEC-2: walked past an unparsable hop"
+                )
+
 
 class SetupTokenTests(_LiveServer):
     def _setup(self, **fields: str) -> tuple[int, dict[str, str], bytes]:
@@ -362,35 +555,57 @@ class SetupTokenTests(_LiveServer):
 
 
 class AllowedHostsTests(_LiveServer):
-    extra_env = {"HUNTARR_ALLOWED_HOSTS": "huntarr.example.com, NAS.lan:8080"}
+    extra_env = {"HUNTARR_ALLOWED_HOSTS": "huntarr.example.com, NAS.lan:8080, fd00::1"}
 
-    def _healthz(self, host: str | None, **extra: str) -> int:
+    def _healthz(self, *headers: str) -> int:
         with socket.create_connection(("127.0.0.1", self.port), timeout=3) as s:
-            lines = ["GET /healthz HTTP/1.1"]
-            if host is not None:
-                lines.append(f"Host: {host}")
-            lines += [f"{k}: {v}" for k, v in extra.items()]
-            s.sendall(("\r\n".join(lines) + "\r\nConnection: close\r\n\r\n").encode())
+            lines = ["GET /healthz HTTP/1.1", *headers, "Connection: close"]
+            s.sendall(("\r\n".join(lines) + "\r\n\r\n").encode())
             head = s.recv(4096)
         return int(head.split(b" ", 2)[1])
 
     def test_foreign_host_is_rejected_before_routing(self) -> None:
         """SEC-3: with HUNTARR_ALLOWED_HOSTS set, any other Host gets 400."""
         self._start()
-        self.assertEqual(self._healthz("evil.test"), 400, "SEC-3: foreign Host accepted")
-        self.assertEqual(self._healthz(f"127.0.0.1:{self.port}"), 400)
-        self.assertEqual(self._healthz("nas.lan:9090"), 400)
-        self.assertEqual(self._healthz(None), 400)
-        self.assertEqual(self._healthz("huntarr.example.com"), 200)
-        self.assertEqual(self._healthz("HUNTARR.example.com:8443"), 200)
-        self.assertEqual(self._healthz("nas.lan:8080"), 200)
-        # A trusted (loopback) proxy's X-Forwarded-Host is the effective host.
+        self.assertEqual(self._healthz("Host: evil.test"), 400, "SEC-3: foreign Host accepted")
+        self.assertEqual(self._healthz(f"Host: 127.0.0.1:{self.port}"), 400)
+        self.assertEqual(self._healthz("Host: nas.lan:9090"), 400)
+        self.assertEqual(self._healthz(), 400)
+        self.assertEqual(self._healthz("Host: huntarr.example.com"), 200)
+        self.assertEqual(self._healthz("Host: HUNTARR.example.com:8443"), 200)
+        self.assertEqual(self._healthz("Host: nas.lan:8080"), 200)
+
+    def test_every_host_a_request_names_must_be_allowed(self) -> None:
+        """SEC-3: Host and each trusted X-Forwarded-Host value are all checked, so a
+        rebinding page cannot pair a foreign Host with an allowed X-Forwarded-Host."""
+        self._start()
+        allowed_xfh = "X-Forwarded-Host: huntarr.example.com"
+        self.assertEqual(self._healthz("Host: huntarr.example.com", allowed_xfh), 200)
         self.assertEqual(
-            self._healthz("huntarr:8080", **{"X-Forwarded-Host": "huntarr.example.com"}), 200
+            self._healthz("Host: evil.test:8080", allowed_xfh),
+            400,
+            "SEC-3: foreign Host passed behind an allowed X-Forwarded-Host",
         )
         self.assertEqual(
-            self._healthz("huntarr.example.com", **{"X-Forwarded-Host": "evil.test"}), 400
+            self._healthz("Host: huntarr.example.com", "X-Forwarded-Host: huntarr.example.com, evil.test"),
+            400,
+            "SEC-3: a later X-Forwarded-Host value went unchecked",
         )
+        self.assertEqual(
+            self._healthz("Host: huntarr.example.com", "X-Forwarded-Host: evil.test"), 400
+        )
+        self.assertEqual(
+            self._healthz("Host: huntarr.example.com", "Host: evil.test"),
+            400,
+            "SEC-3: duplicate Host headers accepted",
+        )
+
+    def test_host_names_are_normalized(self) -> None:
+        """SEC-3: a trailing dot and IPv6 brackets do not change the name."""
+        self._start()
+        self.assertEqual(self._healthz("Host: huntarr.example.com."), 200, "SEC-3: trailing dot")
+        self.assertEqual(self._healthz("Host: [FD00::1]:8080"), 200, "SEC-3: bracketed IPv6")
+        self.assertEqual(self._healthz("Host: [fd00::2]"), 400)
 
 
 if __name__ == "__main__":

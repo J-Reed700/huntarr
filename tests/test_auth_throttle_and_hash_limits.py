@@ -1,16 +1,22 @@
-"""Brute-force throttle and password-hash resource limits (SEC-2, SEC-4, SEC-13)."""
+"""Brute-force throttle, password-hash resource limits and login races
+(SEC-2, SEC-4, SEC-13)."""
 from __future__ import annotations
 
 import hashlib
+import sqlite3
 import tempfile
 import threading
+import time
+import types
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest import mock
 
 from huntarr import auth as auth_mod
 from huntarr.auth import Auth, AuthError
 from huntarr.db import reset_schema_cache
+
 
 def _fast_scrypt(password: bytes, *, salt: bytes, n: int, r: int, p: int, maxmem: int, dklen: int) -> bytes:
     return hashlib.sha256(password + salt + f"{n}:{r}:{p}".encode()).digest()[:dklen]
@@ -116,6 +122,97 @@ class ThrottleTests(_AuthCase):
             for _ in range(auth_mod.LOCKOUT_AFTER - 1):
                 self.assertEqual(self._codes(a.authenticate, "alice", "nope-nope", ip=ip), 401)
             self.assertEqual(self._codes(a.authenticate, "alice", "correct-horse-99", ip=ip), 200)
+
+
+    def test_failure_counts_decay_after_a_quiet_period(self) -> None:
+        """SEC-2: failures older than LOCKOUT_SECONDS stop counting toward a lock."""
+        clock = [1_000.0]
+        fake_time = types.SimpleNamespace(
+            monotonic=lambda: clock[0], time=time.time, sleep=time.sleep
+        )
+        ip = "198.51.100.12"
+        with mock.patch.object(auth_mod, "time", fake_time), Auth(self.db_path) as a:
+            for _ in range(auth_mod.LOCKOUT_AFTER - 1):
+                self.assertEqual(self._codes(a.authenticate, "alice", "nope-nope", ip=ip), 401)
+            clock[0] += auth_mod.LOCKOUT_SECONDS + 1
+            self.assertEqual(self._codes(a.authenticate, "alice", "nope-nope", ip=ip), 401)
+            self.assertEqual(
+                self._codes(a.authenticate, "alice", "correct-horse-99", ip=ip),
+                200,
+                "SEC-2: failures from a quiet period ago still counted toward a lock",
+            )
+
+    def test_ipv6_clients_are_throttled_per_64(self) -> None:
+        """SEC-2: one host rotating through its IPv6 /64 is still one client."""
+        with mock.patch.object(auth_mod, "IP_LOCKOUT_AFTER", 3), Auth(self.db_path) as a:
+            for i in range(3):
+                self._codes(a.authenticate, f"ghost{i}", "wrong-pass", ip=f"2001:db8:1:2::{i + 1:x}")
+            self.assertEqual(
+                self._codes(a.authenticate, "alice", "correct-horse-99", ip="2001:db8:1:2:ffff::9"),
+                429,
+                "SEC-2: rotating addresses within one IPv6 /64 escaped the per-client lock",
+            )
+            self.assertEqual(
+                self._codes(a.authenticate, "alice", "correct-horse-99", ip="2001:db8:1:3::1"), 200
+            )
+            for i in range(3):
+                self._codes(a.authenticate, f"ghost{i}", "wrong-pass", ip="::ffff:198.51.100.30")
+            self.assertEqual(
+                self._codes(a.authenticate, "alice", "correct-horse-99", ip="198.51.100.30"), 429
+            )
+
+    def test_throttle_keys_stay_small_for_huge_usernames(self) -> None:
+        """SEC-2: a huge username cannot make a huge throttle key."""
+        with Auth(self.db_path) as a:
+            self._codes(a.authenticate, "u" * 100_000, "wrong-pass", ip="198.51.100.13")
+        with auth_mod._fails_lock:
+            longest = max(map(len, auth_mod._fails))
+        self.assertLessEqual(longest, 200, f"SEC-2: {longest}-character throttle key")
+
+
+class LoginRaceTests(_AuthCase):
+    def setUp(self) -> None:
+        super().setUp()
+        scrypt = mock.patch("huntarr.auth.hashlib.scrypt", side_effect=_fast_scrypt)
+        scrypt.start()
+        self.addCleanup(scrypt.stop)
+        with Auth(self.db_path) as a:
+            a.create_first_admin("alice", "correct-horse-99")
+
+    def _login_while(self, sql: str) -> tuple[int, int]:
+        """Log in while *sql* commits on another connection mid-login."""
+        real_rehashed = auth_mod._rehashed
+
+        def meanwhile(stored: str, password: str) -> str | None:
+            with closing(sqlite3.connect(self.db_path)) as other:
+                other.execute(sql)
+                other.commit()
+            return real_rehashed(stored, password)
+
+        with (
+            mock.patch.object(auth_mod, "_rehashed", side_effect=meanwhile),
+            Auth(self.db_path) as a,
+        ):
+            code = self._codes(a.authenticate, "alice", "correct-horse-99", ip="198.51.100.40")
+        with Auth(self.db_path) as a:
+            sessions = a._conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
+        return code, sessions
+
+    def test_password_change_during_login_wins(self) -> None:
+        """SEC-13: a login verified against a superseded password mints no session."""
+        self.assertEqual(
+            self._login_while("UPDATE users SET pw='scrypt$32768$8$1$AA==$AA==' WHERE username='alice'"),
+            (401, 0),
+            "SEC-13: login minted a session for a password changed meanwhile",
+        )
+
+    def test_disable_during_login_wins(self) -> None:
+        """SEC-13: a user disabled mid-login gets no session."""
+        self.assertEqual(
+            self._login_while("UPDATE users SET disabled=1 WHERE username='alice'"),
+            (401, 0),
+            "SEC-13: login minted a session for a user disabled meanwhile",
+        )
 
 
 class HashLimitTests(_AuthCase):

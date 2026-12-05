@@ -7,6 +7,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import ipaddress
 import json
 import logging
 import os
@@ -187,18 +188,35 @@ def check_username(username: str) -> str:
 # bounded LRU brute-force throttle (evicts expired/oldest; never clears all)
 # --------------------------------------------------------------------------
 
-# A record is (failures, locked_until); a bucket is locked while locked_until
-# lies in the future. Password checks charge two buckets: (ip, subject) and,
-# keyed by the bare address (never contains "|"), the ip across all subjects.
+# A record is (failures, last_failure, locked_until). A bucket is locked while
+# locked_until lies ahead, and its count starts afresh once its last failure is
+# LOCKOUT_SECONDS old. Password checks charge two buckets: (client, subject)
+# and, keyed by the bare client (never contains "|"), the client across all
+# subjects.
 IP_LOCKOUT_AFTER = 30
 
-_fails: OrderedDict[str, tuple[int, float]] = OrderedDict()
+_fails: OrderedDict[str, tuple[int, float, float]] = OrderedDict()
 _fails_lock = threading.Lock()
 _TOKEN_SUBJECT = "__ui_token__"
+_MAX_SUBJECT_KEY = 64  # longer than any valid username: bounds key memory
+
+
+def _client_key(ip: str) -> str:
+    """A client's throttle identity: an IPv6 client is its /64, the block one
+    host can rotate through at will."""
+    try:
+        addr = ipaddress.ip_address(ip)
+    except ValueError:
+        return ip
+    if isinstance(addr, ipaddress.IPv6Address):
+        if addr.ipv4_mapped:
+            return str(addr.ipv4_mapped)
+        return str(ipaddress.ip_network((addr, 64), strict=False))
+    return ip
 
 
 def _throttle_key(ip: str, subject: str) -> str:
-    return f"{ip}|{subject.lower()}"
+    return f"{_client_key(ip)}|{subject.lower()[:_MAX_SUBJECT_KEY]}"
 
 
 def _evict_if_full(now: float) -> None:
@@ -206,12 +224,12 @@ def _evict_if_full(now: float) -> None:
         return
     # Reclaim headroom in batches (10%) to avoid O(N) thrashing on every request.
     target_size = max(1, int(_MAX_THROTTLE_ENTRIES * 0.9))
-    expired = [k for k, (_n, until) in _fails.items() if 0 < until <= now]
-    for k in expired:
+    stale = [k for k, (_n, last, _until) in _fails.items() if now - last >= LOCKOUT_SECONDS]
+    for k in stale:
         _fails.pop(k, None)
     if len(_fails) <= target_size:
         return
-    non_locked = [k for k, (_n, until) in _fails.items() if until <= now]
+    non_locked = [k for k, (_n, _last, until) in _fails.items() if until <= now]
     for k in non_locked:
         _fails.pop(k, None)
         if len(_fails) <= target_size:
@@ -223,10 +241,10 @@ def _evict_if_full(now: float) -> None:
 def _locked_remaining(key: str, now: float) -> int:
     """Seconds left on *key*'s lock (0 = open). Caller holds ``_fails_lock``."""
     rec = _fails.get(key)
-    if rec is None or rec[1] <= now:
+    if rec is None or rec[2] <= now:
         return 0
     _fails.move_to_end(key)
-    return max(1, int(rec[1] - now))
+    return max(1, int(rec[2] - now))
 
 
 def _charge(key: str, limit: int, now: float) -> None:
@@ -234,10 +252,8 @@ def _charge(key: str, limit: int, now: float) -> None:
     rec = _fails.get(key)
     if rec is None:
         _evict_if_full(now)
-        n = 1
-    else:
-        n = 1 if 0 < rec[1] <= now else rec[0] + 1  # an expired lock starts afresh
-    _fails[key] = (n, now + LOCKOUT_SECONDS if n >= limit else 0.0)
+    n = 1 if rec is None or now - rec[1] >= LOCKOUT_SECONDS else rec[0] + 1
+    _fails[key] = (n, now, now + LOCKOUT_SECONDS if n >= limit else 0.0)
     _fails.move_to_end(key)
 
 
@@ -246,11 +262,11 @@ def _refund(key: str, limit: int) -> None:
     rec = _fails.get(key)
     if rec is None:
         return
-    n = rec[0] - 1
-    if n <= 0:
+    n, last, until = rec
+    if n <= 1:
         del _fails[key]
     else:
-        _fails[key] = (n, rec[1] if n >= limit else 0.0)
+        _fails[key] = (n - 1, last, until if n - 1 >= limit else 0.0)
 
 
 def _reserve_attempt(ip: str, subject: str) -> None:
@@ -259,28 +275,28 @@ def _reserve_attempt(ip: str, subject: str) -> None:
     Check and charge are one atomic step, so N concurrent wrong guesses can
     never exceed the threshold. Raises 429, charging nothing, while locked.
     """
-    key = _throttle_key(ip, subject)
+    key, client = _throttle_key(ip, subject), _client_key(ip)
     now = time.monotonic()
     with _fails_lock:
-        rem = max(_locked_remaining(key, now), _locked_remaining(ip, now))
+        rem = max(_locked_remaining(key, now), _locked_remaining(client, now))
         if rem:
             raise AuthError(f"too many attempts — try again in {rem} s", 429)
         _charge(key, LOCKOUT_AFTER, now)
-        _charge(ip, IP_LOCKOUT_AFTER, now)
+        _charge(client, IP_LOCKOUT_AFTER, now)
 
 
 def _refund_attempt(ip: str, subject: str) -> None:
     """The attempt reached no verdict (e.g. hashing busy): return its charge."""
     with _fails_lock:
         _refund(_throttle_key(ip, subject), LOCKOUT_AFTER)
-        _refund(ip, IP_LOCKOUT_AFTER)
+        _refund(_client_key(ip), IP_LOCKOUT_AFTER)
 
 
 def _attempt_succeeded(ip: str, subject: str) -> None:
-    """Correct password: forget the subject's failures, return the ip charge."""
+    """Correct password: forget the subject's failures, return the client charge."""
     with _fails_lock:
         _fails.pop(_throttle_key(ip, subject), None)
-        _refund(ip, IP_LOCKOUT_AFTER)
+        _refund(_client_key(ip), IP_LOCKOUT_AFTER)
 
 
 def _verify_attempt(ip: str, subject: str, password: str, stored: str | None) -> bool:
@@ -298,15 +314,16 @@ def _verify_attempt(ip: str, subject: str, password: str, stored: str | None) ->
         raise
 
 
-def check_token_lockout(ip: str) -> int:
-    with _fails_lock:
-        return _locked_remaining(_throttle_key(ip, _TOKEN_SUBJECT), time.monotonic())
-
-
-def record_token_failure(ip: str) -> None:
+def reserve_token_attempt(ip: str) -> int:
+    """Charge a UI-token attempt as a failure *before* it is compared, in one
+    atomic step. Returns the seconds left on the lock (nothing charged), or 0."""
+    key = _throttle_key(ip, _TOKEN_SUBJECT)
     now = time.monotonic()
     with _fails_lock:
-        _charge(_throttle_key(ip, _TOKEN_SUBJECT), LOCKOUT_AFTER, now)
+        rem = _locked_remaining(key, now)
+        if not rem:
+            _charge(key, LOCKOUT_AFTER, now)
+        return rem
 
 
 def clear_token_failure(ip: str) -> None:
@@ -684,12 +701,17 @@ class Auth:
         now = int(time.time())
         ttl = SESSION_TTL_REMEMBER if remember else SESSION_TTL
         sid = _tok_hash(token)
+        self._conn.execute("BEGIN IMMEDIATE")
         try:
+            # A password change or disable since the check above wins: no session.
+            cur = self._conn.execute(
+                "SELECT pw, disabled FROM users WHERE id=?", (r["id"],)
+            ).fetchone()
+            if cur is None or cur["pw"] != r["pw"] or cur["disabled"]:
+                raise AuthError("invalid credentials", 401)
             if upgraded_pw:
-                # Compare-and-set: a concurrent password change must win.
                 self._conn.execute(
-                    "UPDATE users SET pw=? WHERE id=? AND pw=?",
-                    (upgraded_pw, r["id"], r["pw"]),
+                    "UPDATE users SET pw=? WHERE id=?", (upgraded_pw, r["id"])
                 )
             self._conn.execute(
                 "INSERT INTO sessions (id, user_id, created_ts, last_seen_ts, expires_ts,"
@@ -811,27 +833,34 @@ class Auth:
         ip: str = "",
         ok: bool = True,
     ) -> None:
-        cur = self._conn.execute(
-            "INSERT INTO audit (ts, user, role, action, target, detail, ip, ok)"
-            " VALUES (?,?,?,?,?,?,?,?)",
-            (
-                int(time.time()),
-                user.username if user else "anonymous",
-                user.role if user else "",
-                action[:120],
-                target[:200],
-                detail[:600],
-                ip[:64],
-                int(ok),
-            ),
-        )
-        if (cur.lastrowid or 0) % 200 == 0:
-            self._conn.execute(
-                "DELETE FROM audit WHERE id NOT IN"
-                " (SELECT id FROM audit ORDER BY id DESC LIMIT ?)",
-                (_AUDIT_KEEP,),
+        """Append an audit row. Best-effort: the action it records has already
+        happened, so a failed write is logged, never raised to the caller."""
+        try:
+            cur = self._conn.execute(
+                "INSERT INTO audit (ts, user, role, action, target, detail, ip, ok)"
+                " VALUES (?,?,?,?,?,?,?,?)",
+                (
+                    int(time.time()),
+                    user.username if user else "anonymous",
+                    user.role if user else "",
+                    action[:120],
+                    target[:200],
+                    detail[:600],
+                    ip[:64],
+                    int(ok),
+                ),
             )
-        self._conn.commit()
+            if (cur.lastrowid or 0) % 200 == 0:
+                self._conn.execute(
+                    "DELETE FROM audit WHERE id NOT IN"
+                    " (SELECT id FROM audit ORDER BY id DESC LIMIT ?)",
+                    (_AUDIT_KEEP,),
+                )
+            self._conn.commit()
+        except sqlite3.Error:
+            log.exception("audit write failed: %s %s", action[:120], target[:200])
+            if self._conn.in_transaction:
+                self._conn.rollback()
 
     def audit_rows(
         self,
@@ -971,14 +1000,13 @@ __all__ = [
     "SESSION_TTL_REMEMBER",
     "SetupToken",
     "check_password_policy",
-    "check_token_lockout",
     "check_username",
     "clear_cookie",
     "clear_token_failure",
     "hash_password",
     "needs_rehash",
     "parse_cookies",
-    "record_token_failure",
+    "reserve_token_attempt",
     "session_cookie",
     "summarize_body",
     "target_of",
