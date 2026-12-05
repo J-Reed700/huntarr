@@ -1,0 +1,106 @@
+"""OPS-5: whether a Spotify sync is running is decided by ``sp_sync.lock``
+alone. A job row left ``running`` by a restart mid-sync neither blocks the
+UI nor shows as live, and a double-click starts one worker, not two."""
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from huntarr import spsync
+from huntarr.config import HuntarrConfig
+from huntarr.lock import hold
+from huntarr.state import HuntarrState
+from huntarr.web.context import Ctx
+from huntarr.web.routes import spotify as spotify_routes
+
+
+class SpotifySyncBusyTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.addCleanup(self._td.cleanup)
+        with mock.patch.dict(os.environ, {"HUNTARR_STATE_DIR": self._td.name}, clear=True):
+            self.cfg = HuntarrConfig.from_env()
+        Path(self.cfg.token_file).write_text(json.dumps({"sp_dc": "cookie"}), encoding="utf-8")
+        self.release = threading.Event()
+        self.calls: list[str] = []
+        self.addCleanup(self._join_workers)
+        self.addCleanup(self.release.set)
+
+        def fake_run(cfg: HuntarrConfig, scope: str, *_a: object, **_k: object) -> dict:
+            self.calls.append(scope)
+            self.release.wait(5)
+            return {"status": "done"}
+
+        patcher = mock.patch.object(spsync, "run_sync_job", side_effect=fake_run)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    @staticmethod
+    def _join_workers() -> None:
+        for t in threading.enumerate():
+            if t.name == "sp-sync":
+                t.join(5)
+
+    def _post(self, **body: object) -> tuple[int, dict]:
+        resp = spotify_routes.sync(Ctx(None, self.cfg, "POST", "/api/spotify/sync", {}, {"scope": "all", **body}))
+        return resp.code, json.loads(resp.body)
+
+    def _stale_running_row(self) -> None:
+        with HuntarrState(self.cfg.state_db) as st:
+            st.set_meta(spsync.JOB_META, json.dumps({
+                "status": "running", "scope": "all", "plan": ["playlists"], "requests": 3,
+                "new_wants": 0, "updated_ts": int(time.time()),
+            }))
+
+    def _wait_for_worker(self) -> None:
+        end = time.monotonic() + 5
+        while not self.calls and time.monotonic() < end:
+            time.sleep(0.01)
+
+    def test_stale_running_row_does_not_block_sync(self) -> None:
+        """OPS-5: a recent ``running`` row with no lock holder is not busy."""
+        self._stale_running_row()
+        code, body = self._post()
+        self.assertEqual((code, body.get("status")), (200, "started"), f"OPS-5: stale running row blocked sync: {body}")
+        self._wait_for_worker()
+        self.assertEqual(self.calls, ["all"])
+
+    def test_overview_reconciles_a_stale_running_row(self) -> None:
+        """OPS-5: with no lock holder, a ``running`` row is shown as interrupted, not live."""
+        self._stale_running_row()
+        with HuntarrState(self.cfg.state_db) as st:
+            ov = spsync.overview(st, self.cfg)
+            self.assertFalse(ov["busy"])
+            self.assertNotEqual(ov["job"]["status"], "running", "OPS-5: a dead sync is shown as running")
+            self.assertEqual(spsync.ensure_job(st, "all")["requests"], 3, "the interrupted job must stay resumable")
+
+    def test_running_row_under_the_lock_stays_running(self) -> None:
+        """OPS-5: while ``sp_sync.lock`` is held the job is live and the UI is busy."""
+        self._stale_running_row()
+        with hold(self.cfg.state_dir / "sp_sync.lock"), HuntarrState(self.cfg.state_db) as st:
+            ov = spsync.overview(st, self.cfg)
+            self.assertTrue(ov["busy"])
+            self.assertEqual(ov["job"]["status"], "running")
+            self.assertEqual(self._post(), (200, {"status": "running", "busy": True}))
+            self.assertEqual(self._post(reset=True)[0], 409)
+        self.assertEqual(self.calls, [])
+
+    def test_double_click_starts_one_worker(self) -> None:
+        """OPS-5: a second POST while the first worker runs reports running."""
+        first = self._post()
+        self._wait_for_worker()
+        second = self._post()
+        self.release.set()
+        self.assertEqual(first[1]["status"], "started")
+        self.assertEqual(second, (200, {"status": "running", "busy": True}), "OPS-5: a double-click started a second sync")
+        self.assertEqual(self.calls, ["all"])
+
+
+if __name__ == "__main__":
+    unittest.main()
