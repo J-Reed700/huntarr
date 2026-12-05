@@ -42,3 +42,17 @@ test("UI-9: switching logs while a fetch is in flight never paints the old log",
   assert.doesNotMatch(log, /watcher line/, "UI-9: the old log's late response was painted into the new log");
   assert.match(log, /maintenance line/);
 });
+
+test("R1-F7: the quarantine \u21bb rescans once, through the tab's own reload", async () => {
+  b.route("/api/beets/quarantine", () => ({ ok: true, total: 1, buckets: [{ name: "2026-12-01", total: 1, reasons: [{ name: "unverified", count: 1 }] }] }));
+  const scans = () => b.calls("/api/beets/quarantine").map((c) => c.url.searchParams.get("refresh"));
+  const tabs = await until(() => b.$("#view .tabs"), { what: "the beets tabs" });
+  b.button("Quarantine", tabs).click();
+  const rescan = await until(() => b.button("\u21bb", b.$("#view")), { what: "the rescan button" });
+  rescan.click();
+  await until(() => scans().length === 2 && b.button("\u21bb", b.$("#view")) !== rescan && b.button("\u21bb", b.$("#view")), { what: "the rescan to paint" });
+  b.button("Logs", tabs).click();
+  b.button("Quarantine", tabs).click();
+  await until(() => scans().length === 3, { what: "the next visit" });
+  assert.deepEqual(scans(), ["0", "1", "0"], "R1-F7: \u21bb must rescan once; the next load must not");
+});
