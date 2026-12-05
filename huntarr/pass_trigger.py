@@ -3,7 +3,8 @@
 Layer 0 — stdlib only. A request is a durable marker file in the state dir:
 any number of requests before the scheduler looks collapse into one, and a
 request survives a restart. The scheduler is the only pass spawner; it
-consumes the marker as it starts a pass.
+consumes the marker as it starts a pass that can serve it, and requests
+again when that pass could not run.
 """
 from __future__ import annotations
 
@@ -25,6 +26,11 @@ def request(state_dir: Path) -> bool:
     return True
 
 
+def pending(state_dir: Path) -> bool:
+    """True while a request is waiting (does not take it)."""
+    return (Path(state_dir) / MARKER).exists()
+
+
 def consume(state_dir: Path) -> bool:
     """Take the pending request, if any: True when one was waiting."""
     try:
@@ -37,4 +43,4 @@ def consume(state_dir: Path) -> bool:
     return True
 
 
-__all__ = ["MARKER", "consume", "request"]
+__all__ = ["MARKER", "consume", "pending", "request"]

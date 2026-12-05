@@ -1,7 +1,8 @@
 """Container PID 1 — the pass supervisor and the only job reconciler.
 
 Spawns `huntarr pass` as a bounded subprocess on its interval, or promptly
-when the UI requests one (`pass_trigger`). Every few seconds — idle or
+when the UI requests one (`pass_trigger`) and the pass lock is free; a
+requested pass that could not run keeps its request for a later retry. Every few seconds — idle or
 mid-pass — it does the housekeeping no request path may do: reaps exited
 children so PID 1 never accumulates zombies, settles finished jobs and drains
 their finalizers (`Jobs.refresh()` with `job_finalizers.REGISTRY`), and
@@ -24,7 +25,7 @@ from typing import Any
 from huntarr import __version__, domain, pass_trigger, proc_registry
 from huntarr.config import HuntarrConfig
 from huntarr.notify import Notifier
-from huntarr.pipeline import FAILURE_ALERT_AFTER
+from huntarr.pipeline import FAILURE_ALERT_AFTER, is_pass_busy
 
 log = logging.getLogger("huntarr.scheduler")
 
@@ -33,6 +34,7 @@ STOP_GRACE = 8.0          # seconds to wait after SIGTERM on shutdown before SIG
 TIMEOUT_GRACE = 10.0      # seconds to wait after SIGTERM on deadline timeout
 JOB_REFRESH_EVERY = 5.0   # housekeeping cadence, idle or mid-pass
 REQUEST_POLL_S = 1.0      # idle slice: how fast a UI pass request is noticed
+REQUEST_RETRY_S = 30.0    # first retry of a requested pass that could not run; doubles to the interval
 TRACKED_REAP_TIMEOUT = 1.0  # an exited tracked child is collected within this
 
 _stop_event = threading.Event()
@@ -213,12 +215,16 @@ def run_forever() -> int:
 
     consecutive_failures = 0
     lock_busy_streak = 0
+    requested = False      # this cycle was started early by a UI request
+    retry_after = 0.0      # back-off before a kept request may start a pass
 
     try:
         while not _stop_event.is_set():
             cfg = HuntarrConfig.from_env()
             started_mono = time.monotonic()
-            pass_trigger.consume(cfg.state_dir)   # this pass serves any pending request
+            # This pass serves any pending request, unless the pass lock is
+            # held: then it exits 3 at once and the request waits for the lock.
+            served = not is_pass_busy(cfg) and pass_trigger.consume(cfg.state_dir)
             rc: int | None
             try:
                 proc = proc_registry.spawn(
@@ -240,10 +246,18 @@ def run_forever() -> int:
                     _reap_zombies()
                     break
                 if rc == 3:
-                    lock_busy_streak += 1
+                    # A wedge shows on the interval; requests can come far more often.
+                    if not requested:
+                        lock_busy_streak += 1
                 else:
                     lock_busy_streak = 0
                     consecutive_failures = 0 if rc == 0 else consecutive_failures + 1
+
+            if served and rc in (None, 3):
+                pass_trigger.request(cfg.state_dir)   # not served: keep it for a retry
+                retry_after = min(float(cfg.interval), retry_after * 2 or REQUEST_RETRY_S)
+            elif rc not in (None, 3):
+                retry_after = 0.0
 
             housekeeping.now()
             elapsed = max(0.0, time.monotonic() - started_mono)
@@ -284,11 +298,14 @@ def run_forever() -> int:
                     tags=["huntarr", "warning"],
                 )
 
+            requested = False
             wake_mono = started_mono + cfg.interval
             while not _stop_event.is_set() and time.monotonic() < wake_mono:
                 housekeeping.tick()
-                if pass_trigger.consume(cfg.state_dir):
+                if (time.monotonic() - started_mono >= retry_after
+                        and pass_trigger.pending(cfg.state_dir) and not is_pass_busy(cfg)):
                     log.info("pass requested from the UI — starting it now")
+                    requested = True
                     break
                 rem = wake_mono - time.monotonic()
                 if rem <= 0:

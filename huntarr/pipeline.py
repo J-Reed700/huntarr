@@ -12,6 +12,7 @@ import sqlite3
 import time
 from contextlib import ExitStack
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 from huntarr import db, domain, storage
@@ -24,7 +25,7 @@ from huntarr.hunting import (
     ytmusic_grab_wants,
 )
 from huntarr.library import BeetsLibrary
-from huntarr.lock import LockBusy, hold
+from huntarr.lock import LockBusy, hold, is_locked
 from huntarr.notify import Notifier
 from huntarr.ports import LibraryOracle
 from huntarr.prowlarr import ProwlarrClient
@@ -273,6 +274,16 @@ def _grab_target_label(
     return " + ".join(parts) if parts else "slskd"
 
 
+def _pass_lock(cfg: HuntarrConfig) -> Path:
+    return cfg.state_dir / "huntarr.lock"
+
+
+def is_pass_busy(cfg: HuntarrConfig) -> bool:
+    """True while another process holds the pass lock, so a pass started now
+    would exit 3 at once."""
+    return is_locked(_pass_lock(cfg))
+
+
 def run_pass(
     cfg: HuntarrConfig,
     apply: bool | None = None,
@@ -292,7 +303,7 @@ def run_pass(
     deadline = started_ts + cfg.pass_deadline
 
     try:
-        with hold(cfg.state_dir / "huntarr.lock"):
+        with hold(_pass_lock(cfg)):
             try:
                 _daily_backup(cfg)
                 notifier = Notifier(cfg.webhook_url, cfg.notify_min_interval, cfg.state_dir)
@@ -474,6 +485,7 @@ __all__ = [
     "auto_reseed",
     "gap_rows",
     "hunt",
+    "is_pass_busy",
     "lossy_rows",
     "mirror",
     "reconcile",
