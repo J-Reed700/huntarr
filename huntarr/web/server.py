@@ -55,6 +55,8 @@ _MAX_INFLIGHT = 64              # requests being handled at once
 _MAX_INFLIGHT_PER_IP = 16
 _MAX_CONNECTIONS = 256          # open sockets, idle keep-alive included
 _MAX_CONNECTIONS_PER_IP = 32    # per-IP caps key on the TCP peer: a proxy is one peer
+_MAX_FORWARDER_NOTES = 16       # untrusted peers warned about for sending X-Forwarded-*
+_FORWARDED_HEADERS = ("X-Forwarded-For", "X-Forwarded-Proto", "X-Forwarded-Host")
 _MUST_CHANGE_ALLOW = frozenset({
     "/api/auth/me",
     "/api/auth/password",
@@ -169,6 +171,24 @@ class _DeadlineReader(io.RawIOBase):
             self._sock.settimeout(write_timeout)
 
 
+class _RequestReader(io.BufferedReader):
+    """Buffered request input that notes a bare CR in any line it reads.
+
+    Lines are the request line and headers (bodies are read with ``read``).
+    Python's header parser takes a bare CR as a line break where a proxy in
+    front may not, so the two would see different headers.
+    """
+
+    bare_cr = False
+
+    def readline(self, size: int | None = -1) -> bytes:
+        line = super().readline(size)
+        end = 2 if line.endswith(b"\r\n") else 1 if line.endswith(b"\n") else 0
+        if b"\r" in line[: len(line) - end]:
+            self.bare_cr = True
+        return line
+
+
 class _BodyError(Exception):
     def __init__(self, code: int, msg: str, close: bool = False):
         super().__init__(msg)
@@ -188,13 +208,14 @@ class _Handler(BaseHTTPRequestHandler):
         self.connection.settimeout(_SOCKET_TIMEOUT_S)  # each write
         self.rfile.close()
         self._reader = _DeadlineReader(self.connection)
-        self.rfile = io.BufferedReader(self._reader)
+        self.rfile = _RequestReader(self._reader)
 
     def handle_one_request(self) -> None:
         # The request line and headers must all arrive within the idle timeout,
         # so silent and slowloris sockets are dropped before a request counts.
         self._reader.start_phase(_IDLE_TIMEOUT_S)
         self._continue_due = False
+        self.rfile.bare_cr = False
         super().handle_one_request()
         if self._unread_body:
             self._linger()
@@ -250,15 +271,21 @@ class _Handler(BaseHTTPRequestHandler):
         peer_ip = _parse_ip(peer_raw)
         return peer_raw, _ip_in_nets(peer_ip, cfg.trusted_proxies)
 
+    def _forwarded(self, name: str) -> list[str]:
+        """Header *name*'s comma-separated values across all its lines, in order
+        (a proxy may append a line of its own instead of extending the last)."""
+        return [
+            v.strip()
+            for line in self.headers.get_all(name) or []
+            for v in line.split(",")
+            if v.strip()
+        ]
+
     def _client_ip(self, cfg: HuntarrConfig) -> str:
         peer_raw, trusted = self._peer_trusted(cfg)
         if not trusted:
             return peer_raw[:64]
-        fwd = self.headers.get("X-Forwarded-For", "")
-        if not fwd:
-            return peer_raw[:64]
-        hops = [h.strip() for h in fwd.split(",") if h.strip()]
-        for hop in reversed(hops):
+        for hop in reversed(self._forwarded("X-Forwarded-For")):
             parsed = _parse_ip(hop)
             if parsed is None:
                 break  # an unparsable hop: nothing to its left can be trusted
@@ -272,8 +299,7 @@ class _Handler(BaseHTTPRequestHandler):
         _peer_raw, trusted = self._peer_trusted(cfg)
         if not trusted:
             return False
-        xfp = (self.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
-        return xfp == "https"
+        return next(iter(self._forwarded("X-Forwarded-Proto")), "").lower() == "https"
 
     def _hosts_allowed(self, allowed: tuple[str, ...], trusted_peer: bool) -> bool:
         """Every host the request names must be allowed: its one Host header
@@ -282,14 +308,13 @@ class _Handler(BaseHTTPRequestHandler):
         if len(hosts) != 1:
             return False
         if trusted_peer:
-            for value in self.headers.get_all("X-Forwarded-Host") or []:
-                hosts.extend(value.split(","))
+            hosts.extend(self._forwarded("X-Forwarded-Host"))
         return all(_host_allowed(h, allowed) for h in hosts)
 
     def _effective_host(self, trusted_peer: bool) -> str:
         """The host the client addressed: a trusted proxy's X-Forwarded-Host, else Host."""
         if trusted_peer:
-            xfh = (self.headers.get("X-Forwarded-Host") or "").split(",", 1)[0].strip()
+            xfh = next(iter(self._forwarded("X-Forwarded-Host")), "")
             if xfh:
                 return xfh
         return (self.headers.get("Host") or "").strip()
@@ -421,6 +446,10 @@ class _Handler(BaseHTTPRequestHandler):
                 close()
 
     def _validate_framing(self, method: str) -> int:
+        # A header block the parser had to guess at (bare CR, a line without a
+        # colon) may frame differently in a proxy in front: refuse it.
+        if self.rfile.bare_cr or self.headers.defects:
+            raise _BodyError(400, "malformed request headers", close=True)
         te_vals = [
             v.strip() for v in self.headers.get_all("Transfer-Encoding", []) if v.strip()
         ]
@@ -481,7 +510,9 @@ class _Handler(BaseHTTPRequestHandler):
         is_https = False
         try:
             is_https = self._is_https(cfg)
-            _peer_raw, trusted_peer = self._peer_trusted(cfg)
+            peer_raw, trusted_peer = self._peer_trusted(cfg)
+            if not trusted_peer and any(map(self.headers.get, _FORWARDED_HEADERS)):
+                self.server.note_untrusted_forwarder(peer_raw)
             url = urlparse(self.path)
             path, query = url.path, parse_qs(url.query)
             # The body (framing checked in _dispatch) is read once the caller is authorized.
@@ -790,7 +821,27 @@ class _Server(ThreadingHTTPServer):
     def __init__(self, server_address: tuple[str, int], RequestHandlerClass):
         self.inflight = _Admission(_MAX_INFLIGHT, _MAX_INFLIGHT_PER_IP)
         self.connections = _Admission(_MAX_CONNECTIONS, _MAX_CONNECTIONS_PER_IP)
+        self._untrusted_forwarders: set[str] = set()
+        self._untrusted_forwarders_lock = threading.Lock()
         super().__init__(server_address, RequestHandlerClass)
+
+    def note_untrusted_forwarder(self, peer: str) -> None:
+        """Say, once per peer (for the first few), that its X-Forwarded-* headers
+        are ignored: a reverse proxy missing from HUNTARR_TRUSTED_PROXIES
+        otherwise only shows up as refused HTTPS sign-ins."""
+        with self._untrusted_forwarders_lock:
+            if (
+                peer in self._untrusted_forwarders
+                or len(self._untrusted_forwarders) >= _MAX_FORWARDER_NOTES
+            ):
+                return
+            self._untrusted_forwarders.add(peer)
+        log.warning(
+            "ignoring X-Forwarded-* headers from %s: it is not in HUNTARR_TRUSTED_PROXIES."
+            " If it is your reverse proxy, add it there (until then HTTPS sign-ins"
+            " through it are refused as cross-origin)",
+            peer[:64],
+        )
 
     def process_request(self, request, client_address) -> None:
         peer = client_address[0]
