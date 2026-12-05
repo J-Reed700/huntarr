@@ -87,10 +87,14 @@ jobs:
             case " $groups " in *" $gid "*) ;; *) echo "gid $gid missing from: $groups"; exit 1 ;; esac
           done
 
-          # The healthcheck passes against a fresh heartbeat and a mounted library, and
-          # nothing under the state dir ends up owned by root.
-          docker run --rm -e PUID=1234 -e PGID=1234 -v "$state:/state" -v "$music:/music:ro" \
-            "$img" huntarr health
+          # `docker exec` starts as root, like the HEALTHCHECK: the `huntarr` wrapper must
+          # drop to PUID:PGID itself. The entrypoint execs `sleep` as huntarr to keep the
+          # container up. Nothing under the state dir may end up owned by root.
+          cid="$(docker run -d -e PUID=1234 -e PGID=1234 -v "$state:/state" -v "$music:/music:ro" \
+            "$img" sleep 300)"
+          docker exec "$cid" huntarr health                # root -> wrapper -> su-exec, as HEALTHCHECK runs it
+          docker exec "$cid" huntarr user list >/dev/null  # writes huntarr.db and logs/ under /state
+          docker rm -f "$cid" >/dev/null
           test -z "$(sudo find "$state" -user 0)" || { echo "root-owned files under the state dir"; exit 1; }
 
       - name: Log in to GitHub Container Registry

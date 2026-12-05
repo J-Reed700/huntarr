@@ -3,9 +3,10 @@ the Docker socket "read-only".
 
 The entrypoint and the operator CLI wrapper are exercised for real against fixture
 ``/etc/passwd`` and ``/etc/group`` files: the privileged tools they call (``id``, ``su-exec``,
-``sed``, ``stat``, ``addgroup``, ``find``, ``chown``, ``python3``) and ``awk`` are shims on
-``PATH`` that read and edit those fixtures instead of the host's, and record each call, so the
-root code paths run on any host without touching it and with no test hook in the scripts.
+``sed``, ``stat``, ``addgroup``, ``chown``, ``python3``) and ``awk`` are shims on ``PATH`` that
+read and edit those fixtures instead of the host's, and record each call, so the root code paths
+run on any host without touching it and with no test hook in the scripts. ``find`` is the host's
+own, so the state-dir walk runs for real and only its ``chown`` is recorded.
 """
 from __future__ import annotations
 
@@ -33,7 +34,7 @@ _REAL_SED = shutil.which("sed")
 _FIXTURE_PASSWD = """\
 root:x:0:0:root:/root:/bin/sh
 guest:x:405:100:guest:/dev/null:/sbin/nologin
-huntarr:x:1000:1000:Linux User,,,:/home/huntarr:/sbin/nologin
+huntarr:x:1000:1000:Linux User,,,:{home}:/sbin/nologin
 """
 _FIXTURE_GROUP = """\
 root:x:0:root
@@ -69,7 +70,9 @@ case "$1" in
 esac
 """,
     # busybox addgroup: `-S -g GID NAME` creates a group, `USER GROUP` adds a member.
+    # FAKE_ETC_READONLY: every write fails, as on a `read_only: true` container.
     "addgroup": _RECORD + """\
+[ -z "$FAKE_ETC_READONLY" ] || { echo "addgroup: /etc/group: Read-only file system" >&2; exit 1; }
 g="$FAKE_ETC/group"
 if [ "$1" = "-S" ] && [ "$2" = "-g" ]; then
     if "$REAL_AWK" -F: -v n="$4" -v id="$3" '$1 == n || $3 == id { f = 1 } END { exit !f }' "$g"; then
@@ -94,7 +97,6 @@ mv "$g.new" "$g"
 printf '%s\\n' "$2" | "$REAL_SED" -e "s/%g/$FAKE_SOCK_GID/g" -e "s/%A/$FAKE_SOCK_PERM/g"
 """,
     "su-exec": _RECORD + 'shift\nexec "$@"\n',
-    "find": _RECORD,
     "chown": _RECORD,
     "python3": _RECORD,
 }
@@ -175,7 +177,9 @@ class EntrypointBehaviourTests(unittest.TestCase):
             shim.chmod(0o755)
         self.etc = root / "etc"
         self.etc.mkdir()
-        (self.etc / "passwd").write_text(_FIXTURE_PASSWD, encoding="utf-8")
+        self.home = root / "home"
+        self.home.mkdir()
+        (self.etc / "passwd").write_text(_FIXTURE_PASSWD.format(home=self.home), encoding="utf-8")
         (self.etc / "group").write_text(_FIXTURE_GROUP, encoding="utf-8")
         self.log = root / "shim.log"
         self.state = root / "state"
@@ -199,6 +203,7 @@ class EntrypointBehaviourTests(unittest.TestCase):
         with_socket: bool = True,
         sock_gid: str = "48151",
         sock_perm: str = "srw-rw----",
+        etc_readonly: bool = False,
         script: Path = ENTRYPOINT,
         argv: tuple[str, ...] = (_SH or "sh", "-c", 'echo "app pid $$"'),
     ):
@@ -215,6 +220,7 @@ class EntrypointBehaviourTests(unittest.TestCase):
             "FAKE_GROUPS": groups,
             "FAKE_SOCK_GID": sock_gid,
             "FAKE_SOCK_PERM": sock_perm,
+            "FAKE_ETC_READONLY": "1" if etc_readonly else "",
             "PUID": puid,
             "PGID": pgid,
             "HUNTARR_STATE_DIR": str(self.state),
@@ -256,18 +262,27 @@ class EntrypointBehaviourTests(unittest.TestCase):
         self.assertIn("huntarr:x:1234:huntarr", (self.etc / "group").read_text(encoding="utf-8"))
 
     def test_state_dir_is_chowned_without_following_links_or_reaching_the_library(self) -> None:
-        _proc, _out, err, calls = self._run()
-        finds = [c.split()[1:] for c in calls if c.startswith(f"find {self.state} ")]
-        self.assertEqual(len(finds), 1, err)
-        args = finds[0]
-        self.assertEqual(args[0], str(self.state))
-        self.assertIn("-xdev", args)
-        self.assertEqual(args[args.index("-path") + 1 : args.index("-path") + 3], [str(self.music), "-prune"])
-        self.assertEqual(args[args.index("-exec") + 1 : args.index("-exec") + 3], ["chown", "-h"])
-        for call in calls:
-            if call.startswith("chown "):
-                self.assertNotIn(str(self.music), call)
-                self.assertNotRegex(call, r"\s-\w*R")
+        """N2-5: the host's find walks a real tree. A link out of the state dir is chowned
+        itself (-h), never followed, and the library inside it is pruned whole."""
+        outside = Path(self.tmp.name) / "outside"
+        outside.mkdir()
+        (outside / "secret").write_text("x", encoding="utf-8")
+        self.music = self.state / "music"
+        self.music.mkdir(parents=True)
+        (self.music / "x.flac").write_text("x", encoding="utf-8")
+        (self.state / "file").write_text("x", encoding="utf-8")
+        (self.state / "link").symlink_to(outside)
+        # ids nobody here owns, so every file is "not yet owned" and reaches chown
+        puid, pgid = str(os.getuid() + 1), str(os.getgid() + 1)
+        proc, _out, err, calls = self._run(puid=puid, pgid=pgid, with_socket=False)
+        self.assertEqual(proc.returncode, 0, err)
+        chowns = [c.split()[1:] for c in calls if c.startswith("chown ")]
+        self.assertTrue(chowns, err)
+        for args in chowns:
+            self.assertEqual(args[:2], ["-h", f"{puid}:{pgid}"], "N2-5: chown must not follow links")
+        chowned = {path for args in chowns for path in args[2:]}
+        expected = {str(self.state), str(self.state / "file"), str(self.state / "link"), str(self.home)}
+        self.assertEqual(chowned, expected, "N2-5: the walk must skip the library and not follow the link")
 
     def test_socket_group_is_created_and_joined_when_no_group_has_its_gid(self) -> None:
         proc, _out, err, calls = self._run(sock_gid="48151")
@@ -288,14 +303,31 @@ class EntrypointBehaviourTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, err)
         self.assertEqual(self._addgroups(calls), [], "G-6: huntarr's own group is already its primary group")
 
-    def test_socket_owned_by_gid_0_is_not_joined_and_warns(self) -> None:
-        """G-4: joining group 0 would hand huntarr the root group's files; say why Docker is off."""
+    def test_group_writable_socket_owned_by_gid_0_is_joined_with_a_warning(self) -> None:
+        """R2-2: a root:root 0660 socket already makes group root root-equivalent, so refusing
+        to join buys nothing; join, and say so."""
         proc, _out, err, calls = self._run(sock_gid="0")
         self.assertEqual(proc.returncode, 0, err)
-        self.assertEqual(self._addgroups(calls), [], "G-4: huntarr must not join group 0")
-        self.assertEqual(self._group("root"), ["root"])
-        self.assertIn("WARNING", err, "G-4: a gid-0 socket must be reported")
-        self.assertIn("PUID=0 or a socket proxy", err)
+        self.assertEqual(self._addgroups(calls), ["addgroup huntarr root"], "R2-2: join the socket's group")
+        self.assertEqual(self._group("root"), ["root", "huntarr"])
+        self.assertIn("WARNING: " + str(self.sock) + " belongs to group 0; huntarr joins group root", err)
+        self.assertNotIn("stays off", err)
+
+    def test_pgid_0_already_reaches_a_gid_0_socket(self) -> None:
+        """N2-2: with PGID=0 a group-writable gid-0 socket works as is; do not claim it is off."""
+        proc, _out, err, calls = self._run(pgid="0", sock_gid="0")
+        self.assertEqual(proc.returncode, 0, err)
+        self.assertEqual(self._addgroups(calls), [])
+        self.assertNotIn("stays off", err, "N2-2: huntarr can use this socket")
+
+    def test_world_writable_socket_needs_no_group(self) -> None:
+        """N2-2: anyone may connect to an o+w socket; joining or warning would both be wrong."""
+        for gid in ("0", "48151"):
+            with self.subTest(sock_gid=gid):
+                proc, _out, err, calls = self._run(sock_gid=gid, sock_perm="srwxrwxrwx")
+                self.assertEqual(proc.returncode, 0, err)
+                self.assertEqual(self._addgroups(calls), [], "N2-2: no group is needed")
+                self.assertNotIn(str(self.sock), err, "N2-2: nothing to warn about")
 
     def test_socket_that_is_not_group_writable_is_not_joined_and_warns(self) -> None:
         """G-4: group membership cannot open a socket its group may not write."""
@@ -303,7 +335,8 @@ class EntrypointBehaviourTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, err)
         self.assertEqual(self._addgroups(calls), [], "G-4: joining would not grant access")
         self.assertIn("WARNING", err, "G-4: a socket without group write must be reported")
-        self.assertIn("not group-writable", err)
+        self.assertIn("not group- or world-writable", err)
+        self.assertIn("stays off", err)
 
     def test_no_socket_means_no_group_changes(self) -> None:
         _proc, _out, err, calls = self._run(with_socket=False)
@@ -322,6 +355,22 @@ class EntrypointBehaviourTests(unittest.TestCase):
         for name in ("root", "bin", "disk", "wheel"):
             with self.subTest(group=name):
                 self.assertNotIn("huntarr", self._group(name) or [], f"G-5: root's {name} group is not passed on")
+        self.assertIn(
+            f"not passing root's own groups ({_ROOT_GROUPS}) on to huntarr", err,
+            "N2-2: a group_add gid root already has is skipped, so the skip must be visible",
+        )
+
+    def test_read_only_root_filesystem_still_starts(self) -> None:
+        """N2-6: with `read_only: true` addgroup cannot write /etc/group; under `set -e` that
+        used to stop the container. Joining is best effort: warn and start."""
+        proc, out, err, calls = self._run(groups=f"{_ROOT_GROUPS} 2000", sock_gid="999", etc_readonly=True)
+        self.assertEqual(proc.returncode, 0, err)
+        self.assertEqual(out.strip(), f"app pid {proc.pid}", "N2-6: the app must still start")
+        self.assertTrue(self._addgroups(calls), "the joins were attempted")
+        for gid in ("999", "2000"):
+            with self.subTest(gid=gid):
+                self.assertIn(f"WARNING: cannot add huntarr to group {gid}", err)
+        self.assertEqual(_FIXTURE_GROUP, (self.etc / "group").read_text(encoding="utf-8"))
 
     def test_restart_changes_nothing_twice(self) -> None:
         first = self._run(puid="1234", pgid="1234", groups=f"{_ROOT_GROUPS} 2000")
@@ -367,12 +416,14 @@ class EntrypointBehaviourTests(unittest.TestCase):
                 self.assertNotIn("WARNING", err)
 
     def test_puid_zero_opts_out_with_a_warning(self) -> None:
+        """R2-2: PUID=0 is right under rootless Docker and wrong under rootful; say both."""
         proc, out, err, calls = self._run(puid="0")
         self.assertEqual(proc.returncode, 0, err)
-        self.assertIn("WARNING", err)
-        self.assertIn("PUID=0", err)
+        self.assertIn("WARNING: PUID=0", err)
+        self.assertIn("right under rootless Docker", err, "R2-2: rootless users should not be told off")
+        self.assertIn("under rootful Docker it is host root", err)
         self.assertEqual(out.strip(), f"app pid {proc.pid}")
-        self.assertFalse([c for c in calls if c.startswith(("su-exec ", "chown ", "find "))])
+        self.assertFalse([c for c in calls if c.startswith(("su-exec ", "chown "))])
 
     def test_non_numeric_ids_refuse_to_start(self) -> None:
         proc, out, err, _calls = self._run(puid="abc")

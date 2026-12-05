@@ -5,9 +5,11 @@
 # `group_add`), then execs the command unprivileged so it stays PID 1.
 #
 #   PUID / PGID   numeric ids huntarr runs as (default 1000:1000)
-#   PUID=0        opt out: keep running as root (logged as a warning)
+#   PUID=0        keep running as root: right under rootless Docker (container
+#                 root is the unprivileged host user), discouraged otherwise
 #
-# A container started as a non-root user (compose `user:`) skips all of this.
+# A container started as a non-root user (compose `user:`) skips all of this;
+# so must a read-only root filesystem, which cannot take /etc changes.
 # The music library and every other mount are never chowned.
 set -eu
 
@@ -32,7 +34,7 @@ require_id PUID "$PUID"
 require_id PGID "$PGID"
 
 if [ "$PUID" = "0" ]; then
-    log "WARNING: PUID=0 keeps huntarr running as root, with root access to every mount and the Docker socket; set PUID/PGID to an unprivileged host user."
+    log "WARNING: PUID=0 keeps huntarr running as root. That is right under rootless Docker, where container root is your unprivileged host user; under rootful Docker it is host root, with root access to every mount and the Docker socket, so set PUID/PGID to an unprivileged host user."
     exec "$@"
 fi
 if [ "$PGID" = "0" ]; then
@@ -50,17 +52,18 @@ if [ "$(id -u huntarr)" != "$PUID" ] || [ "$(id -g huntarr)" != "$PGID" ]; then
     sed -i "s/^huntarr:x:[0-9]*:/huntarr:x:${PGID}:/" /etc/group
 fi
 
-# Add huntarr to the group with id $1, creating it as "$2$1" if no group has that id.
+# Add huntarr to the group with id $1, creating it as "$2$1" if no group has that
+# id. A failure (read-only root filesystem) is logged, not fatal.
 join_gid() {
+    case " $(id -G huntarr) " in *" $1 "*) return 0 ;; esac
     name="$(awk -F: -v gid="$1" '$3 == gid { print $1; exit }' /etc/group)"
     if [ -z "$name" ]; then
         name="$2$1"
-        addgroup -S -g "$1" "$name"
+        addgroup -S -g "$1" "$name" || name=""
     fi
-    case " $(id -G huntarr) " in
-        *" $1 "*) ;;
-        *) addgroup huntarr "$name" ;;
-    esac
+    if [ -z "$name" ] || ! addgroup huntarr "$name"; then
+        log "WARNING: cannot add huntarr to group $1 (read-only root filesystem?); what that group grants stays out of reach. Use compose user: and group_add instead (see README)."
+    fi
 }
 
 # The Docker API is root-equivalent: membership in the socket's group is the
@@ -68,27 +71,36 @@ join_gid() {
 if [ -S "$DOCKER_SOCK" ]; then
     sock_stat="$(stat -c '%g %A' "$DOCKER_SOCK")"
     sock_gid="${sock_stat%% *}"
-    case "$sock_gid:${sock_stat#* }" in
-        0:*)
-            log "WARNING: $DOCKER_SOCK belongs to group 0 (root), which huntarr does not join; the Docker integration stays off. Rootless Docker and Docker Desktop need PUID=0 or a socket proxy (see README)."
-            ;;
-        *:?????w*)
+    case "${sock_stat#* }" in
+        ????????w*)
+            ;;  # world-writable: huntarr can connect without joining anything
+        ?????w*)
+            if [ "$sock_gid" = "0" ] && [ "$PGID" != "0" ]; then
+                log "WARNING: $DOCKER_SOCK belongs to group 0; huntarr joins group root for Docker access"
+            fi
             join_gid "$sock_gid" dockersock
             ;;
         *)
-            log "WARNING: $DOCKER_SOCK is not group-writable, so joining its group would not help; the Docker integration stays off. Use a socket proxy or PUID=0 (see README)."
+            log "WARNING: $DOCKER_SOCK is not group- or world-writable, so no group gives access; the Docker integration stays off. Use a socket proxy, or PUID=0 under rootless Docker (see README)."
             ;;
     esac
 fi
 
 # Supplementary groups the container was started with (compose `group_add`).
-# su-exec would drop them, so make them huntarr's own. Root's built-in groups
-# (wheel, disk, ...) are not passed on.
+# su-exec would drop them, so make them huntarr's own. Root's own groups in the
+# image (wheel, disk, ...) are not passed on, and a group_add gid among them
+# cannot be told apart from them, so those are listed in the log.
 root_groups=" $(id -G root) "
+not_passed=""
 for gid in $(id -G); do
-    case "$root_groups" in *" $gid "*) continue ;; esac
-    [ "$gid" = "$PGID" ] || join_gid "$gid" extra
+    case "$root_groups" in
+        *" $gid "*) not_passed="$not_passed $gid" ;;
+        *) join_gid "$gid" extra ;;
+    esac
 done
+if [ -n "$not_passed" ]; then
+    log "not passing root's own groups (${not_passed# }) on to huntarr; a compose group_add gid among them is ignored"
+fi
 
 # Hand over only what is not already owned: no symlink following (-h), no
 # crossing into other mounts (-xdev), and never into the music library.
@@ -99,7 +111,7 @@ own_tree() {
 }
 mkdir -p "$STATE_DIR"
 own_tree "$STATE_DIR"
-own_tree /home/huntarr
+own_tree "$(awk -F: '$1 == "huntarr" { print $6 }' /etc/passwd)"
 
 # huntarr opens the beets library read-only, but SQLite still creates the
 # database's -shm/-wal files beside it, so the directory must be writable.
