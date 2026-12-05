@@ -15,7 +15,7 @@ from huntarr.config import HuntarrConfig, clear_config_cache
 from huntarr.dockerctl import DockerClient
 from huntarr.jobs import Jobs
 from huntarr.web import server as web_server
-from tests.support.mountinfo import fake_mountinfo
+from tests.support.mountinfo import hermetic_from_env
 
 
 def _http_req(
@@ -60,7 +60,6 @@ class PortabilityTests(unittest.TestCase):
             "HUNTARR_STATE_DIR": str(self.state_dir),
             "HUNTARR_MUSIC_ROOT": str(self.music_dir),
             "HUNTARR_UI_PORT": "0",
-            "HUNTARR_MOUNTINFO": fake_mountinfo(self.root),
         }
         orig_exists = Path.exists
 
@@ -72,6 +71,7 @@ class PortabilityTests(unittest.TestCase):
         with (
             mock.patch.dict(os.environ, env, clear=True),
             mock.patch.object(Path, "exists", autospec=True, side_effect=_exists_no_quarantine),
+            hermetic_from_env(),
         ):
             cfg = HuntarrConfig.from_env()
 
@@ -113,6 +113,7 @@ class PortabilityTests(unittest.TestCase):
         with (
             mock.patch.dict(os.environ, env, clear=True),
             mock.patch.object(Path, "exists", autospec=True, side_effect=_exists_no_quarantine),
+            hermetic_from_env(),
         ):
             clear_config_cache()
             srv = web_server.start_ui(cfg, host="127.0.0.1", port=0)

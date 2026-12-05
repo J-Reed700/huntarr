@@ -10,7 +10,7 @@ from unittest import mock
 
 from huntarr import storage
 from huntarr.config import HuntarrConfig, clear_config_cache
-from tests.support.mountinfo import ROOT_FSTYPE, fake_mountinfo
+from tests.support.mountinfo import ROOT_FSTYPE, ROOT_ONLY_MOUNTINFO
 
 
 class MountTableInjectionTests(unittest.TestCase):
@@ -29,7 +29,7 @@ class MountTableInjectionTests(unittest.TestCase):
             music_root=self.root,
             quarantine_dir=self.root,
             storage_fstype=None,
-            mountinfo=fake_mountinfo(self.root),
+            mountinfo=ROOT_ONLY_MOUNTINFO,
         )
         self.assertEqual(
             self._merged_mount(storage.summary(cfg)),
@@ -37,20 +37,12 @@ class MountTableInjectionTests(unittest.TestCase):
             "CI-10: storage.summary(cfg) must probe cfg.mountinfo, not the host's /proc/self/mountinfo",
         )
 
-    def test_from_env_takes_the_mount_table_from_HUNTARR_MOUNTINFO(self) -> None:
-        env = {
-            "HUNTARR_STATE_DIR": str(self.root),
-            "HUNTARR_MUSIC_ROOT": str(self.root),
-            "HUNTARR_QUARANTINE_DIR": str(self.root),
-            "HUNTARR_MOUNTINFO": fake_mountinfo(self.root),
-        }
+    def test_the_mount_table_is_not_an_environment_setting(self) -> None:
+        """N-7: the mount table is a constructor-only test seam; no env var reaches it."""
+        env = {"HUNTARR_STATE_DIR": str(self.root), "HUNTARR_MOUNTINFO": ROOT_ONLY_MOUNTINFO}
         with mock.patch.dict(os.environ, env, clear=True):
             cfg = HuntarrConfig.from_env()
-        self.assertEqual(
-            self._merged_mount(storage.summary(cfg)),
-            ("/", ROOT_FSTYPE),
-            "CI-10: HUNTARR_MOUNTINFO must reach storage health through HuntarrConfig",
-        )
+        self.assertEqual(cfg.mountinfo, storage.MOUNTINFO, "N-7: from_env() must not read HUNTARR_MOUNTINFO")
 
 
 if __name__ == "__main__":

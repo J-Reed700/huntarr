@@ -413,7 +413,7 @@ class HuntarrConfig:
     pass_deadline: int                   # wall-clock budget for one pass
 
     # --- beets console -----------------------------------------------------
-    docker_sock: str                     # /var/run/docker.sock (ro mount)
+    docker_sock: str                     # Docker API unix socket (or a socket proxy's)
     beets_container: str                 # container name for exec
     beets_exec_user: str                 # user for docker exec ("" = default)
     beets_automation_dir: Path           # ro mount of beets automation dir
@@ -421,10 +421,11 @@ class HuntarrConfig:
 
     # --- Layer 0/1 additions (defaulted for SimpleNamespace/ctor compat) ---
     # These defaults are the single source: from_env() reads them back as its
-    # fallbacks, so HuntarrConfig(...) and an empty environment always agree.
+    # fallbacks, so HuntarrConfig(...) and an empty environment agree on every
+    # field but quarantine_enabled, which from_env() probes (/quarantine mounted?).
     spotify_proxy: str = ""
     storage_fstype: str | None = None
-    mountinfo: str = storage.MOUNTINFO   # mount table storage health reads
+    mountinfo: str = storage.MOUNTINFO   # mount table storage health reads; constructor only
     trusted_proxies: tuple[str, ...] = _DEFAULT_TRUSTED_PROXIES
     app_name: str = "Huntarr"
     user_agent_contact: str = ""
@@ -452,7 +453,8 @@ class HuntarrConfig:
     ytmusic_proxy: str = ""
     ytmusic_sleep_seconds: float = 2.0
 
-    # Knobs the web UI may override live via /state/settings.json.
+    # Knobs the web UI may override live via /state/settings.json; the bounds also
+    # bound the matching env var in from_env().
     UI_TUNABLE: ClassVar[dict[str, tuple[int, int] | None]] = {
         "interval": (300, 86_400),
         "max_grabs_per_pass": (1, 50),
@@ -533,6 +535,10 @@ class HuntarrConfig:
                 return default
             return val if isinstance(val, bool) else default
 
+        def tunable_int(key: str, env_name: str, default: int) -> int:
+            lo, hi = cls.UI_TUNABLE[key]
+            return ovi(key, _env_int(env_name, default, lo, hi))
+
         # Pair-consistent Spotify app credentials: env pair OR file pair,
         # never mixed across the two sources.
         env_id = _env_str("SPOTIFY_CLIENT_ID", "")
@@ -560,9 +566,7 @@ class HuntarrConfig:
         sources = tuple(s for s in raw_sources if s in _VALID_WANT_SOURCES)
 
         # Empty or unset HUNTARR_STORAGE_FSTYPE disables fstype checking.
-        storage_fstype: str | None = (
-            (env_get("HUNTARR_STORAGE_FSTYPE") or "").strip() or None
-        )
+        storage_fstype = _env_str("HUNTARR_STORAGE_FSTYPE", "") or None
 
         music_root = Path(_env_str("HUNTARR_MUSIC_ROOT", "/music"))
         quarantine_dir, quarantine_enabled = quarantine
@@ -616,23 +620,17 @@ class HuntarrConfig:
             slskd_url=_env_str("SLSKD_URL", "http://slskd:5030").rstrip("/"),
             slskd_api_key=_env_str("SLSKD_API_KEY", ""),
             search_timeout=_env_int("HUNTARR_SEARCH_TIMEOUT", 45, 10, 300),
-            max_grabs_per_pass=ovi(
-                "max_grabs_per_pass",
-                _env_int("HUNTARR_MAX_GRABS_PER_PASS", 4, 1, 50),
-            ),
+            max_grabs_per_pass=tunable_int("max_grabs_per_pass", "HUNTARR_MAX_GRABS_PER_PASS", 4),
             min_candidate_ratio=_env_float("HUNTARR_MIN_CANDIDATE_RATIO", 0.8, 0.1, 1.0),
             max_candidate_ratio=_env_float("HUNTARR_MAX_CANDIDATE_RATIO", 2.5, 1.0, 10.0),
             prefer_lossless=ovb(
                 "prefer_lossless",
                 _env_bool("HUNTARR_PREFER_LOSSLESS", True),
             ),
-            min_bitrate=ovi("min_bitrate", _env_int("HUNTARR_MIN_BITRATE", 192, 0, 1500)),
+            min_bitrate=tunable_int("min_bitrate", "HUNTARR_MIN_BITRATE", 192),
             owned_coverage=_env_float("HUNTARR_OWNED_COVERAGE", 0.8, 0.1, 1.0),
-            max_attempts=ovi("max_attempts", _env_int("HUNTARR_MAX_ATTEMPTS", 3, 1, 10)),
-            search_miss_cap=ovi(
-                "search_miss_cap",
-                _env_int("HUNTARR_SEARCH_MISS_CAP", 8, 1, 100),
-            ),
+            max_attempts=tunable_int("max_attempts", "HUNTARR_MAX_ATTEMPTS", 3),
+            search_miss_cap=tunable_int("search_miss_cap", "HUNTARR_SEARCH_MISS_CAP", 8),
             peer_ban_strikes=_env_int("HUNTARR_PEER_BAN_STRIKES", 3, 1, 20),
             drop_window_hours=_env_int("HUNTARR_DROP_WINDOW_HOURS", 48, 0, 336),
             backoff_seconds=_env_int_tuple(
@@ -656,7 +654,7 @@ class HuntarrConfig:
             ui_port=_env_int("HUNTARR_UI_PORT", 8080, 0, 65535),
             ui_token=_env_str("HUNTARR_UI_TOKEN", ""),
             apply=_resolve_apply(state_dir),
-            interval=ovi("interval", _env_int("HUNTARR_INTERVAL", 1800, 300, 86_400)),
+            interval=tunable_int("interval", "HUNTARR_INTERVAL", 1800),
             beets_db=Path(_env_str("HUNTARR_BEETS_DB", "/beets/musiclibrary.db")),
             navidrome_db=Path(_env_str("HUNTARR_NAVIDROME_DB", "/navidrome/navidrome.db")),
             audiomuse_url=_env_str("AUDIOMUSE_URL", "http://audiomuse:8000").rstrip("/"),
@@ -667,9 +665,8 @@ class HuntarrConfig:
                 "prowlarr_fallback",
                 _env_bool("HUNTARR_PROWLARR_FALLBACK", True),
             ),
-            prowlarr_after_misses=ovi(
-                "prowlarr_after_misses",
-                _env_int("HUNTARR_PROWLARR_AFTER_MISSES", 2, 1, 20),
+            prowlarr_after_misses=tunable_int(
+                "prowlarr_after_misses", "HUNTARR_PROWLARR_AFTER_MISSES", 2
             ),
             quarantine_dir=quarantine_dir,
             state_dir=state_dir,
@@ -690,7 +687,6 @@ class HuntarrConfig:
             music_root=music_root,
             spotify_proxy=_env_str("SPOTIFY_PROXY", cls.spotify_proxy),
             storage_fstype=storage_fstype,
-            mountinfo=_env_str("HUNTARR_MOUNTINFO", cls.mountinfo),
             trusted_proxies=_env_csv("HUNTARR_TRUSTED_PROXIES", _DEFAULT_TRUSTED_PROXIES),
             app_name=_env_str("HUNTARR_APP_NAME", cls.app_name),
             user_agent_contact=_env_str("HUNTARR_USER_AGENT_CONTACT", cls.user_agent_contact),
@@ -724,13 +720,11 @@ class HuntarrConfig:
                 "ytmusic_fallback",
                 _env_bool("HUNTARR_YTMUSIC_FALLBACK", cls.ytmusic_fallback),
             ),
-            ytmusic_after_misses=ovi(
-                "ytmusic_after_misses",
-                _env_int("HUNTARR_YTMUSIC_AFTER_MISSES", cls.ytmusic_after_misses, 1, 20),
+            ytmusic_after_misses=tunable_int(
+                "ytmusic_after_misses", "HUNTARR_YTMUSIC_AFTER_MISSES", cls.ytmusic_after_misses
             ),
-            ytmusic_max_per_pass=ovi(
-                "ytmusic_max_per_pass",
-                _env_int("HUNTARR_YTMUSIC_MAX_PER_PASS", cls.ytmusic_max_per_pass, 1, 10),
+            ytmusic_max_per_pass=tunable_int(
+                "ytmusic_max_per_pass", "HUNTARR_YTMUSIC_MAX_PER_PASS", cls.ytmusic_max_per_pass
             ),
             ytmusic_drop_dir=(
                 Path(_env_str("HUNTARR_YTMUSIC_DROP_DIR", ""))

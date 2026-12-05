@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from huntarr import recovery
-from tests.support.mountinfo import fake_mountinfo
+from tests.support.mountinfo import ROOT_ONLY_MOUNTINFO
 
 
 class RecoveryTests(unittest.TestCase):
@@ -27,7 +27,7 @@ class RecoveryTests(unittest.TestCase):
             quarantine_dir=self.quarantine,
             beets_db=self.beets_db,
             storage_fstype=None,
-            mountinfo=fake_mountinfo(root),
+            mountinfo=ROOT_ONLY_MOUNTINFO,
             effective_beets_music_root="/merged",
             effective_beets_quarantine_root="/quarantine",
         )

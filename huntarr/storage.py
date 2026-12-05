@@ -1,7 +1,7 @@
 """Storage-bind truth for huntarr's music library and optional quarantine roots.
 
 summary() is what the healthcheck, the pass summary, /api/status and the
-removal preflight read. When ``storage_fstype`` is ``None`` (the default),
+removal preflight read. When ``cfg.storage_fstype`` is ``None`` (the default),
 any live filesystem is accepted; set ``HUNTARR_STORAGE_FSTYPE`` to enforce
 a specific filesystem type (e.g. ``fuse.mergerfs``).
 """
@@ -12,7 +12,6 @@ import os
 from dataclasses import dataclass
 
 MOUNTINFO = "/proc/self/mountinfo"
-_UNSET = object()
 
 
 def _unescape(s: str) -> str:
@@ -161,28 +160,13 @@ def probe(path: str | os.PathLike, *, mountinfo: str = MOUNTINFO) -> MountProbe:
     )
 
 
-def summary(
-    cfg,
-    *,
-    required_fstype: str | None | object = _UNSET,
-    mountinfo: str | object = _UNSET,
-) -> dict:
+def summary(cfg) -> dict:
     """Storage health in one dict: {"ok", "merged": {...}, "quarantine": {...}}
     plus "error" joining all failing roots' reasons when not ok.
 
-    The mount table defaults to ``cfg.mountinfo`` (``HUNTARR_MOUNTINFO``), else
-    the live ``/proc/self/mountinfo``."""
-    if mountinfo is _UNSET:
-        mountinfo = getattr(cfg, "mountinfo", MOUNTINFO)
-    if required_fstype is _UNSET:
-        if hasattr(cfg, "storage_fstype"):
-            eff_fstype: str | None = cfg.storage_fstype
-        else:
-            from huntarr.domain import env_get
-
-            eff_fstype = (env_get("HUNTARR_STORAGE_FSTYPE") or "").strip() or None
-    else:
-        eff_fstype = required_fstype  # type: ignore[assignment]
+    Probes against ``cfg.mountinfo`` and requires ``cfg.storage_fstype``."""
+    mountinfo: str = cfg.mountinfo
+    eff_fstype: str | None = cfg.storage_fstype
 
     out: dict = {"ok": True, "required_fstype": eff_fstype}
     errors: list[str] = []

@@ -87,6 +87,27 @@ class SingleSourceDefaultsTests(unittest.TestCase):
             "G-10: the removal helper must be given the beets roots of the replaced mounts",
         )
 
+    def test_ui_tunable_bounds_also_bound_the_env_vars(self) -> None:
+        """G-11: UI_TUNABLE is the one bounds table for a tunable, in settings.json and env alike."""
+        int_tunables = {k: v for k, v in HuntarrConfig.UI_TUNABLE.items() if v is not None}
+        baseline = self._from_empty_env()
+        narrowed = {key: (lo, hi - 1) for key, (lo, hi) in int_tunables.items()}
+        env = {f"HUNTARR_{key.upper()}": str(hi) for key, (_lo, hi) in int_tunables.items()}
+        clear_config_cache()
+        with (
+            mock.patch.dict(HuntarrConfig.UI_TUNABLE, narrowed),
+            mock.patch.dict(os.environ, {"HUNTARR_STATE_DIR": self.tmp.name, **env}, clear=True),
+            mock.patch("huntarr.config.log"),
+        ):
+            built = HuntarrConfig.from_env()
+        for key in int_tunables:
+            with self.subTest(tunable=key):
+                self.assertEqual(
+                    getattr(built, key),
+                    getattr(baseline, key),
+                    f"G-11: HUNTARR_{key.upper()} above UI_TUNABLE[{key!r}] must fall back to the default",
+                )
+
     def test_ytmusic_cookies_live_in_the_state_dir(self) -> None:
         built = self._from_empty_env()
         self.assertEqual(
