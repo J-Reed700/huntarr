@@ -3,10 +3,6 @@
 import { createScope } from "./core/scope.js";
 
 // ---------- API + session ----------
-const TOKEN_KEY = "huntarr_token";
-export function token() { try { return localStorage.getItem(TOKEN_KEY) || ""; } catch { return ""; } }
-export function setToken(t) { try { t ? localStorage.setItem(TOKEN_KEY, t) : localStorage.removeItem(TOKEN_KEY); } catch {} }
-
 // Who am I. Filled by boot() from /api/auth/me; every 401 re-opens the gate.
 export const session = { me: null, roles: ["viewer", "operator", "admin"] };
 const ROLE_RANK = { viewer: 0, operator: 1, admin: 2 };
@@ -19,7 +15,6 @@ export class ApiError extends Error {
 
 export async function api(path, body, opts = {}) {
   const headers = { "Accept": "application/json" };
-  const t = token(); if (t) headers["X-Huntarr-Token"] = t;
   const init = { method: body === undefined ? "GET" : "POST", headers, credentials: "same-origin", ...opts };
   if (body !== undefined) { headers["Content-Type"] = "application/json"; init.body = JSON.stringify(body); }
   let res;
@@ -72,6 +67,8 @@ export function authGate(mode) {
   const pw = h("input", { class: "input", type: "password", placeholder: "password", autocomplete: mode === "login" ? "current-password" : "new-password" });
   const pw2 = h("input", { class: "input", type: "password", placeholder: "repeat password", autocomplete: "new-password" });
   const cur = h("input", { class: "input", type: "password", placeholder: "current password", autocomplete: "current-password" });
+  const setupToken = h("input", { class: "input mono", placeholder: "setup token", autocomplete: "off", autocapitalize: "none", spellcheck: "false" });
+  const setupHint = h("div", { class: "hint" }, "The setup token is printed in the server log at startup and written to ", h("code", { class: "mono" }, "<state>/setup-token"), ".");
   const remember = h("input", { type: "checkbox", checked: true });
   const btn = h("button", { class: "btn primary lg", type: "submit" }, mode === "setup" ? "Create admin account" : mode === "login" ? "Sign in" : "Set new password");
   const form = h("form", { class: "stack", onSubmit: async (e) => {
@@ -79,7 +76,7 @@ export function authGate(mode) {
     try {
       if (mode === "setup") {
         if (pw.value !== pw2.value) return showErr("passwords do not match");
-        const r = await busy(btn, api("/api/auth/setup", { username: user.value.trim(), display: display.value.trim(), password: pw.value }));
+        const r = await busy(btn, api("/api/auth/setup", { username: user.value.trim(), display: display.value.trim(), password: pw.value, setup_token: setupToken.value.trim() }));
         session.me = r.user;
       } else if (mode === "login") {
         const r = await busy(btn, api("/api/auth/login", { username: user.value.trim(), password: pw.value, remember: remember.checked }));
@@ -94,7 +91,7 @@ export function authGate(mode) {
       boot(true);
     } catch (ex) { showErr(ex.message); }
   } },
-    mode === "setup" ? [user, display, pw, pw2] : mode === "login" ? [user, pw, h("label", { class: "row small muted" }, remember, " keep me signed in for 30 days")] : [cur, pw, pw2],
+    mode === "setup" ? [setupToken, setupHint, user, display, pw, pw2] : mode === "login" ? [user, pw, h("label", { class: "row small muted" }, remember, " keep me signed in for 30 days")] : [cur, pw, pw2],
     err, btn);
   const copy = { setup: ["Set up huntarr", "No accounts exist yet. This first account is the administrator — it manages users, the beets console and everything else. Keep the password somewhere safe; recovery is CLI-only."],
                  login: ["Sign in", "Your session is a secure cookie on this browser."],
@@ -105,11 +102,10 @@ export function authGate(mode) {
       h("h1", {}, copy[0]), h("p", { class: "hint" }, copy[1]), form,
       mode === "password" ? h("button", { class: "btn ghost sm", onClick: () => logout() }, "Sign out instead") : null));
   document.body.appendChild(gateEl);
-  setTimeout(() => (mode === "password" ? cur : user).focus(), 40);
+  setTimeout(() => ({ setup: setupToken, login: user, password: cur })[mode].focus(), 40);
 }
 export async function logout() {
   try { await api("/api/auth/logout", {}); } catch {}
-  setToken("");
   session.me = null; location.reload();
 }
 
@@ -231,7 +227,11 @@ export function promptText({ title = "Name", value = "", placeholder = "", ok = 
   });
 }
 // localStorage that never throws (private mode / storage blocked)
-export const ls = { get(k, d = null) { try { const v = localStorage.getItem(k); return v === null ? d : v; } catch { return d; } }, set(k, v) { try { localStorage.setItem(k, v); } catch {} } };
+export const ls = {
+  get(k, d = null) { try { const v = localStorage.getItem(k); return v === null ? d : v; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch {} },
+  remove(k) { try { localStorage.removeItem(k); } catch {} },
+};
 export function confirm({ title = "Are you sure?", body = "", ok = "Confirm", danger = false, typed = "" }) {
   return new Promise((resolve) => {
     let settled = false;
@@ -619,4 +619,6 @@ async function boot(afterGate = false) {
 // a failed background load used to leave a skeleton with no explanation
 let lastRej = 0;
 window.addEventListener("unhandledrejection", (e) => { const now = Date.now(); if (now - lastRej < 1500) return; lastRej = now; const r = e.reason; if (r?.status === 401) return; errToast(r?.message ? r : new Error(String(r))); });
+// the API token from before cookie sessions: never sent, so drop it
+ls.remove("huntarr_token");
 boot();
