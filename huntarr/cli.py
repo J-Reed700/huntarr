@@ -379,6 +379,7 @@ def cmd_health(cfg: HuntarrConfig) -> int:
     try:
         housekeeping_age = int(now - float(sup["housekeeping_ts"]))
     except (KeyError, TypeError, ValueError):
+        # A file from before stamps existed: the scheduler stamps from boot on.
         housekeeping_age = None
     if housekeeping_age is not None and housekeeping_age > HOUSEKEEPING_STALE_S:
         problems.append(f"housekeeping last finished {housekeeping_age}s ago "
