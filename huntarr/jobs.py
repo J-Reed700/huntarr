@@ -85,6 +85,13 @@ def _proc_tag(job_id: str) -> tuple[str, str]:
     return ("local_job", job_id)
 
 
+def _exclusive_key(r: sqlite3.Row) -> str | None:
+    try:
+        return json.loads(r["meta"] or "{}").get("exclusive")
+    except (TypeError, ValueError, AttributeError):
+        return None
+
+
 def _finalize_backoff(attempt: int) -> int:
     return min(_FINALIZE_BACKOFF_CAP_S, _FINALIZE_BACKOFF_S << (attempt - 1))
 
@@ -392,29 +399,50 @@ class Jobs:
         return f"{time.strftime('%Y%m%d_%H%M%S')}_{kind}_{uuid.uuid4().hex[:6]}"
 
     def _guard_and_reserve(self, rec: dict, runner: str, exclusive_key: str | None) -> str | None:
-        """Atomically check active job limits + exclusive key under BEGIN IMMEDIATE
-        and insert a 'starting' reservation row before releasing the DB lock."""
+        """Check the active-job limits and the exclusive key, and insert a
+        'starting' reservation row, atomically. Returns why the start is
+        refused, or None. Reads never reconcile, so a job whose process has
+        finished can still be 'running' here. After a refusal, the rows that
+        blocked it are probed outside every lock. The probe is the
+        reconciler's own and is read-only, and the rows are left for the
+        reconciler to settle. The guard is then retried once without the
+        finished ones."""
+        with _START_LOCK:
+            why, blockers = self._try_reserve(rec, runner, exclusive_key, frozenset())
+        if why is None:
+            return None
+        finished = frozenset(r["id"] for r in blockers
+                             if r["status"] == "running" and self._probe(r)[0])
+        if not finished:
+            return why
+        with _START_LOCK:
+            return self._try_reserve(rec, runner, exclusive_key, finished)[0]
+
+    def _try_reserve(self, rec: dict, runner: str, exclusive_key: str | None,
+                     finished: frozenset[str]) -> tuple[str | None, list[sqlite3.Row]]:
+        """One guarded insert under BEGIN IMMEDIATE that does not count the
+        ``finished`` rows. On refusal it also returns every row that could
+        block this start."""
         now = int(time.time())
         c = _conn(self.db)
         try:
             c.execute("BEGIN IMMEDIATE")
-            rows = c.execute(
-                "SELECT id, title, runner, status, started_ts, meta FROM jobs"
+            rows = [r for r in c.execute(
+                "SELECT * FROM jobs"
                 " WHERE status='running' OR (status='starting' AND started_ts >= ?)",
                 (now - 120,),
-            ).fetchall()
-            if sum(1 for r in rows if r["runner"] == runner) >= _MAX_CONCURRENT[runner]:
+            ).fetchall() if r["id"] not in finished]
+            same_runner = [r for r in rows if r["runner"] == runner]
+            rivals = [r for r in rows
+                      if exclusive_key and _exclusive_key(r) == exclusive_key]
+            why = None
+            if len(same_runner) >= _MAX_CONCURRENT[runner]:
+                why = f"{_MAX_CONCURRENT[runner]} {runner} jobs already running — wait for one to finish"
+            elif rivals:
+                why = f"already running: {rivals[0]['title']} ({rivals[0]['id']})"
+            if why:
                 c.rollback()
-                return f"{_MAX_CONCURRENT[runner]} {runner} jobs already running — wait for one to finish"
-            if exclusive_key:
-                for r in rows:
-                    try:
-                        m = json.loads(r["meta"] or "{}")
-                    except (TypeError, ValueError):
-                        m = {}
-                    if m.get("exclusive") == exclusive_key:
-                        c.rollback()
-                        return f"already running: {r['title']} ({r['id']})"
+                return why, list({r["id"]: r for r in same_runner + rivals}.values())
             c.execute(
                 "INSERT INTO jobs (id, kind, title, argv, mode, runner, exec_id,"
                 " pid, log, status, exit_code, started_ts, finished_ts, meta,"
@@ -425,7 +453,7 @@ class Jobs:
                  json.dumps(rec.get("meta") or {}), rec.get("origin", "ui")),
             )
             c.commit()
-            return None
+            return None, []
         except Exception:
             try:
                 c.rollback()
@@ -483,8 +511,7 @@ class Jobs:
                "mode": mode, "runner": "beets", "exec_id": None,
                "log": str(self.beets_log_dir / f"{jid}.log"),
                "started_ts": int(time.time()), "meta": meta, "origin": origin}
-        with _START_LOCK:
-            why = self._guard_and_reserve(rec, "beets", exclusive)
+        why = self._guard_and_reserve(rec, "beets", exclusive)
         if why:
             return {"ok": False, "error": why}
 
@@ -538,8 +565,7 @@ class Jobs:
                "mode": mode, "runner": "local", "pid": None,
                "log": str(log_path), "started_ts": int(time.time()),
                "meta": meta, "origin": origin}
-        with _START_LOCK:
-            why = self._guard_and_reserve(rec, "local", exclusive)
+        why = self._guard_and_reserve(rec, "local", exclusive)
         if why:
             return {"ok": False, "error": why}
 
