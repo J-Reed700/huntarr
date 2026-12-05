@@ -92,6 +92,33 @@ class CalendarRouteDatePrecisionTests(unittest.TestCase):
             ["rg-month", "rg-next", "rg-year"],
         )
 
+    def test_ics_feed_dates_an_open_period_from_today_and_says_the_day_is_unknown(self) -> None:
+        """Review D-29: a year- or month-precision release whose period has
+        begun is dated today, not on the period's first day in the past; a
+        later period starts on its first day; the summary says the day is
+        unknown unless the date is a full one."""
+        next_year = int(time.strftime("%Y")) + 1
+        with HuntarrState(self.cfg.state_db) as st:
+            st.upsert_calendar("rg-day", MBID, "Band", "rg-day", f"{next_year}-03-15", "album")
+        body = discover.calendar_ics(Ctx(None, self.cfg, "GET", "/calendar.ics", {}, {})).body.decode()
+        events = {}
+        for block in body.split("BEGIN:VEVENT")[1:]:
+            fields = dict(line.split(":", 1) for line in block.strip().split("\r\n") if ":" in line)
+            events[fields["UID"].split("@")[0]] = (fields["DTSTART;VALUE=DATE"], fields["SUMMARY"])
+        today = time.strftime("%Y%m%d")
+        self.assertEqual(events, {
+            "rg-year": (today, f"Band — rg-year ({time.strftime('%Y')}\\, day unknown)"),
+            "rg-month": (today, f"Band — rg-month ({time.strftime('%b %Y')}\\, day unknown)"),
+            "rg-next": (f"{next_year}0101", f"Band — rg-next ({next_year}\\, day unknown)"),
+            "rg-day": (f"{next_year}0315", "Band — rg-day"),
+        })
+
+    def test_period_start_is_the_first_day_a_date_can_mean(self) -> None:
+        """Review D-29: the counterpart of ``period_end``."""
+        self.assertEqual(domain.period_start("2026"), "2026-01-01")
+        self.assertEqual(domain.period_start("2026-09"), "2026-09-01")
+        self.assertEqual(domain.period_start("2026-09-17"), "2026-09-17")
+
 
 class PlaylistExcludeHomeTests(unittest.TestCase):
     def test_exclude_regex_compiler_lives_in_domain(self) -> None:
