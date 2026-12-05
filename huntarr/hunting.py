@@ -285,7 +285,7 @@ def ytmusic_grab_wants(
 
             if not dry_run:
                 grab_dir = _ytmusic_grab_dir(cand.playlist_id, res.dir_path)
-                state.mark_grabbed(wid, "ytmusic", grab_dir)
+                state.mark_grabbed(wid, "ytmusic", grab_dir, from_statuses=domain.WANT_STATUSES)
                 state.log_event(
                     "ytmusic",
                     want.artist,
@@ -485,6 +485,9 @@ def hunt(
             continue
 
         for cand in ranked[:3]:
+            if not state.claim_grab(want.id, cand.username, cand.dir):
+                log.info("%s — %s changed during the search — not grabbing", want.artist, want.album)
+                break
             try:
                 slskd.enqueue(cand.username, list(cand.files))
             except (SlskdError, KeyError) as exc:
@@ -494,10 +497,11 @@ def hunt(
                     cand.dir,
                     exc,
                 )
+                state.release_grab(want.id, cand.username, cand.dir)
                 state.note_tried(want.id, cand.username, cand.dir)
                 tried.add((cand.username, cand.dir))
                 continue
-            state.mark_grabbed(want.id, cand.username, cand.dir)
+            state.record_grab(want.id, cand.username, cand.dir)
             state.record_peer_grab(cand.username)
             stats["grabbed"] += 1
             log.info(

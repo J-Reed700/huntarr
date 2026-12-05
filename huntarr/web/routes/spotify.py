@@ -10,7 +10,7 @@ from pathlib import Path
 import requests
 
 from huntarr import blocklist, config as config_mod, spotify as spotify_mod
-from huntarr.domain import norm_album, norm_artist
+from huntarr.domain import OPEN_STATUSES, norm_album, norm_artist
 from huntarr.web import common
 from huntarr.web.router import get, post
 from huntarr.web.context import Ctx
@@ -374,8 +374,9 @@ def sp_drop(ctx: Ctx):
     with common.state(ctx.cfg) as st:
         for k in keys[:500]:
             wid = st.want_id_by_key(str(k))
-            if wid is not None:
-                st.set_status(wid, "skipped", "dropped via spotify tab")
+            if wid is not None and st.set_status(
+                wid, "skipped", "dropped via spotify tab", from_statuses=OPEN_STATUSES
+            ):
                 n += 1
     return ctx.json(200, {"dropped": n})
 

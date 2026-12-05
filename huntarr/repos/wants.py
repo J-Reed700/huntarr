@@ -18,6 +18,20 @@ _UNSET = object()
 _OPEN = ", ".join(f"'{s}'" for s in domain.OPEN_STATUSES)
 
 
+def _check_status(status: str) -> str:
+    if status not in domain.WANT_STATUSES:
+        raise ValueError(f"unknown want status {status!r}")
+    return status
+
+
+def _status_in(statuses: Iterable[str]) -> tuple[str, list[str]]:
+    """``status IN (?, …)`` and its args for a compare-and-set transition."""
+    allowed = [_check_status(s) for s in statuses]
+    if not allowed:
+        raise ValueError("a transition needs at least one expected status")
+    return f"status IN ({','.join('?' * len(allowed))})", allowed
+
+
 @dataclass(frozen=True)
 class Want:
     id: int
@@ -260,28 +274,55 @@ class WantsRepo:
         )
         self._db.commit()
 
-    def set_status(self, want_id: int, status: str, note: str = "") -> None:
+    def set_status(
+        self, want_id: int, status: str, note: str = "", *, from_statuses: Iterable[str]
+    ) -> bool:
+        """Compare-and-set: move the want to ``status`` only while it is still in one of
+        ``from_statuses``. False means a concurrent change won and nothing was written."""
+        where, expected = _status_in(from_statuses)
         row = self._db.execute(
             "SELECT artist, album FROM wants WHERE id=?", (want_id,)
         ).fetchone()
-        self._db.execute(
-            "UPDATE wants SET status=?, note=?, updated_ts=? WHERE id=?",
-            (status, note, int(time.time()), want_id),
+        cur = self._db.execute(
+            f"UPDATE wants SET status=?, note=?, updated_ts=? WHERE id=? AND {where}",
+            (_check_status(status), note, int(time.time()), want_id, *expected),
         )
         self._db.commit()
-        if row and status in ("done", "exhausted", "skipped"):
+        if cur.rowcount and row and status in ("done", "exhausted", "skipped"):
             self._events.log_event(status, row["artist"], row["album"], note)
+        return cur.rowcount > 0
 
-    def mark_grabbed(self, want_id: int, username: str, dir_: str) -> None:
+    def claim_grab(
+        self,
+        want_id: int,
+        username: str,
+        dir_: str,
+        *,
+        from_statuses: Iterable[str] = ("wanted",),
+    ) -> bool:
+        """Reserve the want for a grab from ``username``/``dir_`` before it is sent:
+        compare-and-set ``from_statuses`` → grabbed. False means the want changed
+        (dropped, retried, grabbed elsewhere) and the grab must not be sent."""
+        where, expected = _status_in(from_statuses)
+        now = int(time.time())
+        cur = self._db.execute(
+            "UPDATE wants SET status='grabbed',"
+            " grabbed_ts=?, grabbed_username=?, grabbed_dir=?, updated_ts=?"
+            f" WHERE id=? AND {where}",
+            (now, username, dir_, now, want_id, *expected),
+        )
+        self._db.commit()
+        return cur.rowcount > 0
+
+    def record_grab(self, want_id: int, username: str, dir_: str) -> None:
+        """Count a grab that was sent: one attempt, one history row, one event."""
         now = int(time.time())
         row = self._db.execute(
             "SELECT artist, album FROM wants WHERE id=?", (want_id,)
         ).fetchone()
         self._db.execute(
-            "UPDATE wants SET status='grabbed', attempts=attempts+1,"
-            " grabbed_ts=?, grabbed_username=?, grabbed_dir=?, updated_ts=?"
-            " WHERE id=?",
-            (now, username, dir_, now, want_id),
+            "UPDATE wants SET attempts=attempts+1, updated_ts=? WHERE id=?",
+            (now, want_id),
         )
         self._db.execute(
             "INSERT INTO attempts (want_id, username, dir, ts) VALUES (?,?,?,?)",
@@ -291,15 +332,46 @@ class WantsRepo:
         if row:
             self._events.log_event("grab", row["artist"], row["album"], f"peer {username}")
 
-    def revert_to_wanted(self, want_id: int, backoff_seconds: int) -> None:
+    def release_grab(
+        self, want_id: int, username: str, dir_: str, to_status: str = "wanted"
+    ) -> bool:
+        """Undo a claim whose grab was never sent, only while the want is still claimed
+        by that same candidate; a concurrent drop or retry is left alone."""
+        cur = self._db.execute(
+            "UPDATE wants SET status=?, updated_ts=?,"
+            " grabbed_ts=NULL, grabbed_username=NULL, grabbed_dir=NULL"
+            " WHERE id=? AND status='grabbed' AND grabbed_username=? AND grabbed_dir=?",
+            (_check_status(to_status), int(time.time()), want_id, username, dir_),
+        )
+        self._db.commit()
+        return cur.rowcount > 0
+
+    def mark_grabbed(
+        self,
+        want_id: int,
+        username: str,
+        dir_: str,
+        *,
+        from_statuses: Iterable[str] = ("wanted",),
+    ) -> bool:
+        """Claim and record, atomically, a grab that has already been sent."""
+        with self._db.transaction():
+            if not self.claim_grab(want_id, username, dir_, from_statuses=from_statuses):
+                return False
+            self.record_grab(want_id, username, dir_)
+        return True
+
+    def revert_to_wanted(self, want_id: int, backoff_seconds: int) -> bool:
+        """Compare-and-set grabbed → wanted after a failed grab."""
         now = int(time.time())
-        self._db.execute(
+        cur = self._db.execute(
             "UPDATE wants SET status='wanted', next_attempt_ts=?, updated_ts=?,"
             " grabbed_ts=NULL, grabbed_username=NULL, grabbed_dir=NULL"
-            " WHERE id=?",
+            " WHERE id=? AND status='grabbed'",
             (now + backoff_seconds, now, want_id),
         )
         self._db.commit()
+        return cur.rowcount > 0
 
     def bump_backoff(
         self,
