@@ -13,6 +13,7 @@ import time
 
 from huntarr import domain, libquery
 from huntarr.config import HuntarrConfig
+from huntarr.helpers.library_remove import PRUNE_SUBDIR
 from huntarr.notify import Notifier
 from huntarr.ports import LibraryOracle, TransferClient
 from huntarr.slskd_client import SlskdError, norm_dir
@@ -35,7 +36,7 @@ def _quarantine_index(cfg: HuntarrConfig) -> dict[str, str]:
         "blocked_artist",
         "recovery",
         "superseded",
-        "library_prune",
+        PRUNE_SUBDIR,
     )
     max_dirs = 60
     max_entries = 200_000

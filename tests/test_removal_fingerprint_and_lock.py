@@ -47,6 +47,39 @@ class RemovalFingerprintTests(unittest.TestCase):
                          "DATA-5: removal deleted a row the preview never showed")
         self.assertFalse(res["ok"], res)
 
+    def _start(self, artists: list[str], album_ids: list[int]) -> list[str]:
+        plan = libops.removal_plan(self.cfg, artists, album_ids, [])
+        jobs = FakeJobs(self.cfg)
+        libops.start_removal(self.cfg, jobs, plan, block=False, reason="", requested_by="t",
+                             drop_wants=False, unfollow=False)
+        return jobs.started[0]["argv"][3:]
+
+    def test_job_refuses_a_track_that_took_a_previewed_tracks_id(self) -> None:
+        """n3: the previewed track went and a new one reused its id."""
+        argv = self._start(["A"], [])
+        (gone_id,) = self.lib.sql("SELECT MAX(id) FROM items")[0]
+        self.lib.sql("DELETE FROM items WHERE id=?", (gone_id,))
+        new_id, new_path = self.lib.add_item(self.album_id, "A", "Alb", "02-new")
+        self.assertEqual(new_id, gone_id, "the fixture must reuse the id")
+
+        _, res = self.lib.run(*argv)
+
+        self.assertTrue(new_path.is_file(), "n3: removal moved a track that took a previewed track's id")
+        self.assertFalse(res["ok"], res)
+
+    def test_job_refuses_an_album_that_took_a_previewed_albums_id(self) -> None:
+        """n3: the previewed album went and a new one reused its id."""
+        empty = self.lib.add_album("B", "Empty")
+        argv = self._start([], [empty])
+        self.lib.sql("DELETE FROM albums WHERE id=?", (empty,))
+        self.assertEqual(self.lib.add_album("C", "Stranger"), empty, "the fixture must reuse the id")
+
+        _, res = self.lib.run(*argv)
+
+        self.assertEqual(self.lib.sql("SELECT album FROM albums WHERE id=?", (empty,)), [("Stranger",)],
+                         "n3: removal dropped an album that took a previewed album's id")
+        self.assertFalse(res["ok"], res)
+
     def test_unchanged_library_matches_the_preview(self) -> None:
         """DATA-5: the helper resolves exactly what the plan fingerprinted."""
         plan = libops.removal_plan(self.cfg, ["A"], [], [])

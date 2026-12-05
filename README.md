@@ -68,11 +68,11 @@ Huntarr is organized into strict, acyclic layers under `huntarr/`:
 
 1. **Layer 0–1 — Foundation (`domain.py`, `config.py`, `storage.py`, `lock.py`, `db.py`, `http_client.py`, `dockerctl.py`, `notify.py`):**
    Pure normalization and path-confinement helpers, env/override configuration (`HuntarrConfig`), mount and filesystem health probes, `flock` concurrency locks, SQLite schema/WAL helpers, bounded-timeout HTTP sessions, Docker socket client, and rate-limited webhook alerts.
-2. **Layer 2 — Data & Auth (`state.py`, `auth.py`, `library.py`, `blocklist.py`, `libquery.py`, `sp_store.py`):**
-   `huntarr.db` wants/events/audit store, scrypt password hashing + cookie/token RBAC, read-only beets library queries (`mode=ro`), faceted album/artist/track filtering, duplicate detection, Spotify cache storage, and import blocklist reader.
+2. **Layer 2 — Data & Auth (`state.py`, `auth.py`, `library.py`, `blocklist.py`, `libquery.py`, `sp_store.py`, `helpers/library_remove.py`):**
+   `huntarr.db` wants/events/audit store, scrypt password hashing + cookie/token RBAC, read-only beets library queries (`mode=ro`), faceted album/artist/track filtering, duplicate detection, Spotify cache storage, import blocklist reader, and the standalone removal helper that resolves, journals and undoes library removals inside the beets container.
 3. **Layer 3 — External Clients (`slskd_client.py`, `prowlarr.py`, `ytmusic.py`, `spotify.py`, `spgql.py`, `spsync.py`, `playlist_sync.py`, `subsonic.py`, `mb.py`, `listenbrainz.py`):**
    Integrations for Soulseek (`slskd`), Prowlarr fallback search, YouTube Music Tier-3 official album/single fallback (with optional YouTube Premium cookie sign-in for 256 kbps AAC format `141`), resumable Spotify sync (OAuth Web API + cookie GraphQL), Subsonic/Navidrome playlist mirroring, MusicBrainz metadata/cover art, and ListenBrainz popularity data.
-4. **Layer 4 — Operations & Pipelines (`pipeline.py`, `beetcmd.py`, `beetsops.py`, `jobs.py`, `libops.py`, `downloads.py`, `recovery.py`, `helpers/library_remove.py`):**
+4. **Layer 4 — Operations & Pipelines (`pipeline.py`, `beetcmd.py`, `beetsops.py`, `jobs.py`, `libops.py`, `downloads.py`, `recovery.py`):**
    Orchestration pass (`sync` → `reconcile` → `hunt` → `mirror`), allowlisted `beet` command builder with blast-radius previews, optional beets automation script runner, background job tracker, journaled undoable library removals, streaming ZIP bundle builder, and quarantine recovery.
 5. **Layer 5 — Entrypoints (`cli.py`, `scheduler.py`, `web/`):**
    Supervisor PID 1 (`scheduler.py`) spawning bounded `huntarr pass` subprocesses, the `huntarr` operator CLI, and the threaded stdlib HTTP server (`context.py`, `router.py`, `common.py`, `server.py`, `routes/`) + zero-build ES-module SPA (`huntarr/web/static/`).

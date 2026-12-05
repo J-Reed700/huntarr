@@ -23,7 +23,6 @@ from __future__ import annotations
 import base64
 import json
 import logging
-import re
 import threading
 import time
 import zlib
@@ -34,7 +33,9 @@ from typing import TYPE_CHECKING
 from huntarr import beetcmd, blocklist, config as huntarr_config, domain, libquery
 from huntarr.config import HuntarrConfig
 from huntarr.dockerctl import DockerClient, DockerError
-from huntarr.helpers.library_remove import HUGE, Result, fingerprint, load_run
+from huntarr.helpers.library_remove import (
+    HUGE, PRUNE_SUBDIR, RUN_ID_RE, Entry, Result, fingerprint, load_run, space_needed,
+)
 
 if TYPE_CHECKING:
     from huntarr.jobs import Jobs
@@ -42,7 +43,6 @@ if TYPE_CHECKING:
 
 log = logging.getLogger("huntarr.libops")
 
-PRUNE_SUBDIR = "library_prune"
 TYPED_CONFIRM_TRACKS = 30         # UI: ask to type the name above this
 
 _HELPER_BOOTSTRAP = (
@@ -108,9 +108,8 @@ def removal_plan(cfg: HuntarrConfig, artists: list[str], album_ids: list[int],
     artists = [a for a in dict.fromkeys(a.strip() for a in artists) if a][:50]
     album_ids = sorted({int(a) for a in album_ids if int(a) > 0})[:2000]
     item_ids = sorted({int(i) for i in item_ids if int(i) > 0})[:HUGE + 1]
-    items, albums, full, partial, counts_by_aid = libquery.removal_targets(
-        cfg, artists, album_ids, item_ids
-    )
+    targets = libquery.removal_targets(cfg, artists, album_ids, item_ids)
+    items, albums, full, partial, counts_by_aid = targets
 
     by_album: dict[int, dict] = {}
     est_bytes = 0.0
@@ -156,7 +155,7 @@ def removal_plan(cfg: HuntarrConfig, artists: list[str], album_ids: list[int],
         "lossless": lossless, "est_bytes": int(est_bytes),
         "albums": rows[:sample], "all_album_ids": sorted(full), "all_rgids": all_rgids,
         "albums_total": len(rows),
-        "fingerprint": fingerprint(items, full),
+        "fingerprint": fingerprint(targets),
         "too_many": len(items) > HUGE,
         "typed_confirm": bool(artists) or len(items) > TYPED_CONFIRM_TRACKS,
         "blocked": sorted(blocklist.blocked_set(artist_names, cfg), key=str.casefold),
@@ -495,11 +494,11 @@ def removal_preflight(cfg: HuntarrConfig, *, max_age: float = 30.0,
             if res.get("ok"):
                 _PREFLIGHT[cache_key] = (done_mono, dict(res))
     if res.get("ok") and need_bytes > 0:
-        free = (res.get("quarantine") or {}).get("free_bytes")
-        need = need_bytes * 1.05 + 1_000_000_000
+        free = (res.get(Result.QUARANTINE) or {}).get(Result.FREE_BYTES)
+        need = space_needed(need_bytes)
         if free is not None and free < need:
             return {**res, "ok": False,
-                    "error": f"insufficient free space on quarantine ({free} < {int(need)} bytes needed)"}
+                    "error": f"insufficient free space on quarantine ({free} < {need} bytes needed)"}
     return res
 
 
@@ -525,16 +524,13 @@ def prune_root(cfg: HuntarrConfig) -> Path:
     return cfg.quarantine_dir / PRUNE_SUBDIR
 
 
-_RUN_RE = re.compile(r"^\d{8}_\d{6}_(?:[0-9a-f]{4}_)?[a-z0-9-]{1,40}$")
-
-
 def removals(cfg: HuntarrConfig, limit: int = 60) -> list[dict]:
     root = prune_root(cfg)
     out: list[dict] = []
     if not root.is_dir():
         return out
     try:
-        runs = sorted((d for d in root.iterdir() if d.is_dir() and _RUN_RE.match(d.name)),
+        runs = sorted((d for d in root.iterdir() if d.is_dir() and RUN_ID_RE.match(d.name)),
                       key=lambda d: d.name, reverse=True)
     except OSError:
         return out
@@ -552,40 +548,40 @@ def _summary(m: dict) -> dict:
     plan = m.get("plan") or {}
     moved_count = res.get(Result.MOVED)
     if moved_count is None:
-        moved_count = sum(1 for e in m.get("items", []) if e.get("moved"))
+        moved_count = sum(1 for e in m.get(Entry.ITEMS, []) if e.get(Entry.MOVED))
     return {
         "id": m.get("id"), "job_id": m.get("job_id") or "",
         "ts": m.get("ts"), "requested_by": m.get("requested_by"),
         "reason": m.get("reason"), "artists": plan.get("artists", []),
-        "tracks": res.get(Result.MOVED, len(m.get("items", []))),
+        "tracks": res.get(Result.MOVED, len(m.get(Entry.ITEMS, []))),
         "moved_count": moved_count,
-        "albums": res.get(Result.ALBUMS_REMOVED, len(m.get("albums", []))),
-        "bytes": res.get(Result.BYTES, plan.get("bytes")), "errors": len(m.get("errors", [])),
+        "albums": res.get(Result.ALBUMS_REMOVED, len(m.get(Entry.ALBUMS, []))),
+        "bytes": res.get(Result.BYTES, plan.get("bytes")), "errors": len(m.get(Entry.ERRORS, [])),
         "undone_ts": m.get("undone_ts"),
         "complete": bool(res), "targets": m.get("targets"),
     }
 
 
 def removal(cfg: HuntarrConfig, run_id: str) -> dict | None:
-    if not _RUN_RE.match(run_id or ""):
+    if not RUN_ID_RE.match(run_id or ""):
         return None
     m = load_run(prune_root(cfg) / run_id / "manifest.json")
     if not m:
         return None
     s = _summary(m)
-    s["items"] = [{"item_id": e.get("item_id"), "src": e.get("src"), "dst": e.get("dst"),
-                   "moved": e.get("moved"), "error": e.get("error"),
-                   "title": (e.get("row") or {}).get("title"),
-                   "artist": (e.get("row") or {}).get("artist"),
-                   "album": (e.get("row") or {}).get("album")}
-                  for e in m.get("items", [])[:2000]]
-    s["album_rows"] = [{"album_id": a.get("album_id"),
-                        "artist": (a.get("row") or {}).get("albumartist"),
-                        "album": (a.get("row") or {}).get("album"),
-                        "year": (a.get("row") or {}).get("year"),
-                        "art": bool(a.get("art_dst"))} for a in m.get("albums", [])]
-    s["extras"] = len(m.get("extras", []))
-    s["errors_detail"] = m.get("errors", [])[:50]
+    s["items"] = [{"item_id": e.get(Entry.ITEM_ID), "src": e.get(Entry.SRC), "dst": e.get(Entry.DST),
+                   "moved": e.get(Entry.MOVED), "error": e.get(Entry.ERROR),
+                   "title": (e.get(Entry.ROW) or {}).get("title"),
+                   "artist": (e.get(Entry.ROW) or {}).get("artist"),
+                   "album": (e.get(Entry.ROW) or {}).get("album")}
+                  for e in m.get(Entry.ITEMS, [])[:2000]]
+    s["album_rows"] = [{"album_id": a.get(Entry.ALBUM_ID),
+                        "artist": (a.get(Entry.ROW) or {}).get("albumartist"),
+                        "album": (a.get(Entry.ROW) or {}).get("album"),
+                        "year": (a.get(Entry.ROW) or {}).get("year"),
+                        "art": bool(a.get(Entry.ART_DST))} for a in m.get(Entry.ALBUMS, [])]
+    s["extras"] = len(m.get(Entry.EXTRAS, []))
+    s["errors_detail"] = m.get(Entry.ERRORS, [])[:50]
     q_root = huntarr_config.beets_quarantine_root_str(cfg)
     s["manifest"] = f"{q_root}/{PRUNE_SUBDIR}/{run_id}/manifest.json"
     s["run_dir"] = f"{q_root}/{PRUNE_SUBDIR}/{run_id}"

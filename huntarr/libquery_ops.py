@@ -6,12 +6,12 @@ Layer 2 — eliminates raw SQL leaks from Layer 4 modules.
 from __future__ import annotations
 
 import sqlite3
-from collections import Counter
 from collections.abc import Iterator
 from typing import Any
 
 from huntarr.config import HuntarrConfig
 from huntarr.domain import chunked
+from huntarr.helpers.library_remove import Targets, resolve_targets
 from huntarr.libquery_common import connect, disctotal_expr, has_items_column
 
 
@@ -34,77 +34,20 @@ def removal_targets(
     artists_list: list[str],
     album_ids_list: list[int],
     item_ids_list: list[int],
-) -> tuple[dict[int, dict[str, Any]], dict[int, dict[str, Any]], set[int], set[int], dict[int, int]]:
-    """Resolve beets items/albums affected by a removal request.
-
-    Returns ``(items_by_id, albums_by_id, full_album_ids, partial_album_ids, counts_by_aid)``.
-    """
-    album_cols = (
-        "id, albumartist, album, year, mb_releasegroupid AS rgid,"
-        " artpath IS NOT NULL AND artpath != '' AND artpath != X'' AS has_art"
-    )
-    item_cols = "id, album_id, albumartist, artist, album, title, length, bitrate, format"
+) -> Targets:
+    """Resolve a removal request with the removal helper's own resolver, so
+    the plan fingerprints exactly what the job will remove. Rows come back as
+    dicts; albums gain ``rgid`` (release group) and ``has_art``."""
     conn = connect(cfg)
-    counts_by_aid: dict[int, int] = {}
-    items: dict[int, dict[str, Any]] = {}
-    albums_map: dict[int, dict[str, Any]] = {}
     try:
-        for chunk in chunked(artists_list, 400):
-            qm = ",".join("?" * len(chunk))
-            for r in conn.execute(
-                f"SELECT {album_cols} FROM albums WHERE albumartist IN ({qm})", chunk
-            ):
-                albums_map[r["id"]] = dict(r)
-            for r in conn.execute(
-                f"SELECT {item_cols} FROM items WHERE albumartist IN ({qm})", chunk
-            ):
-                items[r["id"]] = dict(r)
-        for chunk in chunked(album_ids_list, 400):
-            qm = ",".join("?" * len(chunk))
-            for r in conn.execute(
-                f"SELECT {album_cols} FROM albums WHERE id IN ({qm})", chunk
-            ):
-                albums_map[r["id"]] = dict(r)
-            for r in conn.execute(
-                f"SELECT {item_cols} FROM items WHERE album_id IN ({qm})", chunk
-            ):
-                items[r["id"]] = dict(r)
-        for chunk in chunked(item_ids_list, 400):
-            qm = ",".join("?" * len(chunk))
-            for r in conn.execute(
-                f"SELECT {item_cols} FROM items WHERE id IN ({qm})", chunk
-            ):
-                items[r["id"]] = dict(r)
-
-        touched = {r["album_id"] for r in items.values() if r["album_id"]}
-        full = set(albums_map)
-        partial: set[int] = set()
-        need_counts = sorted(touched - full)
-        for chunk in chunked(need_counts, 400):
-            qm = ",".join("?" * len(chunk))
-            for r in conn.execute(
-                f"SELECT album_id, COUNT(*) AS n FROM items WHERE album_id IN ({qm}) GROUP BY album_id",
-                chunk,
-            ):
-                counts_by_aid[r["album_id"]] = int(r["n"])
-        mine_by_aid = Counter(r["album_id"] for r in items.values() if r["album_id"])
-        for aid in need_counts:
-            total = counts_by_aid.get(aid, 0)
-            mine = mine_by_aid.get(aid, 0)
-            if total > 0 and mine >= total:
-                full.add(aid)
-            else:
-                partial.add(aid)
-        missing_album_meta = sorted((full | partial) - set(albums_map))
-        for chunk in chunked(missing_album_meta, 400):
-            qm = ",".join("?" * len(chunk))
-            for r in conn.execute(
-                f"SELECT {album_cols} FROM albums WHERE id IN ({qm})", chunk
-            ):
-                albums_map[r["id"]] = dict(r)
+        t = resolve_targets(conn, artists_list, album_ids_list, item_ids_list)
     finally:
         conn.close()
-    return items, albums_map, full, partial, counts_by_aid
+    return t._replace(
+        items={iid: dict(r) for iid, r in t.items.items()},
+        albums={aid: {**dict(r), "rgid": r["mb_releasegroupid"], "has_art": bool(r["artpath"])}
+                for aid, r in t.albums.items()},
+    )
 
 
 def iter_recovery_items(

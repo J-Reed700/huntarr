@@ -14,13 +14,14 @@ Strict 6-layer DAG architecture (enforced by tests/test_architecture.py):
     Layer 2  repos/ (base, wants, peers, artists, events, spotify), state.py,
              sp_store.py, auth.py, library.py, blocklist.py,
              libquery_common.py, libquery_browse.py, libquery_hygiene.py,
-             libquery_ops.py, libquery_stats.py, libquery.py
+             libquery_ops.py, libquery_stats.py, libquery.py,
+             helpers/library_remove.py
     Layer 3  slskd_client.py, prowlarr.py, spotify.py, spgql.py, mb.py,
              listenbrainz.py, subsonic.py, ytmusic.py
     Layer 4  spsync.py, playlist_sync.py, seeding.py, reconcile.py, hunting.py,
              pipeline.py, beetcmd.py, beets_watcher.py, beets_quarantine.py,
              beets_scripts.py, beetsops.py, jobs.py, libops.py, downloads.py,
-             recovery.py, helpers/library_remove.py
+             recovery.py
     Layer 5  __main__.py, cli.py, scheduler.py,
              web/ (context, router, common, server, routes/*)
 """
@@ -62,6 +63,8 @@ LAYER_MAP: dict[str, int] = {
     "huntarr.libquery_ops": 2,
     "huntarr.libquery_stats": 2,
     "huntarr.libquery": 2,
+    "huntarr.helpers": 2,
+    "huntarr.helpers.library_remove": 2,
     # Layer 3 — external service clients (zero state/library orchestration)
     "huntarr.slskd_client": 3,
     "huntarr.prowlarr": 3,
@@ -87,8 +90,6 @@ LAYER_MAP: dict[str, int] = {
     "huntarr.libops": 4,
     "huntarr.downloads": 4,
     "huntarr.recovery": 4,
-    "huntarr.helpers": 4,
-    "huntarr.helpers.library_remove": 4,
     # Layer 5 — entrypoints & delivery (CLI, PID-1 scheduler, HTTP Web UI)
     "huntarr.__main__": 5,
     "huntarr.cli": 5,
