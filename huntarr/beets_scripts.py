@@ -43,12 +43,11 @@ SCRIPTS: dict[str, dict] = {
         "title": "Nightly maintenance (now)",
         "blurb": "DB backup → duplicates report → corrupt check → missing report → orphan prune → move → write → rescans → prune logs. flock-guarded; hours long.",
         "script": "maintenance.sh", "apply_flag": None, "tier": "maint",
-        "exclusive": "maintenance",
     },
     "daily_summary": {
         "title": "Push daily summary",
         "blurb": "Send the daily library stats notification now.",
-        "script": "daily_summary.sh", "apply_flag": None, "tier": "safe",
+        "script": "daily_summary.sh", "apply_flag": None, "tier": "safe", "read_only": True,
     },
     "sweep_empty_dirs": {
         "title": "Sweep empty album dirs",
@@ -123,7 +122,6 @@ SCRIPTS: dict[str, dict] = {
         "title": "ReplayGain backfill",
         "blurb": "Compute ReplayGain for items still missing it (the nightly job, on demand).",
         "script": "rg_backfill.sh", "apply_flag": None, "tier": "heavy",
-        "exclusive": "rg_backfill",
     },
     "resilient_import": {
         "title": "Import a download dir",
@@ -203,14 +201,14 @@ def start_script(
         if tok_s not in allowed_flags:
             return {"ok": False, "error": f"argument {tok_s!r} is not allowed for {script_id}"}
         argv.append(tok_s)
-    applying = bool(apply and spec["apply_flag"])
-    if applying:
+    if apply and spec["apply_flag"]:
         argv.append(spec["apply_flag"])
     mode = "apply" if (apply or not spec["apply_flag"]) else "dry-run"
+    writes_library = mode == "apply" and not spec.get("read_only")
     return jobs.start_beets(
         kind="script", title=spec["title"], argv=argv,
         mode=mode, env=env or None,
-        exclusive=beetcmd.LIBRARY_MUTATE if applying else (spec.get("exclusive") or f"script:{script_id}"),
+        exclusive=beetcmd.LIBRARY_MUTATE if writes_library else f"script:{script_id}",
         meta={"script": script_id, "date": date, "limit": limit},
     )
 

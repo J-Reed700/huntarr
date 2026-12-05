@@ -135,6 +135,18 @@ class LibraryMutateLockTests(unittest.TestCase):
         beets_scripts.start_script(self.jobs, "prune_orphan_rows", apply=True, cfg=self.cfg)
         self.assertEqual(self._lock(), LOCK, "DATA-5: apply-mode library script not serialized")
 
+    def test_library_scripts_without_a_dry_run_take_library_mutate(self) -> None:
+        """DATA-5: maintenance (orphan prune, move, write), quarantine_retry
+        (re-imports) and rg_backfill (writes ReplayGain) always write the library."""
+        for script_id in ("maintenance", "quarantine_retry", "rg_backfill"):
+            beets_scripts.start_script(self.jobs, script_id, cfg=self.cfg)
+        self.assertEqual([s.get("exclusive") for s in self.jobs.started], [LOCK] * 3,
+                         "DATA-5: a library script without a dry run is not serialized")
+
+    def test_read_only_script_does_not_take_library_mutate(self) -> None:
+        beets_scripts.start_script(self.jobs, "daily_summary", cfg=self.cfg)
+        self.assertNotEqual(self._lock(), LOCK)
+
     def test_dry_runs_do_not_take_library_mutate(self) -> None:
         beets_scripts.start_script(self.jobs, "prune_orphan_rows", apply=False, cfg=self.cfg)
         beets_scripts.smart_merge(self.jobs, "/downloads/Album", False, self.cfg)
