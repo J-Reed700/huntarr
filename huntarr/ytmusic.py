@@ -268,15 +268,18 @@ def save_cookies(cookies_path: Path, raw: str, probe_cache: Path | None = None) 
 
 
 def delete_cookies(cookies_path: Path | None, probe_cache: Path | None = None) -> None:
+    """Remove the cookie jar, every private copy of it (live runs have
+    already loaded theirs) and the probe cache."""
     if cookies_path is not None:
         cp = Path(cookies_path)
         if cp.parent.is_dir():
             lock_path = cp.parent / f".{cp.name}.lock"
             with _COOKIES_LOCK, lock.hold(lock_path, blocking=True):
-                try:
-                    cp.unlink(missing_ok=True)
-                except OSError:
-                    pass
+                for path in (cp, *_cookie_copy_dir(cp).glob(f"{_COOKIE_COPY_PREFIX}*")):
+                    try:
+                        path.unlink(missing_ok=True)
+                    except OSError:
+                        pass
                 if probe_cache is not None:
                     try:
                         probe_cache.unlink(missing_ok=True)
@@ -342,6 +345,10 @@ def _sweep_orphans(parent: Path, pattern: str) -> None:
         log.info("removed orphaned yt-dlp leftover %s", path)
 
 
+def _cookie_copy_dir(cookies_path: Path) -> Path:
+    return cookies_path.parent / _COOKIE_COPY_DIR
+
+
 @contextmanager
 def _private_cookie_jar(cookies_path: Path | None) -> Iterator[Path | None]:
     """yt-dlp rewrites its ``--cookies`` jar on exit, so each run gets a
@@ -358,7 +365,7 @@ def _private_cookie_jar(cookies_path: Path | None) -> Iterator[Path | None]:
     if cookies_path is None or data is None:
         yield None
         return
-    copies = cookies_path.parent / _COOKIE_COPY_DIR
+    copies = _cookie_copy_dir(cookies_path)
     copies.mkdir(mode=0o700, exist_ok=True)
     _sweep_orphans(copies, f"{_COOKIE_COPY_PREFIX}*")
     fd, name = tempfile.mkstemp(prefix=_COOKIE_COPY_PREFIX, suffix=".txt", dir=copies)

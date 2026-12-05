@@ -132,16 +132,14 @@ class YtDlpCookieJarIsolationTests(unittest.TestCase):
         jar = Path(json.loads(self.record.read_text())["jar"]).resolve()
         self.assertIn(self.cfg.state_dir.resolve(), jar.parents, "DATA-9: cookie copy left the state dir")
 
-    def test_cookie_copy_orphaned_by_a_killed_run_is_swept(self) -> None:
-        """DATA-9: a run SIGKILLed mid-download cannot delete its cookie copy;
-        a later run sweeps it once it is older than any run can last."""
+    def _orphan_a_cookie_copy(self) -> Path:
+        """SIGKILL a probe job mid-run and return the cookie copy it left behind."""
         script = (
             "from huntarr import ytmusic\n"
             "from huntarr.config import HuntarrConfig\n"
             "ytmusic.probe_account(HuntarrConfig.from_env())\n"
         )
         env = {
-            **os.environ,
             **self.base_env,
             **install_fake_ytdlp(self.tmp / "hang-bin", HANG_HOLDING_JAR),
             "FAKE_YTDLP_RECORD": str(self.record),
@@ -164,8 +162,20 @@ class YtDlpCookieJarIsolationTests(unittest.TestCase):
                 except ProcessLookupError:
                     pass
         orphan = Path(seen["jar"])
-        self.addCleanup(orphan.unlink, missing_ok=True)
         self.assertTrue(orphan.exists(), "a SIGKILLed run cannot have removed its own copy")
+        return orphan
+
+    def test_disconnect_removes_cookie_copies_left_by_killed_runs(self) -> None:
+        """DATA-9: disconnecting YouTube Music deletes every cookie copy, so
+        credentials never outlive the disconnect on the state volume."""
+        orphan = self._orphan_a_cookie_copy()
+        ytmusic.delete_cookies(self.jar)
+        self.assertFalse(orphan.exists(), "DATA-9: a cookie copy outlived the disconnect")
+
+    def test_cookie_copy_orphaned_by_a_killed_run_is_swept(self) -> None:
+        """DATA-9: a run SIGKILLed mid-download cannot delete its cookie copy;
+        a later run sweeps it once it is older than any run can last."""
+        orphan = self._orphan_a_cookie_copy()
         old = time.time() - 6 * 3600
         os.utime(orphan, (old, old))
         with mock.patch.dict(os.environ, self.env):
