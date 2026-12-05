@@ -198,7 +198,8 @@ def _ytmusic_fallback(
 
     Never fires for lossless upgrade wants (`source == "upgrade"`). The
     download is capped by the pass *deadline*.
-    Returns ``"grabbed"``, ``"would_grab"``, or ``None``.
+    Returns ``"grabbed"``, ``"would_grab"``, ``"unavailable"`` (no download
+    can work this pass: skip the tier from now on) or ``None``.
     """
     if want.source == "upgrade":
         return None
@@ -243,6 +244,9 @@ def _ytmusic_fallback(
             album_override=want.album,
             deadline=deadline,
         )
+    except ytmusic.YtMusicUnavailable as exc:
+        log.warning("ytmusic downloads unavailable, skipping YouTube Music for the rest of this pass: %s", exc)
+        return "unavailable"
     except ytmusic.YtMusicDeferred as exc:
         log.info("ytmusic download deferred for %s — %s (%s): %s", want.artist, want.album, best.playlist_id, exc)
         return None
@@ -491,6 +495,8 @@ def hunt(
             and yt_used < cfg.ytmusic_max_per_pass
         ):
             yt = _ytmusic_fallback(cfg, state, want, apply, tried, deadline=deadline)
+            if yt == "unavailable":
+                yt_ready = False
             if yt == "grabbed":
                 stats["ytmusic"] += 1
                 continue

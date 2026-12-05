@@ -97,6 +97,12 @@ class YtMusicDeferred(YtMusicError):
     or yt-dlp could not be run): retry later without marking it tried."""
 
 
+class YtMusicUnavailable(YtMusicDeferred):
+    """Downloads cannot work here at all (yt-dlp missing or not executable,
+    no writable drop folder): no candidate is to blame, and no other
+    download would fare better until the setup is fixed."""
+
+
 @dataclass(frozen=True)
 class YtAlbumCandidate:
     browse_id: str
@@ -810,6 +816,11 @@ def _safe_folder_component(text: str, fallback: str) -> str:
     return cleaned.encode()[:90].decode(errors="ignore") if cleaned else fallback
 
 
+def _download_timeout_s(track_count: int) -> float:
+    """yt-dlp's own time limit for an album: 45 s a track, 3 to 15 minutes."""
+    return float(min(900, max(180, max(track_count, 1) * 45)))
+
+
 def download_album(
     cfg: HuntarrConfig,
     candidate: YtAlbumCandidate,
@@ -826,19 +837,21 @@ def download_album(
     With a pass *deadline* (epoch seconds) the download is capped to end
     ``_DEADLINE_MARGIN_S`` before it; a cut-short or never-started download
     raises ``YtMusicDeferred``, as does a local failure before the download
-    (no staging folder, yt-dlp cannot start). A local failure after it is a
-    ``YtMusicError``, so the album is not downloaded again on every pass.
+    (no staging folder, yt-dlp cannot start). ``YtMusicUnavailable`` (a
+    deferral) means no download can work until the setup is fixed. A local
+    failure after the download is a ``YtMusicError``, so the album is not
+    downloaded again on every pass.
     """
     if not ytdlp_available():
-        raise YtMusicError("yt-dlp is not installed in this container")
+        raise YtMusicUnavailable("yt-dlp is not installed in this container")
     drop = cfg.ytmusic_drop_dir
     if drop is None or not drop.is_dir():
-        raise YtMusicError(
+        raise YtMusicUnavailable(
             "HUNTARR_YTMUSIC_DROP_DIR is not configured or not mounted — "
             "mount your beets incoming downloads folder to enable YouTube Music grabs"
         )
     if not os.access(str(drop), os.W_OK):
-        raise YtMusicError(f"drop directory {drop} is not writable")
+        raise YtMusicUnavailable(f"drop directory {drop} is not writable")
 
     eff_artist = (artist_override or candidate.artist or "Unknown Artist").strip()
     eff_album = (album_override or candidate.title or "Unknown Album").strip()
@@ -860,7 +873,7 @@ def download_album(
             format_note="dry-run",
         )
 
-    timeout_s = float(min(900, max(180, max(candidate.track_count, 1) * 45)))
+    timeout_s = _download_timeout_s(candidate.track_count)
     capped = False
     if deadline is not None:
         budget = deadline - time.time() - _DEADLINE_MARGIN_S
@@ -906,6 +919,8 @@ def download_album(
                     f"yt-dlp stopped after {timeout_s:.0f}s to honour the pass deadline"
                 ) from exc
             raise YtMusicError(f"yt-dlp timed out after {timeout_s:.0f}s") from exc
+        except (FileNotFoundError, PermissionError) as exc:
+            raise YtMusicUnavailable(f"could not run yt-dlp: {exc}") from exc
         except OSError as exc:
             raise YtMusicDeferred(f"could not run yt-dlp: {exc}") from exc
         audio_files = sorted(
