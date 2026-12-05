@@ -173,3 +173,28 @@ test("R1-F4: Edit tags → Dry-run closes the modal, then shows the job over the
   assert.equal(open().length, 2);
   assert.equal(b.history.index - start, 2, "R1-F4: one history entry per open sheet");
 });
+
+const DRY_RUN = { id: "dry1", title: "beet modify", status: "done", mode: "dry-run", kind: "beet", runner: "docker", argv: ["beet", "modify", "genre=Ambient", "album_id:3"],
+  meta: { cmd: "modify" }, started_ts: 0, duration: 1, exit_code: 0, command: "beet modify genre=Ambient album_id:3" };
+
+test("R2-5: Run for real from a dry-run beet job refreshes the facet cache once the real run is done", async () => {
+  const result = deferred();
+  b.route("/api/library/job_result", () => result.promise);
+  b.route("/api/jobs/tail", (url) => {
+    const id = url.searchParams.get("id");
+    return { job: id === DRY_RUN.id ? DRY_RUN : { id, title: "job", status: "running", argv: [] }, text: "", progress: {} };
+  });
+  b.route("/api/beets/run", () => ({ ok: true, job: { id: "real1" } }));
+  const facets = await b.import("_filters.js");
+  await facets.genreOptions();
+  const fetched = b.calls("/api/library/genres").length;
+  const { openJob } = await b.import("_jobs_drawer.js");
+  openJob(DRY_RUN.id);
+  (await until(() => b.button("Run for real", b.$("#drawer-host")), { what: "the dry-run job drawer" })).click();
+  await until(() => b.calls("/api/jobs/tail").some((c) => c.url.searchParams.get("id") === "real1"), { what: "the real run's job drawer" });
+  assert.equal(b.calls("/api/beets/run").at(-1).body.apply, true);
+  result.resolve({ job: { status: "done", exit_code: 0 }, result: null });
+  await tick(20);
+  await facets.genreOptions();
+  assert.equal(b.calls("/api/library/genres").length, fetched + 1, "R2-5: an applied beet run must invalidate the genre/type facet cache once it is done");
+});
