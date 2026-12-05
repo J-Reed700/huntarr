@@ -29,7 +29,9 @@ from __future__ import annotations
 
 import argparse
 import base64
+import contextlib
 import datetime as _dt
+import errno
 import hashlib
 import json
 import os
@@ -44,6 +46,8 @@ from pathlib import Path
 
 HUGE = 5000
 JOURNAL_NAME = "journal.jsonl"
+# What identifies an album across a removal and its undo: beets reuses ids.
+_ALBUM_KEY = ("albumartist", "album", "added")
 # Equal to huntarr.domain.AUDIO_EXTENSIONS (a test pins it): this helper runs
 # standalone inside the beets container, so it keeps its own copy.
 AUDIO_EXTS = frozenset({
@@ -112,7 +116,8 @@ def _slug(s: str) -> str:
 
 
 def _emit_result(payload: dict) -> None:
-    print("RESULT " + json.dumps(payload, ensure_ascii=False), flush=True)
+    # ASCII escapes: messages carry beets paths, which may hold undecodable bytes
+    print("RESULT " + json.dumps(payload), flush=True)
 
 
 def _fsync_dir(path: Path) -> None:
@@ -325,14 +330,34 @@ def _free_dest(dst: Path, claimed: set[Path]) -> Path:
 
 
 def _move_exact(src: Path, dst: Path) -> None:
-    """Move *src* to exactly *dst*: never over an existing file, never renamed."""
+    """Move *src* to exactly *dst*: never over an existing file, never renamed,
+    and never leaving a copy, whole or partial, at *dst* when the move fails."""
     dst.parent.mkdir(parents=True, exist_ok=True)
     if dst.exists():
         raise FileExistsError(f"{dst} already exists")
     try:
         os.rename(src, dst)
-    except OSError:
-        shutil.move(str(src), str(dst))
+        return
+    except OSError as exc:
+        if exc.errno != errno.EXDEV:
+            raise
+    # Across filesystems a move is a copy: make it under a temporary name, so an
+    # interrupted copy never sits at *dst*, and take it back if *src* stays.
+    fd, tmp = tempfile.mkstemp(prefix=".huntarr-move-", suffix=".partial", dir=str(dst.parent))
+    os.close(fd)
+    try:
+        shutil.copy2(src, tmp)
+        os.rename(tmp, dst)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+    try:
+        os.unlink(src)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(dst)
+        raise
 
 
 def _prune_empty_parents(start: Path, stop_at: Path) -> None:
@@ -536,8 +561,12 @@ def _remove_journaled(
                 _enc_row(a)
                 for a in conn.execute("SELECT key, value FROM item_attributes WHERE entity_id=?", (iid,))
             ]
+            album = conn.execute(
+                f"SELECT {', '.join(_ALBUM_KEY)} FROM albums WHERE id=?", (row["album_id"],)
+            ).fetchone()
             journal.write({"op": "item", "item_id": iid, "src": src_str, "dst": str(dst),
-                           "row": _enc_row(row), "attrs": attrs})
+                           "row": _enc_row(row), "attrs": attrs,
+                           "album": _enc_row(album) if album else None})
             _move_exact(src, dst)
             moved_count += 1
             moved_bytes += size
@@ -693,9 +722,9 @@ class _Undo:
     def _album(self, entry: dict) -> None:
         row = _dec_row(entry["row"])
         found = self._conn.execute(
-            "SELECT id FROM albums WHERE albumartist IS ? AND album IS ? AND added IS ?"
+            f"SELECT id FROM albums WHERE {' AND '.join(f'{c} IS ?' for c in _ALBUM_KEY)}"
             " ORDER BY id = ? DESC LIMIT 1",
-            (row.get("albumartist"), row.get("album"), row.get("added"), entry["album_id"]),
+            (*(row.get(c) for c in _ALBUM_KEY), entry["album_id"]),
         ).fetchone()
         if found:
             aid = found[0]
@@ -708,26 +737,39 @@ class _Undo:
         if entry.get("art_src") and entry.get("art_dst"):
             self._restore_file(entry["art_src"], entry["art_dst"])
 
-    def _album_for(self, row: dict) -> int | None:
-        """The album id a restored item belongs under now."""
+    def _album_for(self, entry: dict, row: dict) -> int | None:
+        """The album id a restored item belongs under now: where its own album
+        came back, or the album it was taken from, if that is still the same."""
         aid = row.get("album_id")
         if not aid or aid in self._album_ids:
             return self._album_ids.get(aid, aid)
-        same = self._conn.execute(
-            "SELECT 1 FROM albums WHERE id=? AND albumartist IS ? AND album IS ?",
-            (aid, row.get("albumartist"), row.get("album")),
+        now = self._conn.execute(
+            f"SELECT {', '.join(_ALBUM_KEY)} FROM albums WHERE id=?", (aid,)
         ).fetchone()
+        if "album" in entry:        # journaled: the album as it was at removal (None: none)
+            then = entry["album"]
+            same = now == (tuple(_dec_row(then)[c] for c in _ALBUM_KEY) if then else None)
+        else:                       # recorded before the journal: only its id is known
+            same = now is not None
         if not same:
-            raise _Refused(Result.CONFLICTS, f"its album {aid} is no longer in the library")
+            raise _Refused(Result.CONFLICTS, f"its album {aid} is gone or is another album now")
         return aid
 
     def _item(self, entry: dict) -> None:
+        # error: the run kept this row. Not moved (only in runs from before the
+        # journal): the run dropped the row of a file that was already gone.
+        if entry["error"]:
+            if Path(entry["dst"]).is_file():
+                self._restore_file(entry["src"], entry["dst"])
+            return
         if entry["src"] in self._item_paths:      # beets tracks that path (still, or again)
-            self._restore_file(entry["src"], entry["dst"])
+            if entry["moved"]:
+                self._restore_file(entry["src"], entry["dst"])
             return
         row = _dec_row(entry["row"])
-        row["album_id"] = self._album_for(row)
-        self._restore_file(entry["src"], entry["dst"])
+        row["album_id"] = self._album_for(entry, row)
+        if entry["moved"]:
+            self._restore_file(entry["src"], entry["dst"])
         iid = _insert_row(self._conn, "items", row)
         self._insert_attrs("item_attributes", iid, entry.get("attrs"))
         self._conn.commit()

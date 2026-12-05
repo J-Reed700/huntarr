@@ -2,9 +2,11 @@
 keys, and the helper takes no flag it ignores."""
 from __future__ import annotations
 
+import base64
 import contextlib
 import io
 import json
+import os
 import tempfile
 import time
 import unittest
@@ -12,6 +14,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from huntarr import libops
+from huntarr.helpers import library_remove
 from huntarr.state import HuntarrState
 from library_fixture import BeetsLibrary, FakeJobs
 
@@ -59,6 +62,32 @@ class RemovalResultContractTests(unittest.TestCase):
             (restored,) = [r["detail"] for r in st.events(20) if r["kind"] == "restored"]
         self.assertNotIn("?", restored, f"OPS-7: restored event lost the helper's counts: {restored}")
         self.assertIn("2 tracks", restored)
+
+    def test_undo_result_reaches_libops_when_a_path_is_not_utf8(self) -> None:
+        """OPS-7: beets paths are bytes; an undo that reports a non-UTF-8 path
+        must still print its RESULT on a strict UTF-8 stdout."""
+        self.lib.run("--artist=A", "--apply")
+        run_dir = self.lib.manifest().parent
+        raw = str(self.lib.music).encode() + b"/ghost/caf\xe9.flac"
+        with open(run_dir / library_remove.JOURNAL_NAME, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({
+                "op": "item", "item_id": 99, "src": os.fsdecode(raw),
+                "dst": str(run_dir / "files" / "ghost") + os.fsdecode(b"/caf\xe9.flac"),
+                "row": {"id": 99, "path": {"__b64__": base64.b64encode(raw).decode()}},
+                "attrs": [],
+            }) + "\n")
+        stdout = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
+
+        try:
+            with contextlib.redirect_stdout(stdout):
+                library_remove.main(["--db", str(self.lib.db), "--undo", str(self.lib.manifest()), "--apply"])
+        except UnicodeEncodeError as exc:
+            self.fail(f"OPS-7: undo crashed before printing its RESULT: {exc}")
+
+        stdout.flush()
+        res = libops._parse_result_json(stdout.buffer.getvalue().decode())
+        self.assertEqual(res.get("missing"), 1, res)
+        self.assertEqual(res.get("items_restored"), 2, res)
 
 
 if __name__ == "__main__":

@@ -64,6 +64,43 @@ class UndoIdReuseTests(unittest.TestCase):
         for _, path in gone_items:
             self.assertTrue(path.is_file())
 
+    def test_track_returns_to_its_album_when_its_own_tags_differ(self) -> None:
+        """DATA-2: beets lets a track's album fields differ from its album row (an
+        item-level modify); undo still puts it back into that album."""
+        lib = self.lib
+        aid = lib.add_album("A", "Alb")
+        lib.add_item(aid, "A", "Alb", "01")
+        iid, path = lib.add_item(aid, "A", "Alb", "02")
+        lib.sql("UPDATE items SET album='Alb (Deluxe)', albumartist='A feat. B' WHERE id=?", (iid,))
+        _, res = lib.run(f"--item-id={iid}", "--apply")
+        self.assertTrue(res["ok"], res)
+
+        _, res = lib.undo()
+
+        self.assertTrue(res["ok"], f"DATA-2: undo refused a track whose tags differ from its album: {res}")
+        self.assertEqual(lib.sql("SELECT album_id FROM items WHERE id=?", (iid,)), [(aid,)])
+        self.assertTrue(path.is_file())
+
+    def test_track_is_not_put_into_a_new_album_that_took_its_albums_id(self) -> None:
+        """DATA-2: when a track's album is gone and a new album took its id, undo
+        refuses the track rather than file it under the stranger."""
+        lib = self.lib
+        aid = lib.add_album("A", "Alb")
+        iid, _ = lib.add_item(aid, "A", "Alb", "01")
+        lib.add_item(aid, "A", "Alb", "02")
+        _, res = lib.run(f"--item-id={iid}", "--apply")
+        self.assertTrue(res["ok"], res)
+        lib.sql("DELETE FROM items WHERE album_id=?", (aid,))
+        lib.sql("DELETE FROM albums WHERE id=?", (aid,))
+        stranger = lib.add_album("Other", "Stranger")
+        self.assertEqual(stranger, aid, "precondition: SQLite reused the album id")
+
+        _, res = lib.undo()
+
+        self.assertEqual(res.get("conflicts"), 1, res)
+        self.assertEqual(lib.sql("SELECT COUNT(*) FROM items WHERE album_id=?", (stranger,)), [(0,)],
+                         "DATA-2: undo filed a track under an album that reused its album's id")
+
 
 if __name__ == "__main__":
     unittest.main()
