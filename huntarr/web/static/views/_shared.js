@@ -5,6 +5,7 @@ export {
   statCard,
   debouncedInput,
   createTabs,
+  scopedLoader,
   confirmBeetsRun,
   queueDownload,
   statusBadge,

@@ -1,8 +1,8 @@
-import { api, h, mount, fmt, toast, action, poll, link, cover, artUrl, setTopActions, refreshStatusSoon, can } from "../app.js";
+import { api, h, mount, fmt, toast, action, link, cover, artUrl, setTopActions, refreshStatusSoon, can } from "../app.js";
 import { openWant, openJob, statusBadge, statCard } from "./_shared.js";
 
 export default {
-  async render(root) {
+  async render(root, r, scope) {
     const op = can("operator");
     if (op) setTopActions(h("button", { class: "btn sm primary", onClick: action(null, async () => { const r = await api("/api/pass", {}); toast(r.detail); refreshStatusSoon(); }) }, "Run pass"));
     const stats = h("div", { class: "stats mb" });
@@ -15,7 +15,7 @@ export default {
         api("/api/transfers").catch(() => null),
         op ? api("/api/services").catch(() => null) : Promise.resolve(null),
       ]);
-      if (!root.isConnected) return;
+      if (!scope.alive()) return;
       const c = p.counts || {};
       mount(stats,
         statCard("Wanted", fmt.num(c.wanted || 0), "hunting on next pass", "#/queue?status=wanted"),
@@ -62,7 +62,7 @@ export default {
       mount(left, dlCard, passCard, doneCard);
       mount(right, jobsCard, srcCard, actCard, svcCard);
     };
-    poll(paint, 15000);
+    scope.poll(paint, 15000);
   },
 };
 const sum = (o) => Object.values(o || {}).reduce((a, b) => a + b, 0);

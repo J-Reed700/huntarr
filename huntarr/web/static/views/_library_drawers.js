@@ -1,5 +1,5 @@
 /* Library drawers & guarded dialogs: album, track, modify tags, remove, block, removal manifest. */
-import { api, h, mount, fmt, toast, errToast, busy, action, drawer, modal, confirm, cover, artUrl, libArtUrl, navigate, link, refreshStatusSoon, store, can } from "../app.js";
+import { api, h, mount, fmt, toast, busy, action, drawer, modal, confirm, cover, artUrl, libArtUrl, navigate, link, refreshStatusSoon, store, can, loadError } from "../app.js";
 import { invalidateFacetCache } from "./_filters.js";
 import { statusBadge, covBar, qualityBadge, queueDownload, waitForJob } from "./_primitives.js";
 import { openJob } from "./_jobs_drawer.js";
@@ -10,7 +10,7 @@ const COMMON_FIELDS = ["albumartist", "album", "artist", "title", "year", "genre
 export async function openAlbum(albumId) {
   const d = drawer({ title: "Album", wide: true, body: h("div", { class: "skel" }, h("div"), h("div"), h("div")) });
   let a;
-  const load = async () => { a = await api(`/api/library/album?id=${encodeURIComponent(albumId)}`); if (d.body.isConnected) render(); };
+  const load = async () => { a = await api(`/api/library/album?id=${encodeURIComponent(albumId)}`); if (d.scope.alive()) render(); };
   const beet = async (btn, act, extra = {}) => { const r = await busy(btn, api("/api/library/beet", { action: act, album_id: albumId, ...extra })); if (r.ok) { toast(`${act} started`, "ok"); openJob(r.job.id); } else toast(r.error, "bad"); };
   const op = can("operator");
   const render = () => {
@@ -21,7 +21,7 @@ export async function openAlbum(albumId) {
       h("div", { class: "row mb align-start" },
         cover(a.has_art ? libArtUrl(a.id) : (a.rgid ? artUrl(a.rgid) : ""), { size: "xl" }),
         h("div", { class: "stack flex-1 gap-sm" },
-          h("div", { class: "row" }, h("a", { class: "b", href: link("library", {}, "artist", a.artist), onClick: () => d.dismiss() }, a.artist), a.year ? h("span", { class: "muted" }, a.year) : null, a.albumtype ? h("span", { class: "badge dim" }, a.albumtype) : null, a.genre ? h("span", { class: "badge dim" }, a.genre) : null),
+          h("div", { class: "row" }, h("a", { class: "b", href: link("library", {}, "artist", a.artist) }, a.artist), a.year ? h("span", { class: "muted" }, a.year) : null, a.albumtype ? h("span", { class: "badge dim" }, a.albumtype) : null, a.genre ? h("span", { class: "badge dim" }, a.genre) : null),
           h("div", { class: "row" }, qualityBadge(a), covBar(a.tracks, a.tracktotal), h("span", { class: "muted small" }, fmt.mmss(a.length), " · ", (a.formats || "").toLowerCase(), a.max_samplerate ? ` · ${(a.max_samplerate / 1000).toFixed(1)} kHz` : "", a.max_bitdepth ? ` / ${a.max_bitdepth}-bit` : ""),
             a.missing_files ? h("span", { class: "badge bad" }, `${a.missing_files} file${a.missing_files > 1 ? "s" : ""} missing on disk`) : null,
             !a.has_art ? h("span", { class: "badge warn" }, "no art") : null,
@@ -47,10 +47,10 @@ export async function openAlbum(albumId) {
         h("button", { class: "btn sm", onClick: (e) => beet(e.currentTarget, "replaygain") }, "ReplayGain"),
         h("button", { class: "btn sm", onClick: (e) => beet(e.currentTarget, "lyrics") }, "Lyrics"),
         h("button", { class: "btn sm", onClick: (e) => beet(e.currentTarget, "lastgenre") }, "Genre"),
-        h("button", { class: "btn sm primary", onClick: () => modifyDialog({ albumId, album: true, current: { albumartist: a.artist, album: a.album, year: a.year, genre: a.genre, albumtype: a.albumtype }, after: load }) }, "Edit tags…"),
+        h("button", { class: "btn sm primary", onClick: () => modifyDialog({ scope: d.scope, albumId, album: true, current: { albumartist: a.artist, album: a.album, year: a.year, genre: a.genre, albumtype: a.albumtype }, after: show }) }, "Edit tags…"),
         h("button", { class: "btn sm ghost", onClick: () => navigate(link("beets", { tab: "console", cmd: "list", query: `album_id:${albumId}` })) }, "Console"),
         h("span", { class: "ml-auto" }),
-        h("button", { class: "btn sm danger", onClick: () => removeDialog({ albumIds: [albumId], title: `${a.artist} — ${a.album}`, after: () => d.close() }) }, "Remove album…")) : null,
+        h("button", { class: "btn sm danger", onClick: () => removeDialog({ scope: d.scope, albumIds: [albumId], title: `${a.artist} — ${a.album}`, after: () => d.close() }) }, "Remove album…")) : null,
       a.jobs?.length ? h("div", { class: "list card mb" }, ...a.jobs.map(j => h("div", { class: op ? "item click" : "item", onClick: op ? () => openJob(j.id) : null }, h("div", { class: "main" }, h("div", { class: "t small" }, j.title), h("div", { class: "s" }, fmt.datetime(j.started_ts), " · ", fmt.dur(j.duration))), h("div", { class: "end" }, statusBadge(j.status))))) : null,
       h("div", { class: "section-title" }, `Tracks (${a.items.length}${a.tracktotal ? " of " + a.tracktotal : ""})`, a.missing_tracks?.length ? h("span", { class: "right warn" }, "missing #", a.missing_tracks.join(", ")) : null),
       h("div", { class: "table-wrap" }, h("table", { class: "table" },
@@ -63,28 +63,38 @@ export async function openAlbum(albumId) {
           h("td", { class: "num" }, it.kbps || ""), h("td", { class: "num" }, fmt.mmss(it.length)), h("td", { class: "num" }, it.bpm || ""),
           h("td", {}, h("div", { class: "actions" }, op && store.status?.navidrome && store.status?.audiomuse ? h("button", { class: "btn xs ghost", title: "Sonic radio (AudioMuse → Navidrome)", onClick: action(null, async (e) => { e.stopPropagation(); const r = await api("/api/radio", { title: it.title, artist: it.artist }); toast(`Playlist “${r.name}” · ${r.tracks} tracks`, "ok"); }) }, "◉ radio") : null))))))));
   };
-  try { await load(); } catch (e) { mount(d.body, h("div", { class: "notice bad" }, e.message)); }
+  const show = () => load().catch((e) => { if (d.scope.alive()) mount(d.body, loadError(e, show)); });
+  await show();
 }
 
-export async function openTrack(itemId) {
-  const t = await api(`/api/library/track?id=${encodeURIComponent(itemId)}`).catch(e => { errToast(e); return null; });
-  if (!t) return;
+// The drawer opens at once with a skeleton; the track paints into it only if
+// the drawer is still open when the fetch lands.
+export function openTrack(itemId) {
   const op = can("operator");
   const keys = ["title", "artist", "album", "albumartist", "track", "tracktotal", "disc", "year", "genre", "bpm", "initial_key", "format", "bitrate", "samplerate", "bitdepth", "length", "mb_trackid", "mb_albumid", "mb_artistid", "acoustid_id", "isrc", "label", "comments", "composer", "lyricist", "added", "mtime", "path"];
-  const d = drawer({ title: `${t.artist} — ${t.title}`, narrow: true, body: h("div", {},
-    h("div", { class: "row mb" },
-      op ? h("button", { class: "btn sm primary", onClick: () => modifyDialog({ itemIds: [itemId], current: { title: t.title, artist: t.artist, genre: t.genre, track: t.track, bpm: t.bpm }, after: () => { d.dismiss(); openTrack(itemId); } }) }, "Edit tags…") : null,
-      op ? h("button", { class: "btn sm", onClick: action(null, async () => { const r = await api("/api/library/beet", { action: "write", item_id: itemId }); if (r.ok) openJob(r.job.id); else toast(r.error, "bad"); }) }, "Write") : null,
-      op ? h("button", { class: "btn sm", onClick: action(null, async () => { const r = await api("/api/library/beet", { action: "fingerprint", item_id: itemId }); if (r.ok) openJob(r.job.id); else toast(r.error, "bad"); }) }, "Fingerprint") : null,
-      h("a", { class: "btn sm", href: `/api/dl/track?id=${encodeURIComponent(itemId)}`, download: "" }, "Download"),
-      h("button", { class: "btn sm ghost", onClick: () => { d.dismiss(); openAlbum(t.album_id); } }, "Album"),
-      op ? h("button", { class: "btn sm danger ml-auto", onClick: () => removeDialog({ itemIds: [itemId], title: `${t.artist} — ${t.title}`, after: () => d.close() }) }, "Remove…") : null),
-    !t.exists ? h("div", { class: "notice bad mb" }, h("div", { class: "body" }, "File not found on disk at this path.")) : null,
-    h("table", { class: "mini-tbl" }, ...keys.filter(k => t[k] !== undefined && t[k] !== "" && t[k] !== null).map(k => h("tr", {}, h("td", {}, k), h("td", { class: "wrap-anywhere" }, k === "length" ? fmt.mmss(t[k]) : k === "added" || k === "mtime" ? fmt.datetime(t[k]) : k === "bitrate" ? Math.round(t[k] / 1000) + " kbps" : String(t[k]))))),
-    t.lyrics ? h("details", { class: "acc mt" }, h("summary", {}, "Lyrics"), h("div", { class: "acc-body pre-wrap" }, t.lyrics)) : null) });
+  const d = drawer({ title: "Track", narrow: true, body: h("div", { class: "skel" }, h("div"), h("div"), h("div")) });
+  const load = async () => {
+    let t;
+    try { t = await api(`/api/library/track?id=${encodeURIComponent(itemId)}`); }
+    catch (e) { if (d.scope.alive()) mount(d.body, loadError(e, load)); return; }
+    if (!d.scope.alive()) return;
+    d.setTitle(`${t.artist} — ${t.title}`);
+    mount(d.body,
+      h("div", { class: "row mb" },
+        op ? h("button", { class: "btn sm primary", onClick: () => modifyDialog({ scope: d.scope, itemIds: [itemId], current: { title: t.title, artist: t.artist, genre: t.genre, track: t.track, bpm: t.bpm }, after: load }) }, "Edit tags…") : null,
+        op ? h("button", { class: "btn sm", onClick: action(null, async () => { const r = await api("/api/library/beet", { action: "write", item_id: itemId }); if (r.ok) openJob(r.job.id); else toast(r.error, "bad"); }) }, "Write") : null,
+        op ? h("button", { class: "btn sm", onClick: action(null, async () => { const r = await api("/api/library/beet", { action: "fingerprint", item_id: itemId }); if (r.ok) openJob(r.job.id); else toast(r.error, "bad"); }) }, "Fingerprint") : null,
+        h("a", { class: "btn sm", href: `/api/dl/track?id=${encodeURIComponent(itemId)}`, download: "" }, "Download"),
+        h("button", { class: "btn sm ghost", onClick: () => d.close().then(() => openAlbum(t.album_id)) }, "Album"),
+        op ? h("button", { class: "btn sm danger ml-auto", onClick: () => removeDialog({ scope: d.scope, itemIds: [itemId], title: `${t.artist} — ${t.title}`, after: () => d.close() }) }, "Remove…") : null),
+      !t.exists ? h("div", { class: "notice bad mb" }, h("div", { class: "body" }, "File not found on disk at this path.")) : null,
+      h("table", { class: "mini-tbl" }, ...keys.filter(k => t[k] !== undefined && t[k] !== "" && t[k] !== null).map(k => h("tr", {}, h("td", {}, k), h("td", { class: "wrap-anywhere" }, k === "length" ? fmt.mmss(t[k]) : k === "added" || k === "mtime" ? fmt.datetime(t[k]) : k === "bitrate" ? Math.round(t[k] / 1000) + " kbps" : String(t[k]))))),
+      t.lyrics ? h("details", { class: "acc mt" }, h("summary", {}, "Lyrics"), h("div", { class: "acc-body pre-wrap" }, t.lyrics)) : null);
+  };
+  load();
 }
 
-export function modifyDialog({ albumId = null, itemIds = null, query = "", album = false, current = {}, after } = {}) {
+export function modifyDialog({ scope, albumId = null, itemIds = null, query = "", album = false, current = {}, after } = {}) {
   const rows = h("div", { class: "stack" });
   const addRow = (k = "", v = "") => {
     const key = h("input", { class: "input sm mono w-180", placeholder: "field", value: k, list: "beet-fields" });
@@ -96,7 +106,7 @@ export function modifyDialog({ albumId = null, itemIds = null, query = "", album
   if (!rows.children.length) addRow();
   const dl = h("datalist", { id: "beet-fields" }, ...COMMON_FIELDS.map(f => h("option", { value: f })));
   const noMove = h("input", { type: "checkbox" }), noWrite = h("input", { type: "checkbox" });
-  const scope = albumId ? `album_id:${albumId}${album ? " (album row + its tracks)" : ""}` : itemIds ? `${itemIds.length} track${itemIds.length > 1 ? "s" : ""}` : query;
+  const target = albumId ? `album_id:${albumId}${album ? " (album row + its tracks)" : ""}` : itemIds ? `${itemIds.length} track${itemIds.length > 1 ? "s" : ""}` : query;
   const collect = () => { const mods = {}; for (const r of rows.children) { const k = r.children[0].value.trim(); if (k) mods[k] = r.children[1].value; } return mods; };
   const run = async (apply) => {
     const mods = collect(); if (!Object.keys(mods).length) throw new Error("no fields");
@@ -116,18 +126,18 @@ export function modifyDialog({ albumId = null, itemIds = null, query = "", album
     openJob(r.job.id);
     if (apply) {
       invalidateFacetCache();
-      if (after) waitForJob(r.job.id).then((res) => { if (res) after(r, res); });
+      if (after) waitForJob(scope, r.job.id).then((res) => { if (res) after(r, res); });
     }
     return true;
   };
   modal({ title: "Modify tags", wide: true, body: h("div", { class: "stack" },
-    h("div", { class: "hint" }, "Scope: ", h("code", { class: "mono" }, scope), ". Runs ", h("code", { class: "mono" }, "beet modify"), " in the beets container. ", h("b", {}, "Dry-run"), " prints the plan without ", h("code", {}, "-y"), " (nothing changes); ", h("b", {}, "Apply"), " writes tags and re-paths files unless told not to."),
+    h("div", { class: "hint" }, "Scope: ", h("code", { class: "mono" }, target), ". Runs ", h("code", { class: "mono" }, "beet modify"), " in the beets container. ", h("b", {}, "Dry-run"), " prints the plan without ", h("code", {}, "-y"), " (nothing changes); ", h("b", {}, "Apply"), " writes tags and re-paths files unless told not to."),
     dl, rows, h("button", { class: "btn xs ghost", onClick: () => addRow() }, "+ field"),
     h("div", { class: "row" }, h("label", { class: "row small" }, noMove, " don't move files (-M)"), h("label", { class: "row small" }, noWrite, " don't write tags (-W)"))),
-    actions: [{ label: "Dry-run", cls: "", keep: true, onClick: () => run(false) }, { label: "Apply", cls: "primary", keep: true, onClick: async (close) => { if (await confirm({ title: "Apply modify?", body: `Fields ${Object.keys(collect()).join(", ")} on ${scope}.`, ok: "Apply" })) { if (await run(true)) close(); } } }] });
+    actions: [{ label: "Dry-run", cls: "", keep: true, onClick: () => run(false) }, { label: "Apply", cls: "primary", keep: true, onClick: async (close) => { if (await confirm({ title: "Apply modify?", body: `Fields ${Object.keys(collect()).join(", ")} on ${target}.`, ok: "Apply" })) { if (await run(true)) close(); } } }] });
 }
 
-export function removeDialog({ artists = [], albumIds = [], itemIds = [], title = "", after } = {}) {
+export function removeDialog({ scope, artists = [], albumIds = [], itemIds = [], title = "", after } = {}) {
   const body = h("div", { class: "stack" }, h("div", { class: "skel" }, h("div"), h("div"), h("div")));
   let plan = null;
   const block = h("input", { type: "checkbox" }), park = h("input", { type: "checkbox", checked: true }), unfollow = h("input", { type: "checkbox", checked: true }), huge = h("input", { type: "checkbox" });
@@ -148,7 +158,7 @@ export function removeDialog({ artists = [], albumIds = [], itemIds = [], title 
       const side = r.side || {};
       toast(`Removal started${side.wants_parked ? ` · ${side.wants_parked} wants parked until it finishes` : ""}`, "ok");
       refreshStatusSoon(); openJob(r.job.id);
-      waitForJob(r.job.id).then((res) => {
+      waitForJob(scope, r.job.id).then((res) => {
         if (!res) return;
         const j = res.job || {}, out = res.result || {};
         const good = out.ok === true || j.exit_code === 0 || j.status === "ok" || j.status === "done";
@@ -160,7 +170,7 @@ export function removeDialog({ artists = [], albumIds = [], itemIds = [], title 
   async function load() {
     try { plan = await api("/api/library/remove/plan", { artists, album_ids: albumIds, item_ids: itemIds }); }
     catch (e) { mount(body, h("div", { class: "notice bad" }, e.message)); return; }
-    if (!body.isConnected) return;
+    if (!m.scope.alive()) return;
     if (plan.empty) { mount(body, h("div", { class: "empty" }, h("div", { class: "big" }, "∅"), "Nothing matched — the library may have changed.")); return; }
     const artistLevel = artists.length > 0;
     block.checked = artistLevel && !plan.blocked.length;
@@ -188,7 +198,7 @@ export function removeDialog({ artists = [], albumIds = [], itemIds = [], title 
         plan.too_many ? optRow(huge, "Override the size cap", `Allow more than ${fmt.num(5000)} tracks in one removal.`) : null),
       reason,
       plan.typed_confirm ? h("div", { class: "stack gap-xs" }, h("div", { class: "hint" }, "This is a large or artist-wide removal."), typed) : null);
-    if (plan.typed_confirm) setTimeout(() => typed.focus(), 30);
+    if (plan.typed_confirm) typed.focus();
   }
   load();
   return m;
@@ -216,14 +226,14 @@ export async function openRemoval(id) {
   const d = drawer({ title: "Removal", wide: true, body: h("div", { class: "skel" }, h("div"), h("div")) });
   let r;
   try { r = await api(`/api/library/removal?id=${encodeURIComponent(id)}`); } catch (e) { mount(d.body, h("div", { class: "notice bad" }, e.message)); return; }
-  if (!d.body.isConnected) return;
+  if (!d.scope.alive()) return;
   d.setTitle(`Removal · ${r.artists.join(", ") || r.id}`);
   const op = can("operator");
   const undoBtn = r.undone_ts || !op ? null : h("button", { class: "btn sm primary", onClick: action(null, async () => {
     if (!(await confirm({ title: "Undo this removal?", body: `Moves ${fmt.num(r.tracks)} files back to their original paths (never overwriting) and re-inserts the exact beets rows${r.blocked?.length ? `, and unblocks ${r.blocked.join(", ")}` : ""}.`, ok: "Undo" }))) return;
     const j = await api("/api/library/removal/undo", { id: r.id }); if (!j.ok) throw new Error(j.error);
     invalidateFacetCache();
-    toast("Undo started", "ok"); d.dismiss(); openJob(j.job.id);
+    toast("Undo started", "ok"); d.close().then(() => openJob(j.job.id));
   }) }, "Undo removal");
   mount(d.body,
     h("div", { class: "row mb" }, r.undone_ts ? h("span", { class: "badge ok" }, `undone ${fmt.datetime(r.undone_ts)}`) : h("span", { class: "badge bad" }, "in quarantine"), r.errors ? h("span", { class: "badge warn" }, `${r.errors} errors`) : null, r.blocked?.length ? h("span", { class: "badge dim" }, `blocked: ${r.blocked.join(", ")}`) : null, h("span", { class: "muted small" }, `${fmt.datetime(r.ts)} · by ${r.requested_by || "?"}${r.reason ? ` · ${r.reason}` : ""}`), h("span", { class: "ml-auto" }), undoBtn),

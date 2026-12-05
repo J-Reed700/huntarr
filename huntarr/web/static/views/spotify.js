@@ -1,4 +1,4 @@
-import { api, h, mount, fmt, toast, action, busy, sel, setQuery, poll, navigate, link, refreshStatusSoon, setTopActions, modal, promptText, can, route } from "../app.js";
+import { api, h, mount, fmt, toast, action, busy, sel, setQuery, navigate, link, refreshStatusSoon, setTopActions, modal, promptText, can, route } from "../app.js";
 import { openWant, wantBadge, openAlbum, createTabs, statCard, debouncedInput } from "./_shared.js";
 
 const syncChecks = (container, key, on) => {
@@ -8,23 +8,23 @@ const syncChecks = (container, key, on) => {
 };
 
 export default {
-  async render(root, r) {
+  async render(root, r, scope) {
     const op = can("operator");
-    const defs = [["playlists", "Playlists"], ["albums", "Saved albums"], ["liked", "Liked songs"], ["artists", "Followed artists"]];
+    const defs = [["playlists", "Playlists", ["id"]], ["albums", "Saved albums"], ["liked", "Liked songs"], ["artists", "Followed artists"]];
     const head = h("div", {});
-    const tabCtl = createTabs(defs, r.q.tab || "playlists", (tab, { alive, out }) => ({
-      playlists: () => playlists(out, alive),
-      albums: () => albums(out, alive),
-      liked: () => liked(out, alive),
-      artists: () => artists(out, alive),
-    })[tab](), { switchQuery: { id: "" } });
+    const tabCtl = createTabs(scope, defs, r.q.tab || "playlists", (tab, { scope, out }) => ({
+      playlists: () => playlists(scope, out),
+      albums: () => albums(scope, out),
+      liked: () => liked(scope, out),
+      artists: () => artists(scope, out),
+    })[tab]());
     mount(root, h("div", { class: "page-head" }, h("div", {}, h("h1", {}, "Spotify"), h("div", { class: "sub" }, "Every playlist, saved album, liked song and followed artist — read from huntarr's local cache, annotated against beets. Pick what to hunt; the pass does the rest."))), head, tabCtl.el, tabCtl.out);
     if (op) setTopActions(h("button", { class: "btn sm", onClick: action(null, async () => { const r = await api("/api/spotify/sync", { scope: "all" }); toast(r.status === "started" ? "Sync started" : r.status === "cooldown" ? `Cooling down ${fmt.dur(r.cooldown_s)}` : "Sync already running", r.status === "started" ? "ok" : "warn"); }) }, "⟳ Sync all"));
 
     let lastHeadSig = "";
     async function paintHead() {
       let ov; try { ov = await api("/api/spotify/overview"); } catch { return; }
-      if (!root.isConnected) return;
+      if (!scope.alive()) return;
       tabCtl.paint({
         playlists: ov?.counts?.playlists,
         albums: ov?.counts?.saved_albums,
@@ -45,15 +45,15 @@ export default {
       else if (ov.stale) bar = h("div", { class: "notice info" }, h("div", { class: "body" }, "Cache is older than 24h — a pass will re-crawl", op ? h("span", {}, ", or ", h("button", { class: "btn xs", onClick: action(null, async () => { await api("/api/spotify/sync", { scope: "all" }); toast("Sync started", "ok"); }) }, "sync now")) : "."));
       mount(head, bar, h("div", { class: "row mb small muted" }, `${ov.playlists.total} playlists · ${ov.playlists.hunting} hunting · ${ov.playlists.mirroring} mirroring · wants from Spotify: ${w.wanted || 0} wanted, ${w.grabbed || 0} downloading, ${w.done || 0} done`));
     }
-    poll(paintHead, 6000);
+    scope.poll(paintHead, 6000);
 
     // ---------------- playlists ----------------
-    async function playlists(out, alive = () => out.isConnected) {
+    async function playlists(scope, out) {
       const curId = route().q.id;
-      if (curId) return playlistDetail(out, curId, alive);
+      if (curId) return playlistDetail(scope, out, curId);
       mount(out, h("div", { class: "skel" }, h("div"), h("div"), h("div")));
-      let res; try { res = await api("/api/spotify/playlists"); } catch (e) { if (alive()) mount(out, h("div", { class: "notice bad" }, e.message)); return; }
-      if (!alive()) return;
+      const res = await api("/api/spotify/playlists");
+      if (!scope.alive()) return;
       const q = h("input", { class: "input", placeholder: "filter playlists", style: { maxWidth: "280px" } });
       const list = h("div", {});
       const paint = () => {
@@ -61,7 +61,7 @@ export default {
         mount(list, h("div", { class: "table-wrap" }, h("table", { class: "table" }, h("thead", {}, h("tr", {}, h("th", {}, "Playlist"), h("th", { class: "num" }, "Tracks"), h("th", {}, "Cache"), h("th", {}, "Hunt"), h("th", {}, "Mirror"), h("th", {}, "Wants"), h("th", {}))),
           h("tbody", {}, ...rows.map(p => {
             const w = p.wants || {};
-            return h("tr", { class: "click", onClick: () => { setQuery({ id: p.spotify_id }); playlistDetail(out, p.spotify_id, alive); } },
+            return h("tr", { class: "click", onClick: () => { setQuery({ id: p.spotify_id }); playlistDetail(scope, out, p.spotify_id); } },
               h("td", {}, h("div", { class: "b" }, p.name), h("div", { class: "muted xs" }, p.owner || "")),
               h("td", { class: "num" }, p.track_count),
               h("td", {}, h("span", { class: "badge " + (p.tracks_state === "ok" ? "ok" : p.tracks_state ? "warn" : "dim") }, p.tracks_state || "not crawled"), p.tracks_synced_ts ? h("div", { class: "muted xs" }, fmt.ago(p.tracks_synced_ts)) : null),
@@ -72,21 +72,21 @@ export default {
       };
       q.addEventListener("input", paint);
       mount(out, h("div", { class: "hint mb" }, h("b", {}, "Hunt"), " feeds the playlist's albums into the want queue (default off — connecting Spotify can never mass-download). ", h("b", {}, "Mirror"), " recreates it in Navidrome from owned tracks. Open a playlist for track-level control."),
-        h("div", { class: "filterbar" }, q, op ? h("button", { class: "btn sm ghost ml-auto", onClick: () => pasteUrl(out, alive) }, "+ Add playlist by URL") : null), list);
+        h("div", { class: "filterbar" }, q, op ? h("button", { class: "btn sm ghost ml-auto", onClick: () => pasteUrl(scope, out) }, "+ Add playlist by URL") : null), list);
       paint();
     }
     function toggle(p, field, cls) {
       return h("button", { class: `toggle ${cls}` + (p[field] ? " on" : ""), disabled: !op, onClick: op ? action(null, async (e) => { e.stopPropagation(); const btn = e.currentTarget; /* null after the await — capture first */ const on = !btn.classList.contains("on"); const r = await api("/api/playlist_toggle", { id: p.spotify_id, field, value: on }); p[field] = on ? 1 : 0; btn.classList.toggle("on", on); if (field === "hunt") toast(on ? `Hunt on: ${r.added} new wants, ${r.moved} resurrected` : `Hunt off: ${r.moved} wants parked`, on ? "ok" : ""); refreshStatusSoon(); }) : (e) => e.stopPropagation() });
     }
-    function pasteUrl(out, alive) {
+    function pasteUrl(scope, out) {
       const inp = h("input", { class: "input", placeholder: "https://open.spotify.com/playlist/…" });
-      modal({ title: "Register a playlist", body: h("div", { class: "stack" }, h("p", { class: "hint" }, "Any playlist — yours or public. It appears in the roster with Hunt/Mirror off."), inp), actions: [{ label: "Add", cls: "primary", onClick: async () => { const r = await api("/api/resolve_url", { url: inp.value.trim() }); toast(r.detail || "added", "ok"); playlists(out, alive); } }] });
+      modal({ title: "Register a playlist", body: h("div", { class: "stack" }, h("p", { class: "hint" }, "Any playlist — yours or public. It appears in the roster with Hunt/Mirror off."), inp), actions: [{ label: "Add", cls: "primary", onClick: async () => { const r = await api("/api/resolve_url", { url: inp.value.trim() }); toast(r.detail || "added", "ok"); playlists(scope, out); } }] });
     }
 
-    async function playlistDetail(out, pid, alive = () => out.isConnected) {
+    async function playlistDetail(scope, out, pid) {
       mount(out, h("div", { class: "skel" }, h("div"), h("div"), h("div")));
-      let d; try { d = await api(`/api/spotify/playlist_tracks?id=${encodeURIComponent(pid)}`); } catch (e) { if (alive()) mount(out, h("div", { class: "notice bad" }, e.message)); return; }
-      if (!alive()) return;
+      const d = await api(`/api/spotify/playlist_tracks?id=${encodeURIComponent(pid)}`);
+      if (!scope.alive()) return;
       let mode = "tracks", filt = "all";
       const s = d.summary;
       const body = h("div", {});
@@ -113,7 +113,7 @@ export default {
         mount(body, rows.length ? h("div", { class: "table-wrap" }, table) : h("div", { class: "empty" }, "nothing matches"));
       };
       mount(out,
-        h("div", { class: "row mb" }, h("a", { class: "btn sm ghost", href: "#", onClick: (e) => { e.preventDefault(); setQuery({ id: "" }); playlists(out, alive); } }, "← Playlists"), h("h2", { style: { fontSize: "18px" } }, d.name), h("span", { class: "muted small" }, `${d.track_count} tracks · cache ${d.state || "?"} · ${d.synced_ts ? fmt.ago(d.synced_ts) : "never"}`),
+        h("div", { class: "row mb" }, h("a", { class: "btn sm ghost", href: "#", onClick: (e) => { e.preventDefault(); setQuery({ id: "" }); playlists(scope, out); } }, "← Playlists"), h("h2", { style: { fontSize: "18px" } }, d.name), h("span", { class: "muted small" }, `${d.track_count} tracks · cache ${d.state || "?"} · ${d.synced_ts ? fmt.ago(d.synced_ts) : "never"}`),
           h("span", { class: "ml-auto" }), h("label", { class: "toggle-row small" }, "Hunt ", toggle({ spotify_id: pid, hunt: d.hunt }, "hunt", "warn")), h("label", { class: "toggle-row small" }, "Mirror ", toggle({ spotify_id: pid, mirror: d.mirror }, "mirror", "good")),
           op ? h("button", { class: "btn sm", onClick: action(null, async () => { const r = await api("/api/spotify/sync", { scope: "playlist", id: pid }); toast(r.status, r.status === "started" ? "ok" : "warn"); }) }, "⟳ Refresh") : null),
         h("div", { class: "stats mb" },
@@ -129,9 +129,9 @@ export default {
     }
 
     // ---------------- saved albums ----------------
-    async function albums(out, alive = () => out.isConnected) {
+    async function albums(scope, out) {
       let q = "", sort = "name", filt = "", offset = 0, rows = [], total = 0, loadGen = 0;
-      const input = debouncedInput({ placeholder: "filter", style: { maxWidth: "260px" }, onInput: (v) => { q = v; load(); } });
+      const input = debouncedInput(scope, { placeholder: "filter", style: { maxWidth: "260px" }, onInput: (v) => { q = v; load(); } });
       const list = h("div", {});
       sel.configure("albums", [
         { label: "Hunt selected", role: "operator", onClick: async (items) => { const r = await api("/api/spotify/request", { items, source: "saved_albums" }); toast(`${r.added} queued · ${r.skipped_owned} owned`, "ok"); sel.clear(); refreshStatusSoon(); load(); } },
@@ -146,8 +146,8 @@ export default {
         const myGen = ++loadGen;
         const nextOffset = more ? offset + 100 : 0;
         let r;
-        try { r = await api(`/api/spotify/saved_albums?q=${encodeURIComponent(q)}&sort=${encodeURIComponent(sort)}&filter=${encodeURIComponent(filt)}&offset=${encodeURIComponent(nextOffset)}`); } catch (e) { if (myGen === loadGen && alive()) mount(list, h("div", { class: "notice bad" }, e.message)); return; }
-        if (myGen !== loadGen || !alive()) return;
+        try { r = await api(`/api/spotify/saved_albums?q=${encodeURIComponent(q)}&sort=${encodeURIComponent(sort)}&filter=${encodeURIComponent(filt)}&offset=${encodeURIComponent(nextOffset)}`); } catch (e) { if (myGen === loadGen && scope.alive()) mount(list, h("div", { class: "notice bad" }, e.message)); return; }
+        if (myGen !== loadGen || !scope.alive()) return;
         offset = nextOffset;
         rows = more ? rows.concat(r.albums) : r.albums; total = r.total; paint();
       }
@@ -162,9 +162,9 @@ export default {
     }
 
     // ---------------- liked ----------------
-    async function liked(out, alive = () => out.isConnected) {
+    async function liked(scope, out) {
       let q = "", filt = "", offset = 0, rows = [], total = 0, loadGen = 0;
-      const input = debouncedInput({ placeholder: "filter", style: { maxWidth: "260px" }, onInput: (v) => { q = v; load(); } });
+      const input = debouncedInput(scope, { placeholder: "filter", style: { maxWidth: "260px" }, onInput: (v) => { q = v; load(); } });
       const list = h("div", {});
       const key = (t) => t.want_key || t.album_id || `manual:${t.artist}:${t.album}`;
       const item = (t) => ({ want_key: t.want_key, album_id: t.album_id, artist: t.artist, album: t.album, year: t.year, album_total: t.album_total });
@@ -179,8 +179,8 @@ export default {
         const myGen = ++loadGen;
         const nextOffset = more ? offset + 100 : 0;
         let r;
-        try { r = await api(`/api/spotify/liked?q=${encodeURIComponent(q)}&filter=${encodeURIComponent(filt)}&offset=${encodeURIComponent(nextOffset)}`); } catch (e) { if (myGen === loadGen && alive()) mount(list, h("div", { class: "notice bad" }, e.message)); return; }
-        if (myGen !== loadGen || !alive()) return;
+        try { r = await api(`/api/spotify/liked?q=${encodeURIComponent(q)}&filter=${encodeURIComponent(filt)}&offset=${encodeURIComponent(nextOffset)}`); } catch (e) { if (myGen === loadGen && scope.alive()) mount(list, h("div", { class: "notice bad" }, e.message)); return; }
+        if (myGen !== loadGen || !scope.alive()) return;
         offset = nextOffset;
         rows = more ? rows.concat(r.tracks) : r.tracks; total = r.total;
         mount(list, h("div", { class: "muted small mb" }, `${fmt.num(rows.length)} of ${fmt.num(total)}`), h("div", { class: "table-wrap" }, h("table", { class: "table" }, h("thead", {}, h("tr", {}, op ? h("th", {}) : null, h("th", {}, "Track"), h("th", {}, "Album"), h("th", {}, "Artist"), h("th", { class: "num" }, "Time"), h("th", {}, "Library"), h("th", {}))),
@@ -193,16 +193,16 @@ export default {
     }
 
     // ---------------- artists ----------------
-    async function artists(out, alive = () => out.isConnected) {
+    async function artists(scope, out) {
       let q = "", loadGen = 0;
-      const input = debouncedInput({ placeholder: "filter", style: { maxWidth: "260px" }, onInput: (v) => { q = v; load(); } });
+      const input = debouncedInput(scope, { placeholder: "filter", style: { maxWidth: "260px" }, onInput: (v) => { q = v; load(); } });
       const list = h("div", {});
       mount(out, h("div", { class: "hint mb" }, "Artists you follow on Spotify. “Follow in huntarr” resolves the name on MusicBrainz and turns on release watching."), h("div", { class: "filterbar" }, input), list);
       async function load() {
         const myGen = ++loadGen;
         let r;
-        try { r = await api(`/api/spotify/artists?q=${encodeURIComponent(q)}`); } catch (e) { if (myGen === loadGen && alive()) mount(list, h("div", { class: "notice bad" }, e.message)); return; }
-        if (myGen !== loadGen || !alive()) return;
+        try { r = await api(`/api/spotify/artists?q=${encodeURIComponent(q)}`); } catch (e) { if (myGen === loadGen && scope.alive()) mount(list, h("div", { class: "notice bad" }, e.message)); return; }
+        if (myGen !== loadGen || !scope.alive()) return;
         mount(list, h("div", { class: "table-wrap" }, h("table", { class: "table" }, h("thead", {}, h("tr", {}, h("th", {}, "Artist"), h("th", {}, "Genres"), h("th", { class: "num" }, "Library albums"), h("th", {}, "huntarr"), h("th", {}))),
           h("tbody", {}, ...r.artists.map(a => h("tr", {}, h("td", { class: "b" }, a.name), h("td", { class: "muted small" }, (a.genres || "").split(",").slice(0, 3).join(", ")), h("td", { class: "num" }, a.library_albums ?? ""), h("td", {}, a.huntarr_followed ? h("span", { class: "badge ok" }, "following") : h("span", { class: "badge dim" }, "—")),
             h("td", {}, h("div", { class: "actions" }, op && !a.huntarr_followed ? h("button", { class: "btn xs primary", onClick: action(null, async () => { const r = await api("/api/follow_by_name", { name: a.name }); toast(r.added ? `Following ${r.name}` : "Already following", "ok"); load(); }) }, "Follow in huntarr") : null,

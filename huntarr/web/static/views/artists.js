@@ -1,22 +1,21 @@
-import { api, h, mount, fmt, toast, action, busy, navigate, link, cover, artUrl, sel, qs, can } from "../app.js";
+import { api, h, mount, fmt, toast, action, busy, navigate, link, cover, artUrl, sel, qs, can, route } from "../app.js";
 import { openMbArtist, requestBtn, ownedOrWant, removeDialog, blockButton, queueDownload, createTabs } from "./_shared.js";
-import { facetBar, facetParams, groupView, applyGroupPick, selectAllButton } from "./_filters.js";
+import { facetBar, facetParams, groupView, applyGroupPick, selectAllButton, FACET_KEYS } from "./_filters.js";
 
 export default {
-  async render(root, r) {
-    const defs = [["followed", "Followed"], ["library", "Library artists"], ["calendar", "Release calendar"]];
-    const tabCtl = createTabs(defs, r.q.tab || "followed", (tab, { alive, out }) => ({
-      followed: () => followedRoster(out, 0, alive),
-      library: () => libraryArtists(out, r, alive),
-      calendar: () => calendar(out, alive),
+  async render(root, r, scope) {
+    const defs = [["followed", "Followed"], ["library", "Library artists", FACET_KEYS], ["calendar", "Release calendar"]];
+    const tabCtl = createTabs(scope, defs, r.q.tab || "followed", (tab, { scope, out }) => ({
+      followed: () => followedRoster(scope, out),
+      library: () => libraryArtists(scope, out),
+      calendar: () => calendar(scope, out),
     })[tab]());
     mount(root, h("div", { class: "page-head" }, h("div", {}, h("h1", {}, "Artists"), h("div", { class: "sub" }, "Followed artists auto-want new releases (Lidarr's roster, replaced). Library artists are sourced from beets — the truth."))), tabCtl.el, tabCtl.out);
 
-    async function calendar(out, alive) {
+    async function calendar(scope, out) {
       mount(out, h("div", { class: "skel" }, h("div"), h("div")));
-      let res;
-      try { res = await api("/api/calendar"); } catch (e) { if (alive()) mount(out, h("div", { class: "notice bad" }, e.message)); return; }
-      if (!alive()) return;
+      const res = await api("/api/calendar");
+      if (!scope.alive()) return;
       const section = (title, rows) => h("div", { class: "card mb" }, h("h3", {}, title, h("span", { class: "right" }, `${rows.length}`)), rows.length ? h("div", { class: "list" }, ...rows.map(x => h("div", { class: "item" }, cover(artUrl(x.rgid), {}), h("div", { class: "main" }, h("div", { class: "t" }, `${x.artist} — ${x.album}`), h("div", { class: "s" }, x.date, x.rtype ? ` · ${x.rtype}` : "")), h("div", { class: "end" }, ownedOrWant(x), requestBtn(x))))) : h("div", { class: "empty small" }, "nothing"));
       mount(out, h("div", { class: "hint mb" }, "Releases from followed artists, discovered by the release watch. Subscribe to ", h("a", { href: "/calendar.ics", target: "_blank", rel: "noopener noreferrer" }, "/calendar.ics"), " from any calendar app."), section("Upcoming", res.upcoming), section("Recent (120 days)", res.recent));
     }
@@ -26,19 +25,20 @@ export default {
 
 export function openLibArtist(name) { navigate(link("library", {}, "artist", name)); }
 
-export async function libraryArtists(out, r = { q: {} }, alive = () => out.isConnected) {
+export async function libraryArtists(scope, out) {
   // Shared by Artists → Library artists and Library → Artists. Filters live in
   // the URL; multi-select feeds removal / blocklist / download.
-  const st = { q: r.q.q || "", filter: r.q.filter || "", genre: r.q.genre || "", decade: r.q.decade || "", added: r.q.added || "", sort: r.q.sort || "name", letter: r.q.letter || "", group: r.q.group || "", min_albums: r.q.min_albums || "", max_albums: r.q.max_albums || "" };
+  const query = route().q;
+  const st = { q: query.q || "", filter: query.filter || "", genre: query.genre || "", decade: query.decade || "", added: query.added || "", sort: query.sort || "name", letter: query.letter || "", group: query.group || "", min_albums: query.min_albums || "", max_albums: query.max_albums || "" };
   let offset = 0, rows = [], total = 0, loadGen = 0;
   sel.configure("artists", [
     { label: "Download", onClick: async (items) => { await queueDownload({ title: items.length === 1 ? items[0].name : `${items.length} artists`, artists: items.map(a => a.name) }); sel.clear(); } },
     { label: "Follow", role: "operator", onClick: async (items) => { let n = 0; for (const a of items) { const r = await api("/api/follow_by_name", { name: a.name }).catch(() => ({})); n += r.added ? 1 : 0; } toast(`${n} followed`, "ok"); sel.clear(); load(); } },
     { label: "Block", role: "operator", onClick: async (items) => { const r = await api("/api/library/blocklist", { add: items.map(a => a.name) }); toast(`${(r.added || []).length} blocked · ${r.wants_parked || 0} wants parked`, "ok"); sel.clear(); load(); } },
-    { label: "Remove…", cls: "danger", role: "operator", onClick: (items) => removeDialog({ artists: items.map(a => a.name), title: `${items.length} artists`, after: () => { sel.clear(); load(); } }) },
+    { label: "Remove…", cls: "danger", role: "operator", onClick: (items) => removeDialog({ scope, artists: items.map(a => a.name), title: `${items.length} artists`, after: () => { sel.clear(); load(); } }) },
   ]);
   const list = h("div", {});
-  const bar = facetBar(st, {
+  const bar = facetBar(scope, st, {
     search: "filter artists",
     selects: { genre: true, decade: true, added: true },
     chips: [["lossless", "Lossless", ["lossy", "mixed"]], ["lossy", "Lossy-only", ["lossless", "mixed"]], ["mixed", "Mixed", ["lossless", "lossy"]], ["incomplete", "Has incomplete"], ["one_album", "1 album"], ["one_track", "1 track"], ["nombid", "No MBID"], ["noartistid", "No artist MBID"], ["nogenre", "No genre"], ["followed", "Followed", ["unfollowed"]], ["unfollowed", "Not followed", ["followed"]], ["blocked", "Blocked", ["unblocked"]], ["unblocked", "Not blocked", ["blocked"]]],
@@ -63,8 +63,8 @@ export async function libraryArtists(out, r = { q: {} }, alive = () => out.isCon
     if (st.group) { mount(ctx); await groupView(list, { base: "/api/library/artists", state: st, unit: "artists", onPick: (k) => { if (k !== null) applyGroupPick(st, k); bar.rebuild(); load(); } }); return; }
     const nextOffset = more ? offset + 100 : 0;
     let res;
-    try { res = await api(`/api/library/artists${qs({ ...params(), offset: nextOffset })}`); } catch (e) { if (myGen === loadGen && alive()) mount(list, h("div", { class: "notice bad" }, e.message)); return; }
-    if (myGen !== loadGen || !alive()) return;
+    try { res = await api(`/api/library/artists${qs({ ...params(), offset: nextOffset })}`); } catch (e) { if (myGen === loadGen && scope.alive()) mount(list, h("div", { class: "notice bad" }, e.message)); return; }
+    if (myGen !== loadGen || !scope.alive()) return;
     offset = nextOffset;
     rows = more ? rows.concat(res.artists) : res.artists; total = res.total;
     mount(ctx, h("span", { class: "muted small" }, `${fmt.num(rows.length)} of ${fmt.num(total)} artists`), h("span", { class: "ml-auto" }),
@@ -83,7 +83,7 @@ export async function libraryArtists(out, r = { q: {} }, alive = () => out.isCon
           op && !a.followed ? h("button", { class: "btn xs", onClick: action(null, async (e) => { e.stopPropagation(); const r = await api("/api/follow_by_name", { name: a.name }); toast(r.added ? `Following ${r.name}` : "Already following", "ok"); a.followed = true; load(); }) }, "Follow") : null,
           h("button", { class: "btn xs", onClick: (e) => { e.stopPropagation(); navigate(link("discover", { q: a.name, kind: "artist" })); } }, "MB"),
           blockButton(a.name, a.blocked, { cls: "btn xs", after: (b) => { a.blocked = b; load(); } }),
-          op ? h("button", { class: "btn xs danger", onClick: (e) => { e.stopPropagation(); removeDialog({ artists: [a.name], title: a.name, after: () => load() }); } }, "Remove…") : null))))))),
+          op ? h("button", { class: "btn xs danger", onClick: (e) => { e.stopPropagation(); removeDialog({ scope, artists: [a.name], title: a.name, after: () => load() }); } }, "Remove…") : null))))))),
       rows.length < total ? h("button", { class: "btn mt", onClick: (e) => busy(e.currentTarget, load(true)) }, `Load more (${fmt.num(total - rows.length)} left)`) : null,
       !rows.length ? h("div", { class: "empty" }, "No artists match.") : null);
     withChecks();
@@ -92,12 +92,11 @@ export async function libraryArtists(out, r = { q: {} }, alive = () => out.isCon
   await load();
 }
 
-export async function followedRoster(out, _gen, isAlive = () => out.isConnected) {
+export async function followedRoster(scope, out) {
   // Followed-artist management. Shown on Artists → Followed AND Library → Artists → Following.
   mount(out, h("div", { class: "skel" }, h("div"), h("div")));
-  let r;
-  try { r = await api("/api/artists"); } catch (e) { if (isAlive()) mount(out, h("div", { class: "notice bad" }, e.message)); return; }
-  if (!isAlive()) return;
+  const r = await api("/api/artists");
+  if (!scope.alive()) return;
   const q = h("input", { class: "input", placeholder: "filter", style: { maxWidth: "280px" } });
   const list = h("div", {});
   const op = can("operator");
