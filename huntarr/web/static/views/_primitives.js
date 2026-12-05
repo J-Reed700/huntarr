@@ -1,5 +1,6 @@
 /* Shared UI primitives, badges, tabs, inputs, and job-waiter helper. */
-import { api, h, clear, mount, fmt, toast, confirm, artUrl, libArtUrl, sel, setQuery, loadError } from "../app.js";
+import { api, h, clear, mount, fmt, toast, confirm, artUrl, libArtUrl, sel, setQuery, loadError, sessionScope } from "../app.js";
+import { invalidateFacetCache } from "./_filters.js";
 
 export const quoteArg = (a) => (a === "" || /[\s"'\\]/.test(a)) ? JSON.stringify(a) : a;
 export const coverArtUrl = (a) => (a.has_art && (a.id || a.album_id)) ? libArtUrl(a.id || a.album_id) : (a.rgid ? artUrl(a.rgid) : "");
@@ -77,6 +78,9 @@ export function createTabs(scope, defs, initialTab, onSwitch) {
   return { el, out, get tab() { return tab; }, paint, go, switchTo };
 }
 
+// Every beets run the UI starts goes through here. An applied run can retag
+// or remove albums, so once its job is done the genre/type facets are
+// refetched, whether or not the sheet that started it is still open.
 export async function confirmBeetsRun(body, label = "Run") {
   let res;
   try {
@@ -88,6 +92,7 @@ export async function confirmBeetsRun(body, label = "Run") {
       res = await api("/api/beets/run", { ...body, confirm_count: n });
     } else throw e;
   }
+  if (body.apply && res?.ok && res.job) waitForJob(sessionScope(), res.job.id).then((done) => { if (done) invalidateFacetCache(); });
   return res;
 }
 
