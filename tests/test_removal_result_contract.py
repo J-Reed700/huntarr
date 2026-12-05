@@ -12,6 +12,7 @@ import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 from huntarr import libops
 from huntarr.helpers import library_remove
@@ -43,6 +44,47 @@ class RemovalResultContractTests(unittest.TestCase):
         libops.start_removal(self.cfg, jobs, plan, block=True, reason="", requested_by="t",
                              drop_wants=False, unfollow=False)
         self.assertNotIn("--block", jobs.started[0]["argv"], "OPS-7: libops passes an ignored --block")
+
+    def test_every_key_of_a_preflight_and_a_dry_run_is_one_the_helper_names(self) -> None:
+        """m7: libops read the preflight's "quarantine"/"free_bytes" and a dry
+        run's counts by bare strings the helper declared nowhere."""
+        _, preflight = self.lib.run("--preflight")
+        _, dry_run = self.lib.run("--artist=A")
+        named = {v for k, v in vars(library_remove.Result).items() if k.isupper()}
+
+        emitted = set(preflight) | set(preflight["quarantine"]) | set(dry_run)
+
+        self.assertLessEqual(emitted, named, f"m7: keys the helper emits but never names: {emitted - named}")
+
+    def test_every_key_of_a_runs_entries_is_one_the_helper_names(self) -> None:
+        """m7: libops read a run's entries (row, moved, error, art_dst, ...) by
+        bare strings."""
+        self.lib.run("--artist=A", "--apply")
+        run = library_remove.load_run(self.lib.manifest())
+        entry = getattr(library_remove, "Entry", None)
+        named = {v for k, v in vars(entry).items() if k.isupper()} if entry else set()
+
+        keys = {k for name in ("items", "albums", "extras") for e in run[name] for k in e}
+
+        self.assertLessEqual(keys | {"items", "albums", "extras", "errors"}, named,
+                             "m7: a run's entries carry keys the helper never names")
+
+    def test_the_helper_and_the_preflight_want_the_same_room(self) -> None:
+        """m8: libops asked for the plan's bytes x 1.05 + 1 GB free, the helper
+        for its bytes x 1.05: a removal the UI refuses could run, and the other
+        way round. Both must apply one rule."""
+        room = SimpleNamespace(total=10**12, used=0, free=500_000_000)
+        with mock.patch.object(library_remove.shutil, "disk_usage", return_value=room):
+            _, preflight = self.lib.run("--preflight")
+            _, dry_run = self.lib.run("--artist=A")
+            _, applied = self.lib.run("--artist=A", "--apply")
+        docker = mock.MagicMock(available=True)
+        docker.exec_run.return_value = {"exit_code": 0, "output": "RESULT " + json.dumps(preflight)}
+        with mock.patch.object(libops, "DockerClient", return_value=docker):
+            ui = libops.removal_preflight(self.cfg, force=True, need_bytes=dry_run["bytes"])
+
+        self.assertEqual(applied["ok"], ui["ok"],
+                         f"m8: the helper and libops disagree on room: helper {applied}, libops {ui}")
 
     def test_a_removal_summary_names_no_blocked_artists(self) -> None:
         """m11: no run records "blocked", and undo unblocks no one, yet the

@@ -43,9 +43,16 @@ import sqlite3
 import sys
 import tempfile
 import time
+from collections import Counter
+from collections.abc import Iterable, Iterator
 from pathlib import Path
+from typing import NamedTuple
 
 HUGE = 5000
+# Every run lives in <quarantine>/PRUNE_SUBDIR/<run id>, named as RUN_ID_RE
+# matches (the hex part is absent from runs made before it was added).
+PRUNE_SUBDIR = "library_prune"
+RUN_ID_RE = re.compile(r"^\d{8}_\d{6}_(?:[0-9a-f]{4}_)?[a-z0-9-]{1,40}$")
 JOURNAL_NAME = "journal.jsonl"
 # A copy in progress sits beside its destination under this suffix, so a
 # copy cut short never sits at the destination and the next run can find it.
@@ -66,8 +73,8 @@ AUDIO_EXTS = frozenset({
 
 
 class Result:
-    """Keys of the final ``RESULT {json}`` line of a removal or an undo.
-    huntarr.libops reads the line through these names."""
+    """Keys of the final ``RESULT {json}`` line of a preflight, a removal or
+    an undo, dry run or not. huntarr.libops reads the line through these names."""
     OK = "ok"
     ERROR = "error"
     ERRORS = "errors"
@@ -81,14 +88,100 @@ class Result:
     ITEMS_RESTORED = "items_restored"
     ALBUMS_RESTORED = "albums_restored"
     CONFLICTS = "conflicts"
+    # a dry run's counts
+    DRY_RUN = "dry_run"
+    TRACKS = "tracks"
+    ALBUMS = "albums"
+    ITEMS = "items"
+    # a preflight's
+    DB = "db"
+    MUSIC_ROOT = "music_root"
+    QUARANTINE = "quarantine"
+    PATH = "path"
+    FREE_BYTES = "free_bytes"
 
 
-def fingerprint(item_ids, album_ids) -> str:
-    """Identity of a resolved removal: the preview shows it, the job must match it."""
+class Entry:
+    """Keys of a run as load_run returns it: its lists of entries, and the
+    fields of those. huntarr.libops reads runs through these names."""
+    ITEMS = "items"
+    ALBUMS = "albums"
+    EXTRAS = "extras"
+    ERRORS = "errors"
+    OP = "op"
+    ITEM_ID = "item_id"
+    ALBUM_ID = "album_id"
+    SRC = "src"
+    DST = "dst"
+    ROW = "row"
+    ATTRS = "attrs"
+    ALBUM = "album"
+    ART_SRC = "art_src"
+    ART_DST = "art_dst"
+    MOVED = "moved"
+    ERROR = "error"
+
+
+def space_needed(nbytes: int) -> int:
+    """The free space a removal of *nbytes* needs in quarantine: the libops
+    preflight asks it of the plan's estimate, the job of the files' sizes."""
+    return int(nbytes * 1.05) + 1_000_000_000
+
+
+class Targets(NamedTuple):
+    """What a removal request resolves to in beets."""
+    items: dict[int, sqlite3.Row]       # item id -> row
+    albums: dict[int, sqlite3.Row]      # album id -> row, of every album requested or touched
+    full: set[int]                      # albums the removal empties
+    partial: set[int]                   # albums it leaves tracks in
+    counts: dict[int, int]              # album touched by tracks only -> its tracks in beets
+
+
+def _chunks(values: list) -> Iterator[tuple[list, str]]:
+    """*values* in slices that stay under SQLite's bound-parameter limit, each
+    with its ``?,?,...`` placeholders."""
+    for i in range(0, len(values), 400):
+        chunk = values[i:i + 400]
+        yield chunk, ",".join("?" * len(chunk))
+
+
+def _rows_in(conn: sqlite3.Connection, table: str, column: str, values: Iterable) -> Iterator[sqlite3.Row]:
+    for chunk, marks in _chunks(list(values)):
+        yield from conn.execute(f"SELECT * FROM {table} WHERE {column} IN ({marks})", chunk)
+
+
+def resolve_targets(conn: sqlite3.Connection, artists: list[str], album_ids: list[int],
+                    item_ids: list[int]) -> Targets:
+    """Resolve a removal request: the artists' albums and tracks, the albums
+    and their tracks, the tracks; then which albums lose every track. The
+    preview (huntarr.libquery) and the job both resolve through this, so the
+    job removes exactly what the preview fingerprinted. *conn* yields Rows."""
+    albums = {r["id"]: r for col, vals in (("albumartist", artists), ("id", album_ids))
+              for r in _rows_in(conn, "albums", col, vals)}
+    items = {r["id"]: r for col, vals in (("albumartist", artists), ("album_id", album_ids), ("id", item_ids))
+             for r in _rows_in(conn, "items", col, vals)}
+    mine = Counter(r["album_id"] for r in items.values() if r["album_id"])
+    counts: dict[int, int] = {}
+    for chunk, marks in _chunks(sorted(set(mine) - set(albums))):
+        counts.update(conn.execute(f"SELECT album_id, COUNT(*) FROM items WHERE album_id IN ({marks})"
+                                   " GROUP BY album_id", chunk).fetchall())
+    full = set(albums) | {aid for aid, total in counts.items() if mine[aid] >= total}
+    partial = set(mine) - full
+    albums.update((r["id"], r) for r in _rows_in(conn, "albums", "id", sorted((full | partial) - set(albums))))
+    return Targets(items, albums, full, partial, counts)
+
+
+def fingerprint(targets: Targets) -> str:
+    """Identity of a resolved removal: the preview shows it, the job must match
+    it. A track counts by its id and path, an album by its id and when beets
+    added it, so a row that took a previewed row's id does not match."""
     h = hashlib.sha256()
-    h.update(",".join(map(str, sorted(item_ids))).encode())
+    for iid in sorted(targets.items):
+        h.update(f"{iid}={_dec(targets.items[iid]['path'])!r}\n".encode())
     h.update(b"|")
-    h.update(",".join(map(str, sorted(album_ids))).encode())
+    for aid in sorted(targets.full):
+        album = targets.albums.get(aid)
+        h.update(f"{aid}={album['added'] if album else None!r}\n".encode())
     return h.hexdigest()[:16]
 
 
@@ -176,17 +269,18 @@ class _Journal:
 
     def error(self, ref: str, message: str) -> None:
         self.errors.append(message)
-        self.write({"op": "error", "ref": ref, "error": message})
+        self.write({Entry.OP: "error", "ref": ref, Entry.ERROR: message})
 
     def close(self) -> None:
         self._fh.close()
 
 
-_ENTRY_LISTS = {"item": "items", "album": "albums", "extra": "extras"}
+_ENTRY_LISTS = {"item": Entry.ITEMS, "album": Entry.ALBUMS, "extra": Entry.EXTRAS}
+_ENTRY_IDS = {"item": Entry.ITEM_ID, "album": Entry.ALBUM_ID, "extra": Entry.SRC}
 
 
 def _entry_ref(op: str, entry: dict) -> str:
-    return f"{op}:{entry['src'] if op == 'extra' else entry[op + '_id']}"
+    return f"{op}:{entry[_ENTRY_IDS[op]]}"
 
 
 def _run_entries(manifest: dict, run_dir: Path) -> dict:
@@ -194,8 +288,8 @@ def _run_entries(manifest: dict, run_dir: Path) -> dict:
     its journal, or read inline from a manifest that predates the journal."""
     journal = run_dir / JOURNAL_NAME
     if not journal.is_file():
-        return {k: manifest.get(k) or [] for k in ("items", "albums", "extras", "errors")}
-    out: dict = {"items": [], "albums": [], "extras": [], "errors": []}
+        return {k: manifest.get(k) or [] for k in (Entry.ITEMS, Entry.ALBUMS, Entry.EXTRAS, Entry.ERRORS)}
+    out: dict = {Entry.ITEMS: [], Entry.ALBUMS: [], Entry.EXTRAS: [], Entry.ERRORS: []}
     failed: dict[str, str] = {}
     with open(journal, encoding="utf-8") as fh:
         for line in fh:
@@ -203,16 +297,16 @@ def _run_entries(manifest: dict, run_dir: Path) -> dict:
                 rec = json.loads(line)
             except ValueError:
                 continue        # a torn last record: its change never started
-            op = rec.get("op")
+            op = rec.get(Entry.OP)
             if op == "error":
-                out["errors"].append(rec["error"])
-                failed[rec["ref"]] = rec["error"]
+                out[Entry.ERRORS].append(rec[Entry.ERROR])
+                failed[rec["ref"]] = rec[Entry.ERROR]
             elif op in _ENTRY_LISTS:
                 out[_ENTRY_LISTS[op]].append(rec)
     for op, name in _ENTRY_LISTS.items():
         for entry in out[name]:
-            entry["error"] = failed.get(_entry_ref(op, entry))
-            entry["moved"] = entry["error"] is None
+            entry[Entry.ERROR] = failed.get(_entry_ref(op, entry))
+            entry[Entry.MOVED] = entry[Entry.ERROR] is None
     return out
 
 
@@ -316,9 +410,9 @@ def _preflight(db_path: Path, music_root: Path, quarantine_root: Path, required_
 
     return {
         Result.OK: True,
-        "db": str(db_path),
-        "music_root": str(music_root),
-        "quarantine": {"path": str(quarantine_root), "free_bytes": free_bytes},
+        Result.DB: str(db_path),
+        Result.MUSIC_ROOT: str(music_root),
+        Result.QUARANTINE: {Result.PATH: str(quarantine_root), Result.FREE_BYTES: free_bytes},
     }
 
 
@@ -468,118 +562,31 @@ def _run_remove(
     conn = sqlite3.connect(str(db_path), timeout=30.0)
     conn.row_factory = sqlite3.Row
     try:
-        target_albums: dict[int, sqlite3.Row] = {}
-        target_items: dict[int, sqlite3.Row] = {}
-
-        for name in artists:
-            for r in conn.execute("SELECT * FROM albums WHERE albumartist=?", (name,)):
-                target_albums[r["id"]] = r
-            for r in conn.execute("SELECT * FROM items WHERE albumartist=?", (name,)):
-                target_items[r["id"]] = r
-
-        for aid in album_ids:
-            r = conn.execute("SELECT * FROM albums WHERE id=?", (aid,)).fetchone()
-            if r:
-                target_albums[r["id"]] = r
-            for ir in conn.execute("SELECT * FROM items WHERE album_id=?", (aid,)):
-                target_items[ir["id"]] = ir
-
-        for iid in item_ids:
-            ir = conn.execute("SELECT * FROM items WHERE id=?", (iid,)).fetchone()
-            if ir:
-                target_items[ir["id"]] = ir
-
-        # Determine which touched albums lose all of their items — the same
-        # rule as huntarr.libquery.removal_targets, so the fingerprints agree.
-        touched_aids = {r["album_id"] for r in target_items.values() if r["album_id"]}
-        full_album_ids: set[int] = set(target_albums.keys())
-        for aid in touched_aids - full_album_ids:
-            total = conn.execute("SELECT COUNT(*) FROM items WHERE album_id=?", (aid,)).fetchone()[0]
-            mine = sum(1 for r in target_items.values() if r["album_id"] == aid)
-            if total > 0 and mine >= total:
-                full_album_ids.add(aid)
-                ar = conn.execute("SELECT * FROM albums WHERE id=?", (aid,)).fetchone()
-                if ar:
-                    target_albums[aid] = ar
-
-        if expect_fingerprint and fingerprint(target_items, full_album_ids) != expect_fingerprint:
-            _emit_result({
-                Result.OK: False,
-                Result.ERROR: "the library changed since the preview — nothing was removed; review again",
-            })
+        targets = resolve_targets(conn, artists, album_ids, item_ids)
+        why = _refusal(targets, expect_fingerprint, allow_huge)
+        if why:
+            _emit_result({Result.OK: False, Result.ERROR: why})
             return 1
-
-        if not target_items and not target_albums:
-            _emit_result({Result.OK: False, Result.ERROR: "no matching items or albums in beets DB"})
-            return 1
-
-        if len(target_items) > HUGE and not allow_huge:
-            _emit_result({
-                Result.OK: False,
-                Result.ERROR: f"refusing to remove {len(target_items)} tracks without --allow-huge",
-            })
-            return 1
-
-        est_bytes = 0
-        for r in target_items.values():
-            p = Path(_dec(r["path"]))
-            try:
-                est_bytes += p.stat().st_size
-            except OSError:
-                pass
-
+        est_bytes = _size_on_disk(targets.items.values())
         if not apply:
-            _emit_result({
-                Result.OK: True,
-                "dry_run": True,
-                "tracks": len(target_items),
-                "albums": len(full_album_ids),
-                "bytes": est_bytes,
-            })
+            _emit_result({Result.OK: True, Result.DRY_RUN: True, Result.TRACKS: len(targets.items),
+                          Result.ALBUMS: len(targets.full), Result.BYTES: est_bytes})
             return 0
-
-        free_bytes = pf["quarantine"]["free_bytes"]
-        if free_bytes < est_bytes * 1.05:
-            _emit_result({
-                Result.OK: False,
-                Result.ERROR: f"insufficient free space on quarantine ({free_bytes} < {int(est_bytes * 1.05)})",
-            })
+        free_bytes = pf[Result.QUARANTINE][Result.FREE_BYTES]
+        if free_bytes < space_needed(est_bytes):
+            _emit_result({Result.OK: False, Result.ERROR: f"insufficient free space on quarantine"
+                          f" ({free_bytes} < {space_needed(est_bytes)} bytes needed)"})
             return 1
 
-        # where an undo killed mid-copy left the partial of a file it restored
-        _drop_partials({Path(_dec(r["path"])).parent for r in target_items.values()})
-        label_seed = artists[0] if artists else (
-            next((_dec(a["albumartist"]) for a in target_albums.values() if a["albumartist"]), "selection")
-        )
-        run_id = f"{_dt.datetime.now():%Y%m%d_%H%M%S}_{secrets.token_hex(2)}_{_slug(label_seed)}"
-        run_dir = quarantine_root / "library_prune" / run_id
-        for d in _make_dirs(run_dir):
-            _fsync_dir(d)
-        manifest_path = run_dir / "manifest.json"
-
-        plan_artists = sorted({
-            _dec(r["albumartist"]) for r in target_items.values() if r["albumartist"]
-        } | {
-            _dec(a["albumartist"]) for a in target_albums.values() if a["albumartist"]
-        })
-
-        manifest: dict = {
-            "id": run_id,
-            "job_id": job_id,
-            "ts": int(time.time()),
-            "requested_by": requested_by,
-            "reason": reason,
+        manifest_path, manifest = _open_run(quarantine_root, targets, {
+            "job_id": job_id, "requested_by": requested_by, "reason": reason,
             "targets": {"artists": artists, "album_ids": album_ids, "item_ids": item_ids},
-            "plan": {"artists": plan_artists, "bytes": est_bytes},
-            "undone_ts": None,
-        }
-        _atomic_write_json(manifest_path, manifest)
-
-        journal = _Journal(run_dir / JOURNAL_NAME)
+            "plan": {"artists": _artists_of(targets), "bytes": est_bytes},
+        })
+        journal = _Journal(manifest_path.parent / JOURNAL_NAME)
         try:
-            result = _Removal(conn, journal, music_root, run_dir).run(
-                target_items, {aid: target_albums[aid] for aid in full_album_ids if aid in target_albums},
-            )
+            result = _Removal(conn, journal, music_root, manifest_path.parent).run(
+                targets.items, _full_albums(targets))
         finally:
             journal.close()
         result[Result.MANIFEST] = str(manifest_path)
@@ -589,6 +596,52 @@ def _run_remove(
         return 0 if result[Result.OK] else 1
     finally:
         conn.close()
+
+
+def _refusal(targets: Targets, expect_fingerprint: str, allow_huge: bool) -> str:
+    """Why the resolved removal must not run, or ''."""
+    if expect_fingerprint and fingerprint(targets) != expect_fingerprint:
+        return "the library changed since the preview — nothing was removed; review again"
+    if not targets.items and not targets.albums:
+        return "no matching items or albums in beets DB"
+    if len(targets.items) > HUGE and not allow_huge:
+        return f"refusing to remove {len(targets.items)} tracks without --allow-huge"
+    return ""
+
+
+def _size_on_disk(items: Iterable[sqlite3.Row]) -> int:
+    total = 0
+    for r in items:
+        with contextlib.suppress(OSError):
+            total += Path(_dec(r["path"])).stat().st_size
+    return total
+
+
+def _full_albums(targets: Targets) -> dict[int, sqlite3.Row]:
+    return {aid: row for aid, row in targets.albums.items() if aid in targets.full}
+
+
+def _artists_of(targets: Targets) -> list[str]:
+    rows = [*targets.items.values(), *_full_albums(targets).values()]
+    return sorted({_dec(r["albumartist"]) for r in rows if r["albumartist"]})
+
+
+def _open_run(quarantine_root: Path, targets: Targets, record: dict) -> tuple[Path, dict]:
+    """Make the run's folder in quarantine and write its manifest, made of
+    *record*; returns the manifest's path and the manifest."""
+    # where an undo killed mid-copy left the partial of a file it restored
+    _drop_partials({Path(_dec(r["path"])).parent for r in targets.items.values()})
+    artists = record["targets"]["artists"]
+    label_seed = artists[0] if artists else next(
+        (_dec(a["albumartist"]) for a in _full_albums(targets).values() if a["albumartist"]), "selection")
+    run_id = f"{_dt.datetime.now():%Y%m%d_%H%M%S}_{secrets.token_hex(2)}_{_slug(label_seed)}"
+    run_dir = quarantine_root / PRUNE_SUBDIR / run_id
+    for d in _make_dirs(run_dir):
+        _fsync_dir(d)
+    manifest_path = run_dir / "manifest.json"
+    manifest = {"id": run_id, "ts": int(time.time()), **record, "undone_ts": None}
+    _atomic_write_json(manifest_path, manifest)
+    return manifest_path, manifest
 
 
 def _leftovers(folder: Path) -> list[Path] | None:
@@ -672,9 +725,9 @@ class _Removal:
             album = self._conn.execute(
                 f"SELECT {self._album_cols} FROM albums WHERE id=?", (row["album_id"],)
             ).fetchone()
-            self._journal.write({"op": "item", "item_id": iid, "src": src_str, "dst": str(dst),
-                                 "row": _enc_row(row), "attrs": attrs,
-                                 "album": _enc_row(album) if album else None})
+            self._journal.write({Entry.OP: "item", Entry.ITEM_ID: iid, Entry.SRC: src_str, Entry.DST: str(dst),
+                                 Entry.ROW: _enc_row(row), Entry.ATTRS: attrs,
+                                 Entry.ALBUM: _enc_row(album) if album else None})
             _move_exact(src, dst)
         except (OSError, sqlite3.Error) as exc:
             self._journal.error(f"item:{iid}", f"item {iid}: {exc}")
@@ -699,8 +752,8 @@ class _Removal:
             _enc_row(a)
             for a in self._conn.execute("SELECT key, value FROM album_attributes WHERE entity_id=?", (aid,))
         ]
-        self._journal.write({"op": "album", "album_id": aid, "row": _enc_row(row), "attrs": attrs,
-                             "art_src": art_src or None, "art_dst": str(art_dst) if art_dst else None})
+        self._journal.write({Entry.OP: "album", Entry.ALBUM_ID: aid, Entry.ROW: _enc_row(row), Entry.ATTRS: attrs,
+                             Entry.ART_SRC: art_src or None, Entry.ART_DST: str(art_dst) if art_dst else None})
         moved = None
         if art_dst:
             try:
@@ -726,7 +779,7 @@ class _Removal:
                 continue
             for f in files:
                 dst = self._dest(f)
-                self._journal.write({"op": "extra", "src": str(f), "dst": str(dst)})
+                self._journal.write({Entry.OP: "extra", Entry.SRC: str(f), Entry.DST: str(dst)})
                 try:
                     _move_exact(f, dst)
                 except OSError as exc:
@@ -790,18 +843,18 @@ class _Undo:
         self.problems: list[str] = []
 
     def replay(self, entries: dict) -> None:
-        with_tracks = {it["row"].get("album_id") for it in entries["items"]}
-        for a in entries["albums"]:
-            self._attempt(f"album {a['album_id']}", self._album, a, a["album_id"] in with_tracks)
-        items = entries["items"]
+        with_tracks = {it[Entry.ROW].get("album_id") for it in entries[Entry.ITEMS]}
+        for a in entries[Entry.ALBUMS]:
+            self._attempt(f"album {a[Entry.ALBUM_ID]}", self._album, a, a[Entry.ALBUM_ID] in with_tracks)
+        items = entries[Entry.ITEMS]
         for idx, it in enumerate(items, 1):
-            self._attempt(f"item {it['item_id']}", self._item, it)
+            self._attempt(f"item {it[Entry.ITEM_ID]}", self._item, it)
             if idx % 20 == 0 or idx == len(items):
                 print(f"[{idx}/{len(items)}] restored {self.counts[Result.FILES]} files", flush=True)
         for aid in self._waiting:
             self.problems.append(f"album {aid}: not restored — none of its tracks came back")
-        for ex in entries["extras"]:
-            self._attempt(f"extra {ex['src']}", self._extra, ex)
+        for ex in entries[Entry.EXTRAS]:
+            self._attempt(f"extra {ex[Entry.SRC]}", self._extra, ex)
 
     def _attempt(self, label: str, step, *args) -> None:
         try:
@@ -847,11 +900,11 @@ class _Undo:
         return found[0] if found else None
 
     def _album(self, entry: dict, has_tracks: bool) -> None:
-        aid = self._find_album(_dec_row(entry["row"]), entry["album_id"])
+        aid = self._find_album(_dec_row(entry[Entry.ROW]), entry[Entry.ALBUM_ID])
         if aid is not None:
             self._album_back(entry, aid)
         elif has_tracks:        # made with the first of its tracks that comes back
-            self._waiting[entry["album_id"]] = entry
+            self._waiting[entry[Entry.ALBUM_ID]] = entry
         else:
             aid = self._insert_album(entry)
             self._conn.commit()
@@ -859,15 +912,15 @@ class _Undo:
             self._album_back(entry, aid)
 
     def _insert_album(self, entry: dict) -> int:
-        aid = _insert_row(self._conn, "albums", _dec_row(entry["row"]))
-        self._insert_attrs("album_attributes", aid, entry.get("attrs"))
+        aid = _insert_row(self._conn, "albums", _dec_row(entry[Entry.ROW]))
+        self._insert_attrs("album_attributes", aid, entry.get(Entry.ATTRS))
         return aid
 
     def _album_back(self, entry: dict, aid: int) -> None:
         """*entry*'s album is in beets as *aid*: its tracks go there, its art back."""
-        self._album_ids[entry["album_id"]] = aid
-        if entry.get("art_src") and entry.get("art_dst"):
-            self._restore_file(entry["art_src"], entry["art_dst"])
+        self._album_ids[entry[Entry.ALBUM_ID]] = aid
+        if entry.get(Entry.ART_SRC) and entry.get(Entry.ART_DST):
+            self._restore_file(entry[Entry.ART_SRC], entry[Entry.ART_DST])
 
     def _album_for(self, entry: dict, row: dict) -> int | None:
         """The album id a restored item belongs under now: where its own album
@@ -875,55 +928,55 @@ class _Undo:
         aid = row.get("album_id")
         if not aid or aid in self._album_ids:
             return self._album_ids.get(aid, aid)
-        if "album" not in entry:        # recorded before the journal: the id, and the track's own tags
+        if Entry.ALBUM not in entry:    # recorded before the journal: the id, and the track's own tags
             now = self._conn.execute("SELECT albumartist, album FROM albums WHERE id=?", (aid,)).fetchone()
             found = aid if now and tuple(now) == (row.get("albumartist"), row.get("album")) else None
-        elif entry["album"]:            # the album as it was at removal
-            found = self._find_album(_dec_row(entry["album"]), aid)
+        elif entry[Entry.ALBUM]:        # the album as it was at removal
+            found = self._find_album(_dec_row(entry[Entry.ALBUM]), aid)
         else:                           # it had no album row then: nor may another have its id now
             found = None if self._conn.execute("SELECT 1 FROM albums WHERE id=?", (aid,)).fetchone() else aid
         if found is None:
             raise _Refused(Result.CONFLICTS, "its album is not in beets — undo the later removal that"
-                           f" took it first, or import it from {Path(entry['dst']).parent}")
+                           f" took it first, or import it from {Path(entry[Entry.DST]).parent}")
         return found
 
     def _item(self, entry: dict) -> None:
         # error: the run kept this row. Not moved (only in runs from before the
         # journal): the run dropped the row of a file that was already gone.
-        if entry["error"]:
-            if Path(entry["dst"]).is_file():
-                self._restore_file(entry["src"], entry["dst"])
+        if entry[Entry.ERROR]:
+            if Path(entry[Entry.DST]).is_file():
+                self._restore_file(entry[Entry.SRC], entry[Entry.DST])
             return
-        if entry["src"] in self._item_paths:      # beets tracks that path (still, or again)
-            if entry["moved"]:
-                self._restore_file(entry["src"], entry["dst"])
+        if entry[Entry.SRC] in self._item_paths:    # beets tracks that path (still, or again)
+            if entry[Entry.MOVED]:
+                self._restore_file(entry[Entry.SRC], entry[Entry.DST])
             return
-        row = _dec_row(entry["row"])
+        row = _dec_row(entry[Entry.ROW])
         album = self._waiting.get(row.get("album_id"))
         if album is None:
             row["album_id"] = self._album_for(entry, row)
-        if entry["moved"]:
-            self._restore_file(entry["src"], entry["dst"])
+        if entry[Entry.MOVED]:
+            self._restore_file(entry[Entry.SRC], entry[Entry.DST])
         if album is not None:
             row["album_id"] = self._insert_album(album)
         iid = _insert_row(self._conn, "items", row)
-        self._insert_attrs("item_attributes", iid, entry.get("attrs"))
+        self._insert_attrs("item_attributes", iid, entry.get(Entry.ATTRS))
         self._conn.commit()
-        self._item_paths.add(entry["src"])
+        self._item_paths.add(entry[Entry.SRC])
         self.counts[Result.ITEMS_RESTORED] += 1
         if album is not None:
-            del self._waiting[album["album_id"]]
+            del self._waiting[album[Entry.ALBUM_ID]]
             self.counts[Result.ALBUMS_RESTORED] += 1
-            self._attempt(f"album {album['album_id']}", self._album_back, album, row["album_id"])
+            self._attempt(f"album {album[Entry.ALBUM_ID]}", self._album_back, album, row["album_id"])
 
     def _extra(self, entry: dict) -> None:
-        self._restore_file(entry["src"], entry["dst"])
+        self._restore_file(entry[Entry.SRC], entry[Entry.DST])
 
 
 def _entry_dirs(entries: dict) -> set[Path]:
     """Every directory a run's moves, or their undo, wrote to."""
-    pairs = [(e["src"], e["dst"]) for e in entries["items"] + entries["extras"]]
-    pairs += [(a["art_src"], a["art_dst"]) for a in entries["albums"] if a.get("art_dst")]
+    pairs = [(e[Entry.SRC], e[Entry.DST]) for e in entries[Entry.ITEMS] + entries[Entry.EXTRAS]]
+    pairs += [(a[Entry.ART_SRC], a[Entry.ART_DST]) for a in entries[Entry.ALBUMS] if a.get(Entry.ART_DST)]
     return {Path(p).parent for pair in pairs for p in pair}
 
 
@@ -943,9 +996,9 @@ def _run_undo(db_path: Path, manifest_path: Path, *, apply: bool) -> int:
     if not apply:
         _emit_result({
             Result.OK: True,
-            "dry_run": True,
-            "items": len(entries["items"]),
-            "albums": len(entries["albums"]),
+            Result.DRY_RUN: True,
+            Result.ITEMS: len(entries[Entry.ITEMS]),
+            Result.ALBUMS: len(entries[Entry.ALBUMS]),
         })
         return 0
 
