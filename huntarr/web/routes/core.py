@@ -56,6 +56,8 @@ def status(ctx: Ctx):
         {
             "apply": cfg.apply,
             "counts": counts,
+            # The statuses counted as open (still wanted) everywhere: queue, Spotify views, CLI.
+            "open_statuses": list(domain.OPEN_STATUSES),
             "heartbeat": heartbeat,
             "spotify": spotify,
             "interval": cfg.interval,

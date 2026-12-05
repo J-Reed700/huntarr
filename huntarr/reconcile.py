@@ -17,6 +17,7 @@ from huntarr.notify import Notifier
 from huntarr.ports import LibraryOracle, TransferClient
 from huntarr.slskd_client import SlskdError, norm_dir
 from huntarr.state import HuntarrState, Want
+from huntarr.ytmusic import MAX_DOWNLOAD_SECONDS
 
 log = logging.getLogger("huntarr.pipeline")
 
@@ -24,6 +25,18 @@ log = logging.getLogger("huntarr.pipeline")
 def _backoff(cfg: HuntarrConfig, attempts: int) -> int:
     idx = min(max(attempts - 1, 0), len(cfg.backoff_seconds) - 1)
     return cfg.backoff_seconds[idx]
+
+
+def unsent_claim_seconds(cfg: HuntarrConfig) -> int:
+    """How old a claim must be before reconcile may treat it as never sent (DATA-8).
+
+    A process holds a claim from ``claim_grab`` until the grab is recorded: a pass for at
+    most its deadline plus one last download (the scheduler kills it ``KILL_GRACE``
+    seconds past the deadline, and the longest download is ``MAX_DOWNLOAD_SECONDS``); an
+    on-demand grab for one download or one enqueue. Twice the longest of these is past
+    any live sender, so an older claim with nothing recorded and nothing in slskd was
+    left by a process that died before sending."""
+    return 2 * (cfg.pass_deadline + MAX_DOWNLOAD_SECONDS)
 
 
 def _quarantine_index(cfg: HuntarrConfig) -> dict[str, str]:
@@ -147,8 +160,10 @@ def reconcile(
         "exhausted": 0,
         "failed_fast": 0,
         "quarantined": 0,
+        "unsent": 0,
     }
     now_ts = time.time() if now is None else float(now)
+    unsent_after = unsent_claim_seconds(cfg)
 
     dl_states: dict[tuple[str, str], dict] | None = None
     if slskd is not None:
@@ -222,10 +237,15 @@ def reconcile(
                 want.grabbed_dir,
                 retry_in=0 if fast else _backoff(cfg, want.attempts),
             )
-            if moved:
-                state.park_if_unsourced(want.id)
         if moved:
             stats[outcome] += 1
+
+    def no_transfer(want: Want) -> bool:
+        """slskd shows no transfer for the claim (an external grab has none to show)."""
+        if domain.is_external_grab(want.grabbed_username):
+            return True
+        key = (want.grabbed_username or "", norm_dir(want.grabbed_dir or ""))
+        return dl_states is not None and key not in dl_states
 
     def reconcile_grab_or_misses(
         want: Want, miss_reason: str, *, log_unfindable: bool = False
@@ -242,16 +262,29 @@ def reconcile(
         if (
             want.status == "grabbed"
             and want.grabbed_ts
+            and now_ts - want.grabbed_ts > unsent_after
+            and no_transfer(want)
+            and state.release_unsent_claim(
+                want.id, want.grabbed_username, want.grabbed_dir, want.grabbed_ts
+            )
+        ):
+            stats["unsent"] += 1
+            log.info("released a claim never sent: %s — %s", want.artist, want.album)
+            return
+        if (
+            want.status == "grabbed"
+            and want.grabbed_ts
             and now_ts - want.grabbed_ts > cfg.grab_stale_seconds
         ):
             leaf = domain.dir_leaf(want.grabbed_dir or "")
             q_reason = get_qindex().get(leaf) if leaf else None
             fail_grab(want, fast=False, q_reason=q_reason)
             return
-        if (
-            want.status == "wanted"
-            and want.search_misses >= cfg.search_miss_cap
-            and not want.in_drop_window(now_ts)
+        if want.status == "wanted" and domain.misses_exhausted(
+            want.search_misses,
+            want.window_misses,
+            in_drop_window=want.in_drop_window(now_ts),
+            cap=cfg.search_miss_cap,
         ):
             if not state.set_status(want.id, "exhausted", miss_reason, from_statuses=("wanted",)):
                 return
@@ -266,7 +299,7 @@ def reconcile(
 
     for want in state.all_open():
         # --- Upgrade wants ---------------------------------------------------
-        if want.source == "upgrade" and want.spotify_album_id.startswith("upgrade:beets:"):
+        if want.spotify_album_id.startswith("upgrade:beets:"):
             try:
                 album_id = int(want.spotify_album_id.rsplit(":", 1)[1])
             except ValueError:
@@ -309,7 +342,7 @@ def reconcile(
             continue
 
         # --- Gap-fill wants --------------------------------------------------
-        if want.source == "gapfill" and want.spotify_album_id.startswith("gapfill:beets:"):
+        if want.spotify_album_id.startswith("gapfill:beets:"):
             try:
                 aid = int(want.spotify_album_id.rsplit(":", 1)[1])
             except ValueError:
@@ -356,7 +389,7 @@ def reconcile(
         )
         if result.owned:
             disk_ok = True
-            if want.source == "recovery" and result.album_id is not None:
+            if want.bound_kind == "recovery" and result.album_id is not None:
                 disk_ok = _recovery_files_present(cfg, result.album_id, want.track_count)
             if disk_ok:
                 if not state.set_status(
@@ -401,4 +434,5 @@ __all__ = [
     "_quarantine_index",
     "_recovery_files_present",
     "reconcile",
+    "unsent_claim_seconds",
 ]

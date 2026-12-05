@@ -6,7 +6,7 @@ import sqlite3
 import threading
 import time
 
-from huntarr import config as config_mod, db
+from huntarr import config as config_mod, db, domain
 from huntarr.config import HuntarrConfig
 from huntarr.web import common
 from huntarr.web.router import get, post
@@ -23,6 +23,7 @@ def automation(ctx: Ctx):
     cfg = ctx.cfg
     with common.state(cfg) as st:
         sc = st.source_counts()
+        paused = {kind: st.program_paused(kind) for kind in domain.PROGRAM_KINDS}
         followed = len(st.followed_artists())
         pl_hunting = sum(1 for p in st.playlists() if p["hunt"])
         last_reseed = st.get_meta("last_reseed", "0")
@@ -67,8 +68,10 @@ def automation(ctx: Ctx):
                 },
                 "gapfill": sc.get("gapfill", {}),
                 "gapfill_candidates": gap_candidates,
+                "gapfill_paused": paused["gapfill"],
                 "upgrade": sc.get("upgrade", {}),
                 "upgrade_candidates": upgrade_candidates,
+                "upgrade_paused": paused["upgrade"],
                 "release_watch": {
                     "followed": followed,
                     "check_hours": cfg.artist_check_hours,
@@ -127,7 +130,7 @@ def settings(ctx: Ctx):
 def program(ctx: Ctx):
     cfg = ctx.cfg
     prog, action = ctx.b("program"), ctx.b("action")
-    if prog not in ("gapfill", "upgrade") or action not in (
+    if prog not in domain.PROGRAM_KINDS or action not in (
         "seed",
         "pause",
         "resume",
@@ -138,15 +141,19 @@ def program(ctx: Ctx):
         )
     with common.state(cfg) as st:
         if action == "pause":
-            n = st.park_source(prog)
-            st.log_event("automation", detail=f"{prog} paused ({n} wants parked)")
+            n = st.pause_program(prog)
+            st.log_event("automation", detail=f"{prog} paused ({n} wants idle)")
             return ctx.json(200, {"paused": n})
         if action == "resume":
-            n = st.resume_source(prog)
+            n = st.resume_program(prog)
             st.log_event("automation", detail=f"{prog} resumed ({n} wants back)")
             return ctx.json(200, {"resumed": n})
         if action == "clear":
-            n = st.drop_wants("%", "%", prog, literal=True)
+            # Clearing ends the program: its links go, and so does a pause, so the next
+            # seed starts it afresh.
+            with st.transaction():
+                n = st.clear_source(prog)
+                st.resume_program(prog)
             st.log_event(
                 "automation", detail=f"{prog} CLEARED via ui ({n} wants skipped)"
             )

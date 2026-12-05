@@ -1,0 +1,143 @@
+"""On-demand grabs (YouTube Music job, browse download, manual peer grab) claim the want
+before they send and never overwrite a grab already in flight (DATA-8)."""
+from __future__ import annotations
+
+import dataclasses
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from huntarr import config, hunting, ytmusic
+from huntarr.db import reset_schema_cache
+from huntarr.slskd_client import SlskdError
+from huntarr.state import HuntarrState
+from huntarr.web.context import Ctx
+from huntarr.web.routes import discover as discover_routes
+from huntarr.web.routes import wants as wants_routes
+
+
+class OnDemandGrabsTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        state_dir = Path(self._tmp.name)
+        self.drop = state_dir / "yt"
+        self.drop.mkdir()
+        with mock.patch.dict(os.environ, {"HUNTARR_STATE_DIR": str(state_dir)}):
+            config.clear_config_cache()
+            self.cfg = dataclasses.replace(
+                config.HuntarrConfig.from_env(),
+                state_db=state_dir / "huntarr.db",
+                ytmusic_drop_dir=self.drop,
+                slskd_url="http://slskd.test",
+                slskd_api_key="k",
+            )
+        self.st = HuntarrState(self.cfg.state_db)
+        self.st.upsert_want("request:u2-war", "U2", "War", 1983, 2, "request")
+        self.wid = self.st.want_id_by_key("request:u2-war")
+        avail = mock.patch.object(ytmusic, "ytdlp_available", return_value=True)
+        avail.start()
+        self.addCleanup(avail.stop)
+
+    def tearDown(self) -> None:
+        self.st.close()
+        reset_schema_cache()
+        config.clear_config_cache()
+        self._tmp.cleanup()
+
+    def _landed(self) -> mock.Mock:
+        return mock.Mock(dir_path=str(self.drop / "U2 - War"), track_count=2, format_note="opus")
+
+    def _yt_grab(self, download) -> int:
+        with mock.patch.object(ytmusic, "download_album", side_effect=download) as dl:
+            rc = hunting.ytmusic_grab_wants(self.cfg, [self.wid], playlist_id="pl-yt")
+        self.download_calls = dl.call_count
+        return rc
+
+    def _post(self, handler, body: dict) -> tuple[int, dict]:
+        resp = handler(Ctx(mock.Mock(), self.cfg, "POST", "/", {}, body))
+        return resp.code, json.loads(resp.body)
+
+    def test_yt_grab_holds_off_the_hunter_during_its_download(self) -> None:
+        """DATA-8 (R1-E8): the hunter cannot grab a want while a YouTube Music job downloads it."""
+        hunter_claims: list[bool] = []
+
+        def download(*_a, **_k):
+            with HuntarrState(self.cfg.state_db) as hunter:
+                hunter_claims.append(hunter.claim_grab(self.wid, "p1", "U2/War"))
+            return self._landed()
+
+        self.assertEqual(self._yt_grab(download), 0)
+        self.assertEqual(hunter_claims, [False], "R1-E8: the hunter grabbed a want being downloaded")
+        w = self.st.get_want(self.wid)
+        self.assertEqual((w.status, w.grabbed_username, w.attempts), ("grabbed", "ytmusic", 1))
+        self.assertTrue(w.grabbed_dir.endswith("U2 - War"), "R1-E8: the landed folder was not recorded")
+
+    def test_yt_grab_refuses_a_want_already_grabbed(self) -> None:
+        """DATA-8 (R1-E8): a YouTube Music job leaves a grab in flight alone."""
+        self.assertTrue(self.st.mark_grabbed(self.wid, "p1", "U2/War"))
+        self.assertEqual(self._yt_grab(lambda *_a, **_k: self._landed()), 1)
+        self.assertEqual(self.download_calls, 0, "R1-E8: downloaded a want already grabbed")
+        self.assertEqual(self.st.get_want(self.wid).grabbed_username, "p1", "R1-E8: overwrote a grab in flight")
+
+    def test_yt_grab_failure_hands_the_want_back(self) -> None:
+        """DATA-8 (R1-E8): a failed or interrupted download releases the claim to the want's
+        earlier status."""
+        self.st.set_status(self.wid, "done", "", from_statuses=("wanted",))
+        self.assertEqual(self._yt_grab(ytmusic.YtMusicError("no stream")), 1)
+        self.assertEqual(self.st.get_want(self.wid).status, "done", "R1-E8: a failed download kept the claim")
+        with self.assertRaises(KeyboardInterrupt):
+            self._yt_grab(KeyboardInterrupt)
+        w = self.st.get_want(self.wid)
+        self.assertEqual((w.status, w.grabbed_username), ("done", None), "R1-E8: an interrupted download kept the claim")
+
+    def test_browse_download_refuses_a_want_already_grabbed(self) -> None:
+        """DATA-8 (R1-E8, R1-E15): a browse download of a folder already being grabbed is
+        refused before anything is sent, saying how to proceed."""
+        key = "browse:p1:War"
+        self.st.upsert_want(key, "p1", "War", 0, 2, "browse")
+        self.assertTrue(self.st.mark_grabbed(self.st.want_id_by_key(key), "p1", "U2/War"))
+        body = {"username": "p1", "dir": "U2/War", "label": "p1", "files": [{"filename": "U2/War/01.flac"}]}
+        with mock.patch("huntarr.slskd_client.SlskdClient") as client:
+            code, out = self._post(discover_routes.slskd_download, body)
+        self.assertEqual(code, 409, "R1-E8: a browse download overwrote a grab in flight")
+        self.assertIn("Retry", out["error"])
+        client.return_value.__enter__.return_value.enqueue.assert_not_called()
+        self.assertEqual(self.st.want_by_key(key).grabbed_username, "p1")
+
+    def test_browse_download_failure_hands_the_want_back(self) -> None:
+        """DATA-8 (R1-E8): a browse download slskd refuses releases its claim."""
+        key = "browse:p1:War"
+        self.st.upsert_want(key, "p1", "War", 0, 2, "browse")
+        self.st.set_status(self.st.want_id_by_key(key), "skipped", "dropped via ui", from_statuses=("wanted",))
+        body = {"username": "p1", "dir": "U2/War", "label": "p1", "files": [{"filename": "U2/War/01.flac"}]}
+        with mock.patch("huntarr.slskd_client.SlskdClient") as client:
+            client.return_value.__enter__.return_value.enqueue.side_effect = SlskdError("down")
+            code, _ = self._post(discover_routes.slskd_download, body)
+        self.assertEqual(code, 502)
+        w = self.st.want_by_key(key)
+        self.assertEqual((w.status, w.grabbed_username), ("skipped", None), "R1-E8: a refused browse download kept the claim")
+
+    def test_browse_download_tracks_a_new_folder(self) -> None:
+        """DATA-8 (R1-E8): a browse download of a new folder is tracked as a sent grab."""
+        body = {"username": "p1", "dir": "U2/War", "label": "U2", "files": [{"filename": "U2/War/01.flac"}]}
+        with mock.patch("huntarr.slskd_client.SlskdClient"):
+            code, _ = self._post(discover_routes.slskd_download, body)
+        self.assertEqual(code, 200)
+        w = self.st.want_by_key("browse:p1:War")
+        self.assertEqual((w.status, w.grabbed_username, w.grabbed_dir, w.attempts), ("grabbed", "p1", "U2/War", 1))
+
+    def test_manual_grab_of_a_grabbed_want_says_how_to_proceed(self) -> None:
+        """DATA-8 (R1-E15): /api/grab refuses an already-grabbed want with what to do next."""
+        self.assertTrue(self.st.mark_grabbed(self.wid, "p1", "U2/War"))
+        body = {"id": self.wid, "username": "p2", "dir": "U2/War", "files": [{"filename": "U2/War/01.flac"}]}
+        code, out = self._post(wants_routes.grab, body)
+        self.assertEqual(code, 409)
+        self.assertIn("already grabbed from p1", out["error"], "R1-E15: the 409 does not say who holds the grab")
+        self.assertIn("Retry", out["error"], "R1-E15: the 409 does not say how to proceed")
+
+
+if __name__ == "__main__":
+    unittest.main()

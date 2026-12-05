@@ -8,14 +8,15 @@ from huntarr.repos.artists import ArtistsRepo
 from huntarr.repos.base import StateDB
 from huntarr.repos.events import EventsRepo
 from huntarr.repos.peers import PeersRepo
+from huntarr.repos.sources import SourcesRepo
 from huntarr.repos.spotify import SpotifyRepo
-from huntarr.repos.wants import ARTIST_SOURCE_KINDS, Want, WantsRepo
+from huntarr.repos.wants import Want, WantsRepo
 
 __all__ = [
-    "ARTIST_SOURCE_KINDS",
     "ArtistsRepo",
     "EventsRepo",
     "PeersRepo",
+    "SourcesRepo",
     "SpotifyRepo",
     "StateDB",
     "Want",

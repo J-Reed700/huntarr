@@ -38,6 +38,9 @@ log = logging.getLogger("huntarr.ytmusic")
 
 _COOKIES_LOCK = threading.Lock()
 
+# The longest one album download may run (the yt-dlp timeout).
+MAX_DOWNLOAD_SECONDS = 900
+
 # Reliable, always-available official YouTube Music audio track used ONLY for
 # read-only format-availability probing (detects whether Premium format 141 is unlocked).
 _PROBE_TRACK_URL = "https://music.youtube.com/watch?v=dQw4w9WgXcQ"
@@ -703,7 +706,7 @@ def download_album(
     staging = drop / f".huntarr_yt_{secrets.token_hex(6)}"
     staging.mkdir(parents=True, exist_ok=False)
 
-    timeout_s = min(900, max(180, max(candidate.track_count, 1) * 45))
+    timeout_s = min(MAX_DOWNLOAD_SECONDS, max(180, max(candidate.track_count, 1) * 45))
     sleep_s = max(0.0, float(cfg.ytmusic_sleep_seconds))
 
     # Prefer 141 (YouTube Premium 256k AAC native m4a) -> 251 (160k Opus) -> 140 (128k AAC) -> bestaudio.

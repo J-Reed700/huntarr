@@ -1,0 +1,143 @@
+"""A grab claim that was never sent never strands its want: the hunter releases it on any
+failure before the send completes, and reconcile releases one left by a dead process,
+without charging the peer (DATA-8)."""
+from __future__ import annotations
+
+import dataclasses
+import os
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from huntarr import config, hunting, reconcile, ytmusic
+from huntarr.db import reset_schema_cache
+from huntarr.slskd_client import SlskdClient, norm_dir
+from huntarr.state import HuntarrState
+
+_RESPONSE = [
+    {
+        "username": "p1",
+        "hasFreeUploadSlot": True,
+        "files": [
+            {"filename": "U2/War/01.flac", "size": 10_000_000},
+            {"filename": "U2/War/02.flac", "size": 10_000_000},
+        ],
+    }
+]
+
+
+class UnsentClaimsTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        state_dir = Path(self._tmp.name)
+        with mock.patch.dict(os.environ, {"HUNTARR_STATE_DIR": str(state_dir)}):
+            config.clear_config_cache()
+            self.cfg = dataclasses.replace(
+                config.HuntarrConfig.from_env(),
+                state_db=state_dir / "huntarr.db",
+                min_candidate_ratio=0.8,
+                max_candidate_ratio=2.5,
+                prefer_lossless=True,
+                min_bitrate=192,
+                ytmusic_fallback=False,
+                prowlarr_after_misses=1,
+            )
+        self.st = HuntarrState(self.cfg.state_db)
+        self.st.upsert_want("request:u2-war", "U2", "War", 1983, 2, "request")
+        self.wid = self.st.want_id_by_key("request:u2-war")
+        self.slskd = mock.MagicMock(spec=SlskdClient)
+        self.slskd.search.return_value = _RESPONSE
+        self.slskd.download_states.return_value = {}
+        self.lib = mock.MagicMock()
+        self.lib.lookup_owned.return_value.owned = False
+
+    def tearDown(self) -> None:
+        self.st.close()
+        reset_schema_cache()
+        config.clear_config_cache()
+        self._tmp.cleanup()
+
+    def _hunt(self, prowlarr=None) -> None:
+        hunting.hunt(self.cfg, self.st, self.slskd, prowlarr, True, 2, time.time() + 60)
+
+    def _assert_released(self, msg: str) -> None:
+        w = self.st.get_want(self.wid)
+        self.assertEqual((w.status, w.grabbed_username, w.attempts), ("wanted", None, 0), msg)
+
+    def _half_stale(self) -> float:
+        """Long past any send (a day, at the default 48 h stale timeout), long before stale."""
+        return time.time() + self.cfg.grab_stale_seconds // 2
+
+    def _peer_outcomes(self) -> list[tuple]:
+        return [tuple(r) for r in self.st._conn.execute("SELECT * FROM peer_stats")]
+
+    def test_crash_before_the_send_releases_the_claim(self) -> None:
+        """DATA-8 (R1-E7): a pass killed before its enqueue completes leaves the want queued."""
+        self.slskd.enqueue.side_effect = SystemExit(1)
+        with self.assertRaises(SystemExit):
+            self._hunt()
+        self._assert_released("R1-E7: a crash before the send stranded the claim")
+        self.assertEqual(self.st.tried_candidates(self.wid), set(), "R1-E7: an unsent peer was marked tried")
+
+    def test_unexpected_error_before_the_send_releases_the_claim(self) -> None:
+        """DATA-8 (R1-E7): any other error before the enqueue completes releases the claim
+        and propagates, without marking the peer tried."""
+        self.slskd.enqueue.side_effect = RuntimeError("boom")
+        with self.assertRaises(RuntimeError):
+            self._hunt()
+        self._assert_released("R1-E7: an unexpected error stranded the claim")
+        self.assertEqual(self.st.tried_candidates(self.wid), set())
+
+    def test_unexpected_prowlarr_error_releases_the_claim(self) -> None:
+        """DATA-8 (R1-E7): the Prowlarr fallback releases its claim on any error too."""
+        self.slskd.search.return_value = []
+        prowlarr = mock.MagicMock()
+        release = mock.Mock(key=("prowlarr:idx", "guid-1"), title="U2 - War FLAC",
+                            indexer="idx", protocol="torrent", size=1 << 20, lossless=True)
+        prowlarr.search.return_value = [release]
+        prowlarr.grab.side_effect = RuntimeError("boom")
+        with mock.patch.object(hunting, "rank_releases", return_value=[release]), \
+             self.assertRaises(RuntimeError):
+            self._hunt(prowlarr)
+        self._assert_released("R1-E7: an unexpected Prowlarr error stranded the claim")
+
+    def test_unexpected_download_error_releases_the_claim(self) -> None:
+        """DATA-8 (R1-E7): the YouTube Music fallback releases its claim on any error too."""
+        want = self.st.get_want(self.wid)
+        cand = mock.Mock(playlist_id="pl-yt", title="War", track_count=2, score=99.0)
+        with mock.patch.object(ytmusic, "search_albums", return_value=[cand]), \
+             mock.patch.object(ytmusic, "download_album", side_effect=KeyboardInterrupt), \
+             self.assertRaises(KeyboardInterrupt):
+            hunting._ytmusic_fallback(self.cfg, self.st, want, True, set())
+        self._assert_released("R1-E7: an interrupted download stranded the claim")
+
+    def test_reconcile_releases_a_claim_no_process_sent(self) -> None:
+        """DATA-8 (R1-E7): a claim older than any send can take, with no grab recorded and
+        no transfer in slskd, goes back to the queue without a peer outcome."""
+        self.assertTrue(self.st.claim_grab(self.wid, "p1", "U2/War"))
+        reconcile.reconcile(self.cfg, self.st, self.lib, self.slskd, now=time.time() + self.cfg.pass_deadline)
+        self.assertEqual(self.st.get_want(self.wid).status, "grabbed", "R1-E7: released a claim a pass may still send")
+        reconcile.reconcile(self.cfg, self.st, self.lib, self.slskd, now=self._half_stale())
+        self._assert_released("R1-E7: an unsent claim stranded the want")
+        self.assertEqual(self._peer_outcomes(), [], "R1-E7: an unsent claim charged the peer")
+
+    def test_reconcile_keeps_a_claim_slskd_is_downloading(self) -> None:
+        """DATA-8 (R1-E7): a claim whose transfer slskd shows is not taken for unsent."""
+        self.assertTrue(self.st.claim_grab(self.wid, "p1", "U2/War"))
+        self.slskd.download_states.return_value = {
+            ("p1", norm_dir("U2/War")): {"active": 1, "errored": 0, "succeeded": 0, "total": 2}
+        }
+        reconcile.reconcile(self.cfg, self.st, self.lib, self.slskd, now=self._half_stale())
+        self.assertEqual(self.st.get_want(self.wid).status, "grabbed", "R1-E7: released a grab slskd is downloading")
+
+    def test_reconcile_keeps_a_recorded_grab(self) -> None:
+        """DATA-8 (R1-E7): a grab that was sent and recorded waits for the stale timeout."""
+        self.assertTrue(self.st.mark_grabbed(self.wid, "p1", "U2/War"))
+        reconcile.reconcile(self.cfg, self.st, self.lib, self.slskd, now=self._half_stale())
+        self.assertEqual(self.st.get_want(self.wid).status, "grabbed", "R1-E7: released a recorded grab")
+
+
+if __name__ == "__main__":
+    unittest.main()

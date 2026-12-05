@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS wants (
     status TEXT NOT NULL DEFAULT 'wanted',
     attempts INTEGER NOT NULL DEFAULT 0,
     search_misses INTEGER NOT NULL DEFAULT 0,
+    window_misses INTEGER NOT NULL DEFAULT 0,
     next_attempt_ts INTEGER NOT NULL DEFAULT 0,
     grabbed_ts INTEGER,
     grabbed_username TEXT,
@@ -53,6 +54,12 @@ CREATE TABLE IF NOT EXISTS want_sources (
     PRIMARY KEY (want_id, kind, ref)
 );
 CREATE INDEX IF NOT EXISTS idx_want_sources_ref ON want_sources(kind, ref);
+
+-- Paused gapfill/upgrade programs: their links stop hunting until resumed.
+CREATE TABLE IF NOT EXISTS paused_programs (
+    kind TEXT PRIMARY KEY,
+    paused_ts INTEGER NOT NULL
+);
 
 -- Further keys under which an already wanted album was asked for again.
 CREATE TABLE IF NOT EXISTS want_aliases (
@@ -266,6 +273,7 @@ _WANTS_IDENT_INDEXES = (
 # Per-column idempotent migrations for existing huntarr.db instances.
 _COLUMN_MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("wants", "search_misses", "INTEGER NOT NULL DEFAULT 0"),
+    ("wants", "window_misses", "INTEGER NOT NULL DEFAULT 0"),
     ("wants", "priority", "INTEGER NOT NULL DEFAULT 0"),
     ("wants", "drop_window_until", "INTEGER NOT NULL DEFAULT 0"),
     ("wants", "parked_prev_status", "TEXT NOT NULL DEFAULT ''"),
@@ -297,59 +305,119 @@ def _migrate_columns(conn: sqlite3.Connection) -> None:
             cols_by_table[table].add(col)
 
 
-def _legacy_source_refs(
-    conn: sqlite3.Connection, want: sqlite3.Row, kind: str, name: str
-) -> list[tuple[str, str]]:
-    """Resolve a legacy name-keyed source label to stable ``(ref, name)`` links."""
-    if kind == "playlist":
-        rows = conn.execute(
-            "SELECT spotify_id, name, EXISTS ("
-            "  SELECT 1 FROM sp_playlist_tracks pt JOIN sp_tracks t ON t.track_id = pt.track_id"
-            "  WHERE pt.playlist_id = playlists.spotify_id AND t.album_id = ?) AS holds"
-            " FROM playlists WHERE name = ? ORDER BY rowid",
-            (want["spotify_album_id"], name),
-        ).fetchall()
-        holding = [r for r in rows if r["holds"]] or rows
-        return [(r["spotify_id"], r["name"]) for r in holding]
-    if kind in ("release", "drop"):
-        artist = name if kind == "release" else want["artist"]
-        rows = conn.execute(
-            "SELECT mbid FROM artists WHERE name = ? ORDER BY rowid", (artist,)
-        ).fetchall()
-        return [(r["mbid"], name) for r in rows]
-    return []
+class SchemaUpgradeError(RuntimeError):
+    """The state DB needs a schema upgrade this SQLite cannot run."""
 
 
-# Notes the old code gave explicit skips (user drops, blocklist). Any other skipped want
-# on a source the old code parked was parked by it, or bulk-dropped, which its resume
-# brought back alike.
-_LEGACY_SKIP_NOTES = ("dropped via ui", "dropped via spotify tab", "blocked")
+# DROP COLUMN, which the want-sources upgrade needs.
+_UPGRADE_SQLITE = (3, 35, 0)
 
 
 def _has_legacy_source(conn: sqlite3.Connection) -> bool:
     return "source" in {r[1] for r in conn.execute("PRAGMA table_info(wants)")}
 
 
-def _migrate_want_sources(conn: sqlite3.Connection) -> None:
+def _check_upgrade_supported(conn: sqlite3.Connection) -> None:
+    """Refuse, before any change, a legacy DB this SQLite cannot upgrade."""
+    if _has_legacy_source(conn) and sqlite3.sqlite_version_info < _UPGRADE_SQLITE:
+        found = ".".join(map(str, sqlite3.sqlite_version_info))
+        raise SchemaUpgradeError(
+            f"huntarr's schema upgrade needs SQLite ≥ 3.35 (found {found});"
+            " use the Docker image or a newer platform"
+        )
+
+
+class _LegacySources:
+    """What the legacy labels resolve against: playlists by name, artists by name and
+    the playlists holding each album, read once."""
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self.playlists = conn.execute(
+            "SELECT spotify_id, name, hunt FROM playlists ORDER BY rowid"
+        ).fetchall()
+        self.artists: dict[str, list[str]] = {}
+        for mbid, name in conn.execute("SELECT mbid, name FROM artists ORDER BY rowid"):
+            self.artists.setdefault(name, []).append(mbid)
+        self.holding: dict[str, set[str]] = {}
+        for pid, album_id in conn.execute(
+            "SELECT DISTINCT pt.playlist_id, t.album_id FROM sp_playlist_tracks pt"
+            " JOIN sp_tracks t ON t.track_id = pt.track_id"
+        ):
+            self.holding.setdefault(album_id, set()).add(pid)
+
+    def links(self, want: sqlite3.Row, kind: str, name: str) -> list[tuple[str, str, str]]:
+        """``(kind, ref, name)`` links for a want's legacy label, plus every hunted
+        playlist holding the album (the label kept only the first). A label naming no
+        current source keeps ref '', which no source matches."""
+        holding = self.holding.get(want["spotify_album_id"], set())
+        refs = [("", name)]
+        if kind == "playlist":
+            named = [p for p in self.playlists if p["name"] == name]
+            found = (
+                [p for p in named if p["spotify_id"] in holding]
+                or named
+                or [p for p in self.playlists if p["spotify_id"] in holding]
+            )
+            refs = [(p["spotify_id"], p["name"]) for p in found] or refs
+        elif kind in domain.ARTIST_SOURCE_KINDS:
+            artist = name if kind == "release" else want["artist"]
+            refs = [(mbid, name) for mbid in self.artists.get(artist, [])] or refs
+        hunted = [
+            ("playlist", p["spotify_id"], p["name"])
+            for p in self.playlists
+            if p["hunt"] and p["spotify_id"] in holding
+        ]
+        return [(kind, ref, ref_name) for ref, ref_name in refs] + hunted
+
+    def hunts_playlist_named(self, name: str) -> bool:
+        return any(p["hunt"] and p["name"] == name for p in self.playlists)
+
+
+# Notes the old code gave explicit skips (user drops, blocklist). A skipped want without
+# one, and not parked by a removal job, was parked by its source being turned off.
+_LEGACY_SKIP_NOTES = ("dropped via ui", "dropped via spotify tab", "blocked")
+
+
+def _parked_by_its_source(want: sqlite3.Row) -> bool:
+    return (
+        want["status"] == "skipped"
+        and want["parked_prev_status"] == ""
+        and want["note"] not in _LEGACY_SKIP_NOTES
+    )
+
+
+def _migrate_want_sources(conn: sqlite3.Connection, path: Path) -> None:
     """Replace the legacy ``wants.source`` label (first writer wins, keyed by display
     name) with ``want_sources`` links and backfill each want's album identity
-    (``ident_rgid``, ``ident_names``). Idempotent: it runs while the column exists and
-    drops it, under the write lock, so concurrent openers wait and then find nothing to
-    do. The caller commits."""
+    (``ident_rgid``, ``ident_names``). The old code parked a turned-off source's wants as
+    skipped; now a source's activity decides, so those wants return to ``wanted`` and a
+    program the old code paused (it parked every wanted want) is paused.
+
+    One-way: the legacy DB is first copied to ``<db>.pre-want-sources`` unless that
+    exists. Idempotent: it runs while the column exists and drops it, under the write
+    lock, so concurrent openers wait and then find nothing to do. The caller commits."""
     if not _has_legacy_source(conn):
         return
     conn.execute("BEGIN IMMEDIATE")
     if not _has_legacy_source(conn):
         return
-    for want in conn.execute(
-        "SELECT id, spotify_album_id, artist, album, year, source FROM wants ORDER BY id"
-    ).fetchall():
+    backup = path.with_name(path.name + ".pre-want-sources")
+    if not backup.exists():
+        backup_sqlite(path, backup)
+    legacy = _LegacySources(conn)
+    wants = conn.execute(
+        "SELECT id, spotify_album_id, artist, album, year, source, status, note,"
+        " parked_prev_status FROM wants ORDER BY id"
+    ).fetchall()
+    revive: list[int] = []
+    parked_by_program: dict[str, list[int]] = {k: [] for k in domain.PROGRAM_KINDS}
+    running: set[str] = set()
+    for want in wants:
         kind, name = domain.split_source_label(want["source"])
-        for ref, ref_name in _legacy_source_refs(conn, want, kind, name) or [("", name)]:
-            conn.execute(
-                "INSERT OR IGNORE INTO want_sources (want_id, kind, ref, name) VALUES (?,?,?,?)",
-                (want["id"], kind, ref, ref_name),
-            )
+        conn.executemany(
+            "INSERT OR IGNORE INTO want_sources (want_id, kind, ref, name) VALUES (?,?,?,?)",
+            [(want["id"], *link) for link in legacy.links(want, kind, name)],
+        )
         ident = domain.AlbumIdentity.of(
             want["spotify_album_id"], want["artist"], want["album"], want["year"]
         )
@@ -357,26 +425,25 @@ def _migrate_want_sources(conn: sqlite3.Connection) -> None:
             "UPDATE wants SET ident_rgid = ?, ident_names = ? WHERE id = ?",
             (ident.rgid, ident.names, want["id"]),
         )
-    # The label kept only the first playlist; every hunted playlist holding the album wants it.
-    conn.execute(
-        "INSERT OR IGNORE INTO want_sources (want_id, kind, ref, name)"
-        " SELECT DISTINCT w.id, 'playlist', p.spotify_id, p.name FROM wants w"
-        " JOIN sp_tracks t ON t.album_id = w.spotify_album_id"
-        " JOIN sp_playlist_tracks pt ON pt.track_id = t.track_id"
-        " JOIN playlists p ON p.spotify_id = pt.playlist_id AND p.hunt = 1"
-        " ORDER BY w.id"
-    )
-    # Wants the old code parked (playlist hunt off or forgotten, gapfill/upgrade program
-    # paused) get the park note, so turning their source back on still returns them.
-    # Explicit skips keep theirs, as do a removal job's parks, which it restores by.
-    conn.execute(
-        "UPDATE wants SET note = ? WHERE status = 'skipped' AND parked_prev_status = ''"
-        f" AND note NOT IN ({','.join('?' * len(_LEGACY_SKIP_NOTES))}) AND EXISTS ("
-        " SELECT 1 FROM want_sources s WHERE s.want_id = wants.id AND ("
-        "  s.kind IN ('gapfill', 'upgrade') OR (s.kind = 'playlist' AND NOT EXISTS"
-        "   (SELECT 1 FROM playlists p WHERE p.spotify_id = s.ref AND p.hunt = 1))))",
-        (domain.SOURCE_PARK_NOTE, *_LEGACY_SKIP_NOTES),
-    )
+        if kind in parked_by_program:
+            if want["status"] == "wanted":
+                running.add(kind)
+            elif _parked_by_its_source(want):
+                parked_by_program[kind].append(want["id"])
+        elif (
+            kind == "playlist"
+            and _parked_by_its_source(want)
+            and not legacy.hunts_playlist_named(name)
+        ):
+            revive.append(want["id"])
+    for kind, ids in parked_by_program.items():
+        if ids and kind not in running:
+            conn.execute(
+                "INSERT OR IGNORE INTO paused_programs (kind, paused_ts) VALUES (?, ?)",
+                (kind, int(time.time())),
+            )
+            revive += ids
+    conn.executemany("UPDATE wants SET status = 'wanted' WHERE id = ?", [(i,) for i in revive])
     conn.execute("ALTER TABLE wants DROP COLUMN source")
 
 
@@ -413,10 +480,11 @@ def open_huntarr_db(path: Path, timeout: float = 30.0) -> sqlite3.Connection:
             path.parent.mkdir(parents=True, exist_ok=True)
             conn = _connect_rw(path, timeout)
             try:
+                _check_upgrade_supported(conn)
                 conn.execute("PRAGMA journal_mode = WAL")
                 conn.executescript(_SCHEMA)
                 _migrate_columns(conn)
-                _migrate_want_sources(conn)
+                _migrate_want_sources(conn, path)
                 for ddl in _WANTS_IDENT_INDEXES:
                     conn.execute(ddl)
                 conn.commit()
@@ -544,6 +612,7 @@ def reset_schema_cache(path: Path | None = None) -> None:
 
 
 __all__ = [
+    "SchemaUpgradeError",
     "backup_sqlite",
     "open_huntarr_db",
     "open_readonly_db",
