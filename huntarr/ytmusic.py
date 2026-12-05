@@ -1027,10 +1027,14 @@ def download_album(
             else f"formats={','.join(sorted(fmt_ids)) or ','.join(sorted(exts)) or 'bestaudio'}"
         )
 
+        # Drop the run lock before the rename, so a process killed in between
+        # never leaves it in the album folder. The unlink refreshes the staging
+        # folder's mtime, so the sweep's age guard covers the moment it is
+        # unlocked.
+        with suppress(OSError):
+            (staging / _RUN_LOCK).unlink()
         # Atomically expose the finished album folder to beets' watcher
         os.replace(str(staging), str(final_dir))
-        with suppress(OSError):
-            (final_dir / _RUN_LOCK).unlink()
         return YtGrabResult(
             playlist_id=candidate.playlist_id,
             artist=eff_artist,

@@ -336,6 +336,23 @@ class YtMusicTimeoutBackoffTests(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in Path(res.dir_path).iterdir()), ["01 - Track.m4a"])
         self.assertEqual(list(self.drop.glob(".huntarr_yt_*")), [])
 
+    def test_run_lock_is_gone_before_the_album_folder_appears(self) -> None:
+        """Review D-30: the run lock is removed while the folder is still
+        staging, so a process killed right after the rename never leaves a
+        ``.lock`` in the finished album folder beets imports."""
+        real_replace = os.replace
+        lock_at_rename: list[bool] = []
+
+        def replace(src: str, dst: str) -> None:
+            lock_at_rename.append((Path(src) / ".lock").exists())
+            real_replace(src, dst)
+
+        with mock.patch.dict(os.environ, install_fake_ytdlp(self.bin, WRITE_ONE_TRACK)), \
+                mock.patch("huntarr.ytmusic.os.replace", side_effect=replace):
+            res = ytmusic.download_album(self.cfg, _candidate())
+        self.assertEqual(lock_at_rename, [False], "D-30: the album folder appeared with its run lock in it")
+        self.assertEqual(sorted(p.name for p in Path(res.dir_path).iterdir()), ["01 - Track.m4a"])
+
     def _start_grab_job(self) -> tuple[subprocess.Popen[bytes], int, int]:
         """Start a yt-grab job in its own process group, as ``jobs`` does; return
         it once yt-dlp and yt-dlp's child are running."""
