@@ -25,6 +25,19 @@ for _ in range(3):
     print({SOLVER_HINT!r}, file=sys.stderr)
 """ + WRITE_ONE_TRACK
 
+# yt-dlp prints this for every music.youtube.com playlist URL; the redirect
+# is expected and keeps the music clients (and Premium format 141).
+MUSIC_REDIRECT = (
+    "WARNING: [youtube:tab] YouTube Music is not directly supported. "
+    "Redirecting to https://www.youtube.com/playlist?list=OLAK5uy_warn01"
+)
+WARN_REDIRECT_AND_SOLVER = f"""
+import json, os, pathlib, sys
+pathlib.Path(os.environ["FAKE_YTDLP_RECORD"]).write_text(json.dumps(sys.argv[1:]))
+print({MUSIC_REDIRECT!r}, file=sys.stderr)
+print({SOLVER_HINT!r}, file=sys.stderr)
+""" + WRITE_ONE_TRACK
+
 
 def _ytdlp_requirements(text: str) -> list[str]:
     return re.findall(r"""(?m)^\s*["']?(yt-dlp[^"',\s]*)""", text)
@@ -41,8 +54,9 @@ class YtDlpPackagingAndWarningsTests(unittest.TestCase):
                 f"ACQ-2: {manifest} installs {reqs[0]!r} without the [default] extra",
             )
 
-    def test_ytdlp_warnings_are_logged_not_suppressed(self) -> None:
-        """ACQ-2: no ``--no-warnings``; each distinct yt-dlp warning is logged once."""
+    def _download(self, body: str) -> tuple[list[str], list[str]]:
+        """Run ``download_album`` against a fake yt-dlp running *body*; return
+        the argv it got and the huntarr.ytmusic WARNING log lines."""
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
             drop = tmp / "incoming"
@@ -70,14 +84,27 @@ class YtDlpPackagingAndWarningsTests(unittest.TestCase):
                 score=95.0,
             )
             env = {
-                **install_fake_ytdlp(tmp / "bin", WARN_AND_RECORD_ARGV),
+                **install_fake_ytdlp(tmp / "bin", body),
                 "FAKE_YTDLP_RECORD": str(record),
             }
             with mock.patch.dict(os.environ, env), self.assertLogs("huntarr.ytmusic", "WARNING") as logs:
                 ytmusic.download_album(cfg, cand)
-            self.assertNotIn("--no-warnings", json.loads(record.read_text()), "ACQ-2: warnings suppressed")
-            hits = [line for line in logs.output if "No supported JavaScript runtime" in line]
-            self.assertEqual(len(hits), 1, f"ACQ-2: expected the solver hint logged once, got {logs.output}")
+            return json.loads(record.read_text()), logs.output
+
+    def test_ytdlp_warnings_are_logged_not_suppressed(self) -> None:
+        """ACQ-2: no ``--no-warnings``; each distinct yt-dlp warning is logged once."""
+        argv, logs = self._download(WARN_AND_RECORD_ARGV)
+        self.assertNotIn("--no-warnings", argv, "ACQ-2: warnings suppressed")
+        hits = [line for line in logs if "No supported JavaScript runtime" in line]
+        self.assertEqual(len(hits), 1, f"ACQ-2: expected the solver hint logged once, got {logs}")
+
+    def test_youtube_music_redirect_notice_is_not_logged(self) -> None:
+        """Review D-9: the "YouTube Music is not directly supported.
+        Redirecting to ..." line yt-dlp prints for every grab is expected,
+        so it is not logged as a WARNING; other warnings still are."""
+        _argv, logs = self._download(WARN_REDIRECT_AND_SOLVER)
+        self.assertEqual([line for line in logs if "not directly supported" in line], [], logs)
+        self.assertEqual(len([line for line in logs if "No supported JavaScript runtime" in line]), 1, logs)
 
 
 if __name__ == "__main__":

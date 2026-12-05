@@ -86,6 +86,10 @@ _ORPHAN_AGE_S = 3600.0
 _PROXY_ENV_VARS = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy")
 _NO_PROXY_ENV_VARS = ("NO_PROXY", "no_proxy")
 _PR_SET_PDEATHSIG = 1  # <linux/prctl.h>
+# yt-dlp says this for every music.youtube.com playlist. The URL stays on
+# music.youtube.com regardless: that host picks the music clients, which are
+# what offer the Premium 256k AAC format 141.
+_BENIGN_YTDLP_WARNINGS = ("YouTube Music is not directly supported. Redirecting to",)
 
 
 class YtMusicError(RuntimeError):
@@ -390,9 +394,10 @@ def _redact_proxy(cfg: HuntarrConfig, text: str) -> str:
 
 
 def _log_ytdlp_warnings(stderr: str) -> None:
-    """Log each distinct yt-dlp warning once (e.g. a missing JS runtime)."""
+    """Log each distinct yt-dlp warning once (e.g. a missing JS runtime),
+    except the ones every grab prints and nobody needs to act on."""
     for line in dict.fromkeys(raw.strip() for raw in stderr.splitlines()):
-        if line.startswith("WARNING:"):
+        if line.startswith("WARNING:") and not any(b in line for b in _BENIGN_YTDLP_WARNINGS):
             log.warning("yt-dlp %s", line)
 
 
