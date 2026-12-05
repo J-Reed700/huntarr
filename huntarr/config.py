@@ -266,6 +266,16 @@ def save_spotify_app(
         clear_config_cache()
 
 
+def delete_spotify_app(cfg: "HuntarrConfig") -> None:
+    """Remove the UI-saved ``spotify_app.json``, so the env pair (if any) applies."""
+    with _WRITE_LOCK:
+        try:
+            (cfg.state_dir / "spotify_app.json").unlink()
+        except FileNotFoundError:
+            pass
+        clear_config_cache()
+
+
 def save_spotify_token(
     target: "Path | HuntarrConfig",
     updates: dict[str, Any],
@@ -514,9 +524,15 @@ class HuntarrConfig:
         # (spotify_app.json) wins, else the env pair; never mixed across the
         # two sources.
         sp_id, sp_secret = _read_spotify_app(state_dir)
-        if not sp_id:
-            env_id = _env_str("SPOTIFY_CLIENT_ID", "")
-            env_secret = _env_str("SPOTIFY_CLIENT_SECRET", "")
+        env_id = _env_str("SPOTIFY_CLIENT_ID", "")
+        env_secret = _env_str("SPOTIFY_CLIENT_SECRET", "")
+        if sp_id and env_id and env_secret:
+            log.info(
+                "Spotify app credentials: using the pair saved in the UI (%s), "
+                "not SPOTIFY_CLIENT_ID/SPOTIFY_CLIENT_SECRET",
+                state_dir / "spotify_app.json",
+            )
+        elif not sp_id:
             if env_id and env_secret:
                 sp_id, sp_secret = env_id, env_secret
             elif env_id or env_secret:
@@ -756,6 +772,13 @@ class HuntarrConfig:
         )
 
     @property
+    def spotify_readiness(self) -> dict[str, bool]:
+        """The two Spotify readiness flags as every API response reports
+        them: ``sync_ready`` (``spotify_configured``) and ``api_ready``
+        (``spotify_api_ready``)."""
+        return {"sync_ready": self.spotify_configured, "api_ready": self.spotify_api_ready}
+
+    @property
     def slskd_configured(self) -> bool:
         return bool(self.slskd_url and self.slskd_api_key)
 
@@ -776,6 +799,7 @@ __all__ = [
     "beets_python_bin",
     "beets_quarantine_root_str",
     "clear_config_cache",
+    "delete_spotify_app",
     "delete_spotify_token",
     "parse_tunable",
     "save_apply_override",

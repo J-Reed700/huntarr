@@ -111,13 +111,15 @@ See [`.env.example`](.env.example) for the complete annotated list. Key variable
 | `NAVIDROME_URL` / `NAVIDROME_USER` / `NAVIDROME_PASS` | `http://navidrome:4533` / *(empty)* | Navidrome server and credentials for Subsonic playlist mirroring |
 | `PROWLARR_URL` / `PROWLARR_API_KEY` | `http://prowlarr:9696` / *(empty)* | Optional Prowlarr fallback after `HUNTARR_PROWLARR_AFTER_MISSES` Soulseek misses |
 | `AUDIOMUSE_URL` / `AUDIOMUSE_API_TOKEN` | `http://audiomuse:8000` / *(empty)* | Optional AudioMuse endpoint for sonic radio playlists |
-| `SPOTIFY_CLIENT_ID` / `SPOTIFY_CLIENT_SECRET` | *(empty)* | Optional Spotify developer app credentials (can also be saved in the Web UI) |
+| `SPOTIFY_CLIENT_ID` / `SPOTIFY_CLIENT_SECRET` | *(empty)* | Optional Spotify developer app credentials. A pair saved in the Web UI (`/state/spotify_app.json`) takes precedence over this pair; the two are never mixed |
 | `SPOTIFY_PROXY` | *(empty)* | Optional HTTP/SOCKS proxy URL for outbound Spotify requests |
 | `NOTIFY_WEBHOOK_URL` | *(empty)* | Optional webhook URL (ntfy-compatible) for grab/exhaustion/health alerts |
 | `HUNTARR_WANT_SOURCES` | `saved_albums,playlists` | Comma-separated Spotify auto-want sources (`saved_albums`, `playlists`) |
 | `HUNTARR_OWNED_COVERAGE` | `0.8` | Minimum track coverage ratio (`0.1`–`1.0`) to treat an album as owned |
 | `HUNTARR_PREFER_LOSSLESS` | `1` | Prefer lossless candidates over lossy |
 | `HUNTARR_MIN_BITRATE` | `192` | Minimum kbps for lossy candidates (`0` disables) |
+
+> **Upgrade note (Spotify app credentials):** the pair saved in the Web UI now beats `SPOTIFY_CLIENT_ID` / `SPOTIFY_CLIENT_SECRET`; earlier versions let the env pair win. If you once saved a pair in the UI and later moved to the env pair, the stale saved pair is now used. The log says which pair is in use when both exist; clear the saved pair with `POST /api/spotify/creds/clear` (or delete `/state/spotify_app.json`) to hand back to the env pair.
 
 ### Web UI, Reverse Proxy & Beets Console
 | Variable | Default | Description |

@@ -44,6 +44,7 @@ def status(ctx: Ctx):
     sync_err = sync.get("error", "") or ""
     low = sync_err.lower()
     spotify = {
+        **cfg.spotify_readiness,
         "configured": cfg.spotify_configured,
         "ok": bool(cfg.spotify_configured) and not sync_err,
         "error": sync_err if is_op else ("sync error" if sync_err else ""),
@@ -344,7 +345,8 @@ def settings(ctx: Ctx):
         {
             "spotify": {
                 "creds_set": bool(cfg.spotify_client_id and cfg.spotify_client_secret),
-                "connected": cfg.spotify_configured,
+                **cfg.spotify_readiness,
+                "connected": cfg.spotify_configured,  # = sync_ready, until settings.js reads it
                 "cookie_auth": has_spdc,
                 "last_sync": last_sync,
                 "proxy": bool(cfg.spotify_proxy),
