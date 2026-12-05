@@ -82,11 +82,13 @@ class HttpReadsNeverReconcile(unittest.TestCase):
     def test_get_and_head_handlers_leave_job_rows_untouched(self) -> None:
         """SEC-7 (R1 MAJOR-2): no GET or HEAD handler settles a job or touches
         the finalization outbox. Every registered GET route is called, with
-        both methods; the response status does not matter (many routes answer
-        4xx without parameters), only that the job rows are untouched."""
+        both methods. A 4xx is fine (many routes need parameters), but a 500
+        means the handler failed before its body ran (R2 NIT-4), and then the
+        sweep proves nothing for that route."""
+        self.maxDiff = None
         paths = _get_routes()
         self.assertIn("/api/jobs/tail", paths)
-        # Handlers without a beets library log loudly; the job rows are the signal.
+        # Handlers given no parameters log loudly; the job rows are the signal.
         logging.disable(logging.CRITICAL)
         self.addCleanup(logging.disable, logging.NOTSET)
         with LiveServer() as srv, _offline():
@@ -96,8 +98,10 @@ class HttpReadsNeverReconcile(unittest.TestCase):
                      finished_ts=2, meta={"op": "remove"})
             calls = [("GET", "/api/jobs/tail?id=j_run")]
             calls += [(m, f"{p}?id=j_lib") for p in paths for m in ("GET", "HEAD")]
+            failed = []
             for method, path in calls:
-                srv.request(method, path)
+                if srv.request(method, path)[0] == 500:
+                    failed.append(f"{method} {path}")
                 run, lib = _row(srv.cfg, "j_run"), _row(srv.cfg, "j_lib")
                 self.assertEqual(run["status"], "running",
                                  f"SEC-7: {method} {path} settled a job row")
@@ -105,6 +109,7 @@ class HttpReadsNeverReconcile(unittest.TestCase):
                     (lib["finalize_state"], lib["finalize_attempts"]), ("pending", 0),
                     f"SEC-7: {method} {path} claimed a job's finalization",
                 )
+        self.assertEqual(failed, [], "R2 NIT-4: these handlers never reached their bodies")
 
 
 class JobApiNeverReconciles(unittest.TestCase):

@@ -1,5 +1,6 @@
-"""A live UI server on port 0 over a throwaway state dir, authenticated by the
-admin UI token. Shared by the HTTP-level regression tests."""
+"""A live UI server on port 0 over a throwaway state dir and a tiny beets
+library, authenticated by the admin UI token. Shared by the HTTP-level
+regression tests."""
 from __future__ import annotations
 
 import http.client
@@ -11,6 +12,7 @@ from unittest import mock
 
 from huntarr import auth, config, db
 from huntarr.web import start_ui
+from tests.beets_library import create_beets_db
 
 TOKEN = "harness-admin-token"
 
@@ -43,6 +45,7 @@ class LiveServer:
         db.reset_schema_cache()
         config.clear_config_cache()
         self.cfg = config.HuntarrConfig.from_env()
+        create_beets_db(self.cfg.beets_db, self.cfg.music_root)
         db.open_huntarr_db(self.cfg.state_db).close()
         a = auth.Auth(self.cfg.state_db)
         try:
