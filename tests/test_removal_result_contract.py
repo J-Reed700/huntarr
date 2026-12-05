@@ -44,6 +44,15 @@ class RemovalResultContractTests(unittest.TestCase):
                              drop_wants=False, unfollow=False)
         self.assertNotIn("--block", jobs.started[0]["argv"], "OPS-7: libops passes an ignored --block")
 
+    def test_a_removal_summary_names_no_blocked_artists(self) -> None:
+        """m11: no run records "blocked", and undo unblocks no one, yet the
+        summary carried the key, and the undo dialog promises an unblock for it."""
+        self.lib.run("--artist=A", "--apply")
+
+        summary = libops.removal(self.cfg, self.lib.manifest().parent.name)
+
+        self.assertNotIn("blocked", summary, "m11: the removal summary still carries a dead 'blocked' list")
+
     def test_restored_event_reports_the_helpers_counts(self) -> None:
         """OPS-7: _finish_undo read "rows"/"unblocked", keys the helper never emits."""
         self.lib.run("--artist=A", "--apply")
