@@ -192,6 +192,21 @@ class RemovalCrashConsistencyTests(unittest.TestCase):
         self.assertEqual(sorted(self.lib.quarantine.rglob("*.flac")), [])
         self.assertEqual(self._item_ids(), [iid for iid, _ in self.tracks])
 
+    def test_undo_never_deletes_the_quarantined_file_a_link_points_at(self) -> None:
+        """DATA-1: an original path that is a link to the quarantined file
+        compares identical to it, but it is the same file, not a duplicate."""
+        _, res = self.lib.run("--artist=A", "--apply")
+        self.assertTrue(res["ok"], res)
+        _, path = self.tracks[0]
+        (quarantined,) = self.lib.quarantine.rglob(path.name)
+        path.parent.mkdir(parents=True)
+        path.symlink_to(quarantined)
+
+        _, res = self.lib.undo()
+
+        self.assertTrue(quarantined.is_file(), "DATA-1: undo deleted the only copy of a track")
+        self.assertEqual(res.get("conflicts"), 1, res)
+
     def test_undo_restores_rows_a_pre_journal_run_deleted_for_missing_files(self) -> None:
         """DATA-1: removals from before the journal deleted the row of a track
         whose file was already gone (moved: false, no error); undo brings it back."""

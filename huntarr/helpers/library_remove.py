@@ -708,10 +708,12 @@ class _Undo:
         source, quarantined = Path(src), Path(dst)
         if quarantined.is_file():
             if source.exists():
-                if not (source.is_file() and filecmp.cmp(source, quarantined, shallow=False)):
+                if not (source.is_file() and not os.path.samefile(source, quarantined)
+                        and filecmp.cmp(source, quarantined, shallow=False)):
                     raise _Refused(Result.CONFLICTS, f"{src} exists again — the removed copy stays at {dst}")
                 # A move killed between its copy and its delete: the file is in
-                # place, and the quarantined one is a byte-identical duplicate.
+                # place, and the quarantined one is a byte-identical duplicate
+                # (not the same file reached through a link).
                 quarantined.unlink()
                 return
             _move_exact(quarantined, source)
