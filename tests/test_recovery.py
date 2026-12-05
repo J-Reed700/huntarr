@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from huntarr import recovery
+from tests.support.mountinfo import fake_mountinfo
 
 
 class RecoveryTests(unittest.TestCase):
@@ -26,6 +27,7 @@ class RecoveryTests(unittest.TestCase):
             quarantine_dir=self.quarantine,
             beets_db=self.beets_db,
             storage_fstype=None,
+            mountinfo=fake_mountinfo(root),
         )
         recovery._CACHE.clear()
 
@@ -101,6 +103,7 @@ class RecoveryTests(unittest.TestCase):
             quarantine_dir=self.quarantine,
             beets_db=Path(self.tmp.name) / "missing_beets.db",
             storage_fstype=None,
+            mountinfo=self.cfg.mountinfo,
         )
         res = recovery.scan(bad_cfg, refresh=True)
         self.assertFalse(res["trusted"])

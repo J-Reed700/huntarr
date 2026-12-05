@@ -165,10 +165,15 @@ def summary(
     cfg,
     *,
     required_fstype: str | None | object = _UNSET,
-    mountinfo: str = MOUNTINFO,
+    mountinfo: str | object = _UNSET,
 ) -> dict:
     """Storage health in one dict: {"ok", "merged": {...}, "quarantine": {...}}
-    plus "error" joining all failing roots' reasons when not ok."""
+    plus "error" joining all failing roots' reasons when not ok.
+
+    The mount table defaults to ``cfg.mountinfo`` (``HUNTARR_MOUNTINFO``), else
+    the live ``/proc/self/mountinfo``."""
+    if mountinfo is _UNSET:
+        mountinfo = getattr(cfg, "mountinfo", MOUNTINFO)
     if required_fstype is _UNSET:
         if hasattr(cfg, "storage_fstype"):
             eff_fstype: str | None = cfg.storage_fstype

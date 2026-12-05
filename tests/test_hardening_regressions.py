@@ -33,6 +33,7 @@ from huntarr import (
 from huntarr.web import common, start_ui
 from huntarr.web.routes import beets as beets_routes
 from huntarr.web.routes import library as library_routes
+from tests.support.mountinfo import fake_mountinfo
 
 
 def _cfg(**overrides) -> config.HuntarrConfig:
@@ -340,6 +341,7 @@ class PipelineAndRecoveryRegressions(unittest.TestCase):
                 beets_music_root="/music",
                 state_dir=root / "state",
                 storage_fstype="",
+                mountinfo=fake_mountinfo(root),
             )
             conn = _make_beets_db(db_path)
             try:
