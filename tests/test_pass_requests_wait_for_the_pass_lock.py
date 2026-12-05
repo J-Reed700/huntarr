@@ -17,7 +17,7 @@ from pathlib import Path
 from unittest import mock
 
 from huntarr import lock, proc_registry, scheduler
-from tests.scheduler_harness import make_cfg, run_scheduler
+from tests.scheduler_harness import FakeClock, make_cfg, run_scheduler
 
 _MARKER = "pass_requested"
 
@@ -96,6 +96,22 @@ class RequestsSurviveABusyPassLock(unittest.TestCase):
             run_scheduler(self.cfg, cycles=99, idle_wait=self._idle({3: self.marker.touch}))
         self.assertEqual(len(attempts), 2, "a failed request is retried at once")
         self.assertTrue(self.marker.exists(), "R1 MAJOR-1: request lost when its pass failed to spawn")
+
+    def test_a_pass_that_runs_ends_the_retry_back_off(self) -> None:
+        """R2 MINOR-B: after a requested pass exits 3, a later pass runs (rc 0);
+        a fresh request then starts within one poll slice, not after 30 s."""
+        started_at: dict[int, float] = {}
+
+        def on_pass(n: int) -> int:
+            started_at[n] = clock.t
+            return 3 if n == 2 else 0
+
+        clock = FakeClock(stop_at=200, events={10: self.marker.touch, 45: self.marker.touch})
+        run_scheduler(self.cfg, cycles=99, on_pass=on_pass, clock=clock)
+        self.assertEqual(started_at[2], 10)
+        self.assertEqual(started_at[3], 10 + scheduler.REQUEST_RETRY_S, "the kept request")
+        self.assertLessEqual(started_at[4] - 45, scheduler.REQUEST_POLL_S,
+                             "R2 MINOR-B: a fresh request waited out a stale back-off")
 
 
 if __name__ == "__main__":

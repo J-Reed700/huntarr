@@ -2,8 +2,12 @@
 
 Spawns `huntarr pass` as a bounded subprocess on its interval, or promptly
 when the UI requests one (`pass_trigger`) and the pass lock is free; a
-requested pass that could not run keeps its request for a later retry.
-Every few seconds, idle or mid-pass, a housekeeping thread does the work no
+requested pass that could not run keeps its request for a later retry. That
+retry is held back 30 s (``REQUEST_RETRY_S``), doubling with each further
+miss up to the interval. The back-off lives in memory only: it ends once a
+pass runs and resets on restart. A cycle whose pass lock is held by a live
+UI pass job spawns no pass and does not count toward the wedge streak
+(``lock_busy_streak``); an unknown holder does. Every few seconds, idle or mid-pass, a housekeeping thread does the work no
 request path may do. It reaps exited children so PID 1 never accumulates
 zombies, settles finished jobs and drains their finalizers (`Jobs.refresh()`
 with `job_finalizers.REGISTRY`), and expires download bundles. A slow run
@@ -16,6 +20,7 @@ from __future__ import annotations
 import logging
 import os
 import signal
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -187,6 +192,34 @@ def _wait_for_pass(proc: subprocess.Popen[bytes], budget_s: float) -> int:
         _stop_event.wait(0.5)
 
 
+def _run_pass_child(cfg: HuntarrConfig) -> int | None:
+    """Spawn one ``huntarr pass`` and wait for it within its budget. Returns
+    its exit code, or None when it could not be spawned."""
+    try:
+        proc = proc_registry.spawn(
+            [sys.executable, "-m", "huntarr.cli", "pass"], tag="scheduler_pass"
+        )
+    except OSError as exc:
+        log.error("failed to spawn pass: %s", exc)
+        return None
+    try:
+        return _wait_for_pass(proc, float(cfg.pass_deadline + KILL_GRACE))
+    finally:
+        proc_registry.unregister(proc)
+
+
+def _ui_pass_job_running(cfg: HuntarrConfig) -> bool:
+    """Whether a live, tracked UI pass job explains a busy pass lock. An
+    unreadable jobs table counts as no: the holder is then unknown."""
+    from huntarr.jobs import PASS_EXCLUSIVE, Jobs
+
+    try:
+        return Jobs(cfg).exclusive_running(PASS_EXCLUSIVE)
+    except (OSError, sqlite3.Error) as exc:
+        log.warning("could not check for a UI pass job: %s", exc)
+        return False
+
+
 def run_forever() -> int:
     logging.basicConfig(
         stream=sys.stdout,
@@ -240,30 +273,28 @@ def run_forever() -> int:
         while not _stop_event.is_set():
             cfg = HuntarrConfig.from_env()
             started_mono = time.monotonic()
-            # This pass serves any pending request, unless the pass lock is
-            # held: then it exits 3 at once and the request waits for the lock.
-            served = not is_pass_busy(cfg) and pass_trigger.consume(cfg.state_dir)
+            streak_before = lock_busy_streak
+            busy = is_pass_busy(cfg)
+            served = False
             rc: int | None
-            try:
-                proc = proc_registry.spawn(
-                    [sys.executable, "-m", "huntarr.cli", "pass"], tag="scheduler_pass"
-                )
-            except OSError as exc:
-                log.error("failed to spawn pass: %s", exc)
-                lock_busy_streak = 0
-                consecutive_failures += 1
-                rc = None
+            if busy and _ui_pass_job_running(cfg):
+                # The lock's holder is known and alive: a pass would only
+                # exit 3, and nothing is wedged. Spawn none, count nothing.
+                log.info("a UI pass job holds the pass lock — no pass this cycle")
+                rc = 3
             else:
-                budget = cfg.pass_deadline + KILL_GRACE
-                try:
-                    rc = _wait_for_pass(proc, float(budget))
-                finally:
-                    proc_registry.unregister(proc)
-                if _stop_event.is_set() and rc not in (0, 3):
+                # This pass serves any pending request, unless the pass lock is
+                # held: then it exits 3 at once and the request waits for the lock.
+                served = not busy and pass_trigger.consume(cfg.state_dir)
+                rc = _run_pass_child(cfg)
+                if rc is None:
+                    lock_busy_streak = 0
+                    consecutive_failures += 1
+                elif _stop_event.is_set() and rc not in (0, 3):
                     log.info("pass interrupted by shutdown (rc=%s)", rc)
                     _reap_zombies()
                     break
-                if rc == 3:
+                elif rc == 3:
                     # A wedge shows on the interval; requests can come far more often.
                     if not requested:
                         lock_busy_streak += 1
@@ -307,7 +338,9 @@ def run_forever() -> int:
                     bucket="alert",
                     tags=["huntarr", "warning"],
                 )
-            if _should_alert(lock_busy_streak, FAILURE_ALERT_AFTER + 1):
+            if lock_busy_streak > streak_before and _should_alert(
+                lock_busy_streak, FAILURE_ALERT_AFTER + 1
+            ):
                 notifier.send(
                     f"huntarr: pass lock held for {lock_busy_streak} consecutive "
                     "cycles — a pass is likely wedged; check `docker logs huntarr`",
