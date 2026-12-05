@@ -16,6 +16,7 @@ from typing import Any, Protocol
 from huntarr.config import HuntarrConfig
 from huntarr.domain import norm_artist, normalize
 from huntarr.spotify import SpAlbum, SpPlaylist, SpTrack
+from huntarr.spsync import compile_playlist_exclude
 from huntarr.state import HuntarrState
 from huntarr.subsonic import HTTP_TIMEOUT, SubsonicClient, SubsonicError
 
@@ -340,7 +341,7 @@ def mirror_playlists(
     miss_retry_s: int = 259_200,
 ) -> MirrorStats:
     stats = MirrorStats()
-    exclude = re.compile(exclude_re, re.IGNORECASE) if exclude_re else None
+    exclude = compile_playlist_exclude(exclude_re)
     existing_multi = subsonic.playlists_multi()
     owned_pls = _load_owned_playlists(state)
     seen_target_names: set[str] = set()

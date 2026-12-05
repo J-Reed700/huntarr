@@ -226,7 +226,8 @@ def cooldown_remaining(state: HuntarrState) -> int:
 # --- stage runners -----------------------------------------------------------
 
 
-def _compile_exclude(pattern: str) -> re.Pattern[str] | None:
+def compile_playlist_exclude(pattern: str) -> re.Pattern[str] | None:
+    """Compile HUNTARR_PLAYLIST_EXCLUDE; an invalid regex is logged and ignored."""
     if not pattern:
         return None
     try:
@@ -267,7 +268,7 @@ def _run_paged_stage(
 def _stage_playlists(ctx: _Ctx) -> None:
     job, state, cfg = ctx.job, ctx.state, ctx.cfg
     gen = job["gen"]
-    exclude = _compile_exclude(cfg.playlist_exclude)
+    exclude = compile_playlist_exclude(cfg.playlist_exclude)
     known = {r["spotify_id"]: r["track_count"] for r in state.playlists()}
 
     def _apply(items: list) -> None:

@@ -55,6 +55,14 @@ def _date_minus_days(days: int) -> str:
     return time.strftime("%Y-%m-%d", time.localtime(time.time() - days * 86_400))
 
 
+def _period_end(mb_date: str) -> str:
+    """Last day a year- or month-precision MusicBrainz date can mean
+    ("2026" -> "2026-12-31", "2026-09" -> "2026-09-31"), comparable as a
+    string with full dates."""
+    d = mb_date[:10]
+    return d + "0000-12-31"[len(d):]
+
+
 def _mb_release_after_follow(
     release_date: str,
     followed_date: str,
@@ -119,7 +127,7 @@ def watch_artists(
             rtype = (rg.get("type") or "album").lower()
             secondary = rg.get("secondary") or []
 
-            if not secondary and rg["date"] >= _date_minus_days(90):
+            if not secondary and _period_end(rg["date"]) >= _date_minus_days(90):
                 state.upsert_calendar(
                     rg["rgid"],
                     artist["mbid"],
@@ -153,10 +161,7 @@ def watch_artists(
             ) is not None:
                 continue
 
-            try:
-                tcount = mb.rg_track_count(rg["rgid"])
-            except mb.MBUnavailable:
-                tcount = None
+            tcount = mb.rg_track_count(rg["rgid"])
 
             if lib is not None and tcount and lib.already_have(
                 artist["name"],
