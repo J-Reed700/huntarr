@@ -392,9 +392,17 @@ def _log_ytdlp_warnings(stderr: str) -> None:
 
 def _die_with_parent_hook() -> Callable[[], None] | None:
     """A pre-exec hook (Linux only) that has the kernel SIGKILL yt-dlp when
-    this process dies. yt-dlp runs in its own session, so a force cancel
-    (SIGKILL to the job's process group) or any exit that skips cleanup
-    would otherwise leave it running."""
+    the thread that started it dies; ``_run_ytdlp`` blocks that thread until
+    yt-dlp exits, so in effect when this process dies. yt-dlp runs in its own
+    session, so a force cancel (SIGKILL to the job's process group) or any
+    exit that skips cleanup would otherwise leave it running. yt-dlp's own
+    children (ffmpeg, the JS runtime) are not covered; they end within
+    seconds once yt-dlp is gone.
+
+    Best effort: a failed ``prctl`` (e.g. under a seccomp filter) is ignored
+    rather than blocking downloads. The hook only calls ``prctl`` and
+    ``getppid`` and takes no lock another thread could hold at fork time, so
+    the stdlib's warning about ``preexec_fn`` with threads does not bite."""
     if not sys.platform.startswith("linux"):
         return None
     prctl = ctypes.CDLL(None).prctl
@@ -801,9 +809,11 @@ def search_albums(
 
 
 def _safe_folder_component(text: str, fallback: str) -> str:
+    """*text* made safe as part of a folder name, at most 90 UTF-8 bytes so
+    the whole name stays under the usual 255-byte NAME_MAX."""
     cleaned = _SAFE_NAME_RE.sub(" ", (text or "").strip())
     cleaned = re.sub(r"\s+", " ", cleaned).strip(" .")
-    return cleaned[:90] if cleaned else fallback
+    return cleaned.encode()[:90].decode(errors="ignore") if cleaned else fallback
 
 
 def download_album(
@@ -821,8 +831,9 @@ def download_album(
     cannot pick up half-finished albums; renames into place once complete.
     With a pass *deadline* (epoch seconds) the download is capped to end
     ``_DEADLINE_MARGIN_S`` before it; a cut-short or never-started download
-    raises ``YtMusicDeferred``, as does a local failure (yt-dlp cannot start,
-    a filesystem error).
+    raises ``YtMusicDeferred``, as does a local failure before the download
+    (no staging folder, yt-dlp cannot start). A local failure after it is a
+    ``YtMusicError``, so the album is not downloaded again on every pass.
     """
     if not ytdlp_available():
         raise YtMusicError("yt-dlp is not installed in this container")
@@ -901,6 +912,8 @@ def download_album(
                     f"yt-dlp stopped after {timeout_s:.0f}s to honour the pass deadline"
                 ) from exc
             raise YtMusicError(f"yt-dlp timed out after {timeout_s:.0f}s") from exc
+        except OSError as exc:
+            raise YtMusicDeferred(f"could not run yt-dlp: {exc}") from exc
         audio_files = sorted(
             p.name
             for p in staging.iterdir()
@@ -946,7 +959,7 @@ def download_album(
         )
     except OSError as exc:
         shutil.rmtree(staging, ignore_errors=True)
-        raise YtMusicDeferred(f"YouTube Music download failed locally: {exc}") from exc
+        raise YtMusicError(f"could not finish the downloaded album locally: {exc}") from exc
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
         raise

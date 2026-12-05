@@ -146,10 +146,10 @@ class YtMusicTimeoutBackoffTests(unittest.TestCase):
             self.assertEqual(self.st.tried_candidates(want_id), set())
         self.assertEqual(list(self.drop.glob(".huntarr_yt_*")), [])
 
-    def test_local_filesystem_error_defers_instead_of_crashing_the_hunt(self) -> None:
-        """ACQ-1: an OSError around the download (here the staging folder
-        vanishes under yt-dlp) defers the want: the hunt carries on and the
-        playlist is not blamed for a local fault."""
+    def test_local_error_after_download_fails_the_candidate_not_the_hunt(self) -> None:
+        """ACQ-1: an OSError once yt-dlp has run (here the staging folder
+        vanishes under it) is a failed candidate: the hunt carries on, and
+        the album is not downloaded again on every pass."""
         body = (
             "import pathlib, shutil, sys\n"
             "_args = sys.argv[1:]\n"
@@ -164,7 +164,26 @@ class YtMusicTimeoutBackoffTests(unittest.TestCase):
         self.assertEqual(stats["no_candidate"], 2)
         for want_id in (first, second):
             self._assert_backed_off_once(want_id)
-            self.assertEqual(self.st.tried_candidates(want_id), set())
+            self.assertEqual(self.st.tried_candidates(want_id), {("ytmusic", PLAYLIST_ID)})
+
+    def test_long_non_ascii_names_fit_the_filename_limit(self) -> None:
+        """ACQ-1: folder names are cut by bytes, so a long Cyrillic artist and
+        album stay under NAME_MAX (255 bytes on Linux) instead of failing
+        with ENAMETOOLONG on every pass."""
+        cand = ytmusic.YtAlbumCandidate(
+            browse_id="MPREb_t",
+            playlist_id=PLAYLIST_ID,
+            title="Ю" * 120,
+            artist="Ж" * 120,
+            year=2024,
+            track_count=1,
+            kind="album",
+            url=f"https://music.youtube.com/playlist?list={PLAYLIST_ID}",
+            score=95.0,
+        )
+        with mock.patch.dict(os.environ, install_fake_ytdlp(self.bin, WRITE_ONE_TRACK)):
+            res = ytmusic.download_album(self.cfg, cand)
+        self.assertLessEqual(len(Path(res.dir_path).name.encode()), 255, "ACQ-1: folder name exceeds NAME_MAX")
 
     def test_no_download_starts_when_the_pass_deadline_leaves_no_budget(self) -> None:
         """ACQ-1: yt-dlp never starts once the pass deadline (minus its margin)
@@ -237,7 +256,6 @@ class YtMusicTimeoutBackoffTests(unittest.TestCase):
             """
         )
         env = {
-            **os.environ,
             **self.env,
             **install_fake_ytdlp(self.bin, HANG_WITH_GRANDCHILD),
             "FAKE_YTDLP_PIDS": str(pids_file),
