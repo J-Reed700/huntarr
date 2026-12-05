@@ -2,9 +2,9 @@
 YouTube Music), so one rule decides whether a candidate is the wanted artist.
 
 ``artist_matches`` asks whether a haystack (a folder path or a release title)
-names the wanted artist. ``artist_credited`` asks whether another artist
-*name* (a YouTube Music album credit) is the wanted artist. Both read a name
-the same way:
+names the wanted artist. ``credit_match`` asks whether a release's artist
+credits (the list of names YouTube Music returns) are the wanted artist. Both
+read a name the same way:
 
 - Case, accents and punctuation are ignored. "and", "&" and "+" between words
   are one connector, so "Belle and Sebastian" is "Belle & Sebastian".
@@ -12,14 +12,20 @@ the same way:
   the name is only "The"s ("The The").
 - A trailing parenthetical is an alias: "BTS (방탄소년단)" is "BTS" or
   "방탄소년단".
-- In a credit of several artists ("Tony Bennett & Lady Gaga"), each credited
-  name of two or more words identifies the credit. A one-word credited name
-  does not, because it can't be told apart from one word of a band's name
-  ("Earth" in "Earth, Wind & Fire", "Nash" in "Crosby, Stills & Nash").
+
+A haystack has no structure, so ``artist_matches`` also accepts each
+credited name of two or more words of a collaboration want ("Tony Bennett"
+for "Tony Bennett & Lady Gaga"); a one-word credited name does not count,
+because it can't be told apart from one word of a band's name ("Earth" in
+"Earth, Wind & Fire"). Credits keep their structure (a band is one entry, a
+collaboration one entry per artist), so ``credit_match`` never splits an
+entry: "Tina Turner" is not "Ike & Tina Turner".
 """
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
+from typing import Literal
 
 from huntarr import domain
 
@@ -39,8 +45,10 @@ def _words(name: str) -> list[str]:
 
 
 def _key(name: str) -> str:
-    """Comparison key of one name: its words, with dotted initials joined
-    ("R.E.M." -> "rem"). A name of symbols only ("!!!") is kept as written."""
+    """Identity key of one name: two names are the same name when their keys
+    are equal. Its words (so "&", "and" and "+" between words are alike),
+    with dotted initials joined ("R.E.M." -> "rem"). A name of symbols only
+    ("!!!") is kept as written."""
     words = _words(name)
     if not words:
         return " ".join(name.casefold().split())
@@ -49,19 +57,25 @@ def _key(name: str) -> str:
     return " ".join(words)
 
 
-def _credited(credit: str) -> list[str]:
-    """The artists a credit names, lead first ("A, B & C" -> A, B, C)."""
-    return [part for part in _CREDIT_SEP_RE.split(credit) if _key(part)]
+def _credited(name: str) -> list[str]:
+    """The artists *name* credits when read as a collaboration, lead first
+    ("A, B & C" -> A, B, C)."""
+    return [part for part in _CREDIT_SEP_RE.split(name) if _key(part)]
+
+
+def _aliases(name: str) -> tuple[str, ...]:
+    """The names *name* goes by: itself without its feat. tail, or both
+    halves of "Main (Alias)"."""
+    base = domain.strip_feat(name).strip()
+    alias = _ALIAS_RE.fullmatch(base)
+    return (alias["main"], alias["alias"]) if alias else (base,)
 
 
 def _names(artist: str) -> list[str]:
-    """The names that each identify *artist*: the name without its feat.
-    tail, its parenthetical alias, and each credited name of two or more
-    words."""
-    base = domain.strip_feat(artist).strip()
-    alias = _ALIAS_RE.fullmatch(base)
+    """The names that each identify *artist* in a haystack: its aliases and
+    each credited name of two or more words."""
     out: list[str] = []
-    for name in (alias["main"], alias["alias"]) if alias else (base,):
+    for name in _aliases(artist):
         out.append(name)
         parts = _credited(name)
         if len(parts) > 1:
@@ -90,23 +104,30 @@ def artist_matches(want_artist: str, candidate: str) -> bool:
     return False
 
 
-def artist_credited(want_artist: str, credit: str) -> bool:
-    """True when the artist *credit* (another artist name) is the wanted
-    artist. Unlike ``artist_matches``, a credit that merely contains the
-    wanted name is another artist ("Air Supply" is not "Air"). It is the
-    wanted artist when:
+def _identities(name: str) -> set[str]:
+    """Keys that each identify one artist *name*: those of its aliases. Never
+    split on "&", "," or "and", which join the words of a band's name."""
+    return {key for key in map(_key, _aliases(name)) if key}
 
-    - a name of the want equals a name of the credit (see the module
-      docstring);
-    - both credit the same artists, in any order ("Drake ft. Future" and
-      "Drake & Future"); or
-    - the credit leads with the wanted artist ("Drake, Future" for "Drake"),
-      since a want often names only the lead artist.
+
+def credit_match(want_artist: str, credits: Sequence[str]) -> Literal["same", "collab"] | None:
+    """How a release's artist *credits* (one entry per credited artist, as
+    YouTube Music lists them) relate to the wanted artist:
+
+    - ``"same"``: the release credits only the wanted artist;
+    - ``"collab"``: the wanted artist is one of several credited artists, or
+      the credits are the want's own collaborators ("Drake" and "Future" for
+      "Drake & Future");
+    - ``None``: another artist, even one whose name contains the wanted one
+      ("Air Supply" for "Air", "Ike & Tina Turner" for "Tina Turner").
     """
-    wanted = {_key(n) for n in _names(want_artist)}
-    if wanted & {_key(n) for n in _names(credit)}:
-        return True
-    credited = [_key(p) for p in _credited(credit)]
-    if len(credited) < 2:
-        return False
-    return credited[0] in wanted or set(credited) == {_key(p) for p in _credited(want_artist)}
+    if isinstance(credits, str):
+        raise TypeError("credits must be a sequence of artist names, not one string")
+    wanted = _identities(want_artist)
+    if len(credits) == 1 and _identities(credits[0]) & wanted:
+        return "same"
+    if any(_identities(credit) & wanted for credit in credits):
+        return "collab"
+    if len(credits) >= 2 and {_key(c) for c in credits} == {_key(p) for p in _credited(want_artist)}:
+        return "collab"
+    return None

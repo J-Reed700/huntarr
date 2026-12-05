@@ -311,7 +311,7 @@ def ytmusic_grab_wants(
                     browse_id="",
                     playlist_id=playlist_id,
                     title=want.album,
-                    artist=want.artist,
+                    credits=(want.artist,),
                     year=want.year,
                     track_count=want.track_count or 0,
                     kind="album",

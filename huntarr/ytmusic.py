@@ -31,7 +31,7 @@ import sys
 import threading
 import time
 import urllib.parse
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -68,6 +68,10 @@ _JUNK_WORDS = frozenset({
     "ringtone",
     "backing",
 })
+
+# Artist points of an album match: the wanted artist alone, or among the
+# credited artists of a collaboration (``matching.credit_match``).
+_CREDIT_SCORES = {"same": 40.0, "collab": 32.0}
 
 _SAFE_NAME_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
 
@@ -115,7 +119,7 @@ class YtAlbumCandidate:
     browse_id: str
     playlist_id: str
     title: str
-    artist: str
+    credits: tuple[str, ...]  # one entry per credited artist, as YouTube Music lists them
     year: int | None
     track_count: int
     kind: str  # "album" | "single" | "ep"
@@ -124,8 +128,13 @@ class YtAlbumCandidate:
     thumbnail: str = ""
     tracks: tuple[str, ...] = ()
 
+    @property
+    def artist(self) -> str:
+        """The credits as one display name ("Tony Bennett, Lady Gaga")."""
+        return ", ".join(self.credits)
+
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        return {**asdict(self), "artist": self.artist}
 
 
 @dataclass(frozen=True)
@@ -659,7 +668,7 @@ def _has_unwanted_junk(want_album: str, cand_title: str) -> bool:
 def score_album_match(
     want_artist: str,
     want_album: str,
-    cand_artist: str,
+    cand_credits: Sequence[str],
     cand_title: str,
     *,
     want_year: int | None = None,
@@ -667,13 +676,16 @@ def score_album_match(
     expected_tracks: int | None = None,
     cand_tracks: int | None = None,
 ) -> float:
-    """Pure deterministic match score in [0.0, 100.0]; returns 0.0 for mismatches."""
+    """Pure deterministic match score in [0.0, 100.0]; returns 0.0 for
+    mismatches. *cand_credits* are the album's credited artists, one entry
+    each (see ``matching.credit_match``)."""
     if _has_unwanted_junk(want_album, cand_title):
         return 0.0
 
-    if not matching.artist_credited(want_artist, cand_artist):
+    credit = matching.credit_match(want_artist, cand_credits)
+    if credit is None:
         return 0.0
-    artist_score = 40.0 if domain.norm_artist(want_artist) == domain.norm_artist(cand_artist) else 32.0
+    artist_score = _CREDIT_SCORES[credit]
 
     walb = domain.norm_album(want_album)
     calb = domain.norm_album(cand_title)
@@ -715,10 +727,16 @@ def score_album_match(
     return round(max(0.0, min(100.0, artist_score + album_score + bonus)), 2)
 
 
-def _extract_artists(entry: dict[str, Any]) -> str:
+def _extract_artists(entry: dict[str, Any]) -> tuple[str, ...]:
+    """The credited artists of a ytmusicapi result, one entry each. A result
+    with no ``artists`` list but an ``artist`` string is credited to that
+    whole string."""
     arts = entry.get("artists") or []
-    names = [str(a.get("name") or "").strip() for a in arts if isinstance(a, dict) and a.get("name")]
-    return ", ".join(names)
+    names = tuple(str(a.get("name") or "").strip() for a in arts if isinstance(a, dict) and a.get("name"))
+    whole = entry.get("artist")
+    if not names and isinstance(whole, str) and whole.strip():
+        return (whole.strip(),)
+    return names
 
 
 def _extract_year(raw: Any) -> int | None:
@@ -783,12 +801,12 @@ def search_albums(
     prelim: list[tuple[float, str, dict[str, Any]]] = []
     for filt, item in raw_hits:
         c_title = str(item.get("title") or "").strip()
-        c_artist = _extract_artists(item)
+        c_credits = _extract_artists(item)
         c_year = _extract_year(item.get("year"))
         sc = score_album_match(
             artist,
             album,
-            c_artist,
+            c_credits,
             c_title,
             want_year=year,
             cand_year=c_year,
@@ -809,7 +827,7 @@ def search_albums(
         if not pl_id:
             continue
         c_title = str(detail.get("title") or item.get("title") or "").strip()
-        c_artist = _extract_artists(detail) or _extract_artists(item)
+        c_credits = _extract_artists(detail) or _extract_artists(item)
         c_year = _extract_year(detail.get("year") or item.get("year"))
         tracks_raw = detail.get("tracks") or []
         track_titles = tuple(str(t.get("title") or "").strip() for t in tracks_raw if t.get("title"))
@@ -817,7 +835,7 @@ def search_albums(
         final_score = score_album_match(
             artist,
             album,
-            c_artist,
+            c_credits,
             c_title,
             want_year=year,
             cand_year=c_year,
@@ -834,7 +852,7 @@ def search_albums(
                 browse_id=bid,
                 playlist_id=pl_id,
                 title=c_title,
-                artist=c_artist,
+                credits=c_credits,
                 year=c_year,
                 track_count=track_count,
                 kind=kind,

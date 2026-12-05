@@ -71,7 +71,7 @@ def _candidate() -> ytmusic.YtAlbumCandidate:
         browse_id="MPREb_c",
         playlist_id="OLAK5uy_cookie01",
         title="Album",
-        artist="Artist",
+        credits=("Artist",),
         year=2024,
         track_count=1,
         kind="album",
