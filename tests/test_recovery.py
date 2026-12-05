@@ -25,6 +25,7 @@ class RecoveryTests(unittest.TestCase):
         self.cfg = SimpleNamespace(
             music_root=self.music_root,
             quarantine_dir=self.quarantine,
+            quarantine_enabled=True,
             beets_db=self.beets_db,
             storage_fstype=None,
             mountinfo=ROOT_ONLY_MOUNTINFO,
@@ -103,6 +104,7 @@ class RecoveryTests(unittest.TestCase):
         bad_cfg = SimpleNamespace(
             music_root=self.music_root,
             quarantine_dir=self.quarantine,
+            quarantine_enabled=True,
             beets_db=Path(self.tmp.name) / "missing_beets.db",
             storage_fstype=None,
             mountinfo=self.cfg.mountinfo,

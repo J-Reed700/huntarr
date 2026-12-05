@@ -67,6 +67,7 @@ class ProbeTests(unittest.TestCase):
             cfg = SimpleNamespace(
                 music_root=Path(d),
                 quarantine_dir=Path(d) / "q",
+                quarantine_enabled=True,
                 storage_fstype="fuse.mergerfs",
                 mountinfo=mi,
             )
@@ -87,6 +88,7 @@ class ProbeTests(unittest.TestCase):
             cfg = SimpleNamespace(
                 music_root=Path(d) / "missing_m",
                 quarantine_dir=Path(d) / "missing_q",
+                quarantine_enabled=True,
                 storage_fstype=None,
                 mountinfo=mi,
             )
