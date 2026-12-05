@@ -6,6 +6,7 @@ import os
 import stat
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -180,7 +181,7 @@ class YtMusicTests(unittest.TestCase):
             })
             with mock.patch("huntarr.ytmusic.ytdlp_available", return_value=True):
                 with mock.patch(
-                    "subprocess.run",
+                    "huntarr.ytmusic._run_ytdlp",
                     return_value=subprocess.CompletedProcess(["yt-dlp"], 0, stdout=prem_payload, stderr=""),
                 ):
                     r_prem = ytmusic.probe_account(cfg)
@@ -189,7 +190,7 @@ class YtMusicTests(unittest.TestCase):
                     self.assertEqual(r_prem["best_format_id"], "141")
 
                 with mock.patch(
-                    "subprocess.run",
+                    "huntarr.ytmusic._run_ytdlp",
                     return_value=subprocess.CompletedProcess(["yt-dlp"], 0, stdout=free_payload, stderr=""),
                 ):
                     r_free = ytmusic.probe_account(cfg)
@@ -215,18 +216,18 @@ class YtMusicTests(unittest.TestCase):
                 score=98.0,
             )
 
-            def fake_run_ok(cmd, **kwargs):
-                out_tmpl = cmd[cmd.index("-o") + 1]
+            def fake_run_ok(_cfg, args, **kwargs):
+                out_tmpl = args[args.index("-o") + 1]
                 staging = Path(out_tmpl).parent
                 self.assertTrue(staging.name.startswith(".huntarr_yt_"))
                 track = staging / "01 - SHAKER.m4a"
                 track.write_bytes(b"fake-m4a")
                 return subprocess.CompletedProcess(
-                    cmd, 0, stdout=f"141\t256\tm4a\t{track}\n", stderr=""
+                    ["yt-dlp", *args], 0, stdout=f"141\t256\tm4a\t{track}\n", stderr=""
                 )
 
             with mock.patch("huntarr.ytmusic.ytdlp_available", return_value=True):
-                with mock.patch("subprocess.run", side_effect=fake_run_ok):
+                with mock.patch("huntarr.ytmusic._run_ytdlp", side_effect=fake_run_ok):
                     res = ytmusic.download_album(cfg, cand)
                     self.assertTrue(res.premium_audio)
                     self.assertEqual(res.track_count, 1)
@@ -237,7 +238,7 @@ class YtMusicTests(unittest.TestCase):
 
                 # Failure path cleans up staging directory
                 with mock.patch(
-                    "subprocess.run",
+                    "huntarr.ytmusic._run_ytdlp",
                     return_value=subprocess.CompletedProcess(["yt-dlp"], 1, stdout="", stderr="ERROR: boom"),
                 ):
                     with self.assertRaises(ytmusic.YtMusicError):
@@ -259,7 +260,7 @@ class YtMusicTests(unittest.TestCase):
                 pl_id = pl_want.id
 
                 # 1. Lossless upgrade MUST never use YouTube Music
-                self.assertIsNone(pipeline._ytmusic_fallback(cfg, st, upg_want, apply=True, tried=set()))
+                self.assertIsNone(pipeline._ytmusic_fallback(cfg, st, upg_want, apply=True, tried=set(), deadline=time.time() + 3600))
 
                 cand = ytmusic.YtAlbumCandidate(
                     browse_id="MPREb_1",
@@ -275,7 +276,7 @@ class YtMusicTests(unittest.TestCase):
                 with mock.patch("huntarr.ytmusic.search_albums", return_value=[cand]):
                     # 2. Shadow mode returns would_grab and never calls download_album
                     with mock.patch("huntarr.ytmusic.download_album") as dl_mock:
-                        out = pipeline._ytmusic_fallback(cfg, st, pl_want, apply=False, tried=set())
+                        out = pipeline._ytmusic_fallback(cfg, st, pl_want, apply=False, tried=set(), deadline=time.time() + 3600)
                         self.assertEqual(out, "would_grab")
                         dl_mock.assert_not_called()
 
@@ -291,7 +292,7 @@ class YtMusicTests(unittest.TestCase):
                         format_note="256k AAC (Premium format 141)",
                     )
                     with mock.patch("huntarr.ytmusic.download_album", return_value=fake_res):
-                        out2 = pipeline._ytmusic_fallback(cfg, st, pl_want, apply=True, tried=set())
+                        out2 = pipeline._ytmusic_fallback(cfg, st, pl_want, apply=True, tried=set(), deadline=time.time() + 3600)
                         self.assertEqual(out2, "grabbed")
                         refreshed = st.want_row(pl_id)
                         assert refreshed is not None
