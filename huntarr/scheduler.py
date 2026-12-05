@@ -7,7 +7,9 @@ retry is held back 30 s (``REQUEST_RETRY_S``), doubling with each further
 miss up to the interval. The back-off lives in memory only: it ends once a
 pass runs and resets on restart. A cycle whose pass lock is held by a live
 UI pass job spawns no pass and does not count toward the wedge streak
-(``lock_busy_streak``); an unknown holder does.
+(``lock_busy_streak``), as long as that job is younger than the longest a
+pass of the scheduler's own may live. An older one is hung, and counts like
+an unknown holder.
 
 Every few seconds, idle or mid-pass, a housekeeping thread does the work no
 request path may do. It reaps exited children so PID 1 never accumulates
@@ -218,6 +220,12 @@ def _wait_for_pass(proc: subprocess.Popen[bytes], budget_s: float) -> int:
         _stop_event.wait(PASS_POLL_S)
 
 
+def _pass_budget_s(cfg: HuntarrConfig) -> float:
+    """The longest a scheduler-spawned pass lives: its deadline, then the
+    grace before SIGTERM, then the grace before SIGKILL."""
+    return cfg.pass_deadline + KILL_GRACE + TIMEOUT_GRACE
+
+
 def _run_pass_child(cfg: HuntarrConfig) -> int | None:
     """Spawn one ``huntarr pass`` and wait for it within its budget. Returns
     its exit code, or None when it could not be spawned."""
@@ -235,12 +243,14 @@ def _run_pass_child(cfg: HuntarrConfig) -> int | None:
 
 
 def _ui_pass_job_running(cfg: HuntarrConfig) -> bool:
-    """Whether a live, tracked UI pass job explains a busy pass lock. An
-    unreadable jobs table counts as no: the holder is then unknown."""
+    """Whether a live, tracked UI pass job, started within the budget the
+    scheduler gives its own passes, explains a busy pass lock. An older job
+    or an unreadable jobs table counts as no: the holder is then unknown."""
     from huntarr.jobs import PASS_EXCLUSIVE, Jobs
 
+    started_after = int(time.time() - _pass_budget_s(cfg))
     try:
-        return Jobs(cfg).exclusive_running(PASS_EXCLUSIVE)
+        return Jobs(cfg).exclusive_running(PASS_EXCLUSIVE, started_after=started_after)
     except (OSError, sqlite3.Error) as exc:
         log.warning("could not check for a UI pass job: %s", exc)
         return False
@@ -274,7 +284,7 @@ def run_forever() -> int:
         {
             "status": "starting",
             "ts": int(boot),
-            "starting_until": int(boot + cfg.pass_deadline + KILL_GRACE + TIMEOUT_GRACE),
+            "starting_until": int(boot + _pass_budget_s(cfg)),
         },
     )
     http_server = start_ui(cfg)
