@@ -590,15 +590,6 @@ def continue_sync(
         _save(state, job)
         return job
 
-    if not spotify.has_sp_dc():
-        job["status"] = "error"
-        job["detail"] = (
-            "Spotify sync requires an sp_dc browser cookie "
-            "(classic OAuth tokens cannot query web-player GraphQL)"
-        )
-        _save(state, job)
-        return job
-
     job["status"] = "running"
     job["detail"] = ""
     with spgql.SpotifyGQL(spotify, cfg.state_dir) as gql:
