@@ -33,7 +33,12 @@ _MAX_ATTEMPTS = 4          # MB sheds load with 503 constantly; ride it out
 _FRESH_TTL = 600           # a hit newer than this skips the network entirely
 _STALE_TTL = 86_400        # older hits still beat a hard failure (served + logged)
 
-_client = PoliteClient(timeout=MB_TIMEOUT, min_interval=_MIN_INTERVAL)
+# One MusicBrainz budget for every huntarr process sharing the state dir.
+_client = PoliteClient(
+    timeout=MB_TIMEOUT,
+    min_interval=_MIN_INTERVAL,
+    slot_file=lambda: HuntarrConfig.from_env().state_dir / "mb_rate.slot",
+)
 _cache_lock = threading.Lock()
 _cache: OrderedDict[str, tuple[float, object]] = OrderedDict()
 
