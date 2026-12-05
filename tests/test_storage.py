@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from huntarr.storage import MountProbe, enclosing_mount, probe, summary
-from tests.support.mountinfo import fake_mountinfo
+from tests.support.mountinfo import ROOT_ONLY_MOUNTINFO
 
 MOUNTINFO = """\
 22 1 0:21 / / rw,relatime - overlay overlay rw
@@ -40,7 +40,7 @@ class EnclosingMountTests(unittest.TestCase):
 class ProbeTests(unittest.TestCase):
     def test_missing_leaf_under_live_ancestor(self):
         with tempfile.TemporaryDirectory() as d:
-            p = probe(os.path.join(d, "not", "here"), mountinfo=fake_mountinfo(d))
+            p = probe(os.path.join(d, "not", "here"), mountinfo=ROOT_ONLY_MOUNTINFO)
             self.assertTrue(p.live)
             self.assertFalse(p.exists)
             self.assertIn("does not exist", p.reason(None) or "")
@@ -50,7 +50,7 @@ class ProbeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             real = os.path.join(d, "real"); os.mkdir(real)
             link = os.path.join(d, "link"); os.symlink(real, link)
-            p = probe(link)
+            p = probe(link, mountinfo=ROOT_ONLY_MOUNTINFO)
             self.assertEqual(p.resolved, os.path.realpath(real))
             self.assertTrue(p.exists and p.live)
 
@@ -64,15 +64,21 @@ class ProbeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             mi = os.path.join(d, "mountinfo")
             Path(mi).write_text("22 1 0:21 / / rw - overlay overlay rw\n")
-            cfg = SimpleNamespace(music_root=Path(d), quarantine_dir=Path(d) / "q")
-            s = summary(cfg, required_fstype="fuse.mergerfs", mountinfo=mi)
+            cfg = SimpleNamespace(
+                music_root=Path(d),
+                quarantine_dir=Path(d) / "q",
+                storage_fstype="fuse.mergerfs",
+                mountinfo=mi,
+            )
+            s = summary(cfg)
             self.assertFalse(s["ok"])
             self.assertIn("expected fuse.mergerfs", s["error"])
-            ok = summary(cfg, required_fstype=None, mountinfo=mi)
+            cfg.storage_fstype = None
+            ok = summary(cfg)
             self.assertFalse(ok["ok"])            # quarantine dir does not exist yet
             self.assertIn("does not exist", ok["error"])
             os.mkdir(os.path.join(d, "q"))
-            self.assertTrue(summary(cfg, required_fstype=None, mountinfo=mi)["ok"])
+            self.assertTrue(summary(cfg)["ok"])
 
     def test_summary_collects_all_root_errors_and_reads_cfg_storage_fstype(self):
         with tempfile.TemporaryDirectory() as d:
@@ -82,8 +88,9 @@ class ProbeTests(unittest.TestCase):
                 music_root=Path(d) / "missing_m",
                 quarantine_dir=Path(d) / "missing_q",
                 storage_fstype=None,
+                mountinfo=mi,
             )
-            s = summary(cfg, mountinfo=mi)
+            s = summary(cfg)
             self.assertFalse(s["ok"])
             self.assertIn("merged:", s["error"])
             self.assertIn("quarantine:", s["error"])
@@ -97,8 +104,9 @@ class ProbeTests(unittest.TestCase):
                 quarantine_dir=Path(d) / "missing_q",
                 quarantine_enabled=False,
                 storage_fstype=None,
+                mountinfo=mi,
             )
-            s = summary(cfg, mountinfo=mi)
+            s = summary(cfg)
             self.assertTrue(s["ok"])
             self.assertEqual(
                 s["quarantine"],

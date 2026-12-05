@@ -18,7 +18,7 @@ from huntarr.auth import Auth
 from huntarr.config import HuntarrConfig, clear_config_cache
 from huntarr.db import reset_schema_cache
 from huntarr.state import HuntarrState
-from tests.support.mountinfo import fake_mountinfo
+from tests.support.mountinfo import hermetic_from_env
 
 
 def _env_for(tmp: Path) -> dict[str, str]:
@@ -73,8 +73,7 @@ class TestCli(unittest.TestCase):
                 json.dumps({"consecutive_failures": 0, "lock_busy_streak": 0}),
                 encoding="utf-8",
             )
-            env = {**_env_for(tmp), "HUNTARR_MOUNTINFO": fake_mountinfo(tmp)}
-            with patch.dict(os.environ, env, clear=False):
+            with patch.dict(os.environ, _env_for(tmp), clear=False), hermetic_from_env():
                 clear_config_cache()
                 buf = io.StringIO()
                 with redirect_stdout(buf):

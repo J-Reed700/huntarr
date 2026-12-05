@@ -16,7 +16,7 @@ from huntarr.library import BeetsLibrary
 from huntarr.prowlarr import ProwlarrClient, ProwlarrError, Release
 from huntarr.slskd_client import SlskdClient, SlskdError
 from huntarr.state import HuntarrState
-from tests.support.mountinfo import fake_mountinfo
+from tests.support.mountinfo import ROOT_ONLY_MOUNTINFO
 
 
 def _make_cfg(tmp: Path, *, apply: bool = True) -> HuntarrConfig:
@@ -77,7 +77,7 @@ def _make_cfg(tmp: Path, *, apply: bool = True) -> HuntarrConfig:
         # beets_music_root now means "same path as music_root", as from_env() does.
         beets_music_root="/merged",
         storage_fstype=None,
-        mountinfo=fake_mountinfo(tmp),
+        mountinfo=ROOT_ONLY_MOUNTINFO,
     )
 
 
