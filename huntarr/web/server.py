@@ -18,15 +18,18 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import io
 import ipaddress
 import json
 import logging
 import mimetypes
 import os
 import re
+import socket
 import sqlite3
 import ssl
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -45,11 +48,13 @@ _ETAGS: dict[str, tuple[int, str]] = {}
 _ETAGS_LOCK = threading.Lock()
 
 _MAX_BODY_BYTES = 1_048_576
-_IDLE_TIMEOUT_S = 10.0          # awaiting a request line / headers (keep-alive idle)
-_SOCKET_TIMEOUT_S = 30.0        # body + response, once a request is in flight
+_IDLE_TIMEOUT_S = 10.0          # whole request line + headers (incl. keep-alive idle)
+_SOCKET_TIMEOUT_S = 30.0        # whole body read; each response write
+_LINGER_S = 2.0                 # draining a refused body before closing
 _MAX_INFLIGHT = 64              # requests being handled at once
+_MAX_INFLIGHT_PER_IP = 16
 _MAX_CONNECTIONS = 256          # open sockets, idle keep-alive included
-_MAX_CONNECTIONS_PER_IP = 32    # per TCP peer (a reverse proxy counts as one)
+_MAX_CONNECTIONS_PER_IP = 32    # per-IP caps key on the TCP peer: a proxy is one peer
 _MUST_CHANGE_ALLOW = frozenset({
     "/api/auth/me",
     "/api/auth/password",
@@ -111,13 +116,17 @@ def _ip_in_nets(
 
 
 def _split_host_port(raw: str) -> tuple[str, str]:
-    """``"Host:8080"`` → ``("host", "8080")``; IPv6 literals keep brackets."""
+    """``"Host.Example.:8080"`` → ``("host.example", "8080")``;
+    ``"[::1]:80"`` → ``("::1", "80")``; a bare IPv6 literal has no port."""
     h = raw.strip().lower()
     if h.startswith("["):
-        host, _, rest = h.partition("]")
-        return host + "]", rest[1:] if rest.startswith(":") else ""
-    host, sep, port = h.rpartition(":")
-    return (host, port) if sep and ":" not in host else (h, "")
+        host, _, rest = h[1:].partition("]")
+        port = rest[1:] if rest.startswith(":") else ""
+    else:
+        host, sep, port = h.rpartition(":")
+        if not sep or ":" in host:
+            host, port = h, ""
+    return host.rstrip("."), port
 
 
 def _host_allowed(raw_host: str, allowed: tuple[str, ...]) -> bool:
@@ -128,6 +137,36 @@ def _host_allowed(raw_host: str, allowed: tuple[str, ...]) -> bool:
         if host == a_host and (not a_port or a_port == port):
             return True
     return False
+
+
+class _DeadlineReader(io.RawIOBase):
+    """A socket's read side with a deadline for a whole phase (headers, body).
+
+    A socket timeout bounds each recv(), so a peer trickling one byte at a time
+    never trips it; this bounds the phase as a whole. The socket's own timeout,
+    which bounds writes, is left as found.
+    """
+
+    def __init__(self, sock: socket.socket):
+        self._sock = sock
+        self._deadline = 0.0
+
+    def start_phase(self, seconds: float) -> None:
+        self._deadline = time.monotonic() + seconds
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buf) -> int:
+        left = self._deadline - time.monotonic()
+        if left <= 0:
+            raise TimeoutError("read deadline passed")
+        write_timeout = self._sock.gettimeout()
+        self._sock.settimeout(left)
+        try:
+            return self._sock.recv_into(buf)
+        finally:
+            self._sock.settimeout(write_timeout)
 
 
 class _BodyError(Exception):
@@ -142,24 +181,60 @@ class _Handler(BaseHTTPRequestHandler):
     server_version = "huntarr"
     protocol_version = "HTTP/1.1"
     _unread_body = 0  # declared Content-Length not yet consumed for this request
+    _continue_due = False  # client awaits "100 Continue" before sending the body
+
+    def setup(self) -> None:
+        super().setup()
+        self.connection.settimeout(_SOCKET_TIMEOUT_S)  # each write
+        self.rfile.close()
+        self._reader = _DeadlineReader(self.connection)
+        self.rfile = io.BufferedReader(self._reader)
 
     def handle_one_request(self) -> None:
-        # Waiting for a request line / headers gets the short idle timeout, so
-        # silent or slowloris sockets are dropped before a request counts.
-        self.connection.settimeout(_IDLE_TIMEOUT_S)
+        # The request line and headers must all arrive within the idle timeout,
+        # so silent and slowloris sockets are dropped before a request counts.
+        self._reader.start_phase(_IDLE_TIMEOUT_S)
+        self._continue_due = False
         super().handle_one_request()
+        if self._unread_body:
+            self._linger()
+
+    def handle_expect_100(self) -> bool:
+        self._continue_due = True  # sent by _read_body, once the body is wanted
+        return True
 
     def _dispatch(self, method: str) -> None:
-        """Run one parsed request within the server's per-request cap."""
-        self.connection.settimeout(_SOCKET_TIMEOUT_S)
-        if not self.server.inflight.acquire(blocking=False):
+        """Run one parsed request within the server's in-flight caps."""
+        self._reader.start_phase(_SOCKET_TIMEOUT_S)  # for the body, if it is read
+        try:
+            self._unread_body = self._validate_framing(method)
+        except _BodyError as exc:
+            self.close_connection = True
+            self._write(Ctx.error(exc.code, exc.msg))
+            return
+        peer = self.client_address[0]
+        if not self.server.inflight.admit(peer):
             self.close_connection = True
             self._write(Ctx.error(503, "server overloaded"))
             return
         try:
             self._handle(method)
         finally:
-            self.server.inflight.release()
+            self.server.inflight.release(peer)
+
+    def _linger(self) -> None:
+        """Swallow, unparsed, the body of a request refused without reading it.
+
+        Closing a socket with unread input resets the connection, which can
+        destroy the response before the client reads it.
+        """
+        try:
+            self.connection.shutdown(socket.SHUT_WR)
+            self._reader.start_phase(_LINGER_S)
+            self.rfile.read(self._unread_body)
+        except OSError:
+            pass
+        self._unread_body = 0
 
     def log_message(self, fmt: str, *args: Any) -> None:
         try:
@@ -185,7 +260,9 @@ class _Handler(BaseHTTPRequestHandler):
         hops = [h.strip() for h in fwd.split(",") if h.strip()]
         for hop in reversed(hops):
             parsed = _parse_ip(hop)
-            if parsed is not None and not _ip_in_nets(parsed, cfg.trusted_proxies):
+            if parsed is None:
+                break  # an unparsable hop: nothing to its left can be trusted
+            if not _ip_in_nets(parsed, cfg.trusted_proxies):
                 return str(parsed)[:64]
         return peer_raw[:64]
 
@@ -197,6 +274,17 @@ class _Handler(BaseHTTPRequestHandler):
             return False
         xfp = (self.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
         return xfp == "https"
+
+    def _hosts_allowed(self, allowed: tuple[str, ...], trusted_peer: bool) -> bool:
+        """Every host the request names must be allowed: its one Host header
+        and, from a trusted proxy, each X-Forwarded-Host value."""
+        hosts = list(self.headers.get_all("Host") or [])
+        if len(hosts) != 1:
+            return False
+        if trusted_peer:
+            for value in self.headers.get_all("X-Forwarded-Host") or []:
+                hosts.extend(value.split(","))
+        return all(_host_allowed(h, allowed) for h in hosts)
 
     def _effective_host(self, trusted_peer: bool) -> str:
         """The host the client addressed: a trusted proxy's X-Forwarded-Host, else Host."""
@@ -231,14 +319,13 @@ class _Handler(BaseHTTPRequestHandler):
         """Returns ``(principal, token_locked_out)``."""
         tok = self._token_supplied(method, path, query)
         if tok:
-            if authmod.check_token_lockout(ip):
+            if authmod.reserve_token_attempt(ip):
                 return None, True
             if cfg.ui_token and hmac.compare_digest(
                 tok.encode("utf-8"), cfg.ui_token.encode("utf-8")
             ):
                 authmod.clear_token_failure(ip)
                 return authmod.token_principal(), False
-            authmod.record_token_failure(ip)
             return None, False
 
         cookies = authmod.parse_cookies(self.headers.get("Cookie", ""))
@@ -345,12 +432,11 @@ class _Handler(BaseHTTPRequestHandler):
             raise _BodyError(400, "multiple Content-Length headers", close=True)
         if not cl_vals or not cl_vals[0]:
             return 0
-        try:
-            length = int(cl_vals[0])
-        except ValueError as exc:
-            raise _BodyError(400, "invalid Content-Length", close=True) from exc
-        if length < 0:
+        # Digits only: int() would also take "+5", "1_0" and non-ASCII digits,
+        # which a proxy in front may frame differently.
+        if not (cl_vals[0].isascii() and cl_vals[0].isdigit()):
             raise _BodyError(400, "invalid Content-Length", close=True)
+        length = int(cl_vals[0])
         if method not in ("POST", "PUT", "PATCH"):
             if length > 0:
                 raise _BodyError(400, f"{method} body not supported", close=True)
@@ -361,7 +447,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _read_body(self, method: str) -> dict[str, Any]:
         """Consume and parse the body ``_validate_framing`` admitted."""
-        length, self._unread_body = self._unread_body, 0
+        length = self._unread_body
         if length == 0:
             return {}
 
@@ -372,7 +458,16 @@ class _Handler(BaseHTTPRequestHandler):
                     415, "Content-Type must be application/json", close=True
                 )
 
-        raw = self.rfile.read(length)
+        if self._continue_due:
+            self._continue_due = False
+            self.send_response_only(100)
+            self.end_headers()
+        try:
+            raw = self.rfile.read(length)
+        except TimeoutError as exc:
+            raise _BodyError(408, "request body timed out", close=True) from exc
+        finally:
+            self._unread_body = 0  # read, or the stream is abandoned: never drain it
         if len(raw) != length:
             raise _BodyError(400, "incomplete request body", close=True)
         try:
@@ -389,10 +484,9 @@ class _Handler(BaseHTTPRequestHandler):
             _peer_raw, trusted_peer = self._peer_trusted(cfg)
             url = urlparse(self.path)
             path, query = url.path, parse_qs(url.query)
-            # Headers only: the body is read once the caller is authorized.
-            self._unread_body = self._validate_framing(method)
-            if cfg.allowed_hosts and not _host_allowed(
-                self._effective_host(trusted_peer), cfg.allowed_hosts
+            # The body (framing checked in _dispatch) is read once the caller is authorized.
+            if cfg.allowed_hosts and not self._hosts_allowed(
+                cfg.allowed_hosts, trusted_peer
             ):
                 return self._write(Ctx.error(400, "unknown host"), is_https=is_https)
 
@@ -561,8 +655,9 @@ class _Handler(BaseHTTPRequestHandler):
                             ok=True,
                         )
                 except (sqlite3.Error, OSError):
-                    # The action already happened; a 500 would invite a retry.
-                    log.exception("audit write failed for %s %s", method, path)
+                    # Auth.audit absorbs write failures; this is the store failing
+                    # to open. The action already happened: a 500 would invite a retry.
+                    log.exception("audit store unavailable for %s %s", method, path)
             self._write(resp, is_https=is_https)
         except _BodyError as exc:
             if exc.close:
@@ -570,6 +665,7 @@ class _Handler(BaseHTTPRequestHandler):
             self._write(Ctx.error(exc.code, exc.msg), is_https=is_https)
         except Exception:                             # noqa: BLE001
             log.exception("%s %s failed", method, _sanitize_path(self.path))
+            self.close_connection = True  # the request's stream state is unknown
             try:
                 self._write(
                     Ctx.error(500, "internal server error"),
@@ -652,11 +748,12 @@ class _Handler(BaseHTTPRequestHandler):
         )
 
 
-class _ConnectionLimiter:
-    """Open-socket admission: a total cap and a per-peer cap.
+class _Admission:
+    """Admission control with a total cap and a per-peer cap.
 
-    A socket counts from accept to close, idle keep-alive included, so one
-    peer cannot hold every handler thread. Owned by a single ``_Server``.
+    ``_Server`` holds one for open sockets (accept to close, idle keep-alive
+    included) and one for requests in flight, so no single peer can hold every
+    handler thread or every request slot.
     """
 
     def __init__(self, total: int, per_ip: int):
@@ -691,8 +788,8 @@ class _Server(ThreadingHTTPServer):
     allow_reuse_address = True
 
     def __init__(self, server_address: tuple[str, int], RequestHandlerClass):
-        self.inflight = threading.BoundedSemaphore(_MAX_INFLIGHT)
-        self.connections = _ConnectionLimiter(_MAX_CONNECTIONS, _MAX_CONNECTIONS_PER_IP)
+        self.inflight = _Admission(_MAX_INFLIGHT, _MAX_INFLIGHT_PER_IP)
+        self.connections = _Admission(_MAX_CONNECTIONS, _MAX_CONNECTIONS_PER_IP)
         super().__init__(server_address, RequestHandlerClass)
 
     def process_request(self, request, client_address) -> None:

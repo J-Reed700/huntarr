@@ -114,6 +114,56 @@ class ConnectionLimitTests(unittest.TestCase):
                 busy.join(5)
         self.assertEqual(codes, [200])
 
+    def test_in_flight_requests_are_capped_per_ip(self) -> None:
+        """SEC-5: one peer cannot take every request slot."""
+        self._start(_MAX_INFLIGHT=100, _MAX_INFLIGHT_PER_IP=1)
+        entered, release = threading.Event(), threading.Event()
+        calls = itertools.count()
+
+        def from_env() -> HuntarrConfig:
+            if next(calls) == 0:
+                entered.set()
+                release.wait(3)
+            return self.cfg
+
+        codes: list[int] = []
+        with mock.patch.object(server_mod.HuntarrConfig, "from_env", side_effect=from_env):
+            busy = threading.Thread(target=lambda: codes.append(self._healthz()))
+            busy.start()
+            self.assertTrue(entered.wait(3))
+            try:
+                self.assertEqual(self._healthz(), 503, "SEC-5: per-IP in-flight cap not enforced")
+            finally:
+                release.set()
+                busy.join(5)
+        self.assertEqual(codes, [200])
+
+    def test_trickled_headers_hit_a_total_deadline(self) -> None:
+        """SEC-5: headers trickled faster than any single read timeout still time out."""
+        self._start(_IDLE_TIMEOUT_S=0.3)
+        s = self._idle(1)[0]
+        s.settimeout(0)
+        started = time.monotonic()
+        closed_after = None
+        for byte in b"GET /healthz HTTP/1.1\r\nX-Pad: " + b"a" * 200:
+            try:
+                s.send(bytes([byte]))
+                if s.recv(4096) == b"":
+                    closed_after = time.monotonic() - started
+                    break
+            except BlockingIOError:
+                pass
+            except OSError:
+                closed_after = time.monotonic() - started
+                break
+            if time.monotonic() - started > 2.0:
+                break
+            time.sleep(0.02)
+        self.assertIsNotNone(
+            closed_after, "SEC-5: a header trickle kept the connection open for 2 s"
+        )
+        self.assertLess(closed_after, 1.5)
+
     def test_idle_and_slow_header_connections_are_closed(self) -> None:
         """SEC-5: a short idle/header timeout applies before a request counts."""
         self._start(_IDLE_TIMEOUT_S=0.1)
