@@ -259,25 +259,38 @@ def search(kind: str, query: str, offset: int = 0) -> list[dict]:
         and (rg.get("primary-type") or "Album") in ("Album", "EP", "Single")]
 
 
-def artist_release_groups(artist_id: str, types: Iterable[str] = ("album", "ep")) -> list[dict]:
-    """An artist's release-groups of the given primary *types* (paginated up
-    to 500), studio-first then newest. Other names, such as the secondary
-    type "live", are ignored; no primary type at all returns nothing."""
-    wanted = set(types)
-    type_filter = "|".join(t for t in _PRIMARY_TYPES if t in wanted)
-    if not type_filter:
-        return []
-    rgs: list[dict] = []
-    seen_ids: set[str] = set()
+def _browse_release_groups(artist_id: str, type_filter: str) -> list[dict]:
+    """The artist's release-groups matching *type_filter*, paged up to 500."""
+    out: list[dict] = []
     for offset in range(0, 500, 100):
         data = mb_get(
             "/release-group",
             {"artist": artist_id, "type": type_filter, "limit": 100, "offset": offset},
         )
         page = data.get("release-groups") or []
-        for rg in page:
-            if not isinstance(rg, dict):
-                continue
+        out.extend(rg for rg in page if isinstance(rg, dict))
+        if len(page) < 100:
+            break
+    else:
+        log.info("MB artist_release_groups(%s, %s) hit 500-RG cap", artist_id, type_filter)
+    return out
+
+
+def artist_release_groups(artist_id: str, types: Iterable[str] = ("album", "ep")) -> list[dict]:
+    """An artist's release-groups of the given primary *types*, studio-first
+    then newest. Singles are paged apart from the other types, up to 500
+    each, so a long run of singles never pushes albums past the cap. Other
+    names, such as the secondary type "live", are ignored; no primary type
+    at all returns nothing."""
+    wanted = set(types)
+    type_filters = (
+        "|".join(t for t in _PRIMARY_TYPES if t in wanted and t != "single"),
+        "single" if "single" in wanted else "",
+    )
+    rgs: list[dict] = []
+    seen_ids: set[str] = set()
+    for type_filter in filter(None, type_filters):
+        for rg in _browse_release_groups(artist_id, type_filter):
             rgid = rg.get("id")
             if not rgid or rgid in seen_ids:
                 continue
@@ -290,9 +303,5 @@ def artist_release_groups(artist_id: str, types: Iterable[str] = ("album", "ep")
                 "type": rg.get("primary-type") or "",
                 "secondary": rg.get("secondary-types") or [],
             })
-        if len(page) < 100:
-            break
-    else:
-        log.info("MB artist_release_groups(%s) hit 500-RG cap", artist_id)
     rgs.sort(key=lambda r: (bool(r["secondary"]), -(r["year"] or 0)))
     return rgs

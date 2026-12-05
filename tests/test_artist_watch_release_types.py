@@ -71,5 +71,26 @@ class ArtistWatchReleaseTypeTests(unittest.TestCase):
         self.assertIsNone(st.want_by_key("release:rg:rg-single"))
 
 
+class SinglesPaginationTests(unittest.TestCase):
+    def test_many_singles_never_push_albums_past_the_page_cap(self) -> None:
+        """Review D-20: singles are paged on their own, so an artist with
+        hundreds of singles still has every album and EP found."""
+        singles = [{"id": f"rg-s{i}", "title": f"S{i}", "primary-type": "Single"} for i in range(600)]
+        albums = [{"id": f"rg-a{i}", "title": f"A{i}", "primary-type": "Album"} for i in range(3)]
+
+        def browse(path: str, params: dict, **_kw) -> dict:
+            # MusicBrainz browses an artist's release groups in one order
+            # across types; here the singles come first.
+            types = set(params["type"].split("|"))
+            pool = [rg for rg in singles + albums if rg["primary-type"].lower() in types]
+            return {"release-groups": pool[params["offset"]:params["offset"] + params["limit"]]}
+
+        with mock.patch.object(mb, "mb_get", side_effect=browse):
+            found = {rg["rgid"] for rg in mb.artist_release_groups(MBID, ("album", "ep", "single"))}
+        albums_found = sorted(rgid for rgid in found if rgid.startswith("rg-a"))
+        self.assertEqual(albums_found, ["rg-a0", "rg-a1", "rg-a2"], "D-20: singles pushed the albums past the cap")
+        self.assertIn("rg-s0", found)
+
+
 if __name__ == "__main__":
     unittest.main()
