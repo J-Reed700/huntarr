@@ -247,8 +247,9 @@ def cmd_auth(cfg: HuntarrConfig, _args: argparse.Namespace) -> int:
 def cmd_user(cfg: HuntarrConfig, args: argparse.Namespace) -> int:
     """Account recovery + management from the shell."""
     def read_pw() -> str:
-        if getattr(args, "password", None):
-            return args.password
+        # Never from argv: the command line is visible to every local user.
+        if args.password_stdin:
+            return sys.stdin.readline().rstrip("\n")
         if sys.stdin.isatty():
             a = getpass.getpass("password: ")
             b = getpass.getpass("again: ")
@@ -256,7 +257,8 @@ def cmd_user(cfg: HuntarrConfig, args: argparse.Namespace) -> int:
                 print("passwords differ")
                 raise SystemExit(2)
             return a
-        return sys.stdin.readline().rstrip("\n")
+        print("no terminal to prompt on; pipe the password in with --password-stdin")
+        raise SystemExit(2)
 
     sub = args.user_cmd
     name = getattr(args, "username", "") or ""
@@ -445,10 +447,14 @@ def _build_parser() -> argparse.ArgumentParser:
     u_add = usub.add_parser("add")
     u_add.add_argument("username")
     u_add.add_argument("--role", choices=ROLES, default=None)
-    u_add.add_argument("--password", default=None)
     u_pw = usub.add_parser("passwd")
     u_pw.add_argument("username")
-    u_pw.add_argument("--password", default=None)
+    for u_cmd in (u_add, u_pw):
+        u_cmd.add_argument(
+            "--password-stdin",
+            action="store_true",
+            help="read the password from the first line of stdin (default: prompt)",
+        )
     u_role = usub.add_parser("role")
     u_role.add_argument("username")
     u_role.add_argument("role_pos", nargs="?", choices=ROLES, default=None)
