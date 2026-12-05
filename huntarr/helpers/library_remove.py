@@ -53,6 +53,7 @@ HUGE = 5000
 # matches (the hex part is absent from runs made before it was added).
 PRUNE_SUBDIR = "library_prune"
 RUN_ID_RE = re.compile(r"^\d{8}_\d{6}_(?:[0-9a-f]{4}_)?[a-z0-9-]{1,40}$")
+MANIFEST_NAME = "manifest.json"
 JOURNAL_NAME = "journal.jsonl"
 # A copy in progress sits beside its destination under this suffix, so a
 # copy cut short never sits at the destination and the next run can find it.
@@ -689,7 +690,7 @@ def _open_run(quarantine_root: Path, targets: Targets, record: dict) -> tuple[Pa
     run_dir = quarantine_root / PRUNE_SUBDIR / run_id
     for d in _make_dirs(run_dir):
         _fsync_dir(d)
-    manifest_path = run_dir / "manifest.json"
+    manifest_path = run_dir / MANIFEST_NAME
     manifest = {Manifest.ID: run_id, Manifest.TS: int(time.time()), **record, Manifest.UNDONE_TS: None}
     _atomic_write_json(manifest_path, manifest)
     return manifest_path, manifest
