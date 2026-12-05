@@ -1,5 +1,5 @@
 """Shared helpers for route modules: the owned-oracle cache, state/DB
-context managers, pass requests, and async MB track-count backfill.
+context managers, and pass requests.
 
 Request paths only read job state; the scheduler settles and finalizes jobs
 and spawns every pass.
@@ -7,14 +7,10 @@ and spawns every pass.
 from __future__ import annotations
 
 import logging
-import sqlite3
-import threading
 from contextlib import contextmanager
 from typing import Any
 
-import requests
-
-from huntarr import domain, http_client, library as library_mod, mb, pass_trigger
+from huntarr import domain, http_client, library as library_mod, pass_trigger
 from huntarr.config import HuntarrConfig
 from huntarr.jobs import Jobs
 from huntarr.library import BeetsLibrary
@@ -145,71 +141,3 @@ def request_pass(cfg: HuntarrConfig) -> bool:
     """Ask the scheduler for a pass: it starts one promptly, or right after
     the one in flight. Requests coalesce; False if it could not be recorded."""
     return pass_trigger.request(cfg.state_dir)
-
-
-class _CountBackfill:
-    """One on-demand worker draining a bounded, deduplicated queue of
-    ``(want key, release-group id)`` MusicBrainz track-count lookups.
-
-    The queue keeps a pair until its lookup finishes, so a pair asked for
-    again while queued or in flight is not fetched twice. Past
-    ``max_pending`` new pairs are dropped: the next request for that want
-    asks again. The worker exits when the queue is empty."""
-
-    def __init__(self, max_pending: int) -> None:
-        self._max_pending = max_pending
-        self._lock = threading.Lock()
-        self._pending: dict[tuple[str, str], HuntarrConfig] = {}
-        self._worker: threading.Thread | None = None
-
-    def submit(self, cfg: HuntarrConfig, pairs: list[tuple[str, str]]) -> None:
-        with self._lock:
-            for pair in pairs:
-                if pair not in self._pending and len(self._pending) >= self._max_pending:
-                    log.debug("count backfill queue full; dropped %s", pair[1])
-                    continue
-                self._pending.setdefault(pair, cfg)
-            if self._pending and (self._worker is None or not self._worker.is_alive()):
-                self._worker = threading.Thread(
-                    target=self._drain, daemon=True, name="count-backfill"
-                )
-                self._worker.start()
-
-    def _drain(self) -> None:
-        while True:
-            with self._lock:
-                if not self._pending:
-                    self._worker = None
-                    return
-                pair, cfg = next(iter(self._pending.items()))
-            try:
-                self._fetch(cfg, *pair)
-            finally:
-                with self._lock:
-                    del self._pending[pair]
-
-    @staticmethod
-    def _fetch(cfg: HuntarrConfig, key: str, rgid: str) -> None:
-        mb_exc = getattr(mb, "MBUnavailable", RuntimeError)
-        try:
-            tracks = mb.rg_track_count(rgid)
-        except (mb_exc, requests.RequestException, ValueError) as exc:
-            log.debug("count backfill skipped for %s: %s", rgid, exc)
-            return
-        if tracks:
-            try:
-                with state(cfg) as st:
-                    st.update_track_count(key, tracks)
-            except (sqlite3.Error, OSError) as exc:
-                log.debug("count backfill save failed for %s: %s", key, exc)
-
-
-# The process's single backfill worker; owns its own lock and state.
-_COUNT_BACKFILL = _CountBackfill(max_pending=256)
-
-
-def fetch_counts_async(
-    cfg: HuntarrConfig, pairs: list[tuple[str, str]]
-) -> None:
-    """Backfill MB track counts after responding without blocking the request."""
-    _COUNT_BACKFILL.submit(cfg, pairs)

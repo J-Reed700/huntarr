@@ -5,7 +5,7 @@ import re
 
 import requests
 
-from huntarr import blocklist, domain, mb
+from huntarr import blocklist, count_backfill, domain, mb
 from huntarr.domain import norm_album, norm_artist
 from huntarr.web import common
 from huntarr.web.router import get, post
@@ -104,7 +104,7 @@ def request(ctx: Ctx):
         if added:
             st.log_event("request", artist, album, "via ui")
     if added:
-        common.fetch_counts_async(cfg, [(key, rgid)])
+        count_backfill.submit(cfg, [(key, rgid)])
         common.request_pass(ctx.cfg)
         log.info("request queued: %s — %s -> pass spawned", artist, album)
     return ctx.json(200, {"added": added})
@@ -199,7 +199,7 @@ def request_bulk(ctx: Ctx):
                 backfill.append((key, rgid))
                 st.log_event("request", artist, album, "bulk via ui")
     if backfill:
-        common.fetch_counts_async(cfg, backfill)
+        count_backfill.submit(cfg, backfill)
     if added:
         common.request_pass(ctx.cfg)
     return ctx.json(
