@@ -31,7 +31,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-from huntarr import domain, http_client, lock
+from huntarr import domain, http_client, lock, proc_registry
 from huntarr.config import HuntarrConfig
 
 log = logging.getLogger("huntarr.ytmusic")
@@ -345,13 +345,8 @@ def probe_account(cfg: HuntarrConfig, *, test_url: str = _PROBE_TRACK_URL) -> di
         test_url,
     ]
     try:
-        proc = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            timeout=45,
-            check=False,
-        )
+        # Runs inside PID 1 (the web UI): tracked, so the reaper leaves it be.
+        proc = proc_registry.run(cmd, capture_output=True, text=True, timeout=45)
     except subprocess.TimeoutExpired:
         return _probe_fail(cfg, "yt-dlp probe timed out (45s)", signed_in)
 

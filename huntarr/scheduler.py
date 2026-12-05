@@ -1,11 +1,13 @@
-"""Container PID 1 — the pass supervisor.
+"""Container PID 1 — the pass supervisor and the only job reconciler.
 
 Spawns `huntarr pass` as a bounded subprocess on its interval, or promptly
-when the UI requests one (`pass_trigger`), settles finished jobs via
-`Jobs.refresh()` every ~30s during idle waits, recovers interrupted download
-bundles on startup, reaps child processes so PID 1 never accumulates zombies,
-reports "starting" to `huntarr health` until the first pass ends, and shuts
-down the HTTP UI server cleanly on SIGTERM/SIGINT.
+when the UI requests one (`pass_trigger`). Every few seconds — idle or
+mid-pass — it does the housekeeping no request path may do: reaps exited
+children so PID 1 never accumulates zombies, settles finished jobs and drains
+their finalizers (`Jobs.refresh()` with `job_finalizers.REGISTRY`), and
+expires download bundles. Recovers interrupted bundles on startup, reports
+"starting" to `huntarr health` until the first pass ends, and shuts down the
+HTTP UI server cleanly on SIGTERM/SIGINT.
 """
 from __future__ import annotations
 
@@ -16,6 +18,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable
 from typing import Any
 
 from huntarr import __version__, domain, pass_trigger, proc_registry
@@ -28,8 +31,9 @@ log = logging.getLogger("huntarr.scheduler")
 KILL_GRACE = 120          # seconds past the pass deadline before SIGTERM -> SIGKILL
 STOP_GRACE = 8.0          # seconds to wait after SIGTERM on shutdown before SIGKILL
 TIMEOUT_GRACE = 10.0      # seconds to wait after SIGTERM on deadline timeout
-JOB_REFRESH_EVERY = 30.0  # settle finished background jobs promptly
+JOB_REFRESH_EVERY = 5.0   # housekeeping cadence, idle or mid-pass
 REQUEST_POLL_S = 1.0      # idle slice: how fast a UI pass request is noticed
+TRACKED_REAP_TIMEOUT = 1.0  # an exited tracked child is collected within this
 
 _stop_event = threading.Event()
 
@@ -39,34 +43,68 @@ def _handle_signal(_signum: int, _frame: Any) -> None:
     _stop_event.set()
 
 
-def _reap_zombies(exclude_pids: set[int] | None = None) -> None:
-    """Peek exited children via waitid(WNOWAIT) and reap only untracked orphans,
-    never stealing exit codes from UI-launched local jobs or spawned passes."""
-    skip = set(exclude_pids or ())
-    skip |= proc_registry.tracked_pids()
+def _reap_zombies() -> None:
+    """Reap every exited child: an untracked orphan outright, a tracked child
+    through its own Popen, which keeps the exit status for its owner. The
+    registry is held throughout, so no child is spawned between a peek and
+    its reap. Without os.waitid (macOS dev runs) there is no peek that does
+    not reap, so orphans are left alone."""
+    if not hasattr(os, "waitid"):
+        return
+    with proc_registry.held() as tracked:
+        seen: set[int] = set()
+        while True:
+            try:
+                res = os.waitid(os.P_ALL, 0, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+            except OSError:
+                return
+            pid = int(getattr(res, "si_pid", 0) or 0)
+            if not pid or pid in seen:
+                return
+            seen.add(pid)
+            proc = tracked.get(pid)
+            try:
+                if proc is None:
+                    os.waitpid(pid, os.WNOHANG)
+                else:
+                    proc.wait(timeout=TRACKED_REAP_TIMEOUT)
+            except subprocess.TimeoutExpired:
+                return
+            except ChildProcessError:
+                continue
+
+
+def _housekeep(cfg: HuntarrConfig) -> None:
+    """The reconciler's duties, which no request path performs."""
+    from huntarr import downloads, job_finalizers
+    from huntarr.jobs import Jobs
+
+    _reap_zombies()
     try:
-        from huntarr import jobs as _jobs
+        Jobs(cfg, finalizers=job_finalizers.REGISTRY).refresh()
+    except Exception as exc:                       # noqa: BLE001
+        log.warning("job refresh failed: %s", exc)
+    try:
+        downloads.sweep(cfg)
+    except Exception as exc:                       # noqa: BLE001
+        log.warning("download sweep failed: %s", exc)
 
-        skip |= set(_jobs.tracked_local_pids())
-    except Exception as exc:                        # noqa: BLE001
-        log.debug("tracked_local_pids lookup failed: %s", exc)
 
-    while True:
-        try:
-            res = os.waitid(os.P_ALL, 0, os.WEXITED | os.WNOHANG | os.WNOWAIT)
-        except (ChildProcessError, OSError):
-            break
-        if res is None or not getattr(res, "si_pid", 0):
-            break
-        pid = int(res.si_pid)
-        if pid in skip:
-            break
-        try:
-            reaped_pid, _status = os.waitpid(pid, os.WNOHANG)
-        except (ChildProcessError, OSError):
-            break
-        if reaped_pid <= 0:
-            break
+class _Cadence:
+    """Runs *fn* now, or on ``tick()`` once *period_s* has passed since it last ran."""
+
+    def __init__(self, period_s: float, fn: Callable[[], None]) -> None:
+        self._period_s = period_s
+        self._fn = fn
+        self._last = float("-inf")
+
+    def tick(self) -> None:
+        if time.monotonic() - self._last >= self._period_s:
+            self.now()
+
+    def now(self) -> None:
+        self._last = time.monotonic()
+        self._fn()
 
 
 def _write_supervisor(cfg: HuntarrConfig, payload: dict[str, Any]) -> None:
@@ -104,13 +142,17 @@ def _terminate_proc(
     return waited if force_rc is None else force_rc
 
 
-def _wait_for_pass(proc: subprocess.Popen[bytes], budget_s: float) -> int:
-    """Wait for *proc* in 0.5s slices, forwarding SIGTERM on shutdown or timeout."""
+def _wait_for_pass(
+    proc: subprocess.Popen[bytes], budget_s: float, on_tick: Callable[[], None]
+) -> int:
+    """Wait for *proc* in 0.5s slices, calling *on_tick* each slice and
+    forwarding SIGTERM on shutdown or timeout."""
     deadline = time.monotonic() + budget_s
     while True:
         rc = proc.poll()
         if rc is not None:
             return rc
+        on_tick()
 
         if _stop_event.is_set():
             log.info("shutdown requested — terminating active pass child")
@@ -146,8 +188,6 @@ def run_forever() -> int:
     except Exception as exc:                       # noqa: BLE001
         log.warning("download startup recovery failed: %s", exc)
 
-    from huntarr import libops
-    from huntarr.jobs import Jobs
     from huntarr.web.server import start_ui
 
     boot = time.time()
@@ -160,7 +200,7 @@ def run_forever() -> int:
         },
     )
     http_server = start_ui(cfg)
-    job_finalizers = {"library": libops.on_library_job}
+    housekeeping = _Cadence(JOB_REFRESH_EVERY, lambda: _housekeep(cfg))
 
     log.info(
         "huntarr %s starting | interval=%ss apply=%s spotify=%s slskd=%s",
@@ -173,7 +213,6 @@ def run_forever() -> int:
 
     consecutive_failures = 0
     lock_busy_streak = 0
-    last_job_refresh = 0.0
 
     try:
         while not _stop_event.is_set():
@@ -182,7 +221,9 @@ def run_forever() -> int:
             pass_trigger.consume(cfg.state_dir)   # this pass serves any pending request
             rc: int | None
             try:
-                proc = subprocess.Popen([sys.executable, "-m", "huntarr.cli", "pass"])
+                proc = proc_registry.spawn(
+                    [sys.executable, "-m", "huntarr.cli", "pass"], tag="scheduler_pass"
+                )
             except OSError as exc:
                 log.error("failed to spawn pass: %s", exc)
                 lock_busy_streak = 0
@@ -190,7 +231,10 @@ def run_forever() -> int:
                 rc = None
             else:
                 budget = cfg.pass_deadline + KILL_GRACE
-                rc = _wait_for_pass(proc, float(budget))
+                try:
+                    rc = _wait_for_pass(proc, float(budget), housekeeping.tick)
+                finally:
+                    proc_registry.unregister(proc)
                 if _stop_event.is_set() and rc not in (0, 3):
                     log.info("pass interrupted by shutdown (rc=%s)", rc)
                     _reap_zombies()
@@ -201,7 +245,7 @@ def run_forever() -> int:
                     lock_busy_streak = 0
                     consecutive_failures = 0 if rc == 0 else consecutive_failures + 1
 
-            _reap_zombies()
+            housekeeping.now()
             elapsed = max(0.0, time.monotonic() - started_mono)
             log.info(
                 "cycle done rc=%s in %.0fs | failures=%d busy=%d | next in %ds",
@@ -222,11 +266,6 @@ def run_forever() -> int:
                     "lock_busy_streak": lock_busy_streak,
                 },
             )
-            try:
-                Jobs(cfg, finalizers=job_finalizers).refresh()
-                last_job_refresh = time.monotonic()
-            except Exception as exc:               # noqa: BLE001
-                log.warning("job refresh failed: %s", exc)
 
             if rc != 3 and _should_alert(consecutive_failures, FAILURE_ALERT_AFTER):
                 notifier.send(
@@ -247,13 +286,7 @@ def run_forever() -> int:
 
             wake_mono = started_mono + cfg.interval
             while not _stop_event.is_set() and time.monotonic() < wake_mono:
-                _reap_zombies()
-                if time.monotonic() - last_job_refresh >= JOB_REFRESH_EVERY:
-                    try:
-                        Jobs(cfg, finalizers=job_finalizers).refresh()
-                    except Exception as exc:       # noqa: BLE001
-                        log.warning("job refresh failed: %s", exc)
-                    last_job_refresh = time.monotonic()
+                housekeeping.tick()
                 if pass_trigger.consume(cfg.state_dir):
                     log.info("pass requested from the UI — starting it now")
                     break

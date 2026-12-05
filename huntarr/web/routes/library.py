@@ -440,8 +440,6 @@ def beet_action(ctx: Ctx):
         },
         exclusive=f"beet:{action}:{query}",
     )
-    if res["ok"]:
-        common.invalidate_library()
     return ctx.json(200 if res["ok"] else 409, res)
 
 
@@ -511,8 +509,6 @@ def modify(ctx: Ctx):
         },
         exclusive=f"beet:modify:{query}",
     )
-    if res["ok"] and apply:
-        common.invalidate_library()
     return ctx.json(200 if res["ok"] else 409, res)
 
 

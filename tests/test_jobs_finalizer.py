@@ -6,7 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from huntarr import jobs as jobs_mod
+from huntarr import jobs as jobs_mod, proc_registry
 from huntarr.jobs import Jobs
 
 
@@ -21,11 +21,13 @@ class FinalizerTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.cfg = _cfg(self.tmp.name)
         self.calls = []
-        jobs_mod.register_finalizer("library", lambda j, job: self.calls.append(job["id"]))
+        self.finalizers = {"library": lambda j, job: self.calls.append(job["id"])}
 
     def tearDown(self):
-        jobs_mod._finalizers.pop("library", None)
         self.tmp.cleanup()
+
+    def _reconciler(self) -> Jobs:
+        return Jobs(self.cfg, finalizers=self.finalizers)
 
     def _insert_finished_local_job(self, job_id="j1", rc=3):
         log = Path(self.tmp.name) / f"{job_id}.log"
@@ -37,41 +39,43 @@ class FinalizerTests(unittest.TestCase):
 
     def test_refresh_settles_and_finalizes_exactly_once(self):
         jid = self._insert_finished_local_job()
-        Jobs(self.cfg).refresh()
-        Jobs(self.cfg).refresh()
+        self._reconciler().refresh()
+        self._reconciler().refresh()
         job = Jobs(self.cfg).get(jid)
         self.assertEqual(self.calls, [jid])
         self.assertEqual(job["status"], "failed")
         self.assertEqual(job["exit_code"], 3)
-        self.assertIn("finalized_ts", job["meta"])
+        self.assertEqual(job["finalize_state"], "done")
 
-    def test_get_also_settles_and_finalizes_once(self):
+    def test_get_is_a_pure_read_and_refresh_finalizes_once(self):
         jid = self._insert_finished_local_job("j2", rc=0)
-        job = Jobs(self.cfg).get(jid)
-        self.assertEqual(job["status"], "ok")
-        Jobs(self.cfg).get(jid)
-        Jobs(self.cfg).refresh()
+        self.assertEqual(Jobs(self.cfg).get(jid)["status"], "running")
+        self._reconciler().refresh()
+        self.assertEqual(Jobs(self.cfg).get(jid)["status"], "ok")
+        self._reconciler().refresh()
         self.assertEqual(self.calls, [jid])
 
-    def test_finalizer_exception_is_contained(self):
+    def test_finalizer_exception_is_contained_and_retried(self):
         def boom(j, job):
             raise RuntimeError("nope")
-        jobs_mod.register_finalizer("library", boom)
+        self.finalizers["library"] = boom
         jid = self._insert_finished_local_job("j3")
-        Jobs(self.cfg).refresh()
-        self.assertIn("finalized_ts", Jobs(self.cfg).get(jid)["meta"])
+        self._reconciler().refresh()
+        job = Jobs(self.cfg).get(jid)
+        self.assertEqual(job["finalize_state"], "pending")
+        self.assertEqual(job["finalize_attempts"], 1)
+        self.assertIn("nope", job["finalize_error"])
 
     def test_explicit_finalizers_injection_and_missing_finalizer_deferred(self):
-        jobs_mod._finalizers.pop("library", None)
         jid = self._insert_finished_local_job("j_defer")
-        # Without a registered/injected finalizer for 'library', finalized_ts must NOT be stamped
+        # A Jobs without a finalizer registry settles the row but owes its finalizer
         Jobs(self.cfg).refresh()
-        self.assertNotIn("finalized_ts", Jobs(self.cfg).get(jid)["meta"])
+        self.assertEqual(Jobs(self.cfg).get(jid)["finalize_state"], "pending")
         # Injecting finalizers explicitly via Jobs(..., finalizers=...) finalizes it once
         seen: list[str] = []
         Jobs(self.cfg, finalizers={"library": lambda _j, job: seen.append(job["id"])}).refresh()
         self.assertEqual(seen, [jid])
-        self.assertIn("finalized_ts", Jobs(self.cfg).get(jid)["meta"])
+        self.assertEqual(Jobs(self.cfg).get(jid)["finalize_state"], "done")
 
     def test_beets_probe_checks_exec_inspect_first_even_with_exit_in_log(self):
         log_dir = self.cfg.beets_automation_dir / "logs" / "jobs"
@@ -83,11 +87,11 @@ class FinalizerTests(unittest.TestCase):
                    "log": str(log_dir / "j_beets.log"), "started_ts": int(time.time()),
                    "meta": {}, "origin": "ui"})
         with mock.patch.object(j.docker, "exec_inspect", return_value={"running": True}):
-            got = j.get("j_beets")
-            self.assertEqual(got["status"], "running")
+            j.refresh()
+            self.assertEqual(j.get("j_beets")["status"], "running")
         with mock.patch.object(j.docker, "exec_inspect", return_value={"running": False, "exit_code": 0}):
-            got2 = j.get("j_beets")
-            self.assertEqual(got2["status"], "ok")
+            j.refresh()
+            self.assertEqual(j.get("j_beets")["status"], "ok")
 
     def test_start_lock_serializes_exclusive_beets_jobs(self):
         sock = Path(self.cfg.docker_sock)
@@ -144,33 +148,40 @@ class FinalizerTests(unittest.TestCase):
             c_res = j.cancel("jb2")
             self.assertFalse(c_res["ok"])
 
-    def test_get_and_list_refresh_false_skips_exec_inspect(self):
+    def test_reads_never_inspect_exec(self):
         j = Jobs(self.cfg)
         j._insert({"id": "jb3", "kind": "beet", "title": "t", "argv": ["x"],
                    "mode": "run", "runner": "beets", "exec_id": "e3",
                    "log": str(self.cfg.beets_automation_dir / "x.log"),
                    "started_ts": int(time.time()), "meta": {}, "origin": "ui"})
         with mock.patch.object(j.docker, "exec_inspect") as insp:
-            got = j.get("jb3", refresh=False)
+            got = j.get("jb3")
             self.assertEqual(got["status"], "running")
-            rows = j.list(refresh=False)
+            rows = j.list()
             self.assertEqual(len(rows), 1)
+            self.assertEqual(j.running_count(), 1)
+            self.assertIsNotNone(j.tail("jb3"))
             insp.assert_not_called()
 
     def test_tracked_local_pids_and_begin_immediate_reservation(self) -> None:
         import sys
+
+        def tracked_pids() -> set[int]:
+            with proc_registry.held() as tracked:
+                return set(tracked)
+
         j = Jobs(self.cfg)
         res = j.start_local(kind="huntarr", title="sleeper",
                             argv=[sys.executable, "-c", "import time; time.sleep(0.3)"])
         self.assertTrue(res["ok"])
         pid = res["job"]["pid"]
-        self.assertIn(pid, jobs_mod.tracked_local_pids())
+        self.assertIn(pid, tracked_pids())
         # Wait for reaper thread to complete
         for _ in range(40):
-            if pid not in jobs_mod.tracked_local_pids():
+            if pid not in tracked_pids():
                 break
             time.sleep(0.05)
-        self.assertNotIn(pid, jobs_mod.tracked_local_pids())
+        self.assertNotIn(pid, tracked_pids())
 
         # Cross-instance reservation blocks concurrent exclusive job while status='starting'
         sock = Path(self.cfg.docker_sock)
@@ -191,7 +202,7 @@ class FinalizerTests(unittest.TestCase):
         with mock.patch.object(j2.docker, "exec_run", side_effect=jobs_mod.DockerError("boom")):
             r3 = j2.start_beets(kind="script", title="m3", argv=["/bin/true"], exclusive="maint")
             self.assertFalse(r3["ok"])
-        self.assertIsNone(j2._fetch("res-1"))
+        self.assertIsNone(j2.get("res-1"))
 
     def test_finished_list_excludes_starting_and_refresh_sweeps_stale_starting(self) -> None:
         j = Jobs(self.cfg)
@@ -208,11 +219,11 @@ class FinalizerTests(unittest.TestCase):
             "beets", None,
         )
         # status="finished" must NOT include active 'starting' reservations
-        self.assertEqual(j.list(status="finished", refresh=False), [])
+        self.assertEqual(j.list(status="finished"), [])
         # refresh() sweeps stale 'starting' (>120s) to 'failed' while leaving fresh 'starting'
         j.refresh()
-        self.assertEqual(j._fetch("st-stale")["status"], "failed")
-        self.assertEqual(j._fetch("st-fresh")["status"], "starting")
+        self.assertEqual(j.get("st-stale")["status"], "failed")
+        self.assertEqual(j.get("st-fresh")["status"], "starting")
 
 
 if __name__ == "__main__":
