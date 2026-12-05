@@ -172,8 +172,10 @@ class TestPipelineQueriesAndWeights(unittest.TestCase):
                 """
                 CREATE TABLE album (id TEXT, name TEXT, album_artist TEXT);
                 CREATE TABLE annotation (item_id TEXT, item_type TEXT, play_count INTEGER);
-                INSERT INTO album VALUES ('a1', 'Alb1', 'Band'), ('a2', 'Alb1 (Deluxe)', 'Band');
-                INSERT INTO annotation VALUES ('a1', 'album', 5), ('a2', 'album', 7);
+                INSERT INTO album VALUES ('a1', 'Alb1', 'Band'), ('a2', 'Alb1 (Deluxe)', 'Band'),
+                    ('a3', 'Alb2', 'Band');
+                INSERT INTO annotation VALUES ('a1', 'album', 5), ('a2', 'album', 7),
+                    ('a3', 'album', 3);
                 """
             )
             nd.commit()
@@ -182,7 +184,7 @@ class TestPipelineQueriesAndWeights(unittest.TestCase):
             with HuntarrState(cfg.state_db) as st:
                 # Paused upgrade program (all skipped) -> auto_reseed must NOT reseed it
                 st.upsert_want("upgrade:beets:99", "Old", "OldAlb", 2019, 4, "upgrade")
-                st.set_source_status("upgrade", "wanted", "skipped")
+                st.park_source("upgrade")
                 reseeded = pipeline.auto_reseed(cfg, st)
                 self.assertEqual(reseeded, {})
 
@@ -193,13 +195,13 @@ class TestPipelineQueriesAndWeights(unittest.TestCase):
                 st.upsert_want("saved:1", "Band", "Alb1", 2020, 8, "saved_albums")
                 st.upsert_want("gapfill:beets:2", "Band", "Alb1", 2020, 8, "gapfill")
                 st.set_priority("gapfill:beets:2", -50)  # operator priority preserved
-                st.upsert_want("manual:band:alb1", "Band", "Alb1", 2020, 8, "manual")
+                st.upsert_want("manual:band:alb2", "Band", "Alb2", 2020, 8, "manual")
                 changed = pipeline.apply_play_weights(cfg, st)
                 self.assertEqual(changed, 2)
                 self.assertEqual(st.want_by_key("gapfill:beets:1").priority, -12)
                 self.assertEqual(st.want_by_key("saved:1").priority, -12)
                 self.assertEqual(st.want_by_key("gapfill:beets:2").priority, -50)
-                self.assertEqual(st.want_by_key("manual:band:alb1").priority, 0)
+                self.assertEqual(st.want_by_key("manual:band:alb2").priority, 0)
 
 
 class TestReconcileHuntWatch(unittest.TestCase):

@@ -2,7 +2,8 @@
 
 Layer 2 — delegates wants, peer reputation, followed artists/calendar/canon,
 events/passes/meta, and Spotify cache persistence to ``huntarr.repos.*`` while
-preserving the full ``HuntarrState`` API for callers and tests.
+preserving the full ``HuntarrState`` API for callers and tests. Operations that span
+repositories (following an artist and its release wants) are defined here.
 """
 from __future__ import annotations
 
@@ -13,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from huntarr.repos import (
+    ARTIST_SOURCE_KINDS,
     ArtistsRepo,
     EventsRepo,
     PeersRepo,
@@ -56,6 +58,24 @@ class HuntarrState:
 
     def close(self) -> None:
         self.db.close()
+
+    def follow_artist(self, mbid: str, name: str) -> bool:
+        """Follow an artist; release wants its unfollow parked return to the queue."""
+        with self.db.transaction():
+            added = self.artists.follow_artist(mbid, name)
+            if added:
+                for kind in ARTIST_SOURCE_KINDS:
+                    self.wants.resume_source(kind, mbid)
+        return added
+
+    def unfollow_artist(self, mbid: str) -> bool:
+        """Unfollow an artist and park its release wants that no other active source
+        still wants (ACQ-10)."""
+        with self.db.transaction():
+            removed = self.artists.unfollow_artist(mbid)
+            for kind in ARTIST_SOURCE_KINDS:
+                self.wants.park_source(kind, mbid)
+        return removed
 
     def __getattr__(self, name: str) -> Any:
         if name.startswith("__") and name.endswith("__"):

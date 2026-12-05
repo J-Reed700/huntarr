@@ -138,11 +138,11 @@ def program(ctx: Ctx):
         )
     with common.state(cfg) as st:
         if action == "pause":
-            n = st.set_source_status(prog, "wanted", "skipped")
+            n = st.park_source(prog)
             st.log_event("automation", detail=f"{prog} paused ({n} wants parked)")
             return ctx.json(200, {"paused": n})
         if action == "resume":
-            n = st.set_source_status(prog, "skipped", "wanted")
+            n = st.resume_source(prog)
             st.log_event("automation", detail=f"{prog} resumed ({n} wants back)")
             return ctx.json(200, {"resumed": n})
         if action == "clear":

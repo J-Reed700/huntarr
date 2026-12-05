@@ -45,7 +45,7 @@ def playlists(ctx: Ctx):
         rows = [dict(r) for r in st.playlists()]
         per = st.playlist_want_counts()
     for r in rows:
-        r["wants"] = per.get(r["name"], {})
+        r["wants"] = per.get(r["spotify_id"], {})
     return ctx.json(200, {"playlists": rows})
 
 
@@ -393,12 +393,11 @@ def playlist_toggle(ctx: Ctx):
             return ctx.error(404, "unknown playlist")
         moved = added = 0
         if field == "hunt":
-            src = f"playlist:{name}"
             if value:
-                moved = st.set_source_status(src, "skipped", "wanted")
                 from huntarr import spsync
 
                 added = spsync.ingest_playlist_wants(cfg, st, pid, name)
+                moved = st.resume_source("playlist", pid)
                 st.log_event(
                     "automation",
                     detail=(
@@ -408,7 +407,7 @@ def playlist_toggle(ctx: Ctx):
                 )
                 common.spawn_pass()
             else:
-                moved = st.set_source_status(src, "wanted", "skipped")
+                moved = st.park_source("playlist", pid)
     log.info(
         "playlist %r %s=%s (%d wants moved, %d new)",
         name,
@@ -429,8 +428,8 @@ def playlist_forget(ctx: Ctx):
         if not meta:
             return ctx.error(404, "unknown playlist")
         name = meta["name"]
-        n = st.set_source_status(f"playlist:{name}", "wanted", "skipped")
         st.sp_delete_playlist(pid)
+        n = st.park_source("playlist", pid)
         st.log_event(
             "automation", detail=f"playlist {name!r} forgotten via ui ({n} wants parked)"
         )
