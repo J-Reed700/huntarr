@@ -7,6 +7,7 @@ from __future__ import annotations
 import hashlib
 import http.client
 import json
+import logging
 import os
 import socket
 import sqlite3
@@ -187,6 +188,34 @@ class BodyAfterAuthTests(_WithUsers):
             got.count(b"HTTP/1.1 "), 1, f"SEC-BODY: the body was answered as a request: {got!r}"
         )
         self.assertTrue(closed, "SEC-BODY: connection kept open after an unframed failure")
+
+    def test_bare_cr_in_a_header_is_refused(self) -> None:
+        """SEC-BODY: a bare CR splits a header for Python's parser but not for a
+        proxy in front (which could then disagree on Content-Length); 400."""
+        got, closed = self._exchange(
+            b"GET /healthz HTTP/1.1\r\nHost: 127.0.0.1\r\nX-A: a\rX-Injected: 1\r\n\r\n"
+        )
+        self.assertTrue(
+            got.startswith(b"HTTP/1.1 400") and b"malformed request headers" in got,
+            f"SEC-BODY: bare CR in a header accepted: {got[:80]!r}",
+        )
+        self.assertTrue(closed)
+
+    def test_header_line_without_colon_cannot_hide_content_length(self) -> None:
+        """SEC-BODY: a header line without a colon ends Python's header parse, so
+        a later Content-Length is lost and the body would be read as a request."""
+        smuggled = b"GET /api/second-request-from-body HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+        with mock.patch.object(server_mod, "_IDLE_TIMEOUT_S", 0.5):
+            got, closed = self._exchange(
+                b"POST /api/apply HTTP/1.1\r\nHost: 127.0.0.1\r\nBroken header line\r\n"
+                b"Content-Type: application/json\r\n"
+                b"Content-Length: %d\r\n\r\n%s" % (len(smuggled), smuggled)
+            )
+        self.assertEqual(
+            got.count(b"HTTP/1.1 "), 1, f"SEC-BODY: the body was answered as a request: {got!r}"
+        )
+        self.assertTrue(got.startswith(b"HTTP/1.1 400"), got[:80])
+        self.assertTrue(closed)
 
     def test_content_length_must_be_plain_digits(self) -> None:
         """SEC-BODY: '+N' / '1_0' / non-ASCII digits are refused, not parsed by int()."""
@@ -476,11 +505,20 @@ class SessionHygieneTests(_WithUsers):
         )
 
 
+def _header_message(headers: dict[str, str] | list[tuple[str, str]]) -> http.client.HTTPMessage:
+    msg = http.client.HTTPMessage()
+    for name, value in headers.items() if isinstance(headers, dict) else headers:
+        msg[name] = value  # appends: repeated names become separate header lines
+    return msg
+
+
 class TrustedProxyDefaultTests(_LiveServer):
-    def _handler(self, peer: str, headers: dict[str, str]) -> server_mod._Handler:
+    def _handler(
+        self, peer: str, headers: dict[str, str] | list[tuple[str, str]]
+    ) -> server_mod._Handler:
         handler = object.__new__(server_mod._Handler)
         handler.client_address = (peer, 40000)
-        handler.headers = headers
+        handler.headers = _header_message(headers)
         return handler
 
     def test_default_config_does_not_trust_lan_peers(self) -> None:
@@ -505,6 +543,17 @@ class TrustedProxyDefaultTests(_LiveServer):
         loop = self._handler("127.0.0.1", {"X-Forwarded-For": "203.0.113.9"})
         self.assertEqual(loop._client_ip(self.cfg), "203.0.113.9")
 
+    def test_forwarded_for_spans_every_header_line(self) -> None:
+        """SEC-2: a proxy that appends its own X-Forwarded-For line (HAProxy) is
+        still read right-to-left, so the client's own line cannot pick its address."""
+        h = self._handler(
+            "127.0.0.1",
+            [("X-Forwarded-For", "203.0.113.9"), ("X-Forwarded-For", "198.51.100.50")],
+        )
+        self.assertEqual(
+            h._client_ip(self.cfg), "198.51.100.50", "SEC-2: client-written X-Forwarded-For line used"
+        )
+
     def test_unparsable_forwarded_hop_ends_the_walk(self) -> None:
         """SEC-2: an unparsable X-Forwarded-For hop cannot launder an address to its left."""
         for xff in ("203.0.113.9, unknown", "203.0.113.9, _hidden, 198.51.100.4"):
@@ -514,6 +563,31 @@ class TrustedProxyDefaultTests(_LiveServer):
                 self.assertEqual(
                     h._client_ip(self.cfg), expected, "SEC-2: walked past an unparsable hop"
                 )
+
+
+class UntrustedForwarderHintTests(_LiveServer):
+    extra_env = {"HUNTARR_TRUSTED_PROXIES": "10.9.9.9/32"}  # loopback is not a proxy here
+
+    def test_forwarded_headers_from_an_untrusted_peer_are_reported_once(self) -> None:
+        """SEC-2: with loopback-only trust, a LAN/Docker proxy missing from
+        HUNTARR_TRUSTED_PROXIES is named in the log, not only seen as 403s."""
+        records: list[logging.LogRecord] = []
+        handler = logging.Handler(level=logging.WARNING)
+        handler.emit = records.append
+        logger = logging.getLogger("huntarr.webui")
+        logger.addHandler(handler)
+        self.addCleanup(logger.removeHandler, handler)
+        self._start()
+        for _ in range(2):
+            st, _h, _d = _http_req(
+                self.port, "GET", "/healthz", headers={"X-Forwarded-Proto": "https"}
+            )
+            self.assertEqual(st, 200)
+        hints = [r for r in records if "HUNTARR_TRUSTED_PROXIES" in r.getMessage()]
+        self.assertEqual(
+            len(hints), 1, f"SEC-2: untrusted forwarder not reported once: {[r.getMessage() for r in records]}"
+        )
+        self.assertIn("127.0.0.1", hints[0].getMessage())
 
 
 class SetupTokenTests(_LiveServer):

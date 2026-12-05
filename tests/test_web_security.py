@@ -529,7 +529,8 @@ class WebSecurityTests(unittest.TestCase):
         # All-private X-Forwarded-For hops fall back to actual peer IP, not spoofed leftmost private hop
         handler = object.__new__(server_mod._Handler)
         handler.client_address = ("172.18.0.5", 12345)
-        handler.headers = {"X-Forwarded-For": "10.99.99.99, 172.18.0.2"}
+        handler.headers = http.client.HTTPMessage()
+        handler.headers["X-Forwarded-For"] = "10.99.99.99, 172.18.0.2"
         self.assertEqual(handler._client_ip(self.cfg), "172.18.0.5")
 
         # Nested secret redaction in audit body summary

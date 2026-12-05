@@ -284,10 +284,15 @@ class HttpSession:
                     time.sleep(min(2.0 ** min(attempt, 30), retry_cap))
                     continue
                 # requests echoes a scheme-less URL (MissingSchema), whitespace
-                # trimmed, out of the URL pattern's reach; the raw exception is
-                # not chained.
+                # trimmed, out of the URL pattern's reach, and an invalid header's
+                # value (an API key?); the raw exception is not chained.
                 echoed = url.strip()
-                detail = str(exc).replace(echoed, redact_url(echoed)) if echoed else str(exc)
+                if isinstance(exc, requests.exceptions.InvalidHeader):
+                    detail = "invalid header value"
+                elif echoed:
+                    detail = str(exc).replace(echoed, redact_url(echoed))
+                else:
+                    detail = str(exc)
                 raise HttpError(f"{method.upper()} {redact_url(url)}: {detail}") from None
 
             if resp.status_code == 429:

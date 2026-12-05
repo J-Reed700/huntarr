@@ -98,6 +98,13 @@ class WebhookRedactionTests(unittest.TestCase):
             "my-private-topic-77", str(caught.exception), "SEC-6: padded scheme-less URL echoed"
         )
 
+    def test_invalid_header_value_is_not_echoed(self) -> None:
+        """SEC-6: requests echoes an invalid header value (e.g. a padded API key)."""
+        with HttpSession() as http, self.assertRaises(HttpError) as caught:
+            http.get("http://nd:4533/api", headers={"X-Api-Key": " SECRETKEY123"})
+        self.assertNotIn("SECRETKEY123", str(caught.exception), "SEC-6: header value echoed")
+        self.assertIn("invalid header value", str(caught.exception))
+
     def test_subsonic_errors_rely_on_shared_redaction(self) -> None:
         """SEC-6: subsonic auth params stay out of errors via the shared redaction."""
         with (
