@@ -225,9 +225,15 @@ def _emit_result(payload: dict) -> None:
 
 
 def _fsync_dir(path: Path) -> None:
+    """Make the entries of the directory *path* durable. Some filesystems
+    cannot fsync a directory and say so with EINVAL or EBADF (PostgreSQL
+    ignores both there too): there is nothing to sync."""
     fd = os.open(str(path), os.O_RDONLY)
     try:
         os.fsync(fd)
+    except OSError as exc:
+        if exc.errno not in (errno.EINVAL, errno.EBADF):
+            raise
     finally:
         os.close(fd)
 
@@ -453,7 +459,7 @@ def _move_exact(src: Path, dst: Path) -> None:
     move fails, and never dropping *src* before *dst* is on disk."""
     synced = _make_dirs(dst.parent)
     try:
-        os.link(src, dst, follow_symlinks=False)    # atomic, and never over a file
+        _link_new(src, dst)
     except FileExistsError:
         raise
     except OSError:     # across filesystems, or on one without hard links
@@ -463,16 +469,34 @@ def _move_exact(src: Path, dst: Path) -> None:
             _fsync_dir(d)
         os.unlink(src)
     except BaseException:
-        with contextlib.suppress(OSError):
-            os.unlink(dst)
+        if os.path.lexists(src):    # an unlink may fail after it removed src: dst is then the only copy
+            with contextlib.suppress(OSError):
+                os.unlink(dst)
         raise
     _fsync_dir(src.parent)
+
+
+def _link_new(src: Path, dst: Path) -> None:
+    """Give the file *src* the second name *dst*, atomically and never over an
+    existing file. A link that names anything else is undone and fails: with
+    link-exdev, mergerfs answers a link it cannot make with a symlink."""
+    os.link(src, dst, follow_symlinks=False)
+    if not os.path.samestat(os.lstat(src), os.lstat(dst)):
+        os.unlink(dst)
+        raise OSError(errno.EXDEV, "the link made no second name for the file", str(dst))
+
+
+def _partial_of(dst: Path) -> Path:
+    """Where a copy to *dst* is written first, beside it: under a short name,
+    so it fits wherever *dst*'s does, and always the same one for *dst*."""
+    digest = hashlib.sha256(os.fsencode(dst.name)).hexdigest()[:16]
+    return dst.with_name(f".{digest}{PARTIAL_SUFFIX}")
 
 
 def _copy_new(src: Path, dst: Path) -> None:
     """Copy *src* to *dst*, which must not exist, by way of a synced partial
     file beside it, so *dst* only ever appears whole."""
-    part = dst.with_name(f".{dst.name}{PARTIAL_SUFFIX}")
+    part = _partial_of(dst)
     # A killed run's partial may be a second name for a finished copy: drop
     # the name, never truncate the file.
     with contextlib.suppress(FileNotFoundError):
@@ -494,7 +518,7 @@ def _rename_new(path: Path, new: Path) -> None:
     """Rename *path* to *new* on one filesystem, failing rather than replacing
     an existing *new*: atomically where the filesystem has hard links."""
     try:
-        os.link(path, new)
+        _link_new(path, new)
     except FileExistsError:
         raise
     except OSError:     # no hard links here: check, then rename
