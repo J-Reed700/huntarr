@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import config, hunting, mb, pipeline, reconcile, spsync
+from huntarr import config, domain, hunting, mb, pipeline, reconcile, spsync
 from huntarr.db import reset_schema_cache
 from huntarr.slskd_client import SlskdClient
 from huntarr.state import HuntarrState
@@ -187,10 +187,9 @@ class WantSourcesTest(unittest.TestCase):
         reconcile.reconcile(self.cfg, self.st, lib, None, now=time.time())
         self.assertEqual(lib.lookup_owned.call_args.kwargs["rgid"], "rg-z", "ACQ-3: merged want lost its release group")
 
-    def test_fresh_release_of_a_wanted_album_opens_its_drop_window(self) -> None:
-        """ACQ-3/ACQ-4: a new release merged into an open want still gets its drop window."""
+    def _release_fresh_today(self) -> None:
+        """Band, followed a month ago, releases "Fresh" today; the artist watch sees it."""
         self.cfg = dataclasses.replace(self.cfg, drop_window_hours=48)
-        self.st.upsert_want("sp-fresh", "Band", "Fresh", 2026, 10, "saved_albums")
         self.st.follow_artist("mbid-band", "Band")
         self.st._conn.execute("UPDATE artists SET followed_ts=?", (int(time.time()) - 30 * 86400,))
         self.st._conn.commit()
@@ -199,9 +198,46 @@ class WantSourcesTest(unittest.TestCase):
         with mock.patch.object(mb, "artist_release_groups", return_value=rgs), \
              mock.patch.object(mb, "rg_track_count", return_value=10):
             pipeline.watch_artists(self.cfg, self.st, None, time.time() + 60)
+
+    def test_fresh_release_of_a_wanted_album_opens_its_drop_window(self) -> None:
+        """ACQ-3/ACQ-4: a new release merged into an open want still gets its drop window."""
+        self.st.upsert_want("sp-fresh", "Band", "Fresh", 2026, 10, "saved_albums")
+        self._release_fresh_today()
         w = self.st.want_by_key("release:rg:rg-fresh")
         self.assertEqual(w.spotify_album_id, "sp-fresh")
         self.assertTrue(w.in_drop_window(time.time()), "ACQ-3: merged new release has no drop window")
+
+    def test_fresh_release_of_an_exhausted_album_is_hunted(self) -> None:
+        """ACQ-3/ACQ-4: a new release merged into an exhausted want is hunted in its window."""
+        self.st.upsert_want("sp-fresh", "Band", "Fresh", 2026, 10, "saved_albums")
+        self.st._conn.execute("UPDATE wants SET status='exhausted', search_misses=9")
+        self.st._conn.commit()
+        self._release_fresh_today()
+        due = [w.spotify_album_id for w in self.st.eligible_for_hunt(50)]
+        self.assertIn("sp-fresh", due, "ACQ-3: the fresh release of an exhausted album is not hunted")
+
+    def test_blocking_an_artist_holds_its_parked_album(self) -> None:
+        """ACQ-3: an album parked by hunt OFF whose artist is then blocked stays out when
+        hunt is turned back on."""
+        self._playlist("pl-road", "Road Trip", ["alb-x"], hunt=True)
+        self._toggle_hunt("pl-road", False)
+        blocked = self.st.drop_wants_for_blocked({domain.blocklist_norm("Artist alb-x")})
+        self.assertEqual(blocked, 1, "ACQ-3: the blocklist passed over a parked album")
+        self._toggle_hunt("pl-road", True)
+        self.assertEqual(self._status("alb-x"), "skipped", "ACQ-3: hunt ON resurrected a blocked artist")
+
+    def test_removal_holds_a_parked_album(self) -> None:
+        """ACQ-3: a removal job parks an album hunt OFF parked, so hunt ON does not hunt it
+        again; a failed removal hands it back to its source."""
+        self._playlist("pl-road", "Road Trip", ["alb-x", "alb-y"], hunt=True)
+        self._toggle_hunt("pl-road", False)
+        self.assertEqual(self.st.park_wants([], ["alb-x"], "parked by removal job 1"), 1,
+                         "ACQ-3: removal passed over a parked album")
+        self.assertEqual(self.st.park_wants([], ["alb-y"], "parked by removal job 2"), 1)
+        self.assertEqual(self.st.restore_parked("parked by removal job 2"), 1)
+        self._toggle_hunt("pl-road", True)
+        self.assertEqual(self._status("alb-x"), "skipped", "ACQ-3: hunt ON resurrected a removed album")
+        self.assertEqual(self._status("alb-y"), "wanted", "ACQ-3: a failed removal kept the album from its source")
 
     def test_hunter_grabs_an_album_once_per_pass(self) -> None:
         """ACQ-3(b): two open wants for one album (legacy duplicates) are grabbed once."""

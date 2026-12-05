@@ -92,6 +92,15 @@ INSERT INTO sp_playlist_tracks (playlist_id, track_id) VALUES ('pl-off', 't5');
 INSERT INTO wants (spotify_album_id, artist, album, source, status, created_ts, updated_ts) VALUES
     ('alb-off', 'O', 'Album O', 'playlist:Off', 'skipped', 1, 1),
     ('upgrade:beets:7', 'U', 'Album U', 'upgrade', 'skipped', 1, 1);
+-- Program wants: one done, one parked by the old pause.
+INSERT INTO wants (spotify_album_id, artist, album, source, status, created_ts, updated_ts) VALUES
+    ('gapfill:beets:1', 'G', 'Album G1', 'gapfill', 'done', 1, 1),
+    ('gapfill:beets:2', 'G', 'Album G2', 'gapfill', 'skipped', 1, 1);
+-- Explicit skips on the hunt-off playlist, and a park on a playlist since forgotten.
+INSERT INTO wants (spotify_album_id, artist, album, source, status, note, created_ts, updated_ts) VALUES
+    ('alb-drop', 'D', 'Album D', 'playlist:Off', 'skipped', 'dropped via ui', 1, 1),
+    ('alb-blk', 'B', 'Album B', 'playlist:Off', 'skipped', 'blocked', 1, 1),
+    ('alb-gone', 'F', 'Album F', 'playlist:Gone', 'skipped', 're-requested', 1, 1);
 -- Parked by a removal job that is still running.
 INSERT INTO sp_tracks (track_id, title, artist, album, album_id) VALUES ('t6', 'Song', 'R', 'Album R', 'alb-rm');
 INSERT INTO sp_playlist_tracks (playlist_id, track_id) VALUES ('pl-off', 't6');
@@ -156,6 +165,24 @@ class LegacySourceBackfillTest(unittest.TestCase):
         self._post(spotify_routes.playlist_toggle, {"id": "pl-off", "field": "hunt", "value": True})
         self.assertEqual(self._status("alb-off"), "wanted", "ACQ-3: legacy hunt-off park not resumed")
         self.assertEqual(self.st.resume_source("upgrade"), 1, "ACQ-3: legacy paused program not resumed")
+
+    def test_legacy_paused_program_resumes_beside_done_wants(self) -> None:
+        """ACQ-3: a program paused by the old code resumes even though some of its wants
+        are done."""
+        self.assertEqual(self.st.resume_source("gapfill"), 1, "ACQ-3: legacy paused program not resumed")
+        self.assertEqual(self._status("gapfill:beets:1"), "done")
+
+    def test_backfill_keeps_explicit_skips(self) -> None:
+        """ACQ-3: a legacy user drop or blocklist skip does not return with its playlist."""
+        self._post(spotify_routes.playlist_toggle, {"id": "pl-off", "field": "hunt", "value": True})
+        self.assertEqual(self._status("alb-drop"), "skipped", "ACQ-3: legacy user drop resurrected")
+        self.assertEqual(self._status("alb-blk"), "skipped", "ACQ-3: legacy blocklist skip resurrected")
+
+    def test_legacy_park_on_a_forgotten_playlist_returns_with_it(self) -> None:
+        """ACQ-3: an album parked by a playlist since forgotten comes back when the playlist
+        is synced and hunted again."""
+        self.st.upsert_want("alb-gone", "F", "Album F", 0, None, "playlist:Gone", source_ref="pl-gone")
+        self.assertEqual(self._status("alb-gone"), "wanted", "ACQ-3: legacy park of a forgotten playlist lost")
 
     def test_backfill_keeps_a_removal_park(self) -> None:
         """ACQ-3: the backfill leaves a removal job's parked wants for that job to restore."""

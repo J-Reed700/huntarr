@@ -222,6 +222,8 @@ def reconcile(
                 want.grabbed_dir,
                 retry_in=0 if fast else _backoff(cfg, want.attempts),
             )
+            if moved:
+                state.park_if_unsourced(want.id)
         if moved:
             stats[outcome] += 1
 

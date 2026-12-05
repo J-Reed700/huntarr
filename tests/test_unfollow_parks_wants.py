@@ -12,6 +12,7 @@ from unittest import mock
 from huntarr import config, mb, pipeline, reconcile
 from huntarr.db import reset_schema_cache
 from huntarr.state import HuntarrState
+from huntarr.web import common
 from huntarr.web.context import Ctx
 from huntarr.web.routes import artists as artists_routes
 from huntarr.web.routes import wants as wants_routes
@@ -29,6 +30,9 @@ class UnfollowParksWantsTest(unittest.TestCase):
                 drop_window_hours=48,
             )
         self.st = HuntarrState(self.cfg.state_db)
+        spawn = mock.patch.object(common, "spawn_pass")
+        spawn.start()
+        self.addCleanup(spawn.stop)
         self.st.follow_artist("mbid-band", "Band")
         self.st._conn.execute(
             "UPDATE artists SET followed_ts=?, last_check_ts=0", (int(time.time()) - 30 * 86400,)
@@ -95,6 +99,16 @@ class UnfollowParksWantsTest(unittest.TestCase):
         lib.lookup_owned.return_value.owned = False
         reconcile.reconcile(cfg, self.st, lib, None, now=time.time())
         self.assertEqual(self._status("rg-old"), "skipped", "ACQ-10: failed grab of an unfollowed artist re-queued")
+
+    def test_unsent_grab_leaves_a_retried_want_queued(self) -> None:
+        """ACQ-10/DATA-8: undoing a grab that was never sent leaves the want as it was, even
+        one the user retried after its artist was unfollowed."""
+        self._post(artists_routes.unfollow, {"id": "mbid-band"})
+        wid = self.st.want_id_by_key("release:rg:rg-old")
+        self._post(wants_routes.retry, {"id": wid})
+        self.assertTrue(self.st.claim_grab(wid, "p1", "Band/Older"))
+        self.assertTrue(self.st.release_grab(wid, "p1", "Band/Older"))
+        self.assertEqual(self._status("rg-old"), "wanted", "DATA-8: undoing an unsent grab parked the want")
 
 
 if __name__ == "__main__":
