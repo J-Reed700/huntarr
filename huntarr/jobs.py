@@ -221,12 +221,14 @@ class Jobs:
     def running_count(self) -> int:
         return len(self.running())
 
-    def exclusive_running(self, key: str) -> bool:
-        """Whether a job holding the exclusive *key* is still running, by the
-        reconciler's own read-only probe. Settles nothing."""
+    def exclusive_running(self, key: str, *, started_after: int) -> bool:
+        """Whether a job holding the exclusive *key*, started at or after
+        *started_after* (epoch seconds), is still running, by the reconciler's
+        own read-only probe. Settles nothing."""
         c = _conn(self.db)
         try:
-            rows = c.execute("SELECT * FROM jobs WHERE status='running'").fetchall()
+            rows = c.execute("SELECT * FROM jobs WHERE status='running' AND started_ts >= ?",
+                             (started_after,)).fetchall()
         finally:
             c.close()
         return any(_exclusive_key(r) == key and not self._probe(r)[0] for r in rows)
