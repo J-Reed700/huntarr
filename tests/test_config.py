@@ -83,10 +83,10 @@ class ConfigTests(unittest.TestCase):
         with self._env(SPOTIFY_CLIENT_ID="env_only_id"):
             cfg = HuntarrConfig.from_env()
             self.assertEqual((cfg.spotify_client_id, cfg.spotify_client_secret), ("file_id", "file_secret"))
-        # Complete env pair wins
+        # The pair saved from the UI beats a complete env pair (CI-3)
         with self._env(SPOTIFY_CLIENT_ID="env_id", SPOTIFY_CLIENT_SECRET="env_secret"):
             cfg = HuntarrConfig.from_env()
-            self.assertEqual((cfg.spotify_client_id, cfg.spotify_client_secret), ("env_id", "env_secret"))
+            self.assertEqual((cfg.spotify_client_id, cfg.spotify_client_secret), ("file_id", "file_secret"))
 
     def test_parse_tunable_rejects_bool_and_non_int_float(self):
         self.assertEqual(parse_tunable("max_grabs_per_pass", 10), 10)
