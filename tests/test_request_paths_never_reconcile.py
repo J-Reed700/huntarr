@@ -7,18 +7,23 @@ read/launch API must never settle rows or run finalizers as a side effect.
 from __future__ import annotations
 
 import json
+import logging
+import socket
 import sqlite3
 import sys
 import tempfile
 import time
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+from huntarr import mb
 from huntarr.jobs import Jobs
-from tests.job_rows import seed_job
+from huntarr.web import router
 from tests.http_harness import LiveServer
+from tests.job_rows import seed_job
 
 
 def _insert_finished_running_row(cfg, job_id: str, kind: str = "huntarr", meta: dict | None = None) -> None:
@@ -39,36 +44,66 @@ def _row(cfg, job_id: str) -> dict:
     return r
 
 
+_LOOPBACK = ("127.0.0.1", "::1", "localhost")
+
+
+def _get_routes() -> list[str]:
+    """Every registered GET route; a prefix route gets a dummy tail."""
+    from huntarr.web import routes  # noqa: F401  (importing registers the routes)
+    return sorted(path[:-1] + "x" if path.endswith("*") else path
+                  for method, path, _role in router.routes() if method == "GET")
+
+
+@contextmanager
+def _offline():
+    """Handlers run hermetically: loopback and unix sockets only, no children,
+    and MusicBrainz is unavailable at once (its client otherwise retries with
+    backoff and pushes back its process-wide rate limiter)."""
+    real_connect, real_getaddrinfo = socket.socket.connect, socket.getaddrinfo
+
+    def connect(sock, address):
+        if sock.family == socket.AF_UNIX or address[0] in _LOOPBACK:
+            return real_connect(sock, address)
+        raise OSError(f"network disabled in this test: {address!r}")
+
+    def getaddrinfo(host, *args, **kwargs):
+        if host in _LOOPBACK:
+            return real_getaddrinfo(host, *args, **kwargs)
+        raise socket.gaierror(f"network disabled in this test: {host!r}")
+
+    with mock.patch.object(socket.socket, "connect", connect), \
+         mock.patch("socket.getaddrinfo", getaddrinfo), \
+         mock.patch("subprocess.Popen", side_effect=OSError("no child processes in this test")), \
+         mock.patch("huntarr.mb.mb_get", side_effect=mb.MBUnavailable("offline in this test")):
+        yield
+
+
 class HttpReadsNeverReconcile(unittest.TestCase):
     def test_get_and_head_handlers_leave_job_rows_untouched(self) -> None:
-        """SEC-7: GET/HEAD must not settle jobs or claim finalization."""
-        with LiveServer() as srv:
+        """SEC-7 (R1 MAJOR-2): no GET or HEAD handler settles a job or touches
+        the finalization outbox. Every registered GET route is called, with
+        both methods; the response status does not matter (many routes answer
+        4xx without parameters), only that the job rows are untouched."""
+        paths = _get_routes()
+        self.assertIn("/api/jobs/tail", paths)
+        # Handlers without a beets library log loudly; the job rows are the signal.
+        logging.disable(logging.CRITICAL)
+        self.addCleanup(logging.disable, logging.NOTSET)
+        with LiveServer() as srv, _offline():
             _insert_finished_running_row(srv.cfg, "j_run")
-            con = sqlite3.connect(srv.cfg.state_db)
-            con.execute(
-                "INSERT INTO jobs(id, kind, title, argv, mode, runner, log, status, exit_code,"
-                " started_ts, finished_ts, meta) VALUES('j_lib', 'library', 'remove', '[]', 'apply',"
-                " 'beets', 'x.log', 'ok', 0, 1, 2, '{\"op\": \"remove\"}')")
-            con.commit()
-            con.close()
-            for method, path in (
-                ("GET", "/api/status"),
-                ("HEAD", "/api/status"),
-                ("GET", "/api/pulse"),
-                ("GET", "/api/jobs"),
-                ("HEAD", "/api/jobs"),
-                ("GET", "/api/jobs/tail?id=j_run"),
-                ("GET", "/api/jobs/tail?id=j_lib"),
-            ):
-                status, _ = srv.request(method, path)
-                self.assertEqual(status, 200, f"{method} {path}")
+            seed_job(srv.cfg.state_db, id="j_lib", kind="library", title="remove", mode="apply",
+                     runner="beets", log="x.log", status="ok", exit_code=0, started_ts=1,
+                     finished_ts=2, meta={"op": "remove"})
+            calls = [("GET", "/api/jobs/tail?id=j_run")]
+            calls += [(m, f"{p}?id=j_lib") for p in paths for m in ("GET", "HEAD")]
+            for method, path in calls:
+                srv.request(method, path)
+                run, lib = _row(srv.cfg, "j_run"), _row(srv.cfg, "j_lib")
+                self.assertEqual(run["status"], "running",
+                                 f"SEC-7: {method} {path} settled a job row")
                 self.assertEqual(
-                    _row(srv.cfg, "j_run")["status"], "running",
-                    f"SEC-7: {method} {path} settled a job row",
-                )
-                self.assertNotIn(
-                    "finalized_ts", _row(srv.cfg, "j_lib")["meta"],
-                    f"SEC-7: {method} {path} ran a job finalizer",
+                    (lib["finalize_state"], lib["finalize_attempts"]), ("pending", 0),
+                    f"SEC-7: {method} {path} claimed a job's finalization",
                 )
 
 
