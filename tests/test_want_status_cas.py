@@ -1,0 +1,155 @@
+"""Want status transitions are compare-and-set: a concurrent change is never overwritten."""
+from __future__ import annotations
+
+import dataclasses
+import os
+import sqlite3
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from huntarr import config, hunting, reconcile
+from huntarr.db import reset_schema_cache
+from huntarr.slskd_client import SlskdClient, SlskdError
+from huntarr.state import HuntarrState
+from huntarr.web.context import Ctx
+from huntarr.web.routes import wants as wants_routes
+
+
+def _cfg(state_dir: Path) -> config.HuntarrConfig:
+    with mock.patch.dict(os.environ, {"HUNTARR_STATE_DIR": str(state_dir)}):
+        config.clear_config_cache()
+        cfg = config.HuntarrConfig.from_env()
+    return dataclasses.replace(
+        cfg,
+        state_db=state_dir / "huntarr.db",
+        slskd_url="http://slskd:5030",
+        slskd_api_key="key",
+        min_candidate_ratio=0.8,
+        max_candidate_ratio=2.5,
+        prefer_lossless=True,
+        min_bitrate=192,
+        max_attempts=3,
+        grab_stale_seconds=3600,
+        backoff_seconds=(60, 120),
+        ytmusic_fallback=False,
+    )
+
+
+def _responses(text: str, timeout: int) -> list[dict]:
+    return [
+        {
+            "username": "p1",
+            "hasFreeUploadSlot": True,
+            "files": [
+                {"filename": "U2/War/01.flac", "size": 10_000_000},
+                {"filename": "U2/War/02.flac", "size": 10_000_000},
+            ],
+        }
+    ]
+
+
+class WantStatusCasTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.cfg = _cfg(Path(self._tmp.name))
+        self.st = HuntarrState(self.cfg.state_db)
+        self.st.upsert_want("req:u2", "U2", "War", 1983, 2, "request")
+        self.wid = self.st.want_id_by_key("req:u2")
+        self.other = sqlite3.connect(self.cfg.state_db)
+        self.lib = mock.MagicMock()
+        self.lib.lookup_owned.return_value.owned = False
+
+    def tearDown(self) -> None:
+        self.other.close()
+        self.st.close()
+        reset_schema_cache()
+        config.clear_config_cache()
+        self._tmp.cleanup()
+
+    def _ui_drop(self) -> None:
+        """Another process (the web UI) drops the want."""
+        self.other.execute(
+            "UPDATE wants SET status='skipped', note='dropped via ui' WHERE id=?", (self.wid,)
+        )
+        self.other.commit()
+
+    def _stale_grab(self) -> None:
+        self.st.mark_grabbed(self.wid, "p1", "U2/War")
+        self.st._conn.execute(
+            "UPDATE wants SET grabbed_ts=? WHERE id=?", (int(time.time()) - 7200, self.wid)
+        )
+        self.st._conn.commit()
+
+    def test_drop_during_search_blocks_enqueue(self) -> None:
+        """DATA-8: a drop made between the search and the enqueue means no enqueue and the
+        want stays dropped."""
+        slskd = mock.MagicMock(spec=SlskdClient)
+
+        def search(text: str, timeout: int) -> list[dict]:
+            self._ui_drop()
+            return _responses(text, timeout)
+
+        slskd.search.side_effect = search
+        hunting.hunt(self.cfg, self.st, slskd, None, True, 2, time.time() + 60)
+        self.assertFalse(slskd.enqueue.called, "DATA-8: enqueued a want dropped mid-search")
+        self.assertEqual(self.st.get_want(self.wid).status, "skipped", "DATA-8: drop overwritten")
+
+    def test_enqueue_failure_releases_the_claim(self) -> None:
+        """DATA-8: the hunter claims before enqueueing and releases the claim when every
+        enqueue fails, without counting a grab or a miss."""
+        slskd = mock.MagicMock(spec=SlskdClient)
+        slskd.search.side_effect = _responses
+        slskd.enqueue.side_effect = SlskdError("peer offline")
+        hunting.hunt(self.cfg, self.st, slskd, None, True, 2, time.time() + 60)
+        w = self.st.get_want(self.wid)
+        self.assertEqual((w.status, w.attempts, w.search_misses), ("wanted", 0, 0), "DATA-8: claim not released")
+        self.assertIsNone(w.grabbed_username, "DATA-8: released claim kept its peer")
+        self.assertIn(("p1", "U2/War"), self.st.tried_candidates(self.wid), "DATA-8: failed peer not recorded")
+
+    def test_reconcile_keeps_a_concurrent_drop(self) -> None:
+        """DATA-8: reconcile must not revert a stale grab the UI dropped meanwhile."""
+        self._stale_grab()
+        snapshot = self.st.all_open()
+        self._ui_drop()
+        with mock.patch.object(self.st, "all_open", return_value=snapshot):
+            reconcile.reconcile(self.cfg, self.st, self.lib, None, now=time.time())
+        self.assertEqual(self.st.get_want(self.wid).status, "skipped", "DATA-8: reconcile overwrote a drop")
+
+    def test_reconcile_keeps_a_concurrent_retry(self) -> None:
+        """DATA-8: reconcile must not exhaust a stale grab the UI retried meanwhile."""
+        self.cfg = dataclasses.replace(self.cfg, max_attempts=1)
+        self._stale_grab()
+        snapshot = self.st.all_open()
+        with HuntarrState(self.cfg.state_db) as ui:
+            self.assertTrue(ui.retry_now(self.wid))
+        with mock.patch.object(self.st, "all_open", return_value=snapshot):
+            reconcile.reconcile(self.cfg, self.st, self.lib, None, now=time.time())
+        self.assertEqual(self.st.get_want(self.wid).status, "wanted", "DATA-8: reconcile overwrote a retry")
+
+    def test_manual_grab_and_pass_grab_record_one_grab(self) -> None:
+        """DATA-8: /api/grab racing the pass must leave exactly one grab on the want."""
+
+        def pass_grabs_meanwhile(username: str, files: list) -> None:
+            with HuntarrState(self.cfg.state_db) as pass_state:
+                pass_state.mark_grabbed(self.wid, "passpeer", "Pass/Dir")
+
+        client = mock.MagicMock()
+        client.return_value.__enter__.return_value.enqueue.side_effect = pass_grabs_meanwhile
+        body = {
+            "id": self.wid,
+            "username": "uipeer",
+            "dir": "Ui/Dir",
+            "files": [{"filename": "Ui/Dir/01.flac", "size": 1}],
+        }
+        with mock.patch("huntarr.slskd_client.SlskdClient", client):
+            wants_routes.grab(Ctx(mock.Mock(), self.cfg, "POST", "/api/grab", {}, body))
+        w = self.st.get_want(self.wid)
+        self.assertEqual(w.attempts, 1, "DATA-8: one want grabbed twice")
+        self.assertEqual(len(self.st.attempt_history(self.wid)), 1, "DATA-8: two grabs recorded")
+
+
+if __name__ == "__main__":
+    unittest.main()

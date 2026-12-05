@@ -66,7 +66,9 @@ PRIORITY_DEFAULT = 0
 PRIORITY_MIN = -1000
 PRIORITY_MAX = 100
 
-# Open wants: still to be acquired — neither done nor dismissed (skipped).
+# Want lifecycle statuses. Open wants are still to be acquired — neither done nor
+# dismissed (skipped).
+WANT_STATUSES = ("wanted", "grabbed", "done", "exhausted", "skipped")
 OPEN_STATUSES = ("wanted", "grabbed", "exhausted")
 
 _FEAT_RE = re.compile(
@@ -450,6 +452,7 @@ __all__ = [
     "PRIORITY_MIN",
     "PRIORITY_OPERATOR",
     "PRIORITY_URGENT",
+    "WANT_STATUSES",
     "atomic_write_bytes",
     "atomic_write_json",
     "atomic_write_text",

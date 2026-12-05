@@ -161,13 +161,13 @@ def slskd_download(ctx: Ctx):
         return ctx.error(502, f"slskd: {exc}")
     leaf = domain.dir_leaf(dir_) or "download"
     key = f"browse:{username}:{leaf[:80]}"
-    with common.state(cfg) as st:
+    with common.state(cfg) as st, st.transaction():
         st.upsert_want(
             key, label or username, leaf, 0, len(files), "browse", resurrect=True, cfg=cfg
         )
         want_id = st.want_id_by_key(key)
         if want_id is not None:
-            st.mark_grabbed(want_id, username, dir_)
+            st.mark_grabbed(want_id, username, dir_, from_statuses=domain.WANT_STATUSES)
         st.record_peer_grab(username)
     log.info("browse download: %s from %s (%d files)", leaf, username, len(files))
     return ctx.json(200, {"queued": len(files)})

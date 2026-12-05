@@ -253,9 +253,11 @@ def drop(ctx: Ctx):
         return ctx.error(400, "id or ids required")
     with common.state(ctx.cfg) as st:
         with st.transaction():
-            for i in ids:
-                st.set_status(i, "skipped", "dropped via ui")
-    return ctx.json(200, {"dropped": len(ids)})
+            n = sum(
+                st.set_status(i, "skipped", "dropped via ui", from_statuses=domain.OPEN_STATUSES)
+                for i in ids
+            )
+    return ctx.json(200, {"dropped": n})
 
 
 @post("/api/drop_source")
@@ -409,17 +411,21 @@ def grab(ctx: Ctx):
         w = st.get_want(want_id)
         if w is None:
             return ctx.error(404, "unknown want")
-        if w.status == "grabbed":
-            return ctx.error(409, "want is already grabbed")
+        if w.status == "grabbed" or not st.claim_grab(
+            want_id, username, dir_, from_statuses=(w.status,)
+        ):
+            return ctx.error(409, "want is already grabbed or changed meanwhile")
     from huntarr.slskd_client import SlskdClient, SlskdError
 
     try:
         with SlskdClient(cfg.slskd_url, cfg.slskd_api_key) as slskd:
             slskd.enqueue(username, files)
     except SlskdError as exc:
+        with common.state(cfg) as st:
+            st.release_grab(want_id, username, dir_, to_status=w.status)
         return ctx.error(502, f"slskd: {exc}")
     with common.state(cfg) as st:
-        st.mark_grabbed(want_id, username, dir_)
+        st.record_grab(want_id, username, dir_)
         st.record_peer_grab(username)
     log.info("manual grab via ui: want %d from %s", want_id, username)
     return ctx.json(200, {"grabbed": True})
