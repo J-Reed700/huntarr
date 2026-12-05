@@ -358,14 +358,15 @@ def _sweep_orphans(parent: Path, pattern: str) -> None:
     mid-run. A live run holds its folder's ``_RUN_LOCK``, so a folder goes
     only once that lock can be taken: age alone is no proof, as the wall
     clock can jump. Anything younger than ``_ORPHAN_AGE_S`` stays too, as
-    its run may not hold the lock yet. Plain files predate the run locks."""
+    its run may not hold the lock yet; on a filesystem that cannot lock,
+    that age check is the only guard. Plain files predate the run locks."""
     cutoff = time.time() - _ORPHAN_AGE_S
     for path in parent.glob(pattern):
         try:
             if path.lstat().st_mtime >= cutoff:
                 continue
             if path.is_dir() and not path.is_symlink():
-                with lock.hold(path / _RUN_LOCK):
+                with lock.hold_advisory(path / _RUN_LOCK):
                     shutil.rmtree(path)
             else:
                 path.unlink()
@@ -377,12 +378,13 @@ def _sweep_orphans(parent: Path, pattern: str) -> None:
 @contextmanager
 def _run_folder(parent: Path, prefix: str, *, mode: int) -> Iterator[Path]:
     """A new folder *prefix*<random> in *parent* for one run, holding its
-    ``_RUN_LOCK`` until the run ends so no sweep takes it for an orphan,
-    and removed then unless the run has moved it away."""
+    ``_RUN_LOCK`` until the run ends so no sweep takes it for an orphan
+    (where the filesystem can lock), and removed then unless the run has
+    moved it away."""
     path = parent / f"{prefix}{secrets.token_hex(6)}"
     path.mkdir(mode=mode)
     try:
-        with lock.hold(path / _RUN_LOCK):
+        with lock.hold_advisory(path / _RUN_LOCK):
             yield path
     finally:
         shutil.rmtree(path, ignore_errors=True)

@@ -2,6 +2,7 @@
 and huntarr.lock."""
 from __future__ import annotations
 
+import errno
 import json
 import os
 import stat
@@ -11,6 +12,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 from huntarr import domain, lock
 
@@ -180,6 +182,42 @@ class LockTests(unittest.TestCase):
                 # Failed second hold must NOT have truncated the lockfile!
                 self.assertIn(f"pid={os.getpid()}", lock.read_holder(lf))
             self.assertFalse(lock.is_locked(lf))
+
+    def test_hold_advisory_runs_unlocked_where_flock_is_unsupported(self):
+        """Review D-23: where the filesystem refuses flock (NFS without a lock
+        manager, some FUSE mounts) the best-effort lock lets the caller run
+        unlocked, and warns once for that filesystem."""
+        self.addCleanup(lock._warn_no_flock.cache_clear)
+        for code in (errno.ENOLCK, errno.EOPNOTSUPP, errno.ENOTSUP, errno.ENOSYS):
+            with self.subTest(errno=errno.errorcode[code]), tempfile.TemporaryDirectory() as d:
+                lock._warn_no_flock.cache_clear()
+                ran = []
+                with mock.patch("huntarr.lock.fcntl.flock", side_effect=OSError(code, os.strerror(code))), \
+                        self.assertLogs("huntarr.lock", "WARNING") as logs:
+                    for run in ("a", "b"):
+                        with lock.hold_advisory(Path(d) / run / ".lock"):
+                            ran.append(run)
+                self.assertEqual(ran, ["a", "b"])
+                self.assertEqual(len(logs.output), 1, logs.output)
+
+    def test_hold_advisory_still_refuses_a_held_lock_and_other_errors(self):
+        """Review D-23: only an unsupported flock is let through; a held
+        lock, another flock error, or an error from the locked body is not."""
+        with tempfile.TemporaryDirectory() as d:
+            lf = Path(d) / ".lock"
+            with lock.hold_advisory(lf):
+                self.assertTrue(lock.is_locked(lf))
+                with self.assertRaises(lock.LockBusy):
+                    with lock.hold_advisory(lf):
+                        pass
+            with mock.patch("huntarr.lock.fcntl.flock", side_effect=OSError(errno.EIO, os.strerror(errno.EIO))):
+                with self.assertRaises(OSError):
+                    with lock.hold_advisory(lf):
+                        self.fail("ran without a lock after an I/O error")
+            with self.assertRaises(OSError) as raised:
+                with lock.hold_advisory(lf):
+                    raise OSError(errno.ENOLCK, "raised by the locked body")
+            self.assertIn("raised by the locked body", str(raised.exception))
 
 
 if __name__ == "__main__":
