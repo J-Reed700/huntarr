@@ -460,7 +460,7 @@ def hunt(
             state.bump_backoff(
                 want.id,
                 _backoff(cfg, want.search_misses + 1),
-                count_attempt=apply,
+                count_attempt=apply and not want.in_drop_window(time.time()),
             )
             stats["no_candidate"] += 1
             log.info(

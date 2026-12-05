@@ -40,6 +40,11 @@ class Want:
     created_ts: int
     updated_ts: int
 
+    def in_drop_window(self, now: float) -> bool:
+        """A new release is hunted every pass until its drop window closes; empty
+        searches inside the window neither count as misses nor exhaust it."""
+        return self.drop_window_until > now
+
 
 def _row_to_want(row: sqlite3.Row) -> Want:
     return Want(
