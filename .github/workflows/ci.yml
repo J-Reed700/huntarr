@@ -37,7 +37,7 @@ jobs:
       - name: Run test suite
         env:
           HUNTARR_REQUIRE_NODE: "1"
-        run: python -m unittest discover -s tests -v
+        run: python -m unittest discover -s tests -t . -v
 
   image:
     needs: test

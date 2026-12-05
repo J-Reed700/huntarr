@@ -59,6 +59,18 @@ class TestMatrixTests(unittest.TestCase):
                 versions = tuple(v.strip().strip("'\"") for v in m.group(1).split(","))
                 self.assertEqual(versions, _SUPPORTED_PYTHONS, "CI-9: test every supported CPython")
 
+    def test_suite_imports_the_tests_package_first(self) -> None:
+        """R3-2: with the repo root as top-level directory, discovery imports `tests` before any
+        module, so its host-mount-table guard is on in every run, single-module ones included."""
+        for name, jid, body in _test_jobs():
+            with self.subTest(workflow=name, job=jid):
+                runner = [s for s in _steps(body) if "unittest discover" in s]
+                self.assertEqual(len(runner), 1)
+                self.assertRegex(
+                    runner[0], r"(?m)^        run: python -m unittest discover -s tests -t \. ",
+                    "R3-2: run the suite as `python -m unittest discover -s tests -t .`",
+                )
+
     def test_node_is_installed_and_required_by_the_suite(self) -> None:
         for name, jid, body in _test_jobs():
             with self.subTest(workflow=name, job=jid):
