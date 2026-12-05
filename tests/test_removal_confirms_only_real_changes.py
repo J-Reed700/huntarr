@@ -5,6 +5,7 @@ then moved nothing is compensated."""
 from __future__ import annotations
 
 import json
+import sqlite3
 import tempfile
 import time
 import unittest
@@ -155,6 +156,77 @@ class KilledRunTests(_RemovalOfA):
         self.assertNotEqual(want, "wanted", "SR1: a killed run that removed a track put its wants back")
         self.assertTrue(blocklist.blocked_set(["A"], self.cfg), "SR1: a killed run that removed a track"
                         " left the artist off the blocklist")
+
+
+class _CommitFails:
+    """A connection whose every commit fails, as on a full or failing disk."""
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self.__dict__["_conn"] = conn
+
+    def __getattr__(self, name: str):
+        return getattr(self._conn, name)
+
+    def __setattr__(self, name: str, value) -> None:
+        setattr(self._conn, name, value)
+
+    def commit(self) -> None:
+        raise sqlite3.OperationalError("disk I/O error")
+
+
+class DoneMarksTests(unittest.TestCase):
+    """SR1 counts what a killed run removed by its done marks, so a mark may
+    only go down once beets' row is gone for good."""
+
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.lib = BeetsLibrary(Path(self._td.name))
+        album_id = self.lib.add_album("A", "Alb")
+        for i in (1, 2):
+            self.lib.add_item(album_id, "A", "Alb", f"0{i}")
+
+    def tearDown(self) -> None:
+        self._td.cleanup()
+
+    def test_a_row_is_marked_done_only_once_its_delete_is_committed(self) -> None:
+        """R3-m1: another connection, as huntarr's finalizer reads beets,
+        already misses the row when its done mark is written."""
+        real_done, seen = library_remove._Journal.done, {}
+
+        def done(journal, ref: str) -> None:
+            kind, row_id = ref.split(":")
+            seen[ref] = self.lib.sql(f"SELECT id FROM {kind}s WHERE id=?", (int(row_id),))
+            real_done(journal, ref)
+
+        with mock.patch.object(library_remove._Journal, "done", done):
+            _, res = self.lib.run("--artist=A", "--apply")
+
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(len(seen), 3, seen)
+        self.assertEqual({ref: rows for ref, rows in seen.items() if rows}, {},
+                         "R3-m1: a row was marked done before its delete was committed")
+
+    def test_a_delete_that_fails_to_commit_is_not_marked_done(self) -> None:
+        """R3-m1: the commit fails and the run is killed right after; the
+        journal holds no done mark, and the run counts no track removed."""
+        real_connect, real_error = sqlite3.connect, library_remove._Journal.error
+
+        def killed_after(journal, ref: str, message: str) -> None:
+            real_error(journal, ref, message)
+            raise KeyboardInterrupt("simulated SIGKILL")
+
+        with mock.patch("sqlite3.connect", lambda *a, **kw: _CommitFails(real_connect(*a, **kw))), \
+                mock.patch.object(library_remove._Journal, "error", killed_after), \
+                self.assertRaises(KeyboardInterrupt):
+            self.lib.run("--artist=A", "--apply")
+
+        manifest = self.lib.manifest()
+        journal = (manifest.parent / library_remove.JOURNAL_NAME).read_text().splitlines()
+        marks = [json.loads(line) for line in journal]
+        self.assertEqual([m for m in marks if m["op"] == "done"], [],
+                         "R3-m1: a delete that never committed was marked done")
+        self.assertEqual(libops._summary(library_remove.load_run(manifest))["moved_count"], 0)
+        self.assertEqual(len(self.lib.sql("SELECT id FROM items")), 2)
 
 
 if __name__ == "__main__":
