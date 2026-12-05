@@ -14,13 +14,15 @@ import time
 import urllib.parse
 from collections import Counter, OrderedDict
 from collections.abc import Iterable
+from pathlib import Path
 
-from huntarr.config import HuntarrConfig, state_dir_from_env
+from huntarr.config import HuntarrConfig
 from huntarr.domain import extract_year
 from huntarr.http_client import (
     HttpError,
     HttpSession,
     PoliteClient,
+    SharedRateLimiter,
     parse_retry_after,
 )
 
@@ -33,12 +35,10 @@ _MAX_ATTEMPTS = 4          # MB sheds load with 503 constantly; ride it out
 _FRESH_TTL = 600           # a hit newer than this skips the network entirely
 _STALE_TTL = 86_400        # older hits still beat a hard failure (served + logged)
 
-# One MusicBrainz budget for every huntarr process sharing the state dir.
-_client = PoliteClient(
-    timeout=MB_TIMEOUT,
-    min_interval=_MIN_INTERVAL,
-    slot_file=lambda: state_dir_from_env() / "mb_rate.slot",
-)
+# Per-thread sessions; the request budget is _limiter's, not _client.limiter.
+_client = PoliteClient(timeout=MB_TIMEOUT)
+_limiters: dict[Path, SharedRateLimiter] = {}
+_limiters_lock = threading.Lock()
 _cache_lock = threading.Lock()
 _cache: OrderedDict[str, tuple[float, object]] = OrderedDict()
 
@@ -55,6 +55,17 @@ def _user_agent(cfg: HuntarrConfig | None = None) -> str:
 def _session(cfg: HuntarrConfig | None = None) -> HttpSession:
     """Return a per-thread HttpSession with dynamically computed User-Agent."""
     return _client.session(cfg)
+
+
+def _limiter(cfg: HuntarrConfig | None = None) -> SharedRateLimiter:
+    """The MusicBrainz budget of *cfg*'s state dir (the process config's
+    when None), shared through ``mb_rate.slot`` by every huntarr process
+    using that dir (web, pass, jobs)."""
+    state_dir = (cfg or HuntarrConfig.from_env()).state_dir
+    with _limiters_lock:
+        if state_dir not in _limiters:
+            _limiters[state_dir] = SharedRateLimiter(_MIN_INTERVAL, state_dir / "mb_rate.slot")
+        return _limiters[state_dir]
 
 
 class MBUnavailable(RuntimeError):
@@ -82,8 +93,9 @@ def mb_get(path: str, params: dict, *, cfg: HuntarrConfig | None = None) -> dict
 
     last_err = ""
     http = _session(cfg)
+    limiter = _limiter(cfg)
     for attempt in range(_MAX_ATTEMPTS):
-        _client.limiter.acquire()
+        limiter.acquire()
         try:
             resp = http.get(
                 f"{MB}{path}",
@@ -95,7 +107,7 @@ def mb_get(path: str, params: dict, *, cfg: HuntarrConfig | None = None) -> dict
             last_err = str(exc)
             if attempt + 1 < _MAX_ATTEMPTS:
                 delay = min(1.5 * (2 ** attempt), 8.0)
-                _client.limiter.push_back(delay)
+                limiter.push_back(delay)
             continue
 
         if resp.status_code == 200:
@@ -118,7 +130,7 @@ def mb_get(path: str, params: dict, *, cfg: HuntarrConfig | None = None) -> dict
         if resp.status_code in (429, 502, 503, 504) and attempt + 1 < _MAX_ATTEMPTS:
             ra = parse_retry_after(resp.headers.get("Retry-After"), default=0.0, cap=30.0)
             delay = max(ra, min(1.5 * (2 ** attempt), 30.0))
-            _client.limiter.push_back(delay)
+            limiter.push_back(delay)
             last_err = f"{resp.status_code}"
             continue
 

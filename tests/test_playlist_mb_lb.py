@@ -190,7 +190,7 @@ class TestMusicBrainz(unittest.TestCase):
     def setUp(self) -> None:
         with mb._cache_lock:
             mb._cache.clear()
-        mb._client.limiter.reset()
+        mb._limiter().reset()
 
     def test_user_agent_dynamic_contact_and_thread_local_session(self) -> None:
         clear_config_cache()
@@ -291,7 +291,7 @@ class TestMusicBrainz(unittest.TestCase):
         observed_locked: list[bool] = []
 
         def fake_get(url, **kw):
-            observed_locked.append(mb._client.limiter._lock.locked())
+            observed_locked.append(mb._limiter()._lock.locked())
             return _resp(200, {"artists": []})
 
         with patch.object(mb._session(), "get", side_effect=fake_get):
