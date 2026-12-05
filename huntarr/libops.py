@@ -6,8 +6,9 @@ is either:
 * a **plan**: a read-only walk of musiclibrary.db (libquery) that tells the
   UI exactly what a removal would touch, with a fingerprint the apply call
   must echo back (no "the list changed under me" surprises), or
-* a **job** in the beets container running ``jobs/library_remove.py``
-  (journaled quarantine moves + Library-API row removal + manifest), or
+* a **job** in the beets container running the bundled
+  ``helpers/library_remove.py`` (journaled quarantine moves + row removal +
+  manifest; it owns the RESULT keys read here), or
 * an attached exec of ``jobs/blocklist_ctl.py`` for the blocklist.
 
 The huntarr-side bookkeeping that belongs with a removal — parking open
@@ -20,7 +21,6 @@ removal can run at all BEFORE queuing one (removal_preflight).
 from __future__ import annotations
 
 import base64
-import hashlib
 import json
 import logging
 import re
@@ -31,17 +31,18 @@ from collections import Counter
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from huntarr import blocklist, config as huntarr_config, domain, libquery
+from huntarr import beetcmd, blocklist, config as huntarr_config, domain, libquery
 from huntarr.config import HuntarrConfig
 from huntarr.dockerctl import DockerClient, DockerError
+from huntarr.helpers.library_remove import HUGE, Result, fingerprint, load_run
 
 if TYPE_CHECKING:
     from huntarr.jobs import Jobs
+    from huntarr.state import HuntarrState
 
 log = logging.getLogger("huntarr.libops")
 
 PRUNE_SUBDIR = "library_prune"
-HUGE = 5000                       # mirrors the script's --allow-huge cap
 TYPED_CONFIRM_TRACKS = 30         # UI: ask to type the name above this
 
 _HELPER_BOOTSTRAP = (
@@ -60,20 +61,12 @@ def _bundled_removal_b64() -> str:
     return _BUNDLED_HELPER_B64
 
 
-def _uses_external_removal_script(cfg: HuntarrConfig) -> bool:
-    auto = getattr(cfg, "beets_automation_dir", None)
-    return bool(auto and (Path(auto) / "jobs" / "library_remove.py").is_file())
-
-
-def _removal_exec_spec(
-    cfg: HuntarrConfig, extra_args: list[str]
-) -> tuple[list[str], dict[str, str] | None, bool]:
-    """Return ``(argv, env, is_bundled)`` for executing ``library_remove.py`` in beets."""
-    py = huntarr_config.beets_python_bin(cfg)
-    if _uses_external_removal_script(cfg):
-        return [py, huntarr_config.beets_job_script(cfg, "library_remove.py"), *extra_args], None, False
+def _removal_exec_spec(cfg: HuntarrConfig, extra_args: list[str]) -> tuple[list[str], dict[str, str]]:
+    """Return ``(argv, env)`` executing the bundled ``library_remove.py`` in
+    beets — always this copy, whose flags and RESULT keys this module uses,
+    never a same-named script from the automation directory."""
     argv = [
-        py, "-c", _HELPER_BOOTSTRAP,
+        huntarr_config.beets_python_bin(cfg), "-c", _HELPER_BOOTSTRAP,
         "--music-root", str(getattr(cfg, "beets_music_root", None) or cfg.music_root),
         "--quarantine-root", huntarr_config.beets_quarantine_root_str(cfg),
     ]
@@ -81,7 +74,7 @@ def _removal_exec_spec(
     if fstype:
         argv += ["--required-fstype", fstype]
     argv += extra_args
-    return argv, {"_HUNTARR_HELPER_B64": _bundled_removal_b64()}, True
+    return argv, {"_HUNTARR_HELPER_B64": _bundled_removal_b64()}
 
 
 def _parse_result_json(text: str) -> dict | None:
@@ -99,14 +92,6 @@ def _parse_result_json(text: str) -> dict | None:
 # --------------------------------------------------------------------------
 # plan
 # --------------------------------------------------------------------------
-
-def _fingerprint(item_ids: list[int], album_ids: list[int]) -> str:
-    h = hashlib.sha256()
-    h.update(",".join(map(str, sorted(item_ids))).encode())
-    h.update(b"|")
-    h.update(",".join(map(str, sorted(album_ids))).encode())
-    return h.hexdigest()[:16]
-
 
 def _invalidate_library() -> None:
     from huntarr import library
@@ -171,7 +156,7 @@ def removal_plan(cfg: HuntarrConfig, artists: list[str], album_ids: list[int],
         "lossless": lossless, "est_bytes": int(est_bytes),
         "albums": rows[:sample], "all_album_ids": sorted(full), "all_rgids": all_rgids,
         "albums_total": len(rows),
-        "fingerprint": _fingerprint(list(items), sorted(full)),
+        "fingerprint": fingerprint(items, full),
         "too_many": len(items) > HUGE,
         "typed_confirm": bool(artists) or len(items) > TYPED_CONFIRM_TRACKS,
         "blocked": sorted(blocklist.blocked_set(artist_names, cfg), key=str.casefold),
@@ -223,7 +208,7 @@ def start_removal(cfg: HuntarrConfig, jobs: Jobs, plan: dict, *, block: bool,
     never leaves wants dropped or artists logged as removed:
 
       reserve     now        park open wants under a marker tied to this job
-      confirm     on ok      unfollow, log "removed", invalidate caches
+      confirm     on ok      block (if asked), unfollow, log "removed", invalidate caches
       compensate  on refuse  restore the parked wants, log "removal_failed"
 
     The reserve step exists so no pass can re-download the artist in the
@@ -238,14 +223,15 @@ def start_removal(cfg: HuntarrConfig, jobs: Jobs, plan: dict, *, block: bool,
         extra_args += ["--album-id", str(aid)]
     for iid in t["item_ids"]:
         extra_args += ["--item-id", str(iid)]
-    extra_args += ["--apply", f"--requested-by={requested_by or 'ui'}", "--job-id", job_id]
-    if block:
-        extra_args.append("--block")
+    # the job refuses, before touching anything, if the targets no longer
+    # resolve to exactly what this plan showed
+    extra_args += ["--apply", f"--requested-by={requested_by or 'ui'}", "--job-id", job_id,
+                   "--expect-fingerprint", plan["fingerprint"]]
     if reason:
         extra_args.append(f"--reason={reason[:200]}")
     if allow_huge:
         extra_args.append("--allow-huge")
-    argv, env, is_bundled = _removal_exec_spec(cfg, extra_args)
+    argv, env = _removal_exec_spec(cfg, extra_args)
     label = _label(plan)
     # artist-wide parking ONLY for explicit artist targets — an album
     # removal must not park the artist's other wants
@@ -254,7 +240,6 @@ def start_removal(cfg: HuntarrConfig, jobs: Jobs, plan: dict, *, block: bool,
                  "artists": t["artists"], "park_keys": park_keys,
                  "label": label, "tracks": plan["tracks"],
                  "album_rows": plan["album_rows"], "block": bool(block),
-                 "bundled_block": bool(block and is_bundled and not blocklist.uses_external(cfg)),
                  "reason": reason, "requested_by": requested_by or "ui"}
 
     from huntarr.state import HuntarrState
@@ -272,7 +257,7 @@ def start_removal(cfg: HuntarrConfig, jobs: Jobs, plan: dict, *, block: bool,
                   "album_rows": plan["album_rows"], "block": block, "reason": reason,
                   "requested_by": requested_by, "fingerprint": plan["fingerprint"],
                   "side": side_plan},
-            exclusive="library:remove", job_id=job_id)
+            exclusive=beetcmd.LIBRARY_MUTATE, job_id=job_id)
     except BaseException:
         if drop_wants and parked:
             with HuntarrState(cfg.state_db) as st:
@@ -319,6 +304,29 @@ def _run_for_job(cfg: HuntarrConfig, job: dict, side: dict) -> dict | None:
     return None
 
 
+def _finalized_key(job_id: str) -> str:
+    return f"library_job_finalized:{job_id}"
+
+
+def _claim_finalization(st: HuntarrState, job_id: str) -> bool:
+    """Inside the finalizer's transaction: True only for the first run for
+    *job_id*. Jobs may run a finalizer more than once; its effects land once."""
+    key = _finalized_key(job_id)
+    if st.get_meta(key):
+        return False
+    st.set_meta(key, str(int(time.time())))
+    return True
+
+
+def _block_artists(cfg: HuntarrConfig, job: dict, artists: list[str]) -> bool:
+    """Blocklist the removed artists (native, or the automation directory's).
+    Adding a name already listed is a no-op, so a retried finalizer is safe."""
+    res = blocklist_edit(cfg, DockerClient(cfg.docker_sock), add=artists, remove=[])
+    if not res["ok"]:
+        log.warning("blocklist update failed after removal %s: %s", job["id"], res.get("error"))
+    return bool(res["ok"])
+
+
 def _finish_removal(cfg: HuntarrConfig, job: dict, meta: dict) -> None:
     side = meta.get("side") or {}
     result = job_result(job) or {}
@@ -326,45 +334,52 @@ def _finish_removal(cfg: HuntarrConfig, job: dict, meta: dict) -> None:
     who = side.get("requested_by") or "ui"
     # "touched" = the script got as far as moving files; anything after that
     # must be confirmed (wants stay parked) even if it ended with errors.
-    touched = bool(result.get("run_dir")) or bool(result.get("moved"))
+    touched = bool(result.get(Result.RUN_DIR)) or bool(result.get(Result.MOVED))
     if not result and job["status"] in ("killed", "lost", "failed"):
         touched = _run_for_job(cfg, job, side) is not None
+    confirmed = (job["status"] == "ok" and result.get(Result.OK) is not False) or touched
     from huntarr.state import HuntarrState
     with HuntarrState(cfg.state_db) as st:
-        if (job["status"] == "ok" and result.get("ok") is not False) or touched:
-            if side.get("bundled_block") and side.get("artists"):
-                try:
-                    blocklist.add_entries(side["artists"], cfg)
-                except OSError as exc:
-                    log.warning("native blocklist update failed after removal %s: %s", job["id"], exc)
-            unfollowed: list[str] = []
-            if side.get("unfollow") and side.get("artists"):
-                low = {n.casefold() for n in side["artists"]}
-                for row in st.followed_artists():
-                    if row["name"].casefold() in low and st.unfollow_artist(row["mbid"]):
-                        unfollowed.append(row["name"])
-            errors = int(result.get("errors") or 0)
-            detail = (f"{result.get('moved', '?')} tracks → quarantine"
-                      f" · {result.get('albums_removed', '?')} albums"
-                      f"{' · blocked' if result.get('blocked') else ''}"
-                      f"{f' · {errors} errors' if errors else ''}"
-                      f"{' · unfollowed' if unfollowed else ''}"
-                      f" · by {who}{' · ' + side['reason'] if side.get('reason') else ''}")
-            for name in side.get("artists") or [None]:
-                st.log_event("removed", name or "", "" if name else label, detail)
-            if job["status"] != "ok" or result.get("ok") is False:
-                st.log_event("removal_incomplete", label, "",
-                             f"job {job['id']} ended {job['status']} after moving files"
-                             " — wants stay parked; check Library → Removed")
-            log.info("removal %s confirmed: %s", job["id"], detail)
-        else:
-            restored = st.restore_parked(_park_note(job["id"])) if side.get("drop_wants") else 0
-            why = result.get("error") or (
-                f"job {job['status']}"
-                + (f" (exit {job.get('exit_code')})" if job.get("exit_code") is not None else ""))
-            st.log_event("removal_failed", label, "",
-                         f"{why} · {restored} parked want(s) restored · by {who}")
-            log.warning("removal %s failed: %s (%d wants restored)", job["id"], why, restored)
+        if st.get_meta(_finalized_key(job["id"])):
+            return
+        # outside the transaction: it may exec into the beets container
+        block = bool(confirmed and side.get("block") and side.get("artists"))
+        blocked = block and _block_artists(cfg, job, side["artists"])
+        with st.transaction():
+            if not _claim_finalization(st, job["id"]):
+                return
+            if confirmed:
+                unfollowed: list[str] = []
+                if side.get("unfollow") and side.get("artists"):
+                    low = {n.casefold() for n in side["artists"]}
+                    for row in st.followed_artists():
+                        if row["name"].casefold() in low and st.unfollow_artist(row["mbid"]):
+                            unfollowed.append(row["name"])
+                errors = int(result.get(Result.ERRORS) or 0)
+                missing = int(result.get(Result.MISSING) or 0)
+                detail = (f"{result.get(Result.MOVED, '?')} tracks → quarantine"
+                          f" · {result.get(Result.ALBUMS_REMOVED, '?')} albums"
+                          f"{' · blocked' if blocked else ''}"
+                          f"{' · blocklist update failed' if block and not blocked else ''}"
+                          f"{f' · {missing} missing files kept in beets' if missing else ''}"
+                          f"{f' · {errors} errors' if errors else ''}"
+                          f"{' · unfollowed' if unfollowed else ''}"
+                          f" · by {who}{' · ' + side['reason'] if side.get('reason') else ''}")
+                for name in side.get("artists") or [None]:
+                    st.log_event("removed", name or "", "" if name else label, detail)
+                if job["status"] != "ok" or result.get(Result.OK) is False:
+                    st.log_event("removal_incomplete", label, "",
+                                 f"job {job['id']} ended {job['status']} after moving files"
+                                 " — wants stay parked; check Library → Removed")
+                log.info("removal %s confirmed: %s", job["id"], detail)
+            else:
+                restored = st.restore_parked(_park_note(job["id"])) if side.get("drop_wants") else 0
+                why = result.get(Result.ERROR) or (
+                    f"job {job['status']}"
+                    + (f" (exit {job.get('exit_code')})" if job.get("exit_code") is not None else ""))
+                st.log_event("removal_failed", label, "",
+                             f"{why} · {restored} parked want(s) restored · by {who}")
+                log.warning("removal %s failed: %s (%d wants restored)", job["id"], why, restored)
     _invalidate_library()
     blocklist.invalidate()
 
@@ -376,19 +391,18 @@ def _finish_undo(cfg: HuntarrConfig, job: dict, meta: dict) -> None:
     s = removal(cfg, run_id) or {}
     names = s.get("artists") or [run_id]
     from huntarr.state import HuntarrState
-    st = HuntarrState(cfg.state_db)
-    try:
-        if job["status"] == "ok" and result.get("ok"):
+    with HuntarrState(cfg.state_db) as st, st.transaction():
+        if not _claim_finalization(st, job["id"]):
+            return
+        if job["status"] == "ok" and result.get(Result.OK):
             for name in names:
                 st.log_event("restored", name, "",
-                             f"undo of {run_id} · {result.get('files', '?')} files"
-                             f" · {result.get('rows', '?')} rows"
-                             f"{' · unblocked' if result.get('unblocked') else ''} · by {who}")
+                             f"undo of {run_id} · {result.get(Result.FILES, '?')} files"
+                             f" · {result.get(Result.ITEMS_RESTORED, '?')} tracks"
+                             f" · {result.get(Result.ALBUMS_RESTORED, '?')} albums · by {who}")
         else:
             st.log_event("undo_failed", names[0] if names else run_id, "",
-                         f"undo of {run_id}: {result.get('error') or job['status']} · by {who}")
-    finally:
-        st.close()
+                         f"undo of {run_id}: {result.get(Result.ERROR) or job['status']} · by {who}")
     _invalidate_library()
     blocklist.invalidate()
 
@@ -432,7 +446,7 @@ def removal_preflight(cfg: HuntarrConfig, *, max_age: float = 30.0,
                 res = {"ok": False, "error": "docker socket not mounted — beets console offline"}
             else:
                 try:
-                    pf_argv, pf_env, _ = _removal_exec_spec(cfg, ["--preflight"])
+                    pf_argv, pf_env = _removal_exec_spec(cfg, ["--preflight"])
                     r = docker.exec_run(
                         cfg.beets_container,
                         pf_argv,
@@ -496,7 +510,7 @@ def removals(cfg: HuntarrConfig, limit: int = 60) -> list[dict]:
     except OSError:
         return out
     for d in runs[:limit]:
-        m = _read_manifest(d / "manifest.json")
+        m = load_run(d / "manifest.json")
         if not m:
             out.append({"id": d.name, "broken": True})
             continue
@@ -504,27 +518,20 @@ def removals(cfg: HuntarrConfig, limit: int = 60) -> list[dict]:
     return out
 
 
-def _read_manifest(p: Path) -> dict | None:
-    try:
-        return json.loads(p.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-
-
 def _summary(m: dict) -> dict:
     res = m.get("result") or {}
     plan = m.get("plan") or {}
-    moved_count = res.get("moved")
+    moved_count = res.get(Result.MOVED)
     if moved_count is None:
         moved_count = sum(1 for e in m.get("items", []) if e.get("moved"))
     return {
         "id": m.get("id"), "job_id": m.get("job_id") or "",
         "ts": m.get("ts"), "requested_by": m.get("requested_by"),
         "reason": m.get("reason"), "artists": plan.get("artists", []),
-        "tracks": res.get("moved", len(m.get("items", []))),
+        "tracks": res.get(Result.MOVED, len(m.get("items", []))),
         "moved_count": moved_count,
-        "albums": res.get("albums_removed", len(m.get("albums", []))),
-        "bytes": res.get("bytes", plan.get("bytes")), "errors": len(m.get("errors", [])),
+        "albums": res.get(Result.ALBUMS_REMOVED, len(m.get("albums", []))),
+        "bytes": res.get(Result.BYTES, plan.get("bytes")), "errors": len(m.get("errors", [])),
         "blocked": m.get("blocked") or [], "undone_ts": m.get("undone_ts"),
         "complete": bool(res), "targets": m.get("targets"),
     }
@@ -533,7 +540,7 @@ def _summary(m: dict) -> dict:
 def removal(cfg: HuntarrConfig, run_id: str) -> dict | None:
     if not _RUN_RE.match(run_id or ""):
         return None
-    m = _read_manifest(prune_root(cfg) / run_id / "manifest.json")
+    m = load_run(prune_root(cfg) / run_id / "manifest.json")
     if not m:
         return None
     s = _summary(m)
@@ -562,14 +569,14 @@ def start_undo(cfg: HuntarrConfig, jobs: Jobs, run_id: str, requested_by: str) -
         return {"ok": False, "error": "unknown removal"}
     if s.get("undone_ts"):
         return {"ok": False, "error": "already undone"}
-    argv, env, _ = _removal_exec_spec(cfg, ["--undo", s["manifest"], "--apply"])
+    argv, env = _removal_exec_spec(cfg, ["--undo", s["manifest"], "--apply"])
     res = jobs.start_beets(
         kind="library", title=f"Undo removal · {', '.join(s['artists'][:2]) or run_id}",
         argv=argv,
         mode="apply",
         env=env,
         meta={"op": "undo", "removal": run_id, "requested_by": requested_by},
-        exclusive="library:remove")
+        exclusive=beetcmd.LIBRARY_MUTATE)
     if res["ok"]:
         # "restored" is logged by the finalizer once the files are back.
         from huntarr.state import HuntarrState

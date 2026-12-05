@@ -438,7 +438,7 @@ def beet_action(ctx: Ctx):
             "query": query,
             "cmd": action,
         },
-        exclusive=f"beet:{action}:{query}",
+        exclusive=beetcmd.LIBRARY_MUTATE,
     )
     if res["ok"]:
         common.invalidate_library()
@@ -509,7 +509,7 @@ def modify(ctx: Ctx):
             "mods": mods,
             "cmd": "modify",
         },
-        exclusive=f"beet:modify:{query}",
+        exclusive=beetcmd.LIBRARY_MUTATE if apply else f"beet:modify:{query}",
     )
     if res["ok"] and apply:
         common.invalidate_library()

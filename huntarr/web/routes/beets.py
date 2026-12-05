@@ -333,7 +333,8 @@ def run(ctx: Ctx):
         argv=beetcmd.beet_argv(cfg) + argv,
         mode=mode,
         meta={"cmd": cmd.name, "query": " ".join(qtoks), "cls": cmd.cls},
-        exclusive=f"beet:{cmd.name}:{' '.join(qtoks)}" if cmd.cls == "mutate" else None,
+        exclusive=(beetcmd.LIBRARY_MUTATE if apply else f"beet:{cmd.name}:{' '.join(qtoks)}")
+        if cmd.cls == "mutate" else None,
     )
     if res["ok"] and cmd.cls == "mutate" and apply:
         common.invalidate_library()

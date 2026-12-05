@@ -203,13 +203,14 @@ def start_script(
         if tok_s not in allowed_flags:
             return {"ok": False, "error": f"argument {tok_s!r} is not allowed for {script_id}"}
         argv.append(tok_s)
-    if apply and spec["apply_flag"]:
+    applying = bool(apply and spec["apply_flag"])
+    if applying:
         argv.append(spec["apply_flag"])
     mode = "apply" if (apply or not spec["apply_flag"]) else "dry-run"
     return jobs.start_beets(
         kind="script", title=spec["title"], argv=argv,
         mode=mode, env=env or None,
-        exclusive=spec.get("exclusive") or f"script:{script_id}",
+        exclusive=beetcmd.LIBRARY_MUTATE if applying else (spec.get("exclusive") or f"script:{script_id}"),
         meta={"script": script_id, "date": date, "limit": limit},
     )
 
@@ -226,7 +227,7 @@ def import_dir(
     argv = _exec_argv(spec["script"], cfg) + [c_path, "--mode", src["mode"], "--name", src["name"]]
     return jobs.start_beets(
         kind="script", title=f"Import {dirname}", argv=argv,
-        mode="apply", exclusive=f"import:{c_path}",
+        mode="apply", exclusive=beetcmd.LIBRARY_MUTATE,
         meta={"script": "resilient_import", "dir": c_path},
     )
 
@@ -239,7 +240,7 @@ def smart_merge(
     return jobs.start_beets(
         kind="script", title=f"Smart-merge {Path(c_path).name}",
         argv=argv, mode="apply" if apply else "dry-run",
-        exclusive=f"merge:{c_path}",
+        exclusive=beetcmd.LIBRARY_MUTATE if apply else f"merge:{c_path}",
         meta={"script": "smart_merge", "dir": c_path},
     )
 

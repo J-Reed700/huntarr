@@ -52,6 +52,10 @@ def beet_argv(cfg: Any = None) -> list[str]:
 SOFT_MAX = 200          # above this, apply needs confirm_count
 HARD_MAX = 20_000       # never from the UI without --allow-all + typed count
 
+# The one Jobs exclusivity key every job that writes the beets library takes
+# (removal, undo, apply-mode beet commands, imports), so they run one at a time.
+LIBRARY_MUTATE = "library:mutate"
+
 
 @dataclass(frozen=True)
 class Flag:
