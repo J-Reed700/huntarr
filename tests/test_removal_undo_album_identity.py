@@ -97,6 +97,26 @@ class UndoAlbumIdentityTests(unittest.TestCase):
         self.assertEqual(self._album_of(tracks[0][1]), back,
                          "R3-m3: the track joined the other edition added with its own")
 
+    def test_among_albums_added_together_without_a_release_id_a_track_finds_its_own_by_name(self) -> None:
+        """R3-n6: an added time taken from file mtimes and an empty release id
+        make two albums alike by key. Its album re-imported (beets keeps the
+        added time, not the id), a track rejoins the one with its own name."""
+        self.lib.sql("ALTER TABLE albums ADD COLUMN mb_albumid TEXT")
+        self._edition("Other")
+        aid, tracks = self._album(2)
+        self.lib.sql("UPDATE albums SET added=1700000000.0, mb_albumid=''")
+        run = self._remove(f"--item-id={tracks[0][0]}")
+        again = self.lib.insert("INSERT INTO albums (albumartist, album, year, added, mb_albumid)"
+                                " SELECT albumartist, album, year, added, mb_albumid FROM albums WHERE id=?", (aid,))
+        self.lib.sql("UPDATE items SET album_id=? WHERE album_id=?", (again, aid))
+        self.lib.sql("DELETE FROM albums WHERE id=?", (aid,))
+
+        res = self._undo(run)
+
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(self._album_of(tracks[0][1]), again,
+                         "R3-n6: the track joined another album added with its own")
+
     def test_a_track_prefers_its_old_album_among_albums_alike(self) -> None:
         """R3-m3 (A7): albums alike in all a track's record holds (imported
         twice, say): the track goes back to the one it was taken from."""

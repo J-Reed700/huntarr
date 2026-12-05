@@ -1013,13 +1013,15 @@ class _Undo:
                                (entity_id, d["key"], d["value"]))
 
     def _find_album(self, album: dict, removed_id: int) -> int | None:
-        """The id *album* (a row, or an item's record of one) has in beets now,
-        its old one first; None when it is not there."""
+        """The id *album* (a row, or an item's record of one) has in beets now:
+        its old one first, then one that still has its names (an added time
+        taken from file mtimes and no release id make albums alike by key);
+        None when it is not there."""
         key = _album_key(album)
         found = self._conn.execute(
             f"SELECT id FROM albums WHERE {' AND '.join(f'{c} IS ?' for c in key)}"
-            " ORDER BY id = ? DESC LIMIT 1",
-            (*(album.get(c) for c in key), removed_id),
+            " ORDER BY id = ? DESC, (albumartist IS ? AND album IS ?) DESC, id LIMIT 1",
+            (*(album.get(c) for c in key), removed_id, album.get("albumartist"), album.get("album")),
         ).fetchone()
         return found[0] if found else None
 
