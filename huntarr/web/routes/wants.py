@@ -364,6 +364,8 @@ def candidates(ctx: Ctx):
         )
     if search.transport_error is not None:
         return ctx.error(502, f"slskd: {search.transport_error}")
+    if not search.candidates and search.rejected is not None:
+        return ctx.error(502, f"slskd: {search.rejected}")
     out = [candidate_to_dict(c, max_files=80, tried=tried) for c in search.candidates[:30]]
     return ctx.json(200, {"candidates": out, "query": search.query})
 
