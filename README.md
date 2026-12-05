@@ -1,4 +1,4 @@
-# Huntarr v5.0.0
+# Huntarr
 
 Huntarr is a lightweight, self-hosted music acquisition orchestrator and library console. It connects your MusicBrainz requests, Spotify library, Soulseek (`slskd`), Prowlarr, beets library, and Navidrome playlists into a single container with a minimal dependency footprint (`python:3.12-alpine` + `requests`).
 
@@ -17,7 +17,7 @@ Huntarr is a lightweight, self-hosted music acquisition orchestrator and library
                     └───────────────────────────────────────────────────────────────────┘
 ```
 
-Huntarr never deletes or modifies your media files directly. It enqueues downloads and syncs playlists; optional library mutations (tagging, journaled removal to quarantine, undo) execute inside your beets container through allowlisted, dry-run-first jobs.
+Huntarr mounts your library read-only and never deletes or modifies media files itself. It enqueues downloads, syncs playlists and (with the optional YouTube Music fallback) writes new albums into a drop folder for your importer; optional library mutations (tagging, journaled removal to quarantine, undo) execute inside your beets container through allowlisted, dry-run-first jobs.
 
 ---
 
@@ -31,7 +31,7 @@ Huntarr never deletes or modifies your media files directly. It enqueues downloa
   - **Spotify** (browser `sp_dc` cookie or developer OAuth app) for syncing playlists, saved albums, liked songs, and followed artists.
   - **Navidrome** (Subsonic API + optional read-only `navidrome.db`) for playlist mirroring and play-weighted backlog sorting.
   - **Prowlarr**, **YouTube Music (yt-dlp + YouTube Premium 256k AAC)**, **AudioMuse**, **ntfy/Gotify/Discord webhooks**.
-  - **Docker socket** (`/var/run/docker.sock:ro`) to enable the live `beet` console, container status checks, and journaled undoable removals inside any stock beets container (Huntarr bundles its own portable removal/undo helper and native `/state/artist_blocklist.txt` — no external helper scripts required; if you mount custom maintenance scripts at `HUNTARR_BEETS_AUTOMATION`, they appear automatically in **Beets → Scripts**).
+  - **Docker socket** (`/var/run/docker.sock`, ideally through a socket proxy; see [Docker Socket](#docker-socket)) to enable the live `beet` console, container status checks, and journaled undoable removals inside any stock beets container (Huntarr bundles its own portable removal/undo helper and native `/state/artist_blocklist.txt` — no external helper scripts required; if you mount custom maintenance scripts at `HUNTARR_BEETS_AUTOMATION`, they appear automatically in **Beets → Scripts**).
 
 ---
 
@@ -47,6 +47,7 @@ Huntarr never deletes or modifies your media files directly. It enqueues downloa
 
 2. **Edit `.env` and `docker-compose.yml`:**
    - Mount your persistent state directory to `/state`, your music library (read-only) to `/music`, and your beets config directory (`musiclibrary.db`) to `/beets`.
+   - Set `PUID`/`PGID` to the host user that should own `/state` (default `1000:1000`; see [Container User](#container-user-puidpgid)).
    - Set `SLSKD_URL` and `SLSKD_API_KEY` (and optionally `NAVIDROME_*`, `PROWLARR_*`, `SPOTIFY_*`, `NOTIFY_WEBHOOK_URL`).
    - Keep `HUNTARR_APPLY=0` initially to run in **Shadow Mode** (syncs, reconciles, and searches without enqueueing downloads or writing playlists).
 
@@ -64,17 +65,19 @@ Huntarr never deletes or modifies your media files directly. It enqueues downloa
 
 ## Architecture Overview
 
-Huntarr is organized into strict, acyclic layers under `huntarr/`:
+Huntarr is organized into strict, acyclic layers under `huntarr/` (the authoritative map is `LAYER_MAP` in `huntarr/__init__.py`, enforced by `tests/test_architecture.py`):
 
-1. **Layer 0–1 — Foundation (`domain.py`, `config.py`, `storage.py`, `lock.py`, `db.py`, `http_client.py`, `dockerctl.py`, `notify.py`):**
-   Pure normalization and path-confinement helpers, env/override configuration (`HuntarrConfig`), mount and filesystem health probes, `flock` concurrency locks, SQLite schema/WAL helpers, bounded-timeout HTTP sessions, Docker socket client, and rate-limited webhook alerts.
-2. **Layer 2 — Data & Auth (`state.py`, `auth.py`, `library.py`, `blocklist.py`, `libquery.py`, `sp_store.py`):**
-   `huntarr.db` wants/events/audit store, scrypt password hashing + cookie/token RBAC, read-only beets library queries (`mode=ro`), faceted album/artist/track filtering, duplicate detection, Spotify cache storage, and import blocklist reader.
-3. **Layer 3 — External Clients (`slskd_client.py`, `prowlarr.py`, `ytmusic.py`, `spotify.py`, `spgql.py`, `spsync.py`, `playlist_sync.py`, `subsonic.py`, `mb.py`, `listenbrainz.py`):**
-   Integrations for Soulseek (`slskd`), Prowlarr fallback search, YouTube Music Tier-3 official album/single fallback (with optional YouTube Premium cookie sign-in for 256 kbps AAC format `141`), resumable Spotify sync (OAuth Web API + cookie GraphQL), Subsonic/Navidrome playlist mirroring, MusicBrainz metadata/cover art, and ListenBrainz popularity data.
-4. **Layer 4 — Operations & Pipelines (`pipeline.py`, `beetcmd.py`, `beetsops.py`, `jobs.py`, `libops.py`, `downloads.py`, `recovery.py`, `helpers/library_remove.py`):**
-   Orchestration pass (`sync` → `reconcile` → `hunt` → `mirror`), allowlisted `beet` command builder with blast-radius previews, optional beets automation script runner, background job tracker, journaled undoable library removals, streaming ZIP bundle builder, and quarantine recovery.
-5. **Layer 5 — Entrypoints (`cli.py`, `scheduler.py`, `web/`):**
+1. **Layer 0 — Domain & Settings (`domain.py`, `ports.py`, `config.py`, `storage.py`, `lock.py`):**
+   Pure normalization and path-confinement helpers, interfaces, env/override configuration (`HuntarrConfig`), mount and filesystem health probes, and `flock` concurrency locks.
+2. **Layer 1 — Infrastructure (`db.py`, `http_client.py`, `dockerctl.py`, `notify.py`, `proc_registry.py`, `ttl_cache.py`):**
+   SQLite schema/WAL helpers, bounded-timeout HTTP sessions, Docker socket client, rate-limited webhook alerts, child-process registry, and TTL caches.
+3. **Layer 2 — Data & Auth (`repos/`, `state.py`, `auth.py`, `library.py`, `blocklist.py`, `libquery.py`):**
+   `huntarr.db` wants/peers/artists/events/Spotify-cache repositories and store, scrypt password hashing + cookie/token RBAC, read-only beets library queries (`mode=ro`), faceted album/artist/track filtering, duplicate detection, and the artist blocklist.
+4. **Layer 3 — External Clients (`slskd_client.py`, `prowlarr.py`, `ytmusic.py`, `spotify.py`, `spgql.py`, `subsonic.py`, `mb.py`, `listenbrainz.py`):**
+   Integrations for Soulseek (`slskd`), Prowlarr fallback search, YouTube Music Tier-3 official album/single fallback (with optional YouTube Premium cookie sign-in for 256 kbps AAC format `141`), Spotify (OAuth Web API + cookie GraphQL), Subsonic/Navidrome, MusicBrainz metadata/cover art, and ListenBrainz popularity data.
+5. **Layer 4 — Operations & Pipelines (`spsync.py`, `playlist_sync.py`, `seeding.py`, `reconcile.py`, `hunting.py`, `pipeline.py`, `beetcmd.py`, `beets_watcher.py`, `beets_quarantine.py`, `beets_scripts.py`, `beetsops.py`, `jobs.py`, `libops.py`, `downloads.py`, `recovery.py`, `helpers/library_remove.py`):**
+   Resumable Spotify sync and playlist mirroring, want seeding, the reconcile and hunt stages of the orchestration pass (`sync` → `reconcile` → `hunt` → `mirror`), allowlisted `beet` command builder with blast-radius previews, beets watcher/quarantine/script runners, background job tracker, journaled undoable library removals, streaming ZIP bundle builder, and quarantine recovery.
+6. **Layer 5 — Entrypoints (`cli.py`, `scheduler.py`, `web/`):**
    Supervisor PID 1 (`scheduler.py`) spawning bounded `huntarr pass` subprocesses, the `huntarr` operator CLI, and the threaded stdlib HTTP server (`context.py`, `router.py`, `common.py`, `server.py`, `routes/`) + zero-build ES-module SPA (`huntarr/web/static/`).
 
 ### Key Design Guarantees
@@ -87,19 +90,20 @@ Huntarr is organized into strict, acyclic layers under `huntarr/`:
 
 ## Environment Variables
 
-See [`.env.example`](.env.example) for the complete annotated list. Key variables include:
+See [`.env.example`](.env.example) for the complete annotated list, including the accepted range of every numeric setting. A value that does not parse or is out of range is ignored with a warning in the log, and the default is used. Legacy `HUNTER_*` names are still read when the matching `HUNTARR_*` variable is unset or empty. Key variables include:
 
 ### Core & Storage
 | Variable | Default | Description |
 |---|---|---|
+| `PUID` / `PGID` | `1000` / `1000` | Numeric user/group Huntarr runs as inside the container; `/state` is handed to them at start (`PUID=0` keeps root, not recommended) |
 | `HUNTARR_APPLY` | `0` | `0` = shadow mode, `1` = live mode (overridden by UI toggle `/state/apply_override`) |
 | `HUNTARR_INTERVAL` | `1800` | Seconds between scheduled passes (`300`–`86400`) |
-| `HUNTARR_PASS_DEADLINE` | `1200` | Wall-clock timeout in seconds for a single pass |
+| `HUNTARR_PASS_DEADLINE` | `1200` | Wall-clock timeout in seconds for a single pass (`60`–`7200`) |
 | `HUNTARR_STATE_DIR` | `/state` | Persistent directory for `huntarr.db`, logs, art cache, tokens, and backups |
 | `HUNTARR_MUSIC_ROOT` | `/music` | Music library root mounted inside Huntarr (read-only) |
 | `HUNTARR_BEETS_DB` | `/beets/musiclibrary.db` | Path to beets SQLite database (opened `mode=ro`) |
 | `HUNTARR_NAVIDROME_DB` | `/navidrome/navidrome.db` | Optional Navidrome SQLite DB (read-only) for play-weighted backlog sorting |
-| `HUNTARR_QUARANTINE_DIR` | `/quarantine` | Quarantine root; disabled automatically if unset and `/quarantine` does not exist |
+| `HUNTARR_QUARANTINE_DIR` | `/quarantine` | Quarantine root; unset or empty uses `/quarantine` if that mount exists and otherwise disables quarantine features |
 | `HUNTARR_STORAGE_FSTYPE` | *(empty)* | Optional required filesystem type (e.g. `fuse.mergerfs`). Leave empty for standard filesystems (`ext4`, `xfs`, `zfs`, `btrfs`, `apfs`, etc.) |
 | `HUNTARR_APP_NAME` | `Huntarr` | Application prefix used in outbound HTTP `User-Agent` headers |
 | `HUNTARR_USER_AGENT_CONTACT` | *(empty)* | Optional contact email or URL appended to MusicBrainz/CoverArtArchive `User-Agent` |
@@ -117,7 +121,7 @@ See [`.env.example`](.env.example) for the complete annotated list. Key variable
 | `HUNTARR_WANT_SOURCES` | `saved_albums,playlists` | Comma-separated Spotify auto-want sources (`saved_albums`, `playlists`) |
 | `HUNTARR_OWNED_COVERAGE` | `0.8` | Minimum track coverage ratio (`0.1`–`1.0`) to treat an album as owned |
 | `HUNTARR_PREFER_LOSSLESS` | `1` | Prefer lossless candidates over lossy |
-| `HUNTARR_MIN_BITRATE` | `192` | Minimum kbps for lossy candidates (`0` disables) |
+| `HUNTARR_MIN_BITRATE` | `192` | Minimum kbps for lossy candidates (`0`–`1500`; `0` disables) |
 
 ### Web UI, Reverse Proxy & Beets Console
 | Variable | Default | Description |
@@ -125,17 +129,55 @@ See [`.env.example`](.env.example) for the complete annotated list. Key variable
 | `HUNTARR_UI_PORT` | `8080` | Web UI listen port (`0` disables the HTTP server) |
 | `HUNTARR_UI_TOKEN` | *(empty)* | Optional static admin API token (`X-Huntarr-Token` header) for scripts/automation |
 | `HUNTARR_TRUSTED_PROXIES` | `127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16` | Trusted reverse-proxy CIDRs for `X-Forwarded-For`, `X-Forwarded-Proto`, and `X-Forwarded-Host` |
-| `DOCKER_SOCK` | `/var/run/docker.sock` | Docker socket path (mount `:ro` to enable container health checks and Beets console) |
+| `DOCKER_SOCK` | `/var/run/docker.sock` | Unix socket of the Docker API (or of a socket proxy) for container health checks and the Beets console; see [Docker Socket](#docker-socket) |
 | `HUNTARR_SERVICES` | *(empty)* | Comma-separated container names to monitor on Dashboard/Settings; empty auto-discovers core containers (`huntarr`, `beets`, `slskd`, `navidrome`, `prowlarr`) |
 | `BEETS_CONTAINER` | `beets` | Target beets container name for `docker exec` |
 | `BEETS_EXEC_USER` | *(empty)* | User for `docker exec` inside the beets container (empty uses the container's default user) |
 | `BEETS_PYTHON` | `python3` | Python interpreter inside the beets container |
 | `BEETS_CLI` | `beet` | `beet` command inside the beets container (supports space-separated args) |
-| `HUNTARR_BEETS_MUSIC_ROOT` | `HUNTARR_MUSIC_ROOT` | Music root path inside the beets container (if mapped differently from Huntarr) |
-| `HUNTARR_BEETS_QUARANTINE_ROOT` | `HUNTARR_QUARANTINE_DIR` | Quarantine root path inside the beets container |
+| `HUNTARR_BEETS_MUSIC_ROOT` | `HUNTARR_MUSIC_ROOT` | Music root path inside the beets container; leave unset unless beets mounts the library at a different path |
+| `HUNTARR_BEETS_QUARANTINE_ROOT` | `HUNTARR_QUARANTINE_DIR` | Quarantine root path inside the beets container; leave unset unless it differs |
 | `HUNTARR_BEETS_AUTOMATION` | `/beets-automation` | Optional automation scripts & blocklist mount inside Huntarr |
 | `HUNTARR_BEETS_AUTOMATION_CONTAINER_DIR` | `/config/automation` | Matching automation directory path inside the beets container |
 | `HUNTARR_SCHEDULE_FILE` | *(empty)* | Optional JSON file of scheduled jobs (`[{"time": "...", "job": "...", "what": "..."}]`); defaults to `<HUNTARR_BEETS_AUTOMATION>/schedule.json` |
+
+The bundled removal/undo helper runs inside the beets container and finds the library through beets' own config, then `BEETS_DB` in the **beets** container's environment, then `/config/musiclibrary.db`.
+
+---
+
+## Container User (PUID/PGID)
+
+The image starts as root only long enough to:
+
+1. give its `huntarr` account the numeric `PUID`/`PGID` (default `1000:1000`),
+2. hand files under the state directory that it does not already own to that user (no symlinks followed, no other mounts crossed; the music library and other volumes are never chowned),
+3. add the account to the group that owns the Docker socket, if one is mounted,
+
+and then runs Huntarr as that user (`su-exec`), so the scheduler remains PID 1. `docker exec huntarr huntarr <command>` and the healthcheck drop to the same user. Root-owned `/state` data left by older images is handed over on the first start.
+
+- Set `PUID`/`PGID` to the host user that should own `./state`. That user also needs read access to the music library and the beets/Navidrome databases, and write access to the YouTube Music drop folder if you use one.
+- `PUID=0` keeps everything running as root and logs a warning at start. It is not recommended.
+- Starting the container as a non-root user (compose `user:`) skips this setup; you then manage `./state` ownership and the socket group (`group_add`) yourself.
+
+---
+
+## Docker Socket
+
+The socket is optional. It enables container status checks, the live `beet` console, scripts and journaled removals inside your beets container.
+
+**Access to the Docker API is root-equivalent on the host.** A client that can reach it can start a privileged container that mounts the host filesystem. Mounting the socket `:ro` does not change that: it only stops the container replacing the socket file, while API requests still go through. Huntarr itself runs unprivileged, but it joins the socket's group, and that membership grants exactly this level of access.
+
+Huntarr makes only these Docker API calls (`huntarr/dockerctl.py`, unversioned paths):
+
+| Call | Used for |
+|---|---|
+| `GET /containers/{name}/json` | Container state and health, and the beets container's environment |
+| `GET /containers/{name}/logs` | Recent log lines for the containers shown in the UI |
+| `POST /containers/{name}/exec` | Create a `beet`/helper/script command inside the beets container |
+| `POST /exec/{id}/start` | Run that command and collect its output |
+| `GET /exec/{id}/json` | Read the command's exit code |
+
+Recommended: put a **socket proxy** between Huntarr and Docker that allows only those method/path pairs (ideally only for the container names Huntarr manages: `BEETS_CONTAINER` and the services you monitor) and denies everything else, notably `POST /containers/create`. Huntarr's Docker client connects only to a **Unix socket** at `DOCKER_SOCK`, so the proxy must expose a Unix socket (one that listens only on TCP cannot be used); mount that socket into Huntarr and point `DOCKER_SOCK` at it. Even behind a proxy, `exec` lets Huntarr run commands inside the allowed containers, so restrict container names wherever your proxy supports it.
 
 ---
 
