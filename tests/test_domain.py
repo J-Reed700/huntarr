@@ -45,6 +45,14 @@ class NormalizationTests(unittest.TestCase):
         self.assertEqual(domain.norm_artist("Drake (ft. Rihanna)"), "drake")
         self.assertEqual(domain.norm_artist("Dance with the Dead"), "dance with the dead")
 
+    def test_strip_feat_needs_a_featured_name(self):
+        """Review D-27: "Feat" ending a band name is not a featured-artist tail."""
+        self.assertEqual(domain.strip_feat("Little Feat"), "Little Feat")
+        self.assertEqual(domain.strip_feat("Little Feat."), "Little Feat.")
+        for credit in ("A feat. B", "A ft B", "A featuring B", "A ft.B", "A (feat. B)"):
+            with self.subTest(credit=credit):
+                self.assertEqual(domain.strip_feat(credit), "A")
+
     def test_norm_album_preserves_live_and_strips_editions(self):
         self.assertEqual(domain.norm_album("Nevermind (Deluxe Edition)"), "nevermind")
         self.assertEqual(domain.norm_album("Nevermind [20th Anniversary]"), "nevermind")
