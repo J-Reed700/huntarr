@@ -504,18 +504,19 @@ class HuntarrConfig:
                 return default
             return val if isinstance(val, bool) else default
 
-        # Pair-consistent Spotify app credentials: env pair OR file pair,
-        # never mixed across the two sources.
-        env_id = _env_str("SPOTIFY_CLIENT_ID", "")
-        env_secret = _env_str("SPOTIFY_CLIENT_SECRET", "")
-        if env_id and env_secret:
-            sp_id, sp_secret = env_id, env_secret
-        else:
-            if env_id or env_secret:
+        # Pair-consistent Spotify app credentials: the pair saved from the UI
+        # (spotify_app.json) wins, else the env pair; never mixed across the
+        # two sources.
+        sp_id, sp_secret = _read_spotify_app(state_dir)
+        if not sp_id:
+            env_id = _env_str("SPOTIFY_CLIENT_ID", "")
+            env_secret = _env_str("SPOTIFY_CLIENT_SECRET", "")
+            if env_id and env_secret:
+                sp_id, sp_secret = env_id, env_secret
+            elif env_id or env_secret:
                 log.warning(
                     "Ignoring incomplete SPOTIFY_CLIENT_ID/SPOTIFY_CLIENT_SECRET env pair"
                 )
-            sp_id, sp_secret = _read_spotify_app(state_dir)
 
         raw_sources = [
             s.strip()
