@@ -7,13 +7,14 @@ from __future__ import annotations
 import logging
 import os
 import time
+from dataclasses import dataclass
 
 from huntarr import domain, matching
 from huntarr.config import HuntarrConfig
 from huntarr.ports import IndexerClient, TransferClient
 from huntarr.prowlarr import ProwlarrError, rank as rank_releases
 from huntarr.reconcile import _backoff
-from huntarr.slskd_client import SlskdError, rank_candidates
+from huntarr.slskd_client import Candidate, SlskdError, rank_candidates
 from huntarr.state import HuntarrState, Want
 
 log = logging.getLogger("huntarr.pipeline")
@@ -35,6 +36,66 @@ def search_texts_for_want(want: Want) -> list[tuple[str, bool]]:
             seen.add(cleaned.casefold())
             out.append((cleaned, has_artist))
     return out
+
+
+@dataclass(frozen=True)
+class CandidateSearch:
+    """Outcome of one want's slskd search: the ranked candidates of the first
+    tier that produced any, the last query sent, and the transport error that
+    stopped the search, if any."""
+
+    candidates: list[Candidate]
+    query: str
+    transport_error: SlskdError | None = None
+
+
+def find_candidates(
+    cfg: HuntarrConfig,
+    slskd: TransferClient,
+    want: Want,
+    *,
+    tried: set[tuple[str, str]],
+    banned: set[str],
+    reputation: dict[str, float],
+    timeout: int,
+    text: str | None = None,
+) -> CandidateSearch:
+    """Search slskd for *want*, tightest tier first (or only the custom *text*).
+
+    A query without the artist keeps only folders by the wanted artist, and
+    an upgrade want keeps only lossless folders. A 4xx rejects just that
+    query; a transport error stops the search.
+    """
+    tiers = [(text, matching.artist_matches(want.artist, text))] if text else search_texts_for_want(want)
+    ranked: list[Candidate] = []
+    query = ""
+    for query, has_artist in tiers:
+        try:
+            responses = slskd.search(query, timeout)
+        except SlskdError as exc:
+            if exc.status is not None and 400 <= exc.status < 500:
+                log.warning("slskd rejected query %r (%s) — trying next tier", query, exc)
+                continue
+            log.error("slskd search failed for %r: %s", query, exc)
+            return CandidateSearch([], query, exc)
+        ranked = rank_candidates(
+            responses,
+            want.track_count,
+            cfg.min_candidate_ratio,
+            cfg.max_candidate_ratio,
+            cfg.prefer_lossless,
+            tried,
+            min_bitrate=cfg.min_bitrate,
+            banned=banned,
+            reputation=reputation,
+        )
+        if not has_artist:
+            ranked = [c for c in ranked if matching.artist_matches(want.artist, c.dir)]
+        if want.source == "upgrade":
+            ranked = [c for c in ranked if c.lossless]
+        if ranked:
+            break
+    return CandidateSearch(ranked, query)
 
 
 def _ytmusic_already_tried(tried: set[tuple[str, str]], playlist_id: str) -> bool:
@@ -358,57 +419,35 @@ def hunt(
 
         stats["searched"] += 1
         tried = state.tried_candidates(want.id)
-        ranked: list = []
-        transport_failed = False
-
-        for text, has_artist in search_texts_for_want(want):
-            try:
-                responses = slskd.search(text, cfg.search_timeout)
-            except SlskdError as exc:
-                if exc.status is not None and 400 <= exc.status < 500:
-                    log.warning("slskd rejected query %r (%s) — trying next tier", text, exc)
-                    consecutive_transport_failures = 0
-                    continue
-                log.error("slskd search failed for %r: %s", text, exc)
-                transport_failed = True
-                break
-
-            consecutive_transport_failures = 0
-            ranked = rank_candidates(
-                responses,
-                want.track_count,
-                cfg.min_candidate_ratio,
-                cfg.max_candidate_ratio,
-                cfg.prefer_lossless,
-                tried,
-                min_bitrate=cfg.min_bitrate,
-                banned=banned,
-                reputation=reputation,
+        search = find_candidates(
+            cfg,
+            slskd,
+            want,
+            tried=tried,
+            banned=banned,
+            reputation=reputation,
+            timeout=cfg.search_timeout,
+        )
+        ranked = search.candidates
+        if ranked:
+            best = ranked[0]
+            log.info(
+                "%d candidate(s) for %s — %s via %r; best: %s:%s "
+                "(%d files, lossless=%s, ~%dkbps, slot=%s, queue=%d)",
+                len(ranked),
+                want.artist,
+                want.album,
+                search.query,
+                best.username,
+                domain.dir_leaf(best.dir),
+                best.audio_count,
+                best.lossless,
+                best.avg_bitrate,
+                best.has_free_slot,
+                best.queue_length,
             )
-            if not has_artist:
-                ranked = [c for c in ranked if matching.artist_matches(want.artist, c.dir)]
-            if want.source == "upgrade":
-                ranked = [c for c in ranked if c.lossless]
-            if ranked:
-                best = ranked[0]
-                log.info(
-                    "%d candidate(s) for %s — %s via %r; best: %s:%s "
-                    "(%d files, lossless=%s, ~%dkbps, slot=%s, queue=%d)",
-                    len(ranked),
-                    want.artist,
-                    want.album,
-                    text,
-                    best.username,
-                    domain.dir_leaf(best.dir),
-                    best.audio_count,
-                    best.lossless,
-                    best.avg_bitrate,
-                    best.has_free_slot,
-                    best.queue_length,
-                )
-                break
 
-        if transport_failed and not ranked:
+        if search.transport_error is not None:
             stats["transport_error"] += 1
             consecutive_transport_failures += 1
             log.warning(
@@ -423,6 +462,7 @@ def hunt(
                 )
                 break
             continue
+        consecutive_transport_failures = 0
 
         if (
             not ranked

@@ -1,0 +1,124 @@
+"""ACQ-6: the manual candidate picker (``POST /api/candidates``) searches
+exactly like the hunter: same tiers, same strict artist filter on the
+album-only tier, lossless-only for upgrade wants, and a rejected (4xx) tier
+falls through to the next one."""
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from huntarr.config import HuntarrConfig
+from huntarr.slskd_client import SlskdError
+from huntarr.state import HuntarrState
+from huntarr.web.context import Ctx
+from huntarr.web.routes import wants as wants_routes
+
+
+def _peer(user: str, folder: str, ext: str, tracks: int = 3) -> dict:
+    return {
+        "username": user,
+        "hasFreeUploadSlot": True,
+        "files": [
+            {"filename": f"Music\\{folder}\\{i:02d} - Song.{ext}", "size": 30_000_000, "bitRate": 320}
+            for i in range(1, tracks + 1)
+        ],
+    }
+
+
+class CandidateRouteFilterTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        env = {
+            "HUNTARR_STATE_DIR": self._td.name,
+            "SLSKD_URL": "http://slskd.invalid:5030",
+            "SLSKD_API_KEY": "k",
+        }
+        with mock.patch.dict(os.environ, env, clear=True):
+            self.cfg = HuntarrConfig.from_env()
+        self.slskd = mock.MagicMock()
+        self.slskd.__enter__.return_value = self.slskd
+        patcher = mock.patch("huntarr.slskd_client.SlskdClient", return_value=self.slskd)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(self._td.cleanup)
+
+    def _want(self, artist: str, album: str, source: str) -> int:
+        with HuntarrState(self.cfg.state_db) as st:
+            st.upsert_want(f"{source}:1", artist, album, 1992, 3, source)
+            want_id = st.want_id_by_key(f"{source}:1")
+        assert want_id is not None
+        return want_id
+
+    def _post(self, body: dict) -> tuple[int, dict]:
+        resp = wants_routes.candidates(Ctx(None, self.cfg, "POST", "/api/candidates", {}, body))
+        return resp.code, json.loads(resp.body)
+
+    def test_upgrade_want_is_offered_lossless_candidates_only(self) -> None:
+        """ACQ-6: an upgrade want never offers a lossy release in the picker."""
+        want_id = self._want("Portishead", "Dummy", "upgrade")
+        self.slskd.search.return_value = [
+            _peer("mp3peer", "Portishead - Dummy", "mp3"),
+            _peer("flacpeer", "Portishead - Dummy", "flac"),
+        ]
+        code, body = self._post({"id": want_id})
+        self.assertEqual(code, 200)
+        self.assertEqual(
+            [c["username"] for c in body["candidates"]],
+            ["flacpeer"],
+            "ACQ-6: the picker offered a lossy candidate for a lossless upgrade",
+        )
+
+    def test_album_only_tier_drops_other_artists_albums(self) -> None:
+        """ACQ-6: the artist-less tier keeps the hunter's strict artist filter."""
+        want_id = self._want("Red Hot Chili Peppers", "Greatest Hits", "request")
+        self.slskd.search.side_effect = (
+            lambda text, _t: [_peer("p", "Simply Red\\Greatest Hits", "flac")] if text == "greatest hits" else []
+        )
+        code, body = self._post({"id": want_id})
+        self.assertEqual(code, 200)
+        self.assertEqual(
+            body["candidates"],
+            [],
+            "ACQ-6: the picker offered Simply Red for a Red Hot Chili Peppers want",
+        )
+
+    def test_custom_query_without_the_artist_is_artist_filtered(self) -> None:
+        """ACQ-6: a typed query that omits the artist gets the same artist filter."""
+        want_id = self._want("Red Hot Chili Peppers", "Greatest Hits", "request")
+        self.slskd.search.return_value = [
+            _peer("simply", "Simply Red\\Greatest Hits", "flac"),
+            _peer("rhcp", "Red Hot Chili Peppers\\Greatest Hits", "flac"),
+        ]
+        code, body = self._post({"id": want_id, "text": "Greatest Hits"})
+        self.assertEqual(code, 200)
+        self.assertEqual([c["username"] for c in body["candidates"]], ["rhcp"])
+        self.assertEqual(body["query"], "Greatest Hits")
+
+    def test_rejected_tier_falls_through_like_the_hunter(self) -> None:
+        """ACQ-6: a 4xx on one tier moves on to the next tier instead of failing."""
+        want_id = self._want("Portishead", "Dummy", "request")
+
+        def search(text: str, _t: int) -> list[dict]:
+            if text == "Portishead Dummy":
+                raise SlskdError("slskd 400: no searchable token", status=400)
+            return [_peer("p", "Portishead - Dummy", "flac")]
+
+        self.slskd.search.side_effect = search
+        code, body = self._post({"id": want_id})
+        self.assertEqual(code, 200, f"ACQ-6: a rejected tier aborted the picker: {body}")
+        self.assertEqual([c["username"] for c in body["candidates"]], ["p"])
+
+    def test_transport_failure_is_a_502(self) -> None:
+        """ACQ-6: an unreachable slskd is still reported as a gateway error."""
+        want_id = self._want("Portishead", "Dummy", "request")
+        self.slskd.search.side_effect = SlskdError("connection refused")
+        code, _ = self._post({"id": want_id})
+        self.assertEqual(code, 502)
+
+
+if __name__ == "__main__":
+    unittest.main()
