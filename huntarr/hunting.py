@@ -8,7 +8,7 @@ import logging
 import os
 import time
 
-from huntarr import domain
+from huntarr import domain, matching
 from huntarr.config import HuntarrConfig
 from huntarr.ports import IndexerClient, TransferClient
 from huntarr.prowlarr import ProwlarrError, rank as rank_releases
@@ -358,7 +358,6 @@ def hunt(
 
         stats["searched"] += 1
         tried = state.tried_candidates(want.id)
-        artist_tokens = domain.extract_match_tokens(domain.norm_artist(want.artist))
         ranked: list = []
         transport_failed = False
 
@@ -387,16 +386,7 @@ def hunt(
                 reputation=reputation,
             )
             if not has_artist:
-                if not artist_tokens:
-                    ranked = []
-                else:
-                    ranked = [
-                        c
-                        for c in ranked
-                        if domain.tokens_match_path(
-                            artist_tokens, domain.normalize(c.dir), require_all=False
-                        )
-                    ]
+                ranked = [c for c in ranked if matching.artist_matches(want.artist, c.dir)]
             if want.source == "upgrade":
                 ranked = [c for c in ranked if c.lossless]
             if ranked:

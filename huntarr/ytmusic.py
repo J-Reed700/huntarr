@@ -35,7 +35,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-from huntarr import domain, http_client, lock
+from huntarr import domain, http_client, lock, matching
 from huntarr.config import HuntarrConfig
 
 log = logging.getLogger("huntarr.ytmusic")
@@ -562,21 +562,14 @@ def score_album_match(
         return 0.0
 
     wa = domain.norm_artist(want_artist)
-    ca = domain.norm_artist(cand_artist)
-    if not wa or not ca:
+    if not wa:
         return 0.0
-
-    if wa == ca:
+    if wa == domain.norm_artist(cand_artist):
         artist_score = 40.0
-    elif wa in ca or ca in wa:
+    elif matching.artist_matches(want_artist, cand_artist):
         artist_score = 32.0
     else:
-        wa_toks = set(wa.split())
-        ca_toks = set(ca.split())
-        overlap = len(wa_toks & ca_toks) / max(len(wa_toks), 1)
-        if overlap < 0.6:
-            return 0.0
-        artist_score = 26.0 * overlap
+        return 0.0
 
     walb = domain.norm_album(want_album)
     calb = domain.norm_album(cand_title)

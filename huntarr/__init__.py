@@ -32,6 +32,7 @@ LAYER_MAP: dict[str, int] = {
     # Layer 0 — pure domain, ports, config, storage, locks
     "huntarr": 0,
     "huntarr.domain": 0,
+    "huntarr.matching": 0,
     "huntarr.ports": 0,
     "huntarr.lock": 0,
     "huntarr.config": 0,
