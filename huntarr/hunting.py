@@ -99,7 +99,7 @@ def _prowlarr_fallback(
             state.bump_backoff(want.id, max(cfg.interval * 2, 3600), count_attempt=False)
             return "would_grab"
         for rel in ranked[:2]:
-            if not state.claim_grab(want.id, *rel.key):
+            if not state.claim_hunted(want.id, *rel.key):
                 log.info("%s — %s changed during the search — not grabbing", want.artist, want.album)
                 return "changed"
             try:
@@ -175,7 +175,7 @@ def _ytmusic_fallback(
 
     # Claimed under the playlist id; the landed folder is known only after the download.
     claimed_dir = best.playlist_id
-    if not state.claim_grab(want.id, "ytmusic", claimed_dir):
+    if not state.claim_hunted(want.id, "ytmusic", claimed_dir):
         log.info("%s — %s changed during the search — not downloading", want.artist, want.album)
         return "changed"
     try:
@@ -536,7 +536,7 @@ def hunt(
             continue
 
         for cand in ranked[:3]:
-            if not state.claim_grab(want.id, cand.username, cand.dir):
+            if not state.claim_hunted(want.id, cand.username, cand.dir):
                 log.info("%s — %s changed during the search — not grabbing", want.artist, want.album)
                 break
             try:

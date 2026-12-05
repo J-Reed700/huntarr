@@ -12,13 +12,15 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import config, reconcile, seeding, spsync
+from huntarr import config, hunting, reconcile, seeding, spsync
 from huntarr.db import reset_schema_cache
+from huntarr.slskd_client import SlskdClient
 from huntarr.state import HuntarrState
 from huntarr.web import common
 from huntarr.web.context import Ctx
 from huntarr.web.routes import artists as artists_routes
 from huntarr.web.routes import automation as automation_routes
+from huntarr.web.routes import library as library_routes
 from huntarr.web.routes import spotify as spotify_routes
 from huntarr.web.routes import wants as wants_routes
 
@@ -210,6 +212,39 @@ class DerivedSourceActivityTest(unittest.TestCase):
         self._playlist("pl-gym", "Gym", ["alb-y"])
         self.assertEqual(self._toggle_hunt("pl-road", False)["moved"], 1)
         self.assertEqual(self._toggle_hunt("pl-road", True)["moved"], 1)
+
+    def test_hunt_off_during_a_search_stops_its_grab(self) -> None:
+        """ACQ-3 (R1-E4): the hunter claims a want only while a source still wants it, so a
+        playlist turned off during the search sends nothing."""
+        self._playlist("pl-road", "Road Trip", ["alb-x"])
+        files = [
+            {"filename": f"Artist alb-x/Album alb-x/{n:02}.flac", "size": 30_000_000}
+            for n in range(1, 11)
+        ]
+        slskd = mock.MagicMock(spec=SlskdClient)
+
+        def search(*_a, **_k):
+            self._toggle_hunt("pl-road", False)
+            return [{"username": "p1", "hasFreeUploadSlot": True, "files": files}]
+
+        slskd.search.side_effect = search
+        hunting.hunt(self.cfg, self.st, slskd, None, True, 1, time.time() + 60)
+        self.assertFalse(slskd.enqueue.called, "R1-E4: the hunter grabbed an album no source wants any more")
+        self.assertEqual(self._status("alb-x"), "wanted")
+
+    def test_library_request_is_hunted_while_its_program_is_paused(self) -> None:
+        """ACQ-3 (R1-E4): completing or upgrading one library album is the user's own
+        request: hunted while its program is paused, and kept when the program is cleared."""
+        self.st.upsert_want("gapfill:beets:7", "G", "G7", 2000, 10, "gapfill")
+        self._program("gapfill", "pause")
+        for album_id in (7, 8):
+            album = {"artist": "G", "album": f"G{album_id}", "year": 2000, "tracks": 3, "tracktotal": 10}
+            with mock.patch.object(library_routes.libquery, "album", return_value=album):
+                out = self._post(library_routes.want, {"album_id": album_id, "kind": "gapfill"})
+            self.assertIs(out["added"], True, f"R1-E4: G{album_id} not reported queued")
+            self.assertTrue(self._hunted(f"gapfill:beets:{album_id}"), "R1-E4: a library request waits for the paused program")
+        self._program("gapfill", "clear")
+        self.assertTrue(self._hunted("gapfill:beets:8"), "R1-E4: clearing the program dropped a library request")
 
     # --- E10: Clear unlinks one source ------------------------------------------------
 
