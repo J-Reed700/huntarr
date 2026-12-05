@@ -98,6 +98,21 @@ test("R1-F1: a removal still reports its outcome after the user closed its sheet
   assert.equal(b.calls("/api/library/genres").length, fetched + 1, "R1-F1: the finished removal must invalidate the genre/type facet cache");
 });
 
+test("R2-1: a removal that finishes under the job drawer closes the album with no dead Back press", async () => {
+  const result = deferred();
+  b.route("/api/library/job_result", () => result.promise);
+  const start = b.history.index;
+  await removeFromAlbum();
+  await until(() => open().length === 2 && !modals().length && b.calls("/api/library/job_result").length, { what: "job drawer over the album" });
+  result.resolve({ job: { status: "done", exit_code: 0 }, result: { ok: true, moved: 4, albums_removed: 1 } });
+  await until(() => open().length === 1, { what: "the album drawer closing under the job drawer" });
+  assert.ok(open()[0].contains(b.document.activeElement), "R2-1: focus must stay in the job drawer");
+  b.history.back();
+  await until(() => !open().length, { what: "Back closes the job drawer" });
+  await tick(10);
+  assert.equal(b.history.index, start, "R2-1: the closed album drawer left its history entry behind, so the next Back does nothing");
+});
+
 test("R1-F16: waitForJob drops its cleanup from the scope once the job is done", async () => {
   b.route("/api/library/job_result", () => ({ job: { status: "done" }, result: { ok: true } }));
   const { waitForJob } = await b.import("_primitives.js");

@@ -76,3 +76,103 @@ test("R1-F10: the second click of a double-click does not close the sheet it ope
   scrim.dispatchEvent(new FakeEvent("click", { bubbles: true, detail: 1 }));
   await until(() => !b.$("#modal-host .modal"), { what: "a single scrim click still closes" });
 });
+
+// A fresh history entry for the view, so a stray Back would show in the hash.
+async function freshView(tag) {
+  await b.navigate(`#/jobs?probe=${tag}`, () => b.$("#view .view-host"));
+  await tick(5);
+  return { hash: b.location.hash, start: b.history.index };
+}
+const press = (key) => b.key(b.document.activeElement, key);
+// what a browser does with a click on a link nobody prevented
+function follow(a) {
+  if (a.dispatchEvent(new FakeEvent("click", { bubbles: true }))) b.location.hash = a.getAttribute("href");
+}
+
+test("R2-2: a second Escape while the first close is pending stays on the view", async () => {
+  const { hash, start } = await freshView("esc1");
+  b.app.drawer({ title: "Album", body: b.app.h("button", {}, "x") });
+  press("Escape"); press("Escape");
+  await until(() => !b.$("#drawer-host .drawer"), { what: "the drawer to close" });
+  await tick(10);
+  assert.equal(b.location.hash, hash, "R2-2: the second Escape popped the entry under the sheet and left the view");
+  assert.equal(b.history.index, start);
+});
+
+test("R2-2: two stacked drawers close one per Escape, even pressed back to back", async () => {
+  const { hash, start } = await freshView("esc2");
+  b.app.drawer({ title: "Album", body: b.app.h("button", {}, "x") });
+  b.app.drawer({ title: "Job", body: b.app.h("button", {}, "y") });
+  press("Escape");
+  await until(() => b.$$("#drawer-host .drawer").length === 1, { what: "the top drawer to close" });
+  assert.equal(b.$("#drawer-host h2").textContent, "Album", "R2-2: Escape must close the top drawer first");
+  press("Escape");
+  await until(() => !b.$("#drawer-host .drawer"), { what: "the second drawer to close" });
+  b.app.drawer({ title: "Album", body: b.app.h("button", {}, "x") });
+  b.app.drawer({ title: "Job", body: b.app.h("button", {}, "y") });
+  press("Escape"); press("Escape");
+  await until(() => !b.$("#drawer-host .drawer"), { what: "both drawers to close" });
+  await tick(10);
+  assert.equal(b.location.hash, hash, "R2-2: two quick Escapes on two drawers left the view");
+  assert.equal(b.history.index, start, "R2-2: two quick Escapes on two drawers left a history entry behind");
+});
+
+test("R2-2: pressing Enter twice in promptText answers once and stays on the view", async () => {
+  const { hash, start } = await freshView("enter");
+  const answer = b.app.promptText({ title: "Playlist name", value: "Picks" });
+  const inp = await until(() => b.$("#modal-host .modal input"), { what: "the prompt" });
+  b.key(inp, "Enter"); b.key(inp, "Enter");
+  assert.equal(await answer, "Picks");
+  await tick(10);
+  assert.equal(b.location.hash, hash, "R2-2: the second Enter popped the entry under the prompt and left the view");
+  assert.equal(b.history.index, start);
+});
+
+test("R2-1: picking a page in the command palette leaves no dead Back press", async () => {
+  const { hash, start } = await freshView("palette");
+  b.$("#search-btn").click();
+  const jobs = await until(() => b.$$("#palette .opt").find((o) => o.querySelector(".t")?.textContent === "Jobs"), { what: "the palette's page list" });
+  jobs.click();
+  await until(() => b.location.hash === "#/jobs" && b.$("#palette").hidden, { what: "the jump to Jobs" });
+  await tick(10);
+  assert.equal(b.history.index, start + 1, "R2-1: the palette left its history entry between the two views");
+  b.history.back();
+  await until(() => b.location.hash === hash, { what: "R2-1: one Back to return to the previous view" });
+});
+
+test("R2-1: picking a page in the phone menu leaves no dead Back press", async () => {
+  const { hash, start } = await freshView("menu");
+  b.$("#tabbar button.more").click();
+  assert.ok(b.$("#sidebar").classList.contains("open"), "the menu should be open");
+  follow(b.$$("#nav .nav-item").find((a) => a.getAttribute("href") === "#/jobs"));
+  await until(() => b.location.hash === "#/jobs" && !b.$("#sidebar").classList.contains("open"), { what: "the jump to Jobs" });
+  await tick(10);
+  assert.equal(b.history.index, start + 1, "R2-1: the menu left its history entry between the two views");
+  b.history.back();
+  await until(() => b.location.hash === hash, { what: "R2-1: one Back to return to the previous view" });
+});
+
+function spyFocus(el) {
+  const seen = [];
+  const focus = el.focus;
+  el.focus = function (opts) { seen.push(opts); return focus.call(this, opts); };
+  return { seen, restore: () => { el.focus = focus; } };
+}
+
+test("R2-9: handing focus back to the view or the sheet below does not scroll", async () => {
+  const btn = opener();
+  const d = b.app.drawer({ title: "Album", body: b.app.h("button", {}, "inner") });
+  btn.remove();
+  const view = spyFocus(b.$("#view"));
+  d.close();
+  await until(() => !b.$("#drawer-host .drawer"), { what: "drawer closed" });
+  view.restore();
+  assert.deepEqual(view.seen.at(-1), { preventScroll: true }, "R2-9: focusing the view scrolled it");
+  b.app.drawer({ title: "Album", body: b.app.h("button", {}, "inner") });
+  const lower = spyFocus(b.$("#drawer-host .drawer"));
+  b.$("#search-btn").focus();
+  b.app.drawer({ title: "Job", body: b.app.h("button", {}, "job") }).close();
+  await until(() => b.$$("#drawer-host .drawer").length === 1, { what: "upper sheet closed" });
+  lower.restore();
+  assert.deepEqual(lower.seen.at(-1), { preventScroll: true }, "R2-9: focusing the sheet below scrolled it");
+});
