@@ -15,7 +15,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from huntarr import db, jobs as jobs_mod
+from huntarr import db
+from huntarr import jobs as jobs_mod
 from huntarr.jobs import Jobs
 from huntarr.web import common
 
