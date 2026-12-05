@@ -5,9 +5,18 @@ import { bootApp, until, tick, deferred } from "./support/browser.mjs";
 
 const TRACK = { title: "Roygbiv", artist: "Boards of Canada", album_id: 3, exists: true, length: 151 };
 const ALBUM = { id: 3, artist: "Boards of Canada", album: "Music Has the Right to Children", year: 1998, tracks: 1, tracktotal: 1, lossless_share: 1, formats: "FLAC", length: 151, has_art: 0, dirs: ["/music/boc"], items: [], wants: {}, mb_albumid: "x" };
+const PLAN = { empty: false, artists: ["Boards of Canada"], blocked: [], albums: [], albums_total: 0, tracks: 4, album_rows: 1, partial_albums: 0, est_bytes: 1, lossless: 0, console: true, preflight: { ok: true }, typed_confirm: false, open_wants: 0, followed: [], fingerprint: "fp" };
 let b, drawers;
 before(async () => {
-  b = await bootApp({ hash: "#/jobs", routes: { "/api/jobs": () => ({ jobs: [] }), "/api/library/album": () => ALBUM } });
+  b = await bootApp({ hash: "#/jobs", routes: {
+    "/api/jobs": () => ({ jobs: [] }), "/api/library/album": () => ALBUM,
+    "/api/library/remove/plan": () => PLAN,
+    "/api/library/remove": () => ({ ok: true, job: { id: "j9" }, side: {} }),
+    "/api/library/modify": () => ({ ok: true, job: { id: "j7" } }),
+    "/api/jobs/tail": (url) => ({ job: { id: url.searchParams.get("id"), title: "job", status: "running", argv: [] }, text: "", progress: {} }),
+    "/api/library/job_result": () => ({ job: { status: "running" } }),
+    "/api/library/genres": () => ({ genres: [], types: [] }),
+  } });
   drawers = await b.import("_library_drawers.js");
 });
 beforeEach(async () => { b.overlay.closeAllOverlays(); await tick(5); });   // a failed test must not leak its drawer
@@ -48,4 +57,72 @@ test("UI-7: replacing the track drawer with its album leaves no orphan history e
   b.history.back();
   await until(() => open().length === 0, { what: "Back closes the album drawer" });
   assert.equal(b.history.index, start);
+});
+
+const modals = () => b.$$("#modal-host .modal");
+async function removeFromAlbum() {
+  drawers.openAlbum(3);
+  (await until(() => b.button("Remove album…", b.$("#drawer-host")), { what: "album drawer" })).click();
+  await until(() => /Tracks/.test(modals()[0]?.textContent || ""), { what: "removal plan" });
+  b.button("Remove", modals()[0]).click();
+}
+
+test("R1-F4: Remove from the album drawer closes its modal, then shows the job over the album", async () => {
+  b.route("/api/library/job_result", () => new Promise(() => {}));   // the job keeps running
+  const start = b.history.index;
+  await removeFromAlbum();
+  await until(() => b.calls("/api/jobs/tail").length && !modals().length, { what: "job drawer, modal gone" });
+  await tick(10);
+  assert.deepEqual(open().map((d) => d.querySelector("h2").textContent.startsWith("Boards of Canada")), [true, false],
+    "R1-F4: expected the album drawer with the job drawer on top");
+  assert.equal(b.history.index - start, 2, "R1-F4: one history entry per open sheet, no dead Back press");
+});
+
+test("R1-F1: a removal still reports its outcome after the user closed its sheets", async () => {
+  const result = deferred();
+  b.route("/api/library/job_result", () => result.promise);
+  const facets = await b.import("_filters.js");
+  await facets.genreOptions();
+  const fetched = b.calls("/api/library/genres").length;
+  const start = b.history.index;
+  await removeFromAlbum();
+  await until(() => b.calls("/api/library/job_result").length, { what: "job wait" });
+  while (b.history.index > start) { b.history.back(); await tick(5); }   // Back until every sheet is gone
+  assert.equal(open().length + modals().length, 0);
+  result.resolve({ job: { status: "done", exit_code: 0 }, result: { ok: true, moved: 12, albums_removed: 1 } });
+  await until(() => /Removal finished · 12 files/.test(b.$("#toasts").textContent), { what: "R1-F1: the 'Removal finished' toast" });
+  await facets.genreOptions();
+  assert.equal(b.calls("/api/library/genres").length, fetched + 1, "R1-F1: the finished removal must invalidate the genre/type facet cache");
+});
+
+async function modifyFromAlbum(label) {
+  drawers.openAlbum(3);
+  const edit = await until(() => b.button("Edit tags…", b.$("#drawer-host")), { what: "album drawer" });
+  edit.focus(); edit.click();
+  (await until(() => b.button(label, modals()[0]), { what: "modify modal" })).click();
+}
+
+test("R1-F4: Edit tags → Apply leaves the job drawer on top of the album, focused, with no dead Back press", async () => {
+  b.route("/api/library/job_result", () => new Promise(() => {}));
+  const start = b.history.index;
+  await modifyFromAlbum("Apply");
+  (await until(() => modals().length === 2 && b.button("Apply", modals()[1]), { what: "confirm" })).click();
+  await until(() => open().length === 2 && !modals().length, { what: "R1-F4: job drawer over the album, modals gone" });
+  await tick(10);
+  assert.equal(open().length, 2, "R1-F4: the job drawer was torn down by the confirm's late Back");
+  assert.ok(open()[1].contains(b.document.activeElement), "R1-F4: focus must be in the job drawer on top");
+  assert.equal(b.history.index - start, 2, "R1-F4: one history entry per open sheet");
+  b.history.back();
+  await until(() => open().length === 1, { what: "Back closes the job drawer" });
+  b.history.back();
+  await until(() => open().length === 0, { what: "R1-F4: the next Back closes the album drawer" });
+});
+
+test("R1-F4: Edit tags → Dry-run closes the modal, then shows the job over the album", async () => {
+  const start = b.history.index;
+  await modifyFromAlbum("Dry-run");
+  await until(() => open().length === 2 && !modals().length, { what: "R1-F4: job drawer over the album, modal gone" });
+  await tick(10);
+  assert.equal(open().length, 2);
+  assert.equal(b.history.index - start, 2, "R1-F4: one history entry per open sheet");
 });

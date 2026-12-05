@@ -1,5 +1,5 @@
 /* Library drawers & guarded dialogs: album, track, modify tags, remove, block, removal manifest. */
-import { api, h, mount, fmt, toast, busy, action, drawer, modal, confirm, cover, artUrl, libArtUrl, navigate, link, refreshStatusSoon, store, can, loadError } from "../app.js";
+import { api, h, mount, fmt, toast, busy, action, drawer, modal, confirm, cover, artUrl, libArtUrl, navigate, link, refreshStatusSoon, store, can, loadError, sessionScope } from "../app.js";
 import { invalidateFacetCache } from "./_filters.js";
 import { statusBadge, covBar, qualityBadge, queueDownload, waitForJob } from "./_primitives.js";
 import { openJob } from "./_jobs_drawer.js";
@@ -108,6 +108,7 @@ export function modifyDialog({ scope, albumId = null, itemIds = null, query = ""
   const noMove = h("input", { type: "checkbox" }), noWrite = h("input", { type: "checkbox" });
   const target = albumId ? `album_id:${albumId}${album ? " (album row + its tracks)" : ""}` : itemIds ? `${itemIds.length} track${itemIds.length > 1 ? "s" : ""}` : query;
   const collect = () => { const mods = {}; for (const r of rows.children) { const k = r.children[0].value.trim(); if (k) mods[k] = r.children[1].value; } return mods; };
+  // Starts the job and resolves its id, or null when the user backed out.
   const run = async (apply) => {
     const mods = collect(); if (!Object.keys(mods).length) throw new Error("no fields");
     const body = { album_id: albumId, item_ids: itemIds, query, album, mods, no_move: noMove.checked, no_write: noWrite.checked, apply };
@@ -117,24 +118,23 @@ export function modifyDialog({ scope, albumId = null, itemIds = null, query = ""
     } catch (e) {
       if (e.status === 409 && e.data?.needs_confirm) {
         const n = e.data.count;
-        if (!(await confirm({ title: `Modify ${fmt.num(n)} rows?`, body: `This will update ${fmt.num(n)} matching rows (${Object.keys(mods).join(", ")}).`, ok: "Apply", danger: true, typed: n > 50 ? String(n) : "" }))) return false;
+        if (!(await confirm({ title: `Modify ${fmt.num(n)} rows?`, body: `This will update ${fmt.num(n)} matching rows (${Object.keys(mods).join(", ")}).`, ok: "Apply", danger: true, typed: n > 50 ? String(n) : "" }))) return null;
         r = await api("/api/library/modify", { ...body, confirm_count: n });
       } else throw e;
     }
     if (!r.ok) throw new Error(r.error);
-    toast(apply ? "modify running — check the job log" : "dry-run started — review the log, then apply", apply ? "ok" : "");
-    openJob(r.job.id);
-    if (apply) {
-      invalidateFacetCache();
-      if (after) waitForJob(scope, r.job.id).then((res) => { if (res) after(r, res); });
-    }
-    return true;
+    toast(apply ? "modify running — check the job log" : "dry-run started — review the log, then Run for real", apply ? "ok" : "");
+    // the outcome outlives this modal and the sheet it came from; only `after` belongs to the caller
+    if (apply) waitForJob(sessionScope(), r.job.id).then((res) => { if (!res) return; invalidateFacetCache(); if (after && scope.alive()) after(r, res); });
+    return r.job.id;
   };
+  // The job drawer opens once this modal is gone, so it lands on top with its own history entry.
+  const start = async (apply, close) => { const id = await run(apply); if (id) { await close(); openJob(id); } };
   modal({ title: "Modify tags", wide: true, body: h("div", { class: "stack" },
     h("div", { class: "hint" }, "Scope: ", h("code", { class: "mono" }, target), ". Runs ", h("code", { class: "mono" }, "beet modify"), " in the beets container. ", h("b", {}, "Dry-run"), " prints the plan without ", h("code", {}, "-y"), " (nothing changes); ", h("b", {}, "Apply"), " writes tags and re-paths files unless told not to."),
     dl, rows, h("button", { class: "btn xs ghost", onClick: () => addRow() }, "+ field"),
     h("div", { class: "row" }, h("label", { class: "row small" }, noMove, " don't move files (-M)"), h("label", { class: "row small" }, noWrite, " don't write tags (-W)"))),
-    actions: [{ label: "Dry-run", cls: "", keep: true, onClick: () => run(false) }, { label: "Apply", cls: "primary", keep: true, onClick: async (close) => { if (await confirm({ title: "Apply modify?", body: `Fields ${Object.keys(collect()).join(", ")} on ${target}.`, ok: "Apply" })) { if (await run(true)) close(); } } }] });
+    actions: [{ label: "Dry-run", cls: "", keep: true, onClick: (close) => start(false, close) }, { label: "Apply", cls: "primary", keep: true, onClick: async (close) => { if (await confirm({ title: "Apply modify?", body: `Fields ${Object.keys(collect()).join(", ")} on ${target}.`, ok: "Apply" })) await start(true, close); } }] });
 }
 
 export function removeDialog({ scope, artists = [], albumIds = [], itemIds = [], title = "", after } = {}) {
@@ -154,17 +154,19 @@ export function removeDialog({ scope, artists = [], albumIds = [], itemIds = [],
         r = await api("/api/library/remove", { artists, album_ids: albumIds, item_ids: itemIds, confirm: { fingerprint: plan.fingerprint, tracks: plan.tracks }, block: block.checked, drop_wants: park.checked, unfollow: unfollow.checked, reason: reason.value.trim(), allow_huge: huge.checked });
       } catch (e) { if (e.status === 409 && e.data.plan) { toast("The library changed — review the updated plan", "warn"); await load(); return; } throw e; }
       if (!r.ok) throw new Error(r.error);
-      close();
+      await close();   // the job drawer must open after this modal's history entry is gone
       const side = r.side || {};
       toast(`Removal started${side.wants_parked ? ` · ${side.wants_parked} wants parked until it finishes` : ""}`, "ok");
       refreshStatusSoon(); openJob(r.job.id);
-      waitForJob(scope, r.job.id).then((res) => {
+      // the outcome outlives this modal and the sheet it came from; only `after` belongs to the caller
+      waitForJob(sessionScope(), r.job.id).then((res) => {
         if (!res) return;
         const j = res.job || {}, out = res.result || {};
         const good = out.ok === true || j.exit_code === 0 || j.status === "ok" || j.status === "done";
         invalidateFacetCache();
         toast(good ? `Removal finished · ${fmt.num(out.moved ?? 0)} files → quarantine · ${fmt.num(out.albums_removed ?? 0)} albums${out.errors ? ` · ${out.errors} errors` : ""}` : `Removal ended: ${j.status || "unknown"} — check the job log`, good && !out.errors ? "ok" : "warn", 7000);
-        refreshStatusSoon(); after && after(r, res);
+        refreshStatusSoon();
+        if (after && scope.alive()) after(r, res);
       });
     } }] });
   async function load() {

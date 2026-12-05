@@ -37,6 +37,8 @@ export const libArtUrl = (id) => `/api/library/album_art?id=${encodeURIComponent
 let gateEl = null;
 function stopBackgroundForGate() {
   viewScope.dispose();
+  sessionWork.dispose();
+  sessionWork = createScope();
   closeAllOverlays();
   closePalette();
 }
@@ -201,14 +203,15 @@ export function modal({ title, body, actions = [], wide = false, onClose }) {
   return { close, box, scope };
 }
 // Mobile-friendly replacement for window.prompt(): resolves the trimmed text, or null.
+// Like confirm(), it settles only once its modal is gone.
 export function promptText({ title = "Name", value = "", placeholder = "", ok = "OK", hint = "" } = {}) {
   return new Promise((resolve) => {
-    let settled = false;
-    const done = (v) => { if (!settled) { settled = true; resolve(v); } };
+    let answer = null;
     const inp = h("input", { class: "input", value, placeholder, enterkeyhint: "done" });
-    const m = modal({ title, body: h("div", { class: "stack" }, inp, hint ? h("div", { class: "hint" }, hint) : null), onClose: () => done(null),
-      actions: [{ label: ok, cls: "primary", onClick: () => done(inp.value.trim()) }] });
-    inp.addEventListener("keydown", (e) => { if (e.key === "Enter") { done(inp.value.trim()); m.close(); } });
+    const submit = () => { answer = inp.value.trim(); return m.close(); };
+    const m = modal({ title, body: h("div", { class: "stack" }, inp, hint ? h("div", { class: "hint" }, hint) : null), onClose: () => resolve(answer),
+      actions: [{ label: ok, cls: "primary", keep: true, onClick: submit }] });
+    inp.addEventListener("keydown", (e) => { if (e.key === "Enter") submit(); });
   });
 }
 // localStorage that never throws (private mode / storage blocked)
@@ -221,17 +224,19 @@ export const ls = {
 // Browser state private to the signed-in account (console history, …);
 // logout() drops every key under the account's prefix.
 export const userKey = (k) => `user:${session.me?.username || ""}:${k}`;
+// Settles only once its modal is gone, so whatever the caller opens next
+// cannot race the history.back() that closes it.
 export function confirm({ title = "Are you sure?", body = "", ok = "Confirm", danger = false, typed = "" }) {
   return new Promise((resolve) => {
-    let settled = false;
-    const done = (v) => { if (!settled) { settled = true; resolve(v); } };
+    let confirmed = false;
     let inp = null;
     const content = h("div", { class: "stack" }, typeof body === "string" ? h("p", { class: "hint" }, body) : body);
     if (typed) { inp = h("input", { class: "input mono", placeholder: `type ${typed} to confirm` }); content.appendChild(inp); }
-    modal({ title, body: content, onClose: () => done(false),
+    modal({ title, body: content, onClose: () => resolve(confirmed),
       actions: [{ label: ok, cls: danger ? "danger" : "primary", keep: true, onClick: (close) => {
         if (typed && inp.value.trim() !== typed) { toast("confirmation text does not match", "warn"); inp.focus(); return; }
-        done(true); close();
+        confirmed = true;
+        return close();
       } }] });
   });
 }
@@ -338,6 +343,11 @@ const MOBILE_TABS = ["dashboard", "discover", "queue", "library"];   // + "More"
 let current = { name: "", mod: null };
 // each render() gets a fresh scope for the view it shows and disposes the last one
 let viewScope = createScope();
+// Work the user started that must outlive the view or sheet it came from (a
+// job's "finished" toast and cache refresh) but not the session: any auth
+// gate disposes it and starts a fresh one.
+let sessionWork = createScope();
+export const sessionScope = () => sessionWork;
 let _readyResolve;
 export const store = {
   status: null, listeners: new Set(),
