@@ -332,8 +332,9 @@ def run_forever() -> int:
                     lock_busy_streak = 0
                     consecutive_failures += 1
                 elif _stop_event.is_set() and rc not in (0, 3):
+                    # Exit now, without reaping: that could wait past the stop
+                    # budget, and the container (or init) takes any zombies.
                     log.info("pass interrupted by shutdown (rc=%s)", rc)
-                    _reap_zombies()
                     break
                 elif rc == 3:
                     # A wedge shows on the interval; requests can come far more often.
