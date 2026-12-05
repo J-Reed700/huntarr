@@ -218,11 +218,29 @@ class PolicyError(ValueError):
     pass
 
 
-_MOD_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:=.*|!)$")
+_MOD_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)(?:=.*|!)$")
+# Fields `modify` may never set or delete: row identity, and every file
+# location (`*path` — beets stores a path as given, and a later move or
+# removal then acts on whatever file it names).
+_PROTECTED_MODIFY_FIELDS = frozenset({"id", "album_id"})
 
 
 def _is_modify_assignment(tok: str) -> bool:
     return bool(_MOD_RE.match(tok))
+
+
+def _check_modify_fields(cmd: Cmd, argv: list[str]) -> None:
+    """beets reads every `field=value` / `field!` token of a modify as a
+    change, wherever it sits — so check them all, query position included."""
+    if cmd.name != "modify":
+        return
+    for tok in argv[1:]:
+        m = _MOD_RE.match(tok)
+        if not m:
+            continue
+        name = m.group(1).lower()
+        if name in _PROTECTED_MODIFY_FIELDS or name.endswith("path"):
+            raise PolicyError(f"modify may not change {m.group(1)!r}: ids and file paths are beets-managed")
 
 
 def _looks_like_flag(tok: str) -> bool:
@@ -409,6 +427,7 @@ def build(name: str, *, query: str = "", options: dict | None = None,
             raise PolicyError(f"{cmd.name} takes at most one positional argument")
     argv += q_tokens
     argv += pos_tokens
+    _check_modify_fields(cmd, argv)
     return argv
 
 
@@ -468,6 +487,7 @@ def build_raw(raw: str, apply: bool = False, *, for_preview: bool = False,
         i += 1
     if cmd.query == "required" and not query_seen:
         raise PolicyError(f"{cmd.name} needs a query — an empty query would touch the whole library")
+    _check_modify_fields(cmd, argv)
     if not for_preview:
         _apply_mode_flags(cmd, argv, apply)
     return argv
