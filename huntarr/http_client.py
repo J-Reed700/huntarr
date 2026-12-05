@@ -154,13 +154,13 @@ class SharedRateLimiter(RateLimiter):
     budget. Slots are ``time.monotonic()`` values, which are system-wide.
     Falls back to the in-process slot while the file cannot be opened."""
 
-    def __init__(self, min_interval: float, slot_file: Callable[[], Path]) -> None:
+    def __init__(self, min_interval: float, slot_file: Path) -> None:
         super().__init__(min_interval)
         self._slot_file = slot_file
 
     def _advance(self, step: Callable[[float, float], float]) -> tuple[float, float]:
         try:
-            fd = os.open(self._slot_file(), os.O_RDWR | os.O_CREAT, 0o600)
+            fd = os.open(self._slot_file, os.O_RDWR | os.O_CREAT, 0o600)
         except OSError:
             return super()._advance(step)
         with self._lock, open(fd, "r+", encoding="ascii") as fh:
@@ -193,13 +193,10 @@ class PoliteClient:
         timeout: float = 12.0,
         min_interval: float = 1.0,
         component: str = "huntarr",
-        slot_file: Callable[[], Path] | None = None,
     ) -> None:
         self._timeout = float(timeout)
         self._component = component
-        self.limiter = (
-            RateLimiter(min_interval) if slot_file is None else SharedRateLimiter(min_interval, slot_file)
-        )
+        self.limiter = RateLimiter(min_interval)
         self._local = threading.local()
 
     def user_agent(self, cfg: Any = None) -> str:
@@ -407,6 +404,7 @@ __all__ = [
     "PoliteClient",
     "RateLimitError",
     "RateLimiter",
+    "SharedRateLimiter",
     "build_requests_session",
     "default_user_agent",
     "parse_retry_after",
