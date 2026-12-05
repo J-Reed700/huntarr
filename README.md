@@ -90,7 +90,11 @@ Huntarr is organized into strict, acyclic layers under `huntarr/` (the authorita
 
 ## Environment Variables
 
-See [`.env.example`](.env.example) for the complete annotated list, including the accepted range of every numeric setting. A value that does not parse or is out of range is ignored with a warning in the log, and the default is used. Legacy `HUNTER_*` names are still read when the matching `HUNTARR_*` variable is unset or empty. Key variables include:
+See [`.env.example`](.env.example) for the complete annotated list, including the accepted range of every numeric setting. A value that does not parse or is out of range is ignored with a warning in the log, and the default is used. Legacy `HUNTER_*` names are still read when the matching `HUNTARR_*` variable is unset or empty.
+
+On/off settings accept `1`, `true`, `yes`, `on`, `y`, `enable` or `enabled` for on and `0`, `false`, `no`, `off`, `n`, `disable` or `disabled` for off, in any case. **Upgrade note:** older releases treated every other word as off; now any other word keeps the setting's default and logs a warning, so check the log after upgrading if you used a spelling not listed here.
+
+Key variables include:
 
 ### Core & Storage
 | Variable | Default | Description |

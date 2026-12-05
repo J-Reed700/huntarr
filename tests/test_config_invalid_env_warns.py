@@ -40,6 +40,8 @@ class InvalidEnvWarningTests(unittest.TestCase):
                 lines = [line for line in logs.output if name in line]
                 self.assertTrue(lines, f"CI-2: no warning names {name}={bad!r}")
                 self.assertIn(default_text, lines[0], f"CI-2: warning for {name} must state the default used")
+                # N-8: settings.json may still override the env var, so name the code default.
+                self.assertIn("built-in default", lines[0])
 
     def test_valid_values_stay_quiet(self) -> None:
         with self._env(
