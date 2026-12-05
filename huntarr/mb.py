@@ -15,7 +15,7 @@ import urllib.parse
 from collections import Counter, OrderedDict
 from collections.abc import Iterable
 
-from huntarr.config import HuntarrConfig
+from huntarr.config import HuntarrConfig, state_dir_from_env
 from huntarr.domain import extract_year
 from huntarr.http_client import (
     HttpError,
@@ -37,7 +37,7 @@ _STALE_TTL = 86_400        # older hits still beat a hard failure (served + logg
 _client = PoliteClient(
     timeout=MB_TIMEOUT,
     min_interval=_MIN_INTERVAL,
-    slot_file=lambda: HuntarrConfig.from_env().state_dir / "mb_rate.slot",
+    slot_file=lambda: state_dir_from_env() / "mb_rate.slot",
 )
 _cache_lock = threading.Lock()
 _cache: OrderedDict[str, tuple[float, object]] = OrderedDict()

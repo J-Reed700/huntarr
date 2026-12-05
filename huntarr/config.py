@@ -64,6 +64,12 @@ def _env_str(name: str, default: str) -> str:
     return stripped if stripped else default
 
 
+def state_dir_from_env() -> Path:
+    """The state directory ``HuntarrConfig.from_env`` uses, without building
+    (or validating) a whole config."""
+    return Path(_env_str("HUNTARR_STATE_DIR", "/state"))
+
+
 def _env_int(name: str, default: int, minimum: int, maximum: int) -> int:
     raw = (env_get(name) or "").strip()
     if not raw:
@@ -444,7 +450,7 @@ class HuntarrConfig:
     @classmethod
     def from_env(cls) -> "HuntarrConfig":
         global _CONFIG_CACHE
-        state_dir = Path(_env_str("HUNTARR_STATE_DIR", "/state"))
+        state_dir = state_dir_from_env()
         settings_path = state_dir / "settings.json"
         apply_path = state_dir / "apply_override"
         app_path = state_dir / "spotify_app.json"
@@ -776,4 +782,5 @@ __all__ = [
     "save_spotify_app",
     "save_spotify_token",
     "save_tunables",
+    "state_dir_from_env",
 ]
