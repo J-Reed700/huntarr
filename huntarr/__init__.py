@@ -12,7 +12,7 @@ Strict 6-layer DAG architecture (enforced by tests/test_architecture.py):
     Layer 1  db.py, http_client.py, dockerctl.py, notify.py, proc_registry.py,
              ttl_cache.py
     Layer 2  repos/ (base, wants, peers, artists, events, spotify), state.py,
-             sp_store.py, auth.py, library.py, blocklist.py,
+             auth.py, library.py, blocklist.py,
              libquery_common.py, libquery_browse.py, libquery_hygiene.py,
              libquery_ops.py, libquery_stats.py, libquery.py
     Layer 3  slskd_client.py, prowlarr.py, spotify.py, spgql.py, mb.py,
@@ -53,7 +53,6 @@ LAYER_MAP: dict[str, int] = {
     "huntarr.repos.wants": 2,
     "huntarr.repos.spotify": 2,
     "huntarr.state": 2,
-    "huntarr.sp_store": 2,
     "huntarr.auth": 2,
     "huntarr.library": 2,
     "huntarr.libquery_common": 2,

@@ -44,6 +44,13 @@ class ImageGatedOnTestsTests(unittest.TestCase):
                         f"CI-1: {name}:{jid} builds/publishes the image without `needs:` "
                         f"on a test job (test jobs here: {sorted(test_jobs) or 'none'})",
                     )
+                    # N-9: a job-level status function would run the job after a failed test job.
+                    for cond in re.findall(r"^    if:(.*)$", body, re.M):
+                        self.assertNotRegex(
+                            cond,
+                            r"\b(always|failure|cancelled)\(\)",
+                            f"N-9: {name}:{jid} `if:` must not override the test gate",
+                        )
 
     def test_release_triggers_survive_and_pull_requests_never_push(self) -> None:
         for name, text, jobs in _image_workflows():
