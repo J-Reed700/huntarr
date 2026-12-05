@@ -1,6 +1,6 @@
-"""ACQ-5: one strict, whole-token artist matcher guards the slskd album-only
-tier, YouTube Music scoring and Prowlarr ranking, so another artist's album
-with the same title is never grabbed."""
+"""ACQ-5: strict, whole-token artist matching (``matching``) guards the slskd
+album-only tier, YouTube Music scoring and Prowlarr ranking, so another
+artist's album with the same title is never grabbed."""
 from __future__ import annotations
 
 import os

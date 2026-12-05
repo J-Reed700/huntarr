@@ -621,15 +621,9 @@ def score_album_match(
     if _has_unwanted_junk(want_album, cand_title):
         return 0.0
 
-    wa = domain.norm_artist(want_artist)
-    if not wa:
+    if not matching.artist_credited(want_artist, cand_artist):
         return 0.0
-    if wa == domain.norm_artist(cand_artist):
-        artist_score = 40.0
-    elif matching.artist_matches(want_artist, cand_artist):
-        artist_score = 32.0
-    else:
-        return 0.0
+    artist_score = 40.0 if domain.norm_artist(want_artist) == domain.norm_artist(cand_artist) else 32.0
 
     walb = domain.norm_album(want_album)
     calb = domain.norm_album(cand_title)

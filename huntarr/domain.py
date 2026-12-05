@@ -116,12 +116,17 @@ def normalize(text: str | None) -> str:
     return _WS_RE.sub(" ", cleaned).strip()
 
 
+def strip_feat(artist: str | None) -> str:
+    """The artist name without a featured-artist tail ("A feat. B", "A (ft. B)")."""
+    return _FEAT_RE.sub("", artist or "")
+
+
 def norm_artist(artist: str | None) -> str:
     """Normalize an artist name: strip feat. tail, drop leading 'the '
     only when non-empty remainder survives (keeps 'The The' -> 'the')."""
     if not artist:
         return ""
-    base = _FEAT_RE.sub("", artist)
+    base = strip_feat(artist)
     out = normalize(base)
     if out.startswith("the "):
         rest = out[4:].strip()
@@ -148,7 +153,7 @@ def blocklist_norm(text: str | None) -> str:
     and strip all non-alphanumeric characters including underscores."""
     if not text:
         return ""
-    s = _FEAT_RE.sub("", text)
+    s = strip_feat(text)
     s = _fold(s)
     s = _NUMWORD_RE.sub(lambda m: _NUMWORDS[m.group(0)], s)
     candidate = _THE_WORD_RE.sub("", s)
@@ -465,6 +470,7 @@ __all__ = [
     "norm_artist",
     "normalize",
     "resolve_under",
+    "strip_feat",
     "tail_file",
     "tokens_match_path",
 ]
