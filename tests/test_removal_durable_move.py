@@ -163,6 +163,38 @@ class DurableMoveTests(unittest.TestCase):
         self.assertEqual(dst.read_bytes(), b"stranger", "n2: the move replaced a file at its destination")
         self.assertEqual(self.src.read_bytes(), b"audio" * 1000, "n2: the source was dropped")
 
+    def test_without_hard_links_a_file_that_appears_while_copying_is_not_replaced(self) -> None:
+        """n2: where the filesystem has no hard links the copy is committed by
+        rename, which replaces; a file that appeared at the destination while
+        the copy ran is refused, not overwritten."""
+        dst, real_copy = self.dst, library_remove.shutil.copyfileobj
+
+        def copy_while_a_stranger_arrives(fsrc, fdst, *args, **kw):
+            dst.write_bytes(b"stranger")
+            return real_copy(fsrc, fdst, *args, **kw)
+
+        with mock.patch("os.link", side_effect=OSError(errno.EPERM, "Operation not permitted")), \
+                mock.patch.object(library_remove.shutil, "copyfileobj", copy_while_a_stranger_arrives), \
+                contextlib.suppress(FileExistsError):
+            library_remove._move_exact(self.src, dst)
+
+        self.assertEqual(dst.read_bytes(), b"stranger", "n2: without hard links the move replaced a file")
+        self.assertEqual(self.src.read_bytes(), b"audio" * 1000, "n2: the source was dropped")
+
+    def test_a_leftover_partial_that_names_a_finished_file_is_not_written_through(self) -> None:
+        """n2, m3: a move killed between linking its partial into place and
+        unlinking it leaves the partial as a second name for a finished file;
+        the next copy to that name must not truncate that file."""
+        finished = self.dst.with_name("finished.flac")
+        finished.parent.mkdir(parents=True)
+        finished.write_bytes(b"finished")
+        os.link(finished, self.dst.with_name(f".{self.dst.name}{library_remove.PARTIAL_SUFFIX}"))
+
+        self._move(_SyncTrace(), cross_device=True)
+
+        self.assertEqual(finished.read_bytes(), b"finished", "n2: the copy wrote through a leftover partial")
+        self.assertEqual(self.dst.read_bytes(), b"audio" * 1000)
+
 
 class DurableRunTests(unittest.TestCase):
     def setUp(self) -> None:
