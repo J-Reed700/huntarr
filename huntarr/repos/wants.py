@@ -15,6 +15,7 @@ from huntarr.repos.base import StateDB
 from huntarr.repos.events import EventsRepo
 
 _UNSET = object()
+_OPEN = ", ".join(f"'{s}'" for s in domain.OPEN_STATUSES)
 
 
 @dataclass(frozen=True)
@@ -201,7 +202,7 @@ class WantsRepo:
 
     def all_open(self) -> list[Want]:
         rows = self._db.execute(
-            "SELECT * FROM wants WHERE status IN ('wanted','grabbed')"
+            f"SELECT * FROM wants WHERE status IN ({_OPEN})"
         ).fetchall()
         return [_row_to_want(r) for r in rows]
 
@@ -414,7 +415,7 @@ class WantsRepo:
             r[0]: r[1]
             for r in self._db.execute(
                 "SELECT artist, COUNT(*) FROM wants"
-                " WHERE status IN ('wanted','grabbed') GROUP BY artist"
+                f" WHERE status IN ({_OPEN}) GROUP BY artist"
             )
         }
 
@@ -423,7 +424,7 @@ class WantsRepo:
             return 0
         return self._db.chunked_count(
             "SELECT COUNT(*) FROM wants"
-            " WHERE status IN ('wanted','grabbed','exhausted')"
+            f" WHERE status IN ({_OPEN})"
             " AND artist IN ({ph})",
             artists,
         )
@@ -433,7 +434,7 @@ class WantsRepo:
             return 0
         return self._db.chunked_count(
             "SELECT COUNT(*) FROM wants"
-            " WHERE status IN ('wanted','grabbed','exhausted')"
+            f" WHERE status IN ({_OPEN})"
             " AND spotify_album_id IN ({ph})",
             keys,
         )
@@ -445,7 +446,7 @@ class WantsRepo:
         out: list[Want] = []
         for col, vals in (("artist", artists), ("spotify_album_id", keys)):
             for r in self._db.chunked_rows(
-                f"SELECT * FROM wants WHERE status IN ('wanted','grabbed','exhausted')"
+                f"SELECT * FROM wants WHERE status IN ({_OPEN})"
                 f" AND {col} IN ({{ph}})",
                 vals,
             ):
@@ -478,7 +479,7 @@ class WantsRepo:
         literal: bool = False,
     ) -> int:
         if literal:
-            clauses = ["status IN ('wanted','grabbed','exhausted')"]
+            clauses = [f"status IN ({_OPEN})"]
             args: list[Any] = [int(time.time())]
             if artist_like != "%":
                 clauses.append("artist LIKE ? ESCAPE '\\'")
@@ -497,7 +498,7 @@ class WantsRepo:
         else:
             cur = self._db.execute(
                 "UPDATE wants SET status='skipped', updated_ts=?"
-                " WHERE status IN ('wanted','grabbed','exhausted')"
+                f" WHERE status IN ({_OPEN})"
                 " AND artist LIKE ? AND album LIKE ? AND source LIKE ?",
                 (int(time.time()), artist_like, album_like, source_like),
             )
@@ -511,7 +512,7 @@ class WantsRepo:
             return 0
         rows = self._db.execute(
             "SELECT id, artist FROM wants"
-            " WHERE status IN ('wanted','grabbed','exhausted')"
+            f" WHERE status IN ({_OPEN})"
         ).fetchall()
         ids = [
             r["id"]
@@ -537,7 +538,7 @@ class WantsRepo:
                 n += self._db.chunked_exec(
                     "UPDATE wants SET parked_prev_status=status, status='skipped',"
                     " updated_ts=?, note=?"
-                    " WHERE status IN ('wanted','grabbed','exhausted')"
+                    f" WHERE status IN ({_OPEN})"
                     " AND artist IN ({ph})",
                     (now, note),
                     artists,
@@ -546,7 +547,7 @@ class WantsRepo:
                 n += self._db.chunked_exec(
                     "UPDATE wants SET parked_prev_status=status, status='skipped',"
                     " updated_ts=?, note=?"
-                    " WHERE status IN ('wanted','grabbed','exhausted')"
+                    f" WHERE status IN ({_OPEN})"
                     " AND spotify_album_id IN ({ph})",
                     (now, note),
                     keys,
@@ -570,7 +571,7 @@ class WantsRepo:
         return self._db.execute(
             "SELECT status, artist, album, source, attempts,"
             " datetime(updated_ts,'unixepoch','localtime') AS upd"
-            " FROM wants WHERE status != 'done'"
+            f" FROM wants WHERE status IN ({_OPEN})"
             " ORDER BY updated_ts DESC LIMIT ?",
             (limit,),
         ).fetchall()
