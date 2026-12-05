@@ -70,7 +70,7 @@ export function authGate(mode) {
   const pw = h("input", { class: "input", type: "password", placeholder: "password", autocomplete: mode === "login" ? "current-password" : "new-password" });
   const pw2 = h("input", { class: "input", type: "password", placeholder: "repeat password", autocomplete: "new-password" });
   const cur = h("input", { class: "input", type: "password", placeholder: "current password", autocomplete: "current-password" });
-  const setupToken = h("input", { class: "input mono", placeholder: "setup token", autocomplete: "off", autocapitalize: "none", spellcheck: "false" });
+  const setupToken = h("input", { class: "input mono", placeholder: "setup token", required: true, autocomplete: "one-time-code", autocapitalize: "none", spellcheck: "false" });
   const setupHint = h("div", { class: "hint" }, "The setup token is printed in the server log at startup and written to ", h("code", { class: "mono" }, "<state>/setup-token"), ".");
   const remember = h("input", { type: "checkbox", checked: true });
   const btn = h("button", { class: "btn primary lg", type: "submit" }, mode === "setup" ? "Create admin account" : mode === "login" ? "Sign in" : "Set new password");
@@ -114,10 +114,15 @@ export async function logout() {
 }
 
 // ---------- DOM ----------
-// Only http(s) and relative URLs become links, so a javascript:/data: URL in
-// API data can never run. Browsers drop C0 controls and spaces while reading
-// the scheme, so the check does too.
-const isSafeHref = (v) => { const m = /^([a-z][a-z0-9+.-]*):/i.exec(String(v).replace(/[\u0000- ]/g, "")); return !m || /^https?$/i.test(m[1]); };
+// Only http(s) and relative URLs become links or get opened, so a
+// javascript:/data: URL in API data can never run. Browsers drop C0 controls
+// and spaces while reading the scheme, so the check does too.
+export const isSafeHref = (v) => { const m = /^([a-z][a-z0-9+.-]*):/i.exec(String(v).replace(/[\u0000- ]/g, "")); return !m || /^https?$/i.test(m[1]); };
+// Element ids must be unique in the document, so a widget that needs one (for
+// aria-controls and the like) takes a fresh one here instead of a fixed literal
+// that a second copy of the widget would duplicate.
+let idSeq = 0;
+export const uid = (prefix) => `${prefix}-${++idSeq}`;
 export function h(tag, attrs, ...kids) {
   const el = document.createElement(tag);
   if (attrs) for (const [k, v] of Object.entries(attrs)) {

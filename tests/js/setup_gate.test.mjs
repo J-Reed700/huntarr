@@ -6,6 +6,12 @@ import { bootApp, until } from "./support/browser.mjs";
 let b;
 before(async () => { b = await bootApp({ me: null }); });
 
+test("R1-F19: the setup token field is required and offered to one-time-code autofill", () => {
+  const token = b.$(".gate").querySelectorAll("input").find((i) => /setup token/i.test(i.placeholder));
+  assert.ok(token.hasAttribute("required"), "R1-F19: the setup token must be required");
+  assert.equal(token.getAttribute("autocomplete"), "one-time-code", "R1-F19: the setup token is a one-time code");
+});
+
 test("SEC-3: the setup form asks for the setup token and sends it as setup_token", async () => {
   const gate = b.$(".gate");
   assert.equal(gate?.dataset.mode, "setup");

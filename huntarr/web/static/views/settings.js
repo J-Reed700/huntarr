@@ -1,4 +1,4 @@
-import { api, h, mount, fmt, toast, action, confirm, refreshStatusSoon, session, can, isAdmin, logout, modal } from "../app.js";
+import { api, h, mount, fmt, toast, action, confirm, refreshStatusSoon, session, can, isAdmin, logout, modal, uid, isSafeHref } from "../app.js";
 import { field, blockButton, createTabs, debouncedInput } from "./_shared.js";
 
 export default {
@@ -53,8 +53,9 @@ export default {
       if (!scope.alive()) return;
       const sp = st.spotify;
       // the sp_dc cookie is a long-lived account credential: masked unless asked
-      const spdc = h("input", { class: "input mono", id: "spdc-value", type: "password", placeholder: "sp_dc cookie value", autocomplete: "off", spellcheck: "false" });
-      const reveal = h("button", { class: "btn ghost", type: "button", "aria-controls": "spdc-value", "aria-pressed": "false", onClick: () => { const show = spdc.type === "password"; spdc.type = show ? "text" : "password"; reveal.setAttribute("aria-pressed", String(show)); } }, "Show");
+      const spdc = h("input", { class: "input mono", id: uid("spdc"), type: "password", placeholder: "sp_dc cookie value", autocomplete: "new-password", spellcheck: "false" });
+      // the label says what a press does next (Show/Hide); it carries the state, so no aria-pressed on top
+      const reveal = h("button", { class: "btn ghost", type: "button", "aria-controls": spdc.id, onClick: () => { const show = spdc.type === "password"; spdc.type = show ? "text" : "password"; reveal.textContent = show ? "Hide" : "Show"; } }, "Show");
       const cid = h("input", { class: "input", placeholder: "Client ID" }), csec = h("input", { class: "input", type: "password", placeholder: "Client Secret" }), paste = h("input", { class: "input", placeholder: "Paste the 127.0.0.1/callback?code=… URL" });
       const status = sp.connected ? (sp.last_sync?.error ? h("div", { class: "notice bad mb" }, h("div", { class: "body" }, h("b", {}, "Connected, but the last sync failed: "), sp.last_sync.error)) : h("div", { class: "notice good mb" }, h("div", { class: "body" }, h("b", {}, "Connected "), `via ${sp.cookie_auth ? "sp_dc cookie" : "developer app"}`, sp.last_sync ? ` · last sync ${sp.last_sync.status}${sp.last_sync.requests ? ` (${sp.last_sync.requests} requests)` : ""}` : ""))) : h("div", { class: "notice warn mb" }, h("div", { class: "body" }, h("b", {}, "Not connected.")));
       mount(out, status,
@@ -63,7 +64,7 @@ export default {
             h("div", { class: "row nowrap" }, spdc, reveal, h("button", { class: "btn primary", onClick: action(null, async () => { const r = await api("/api/spotify/spdc", { sp_dc: spdc.value.trim() }); toast(`Connected as ${r.user} — syncing`, "ok"); reload(); refreshStatusSoon(); }) }, "Connect"))),
           h("div", { class: "card" }, h("h3", {}, "Developer app"), h("div", { class: "hint mb" }, "Create an app at developer.spotify.com/dashboard with redirect URI exactly ", h("code", { class: "mono" }, "http://127.0.0.1:8888/callback"), " (Spotify rejects localhost / https / trailing slash)."),
             h("div", { class: "stack" }, h("div", { class: "row nowrap" }, cid, csec, h("button", { class: "btn", onClick: action(null, async () => { await api("/api/spotify/creds", { client_id: cid.value.trim(), client_secret: csec.value.trim() }); toast("Saved", "ok"); }) }, "Save")),
-              h("button", { class: "btn ghost", onClick: action(null, async () => { const r = await api("/api/spotify/auth_url"); window.open(r.url, "_blank", "noopener,noreferrer"); toast(h("span", {}, "Opened Spotify approval — ", h("a", { href: r.url, target: "_blank", rel: "noopener noreferrer", class: "acc" }, "open link if blocked")), "ok", 10000); }) }, "Open Spotify approval…"),
+              h("button", { class: "btn ghost", onClick: action(null, async () => { const r = await api("/api/spotify/auth_url"); if (!isSafeHref(r.url)) throw new Error("Spotify sent an approval URL that is not http(s)"); window.open(r.url, "_blank", "noopener,noreferrer"); toast(h("span", {}, "Opened Spotify approval — ", h("a", { href: r.url, target: "_blank", rel: "noopener noreferrer", class: "acc" }, "open link if blocked")), "ok", 10000); }) }, "Open Spotify approval…"),
               h("div", { class: "row nowrap" }, paste, h("button", { class: "btn", onClick: action(null, async () => { await api("/api/spotify/exchange", { url: paste.value.trim() }); toast("Connected", "ok"); reload(); }) }, "Connect"))))),
         sp.connected ? h("div", { class: "row mt" }, h("button", { class: "btn sm danger", onClick: action(null, async () => { if (await confirm({ title: "Disconnect Spotify?", body: "Removes the stored token/cookie. The cache stays.", ok: "Disconnect", danger: true })) { await api("/api/spotify/disconnect", {}); reload(); } }) }, "Disconnect")) : null);
     }
