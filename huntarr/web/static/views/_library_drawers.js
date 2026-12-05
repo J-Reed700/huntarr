@@ -4,6 +4,7 @@ import { invalidateFacetCache } from "./_filters.js";
 import { statusBadge, covBar, qualityBadge, queueDownload, waitForJob } from "./_primitives.js";
 import { openJob } from "./_jobs_drawer.js";
 import { wantBadge } from "./_want_drawer.js";
+import { rematchDialog } from "./_rematch_dialog.js";
 
 const COMMON_FIELDS = ["albumartist", "album", "artist", "title", "year", "genre", "albumtype", "track", "disc", "bpm", "comp", "label", "mb_albumid", "mb_releasegroupid", "comments", "grouping"];
 
@@ -42,6 +43,7 @@ export async function openAlbum(albumId) {
         h("button", { class: "btn sm", onClick: (e) => beet(e.currentTarget, "embedart") }, "Embed art"),
         h("button", { class: "btn sm", onClick: (e) => beet(e.currentTarget, "write") }, "Write tags"),
         h("button", { class: "btn sm", onClick: (e) => beet(e.currentTarget, "mbsync") }, "MB sync"),
+        h("button", { class: "btn sm" + (!a.mb_albumid ? " primary" : ""), onClick: () => rematchDialog({ kind: "album", albumId, artist: a.artist, album: a.album, localTracks: a.items.length, currentMbid: a.mb_albumid || "", after: load }) }, "Re-match MB…"),
         h("button", { class: "btn sm", onClick: (e) => beet(e.currentTarget, "move") }, "Re-path"),
         h("button", { class: "btn sm", onClick: (e) => beet(e.currentTarget, "update") }, "Update from files"),
         h("button", { class: "btn sm", onClick: (e) => beet(e.currentTarget, "replaygain") }, "ReplayGain"),
@@ -74,6 +76,7 @@ export async function openTrack(itemId) {
   const d = drawer({ title: `${t.artist} — ${t.title}`, narrow: true, body: h("div", {},
     h("div", { class: "row mb" },
       op ? h("button", { class: "btn sm primary", onClick: () => modifyDialog({ itemIds: [itemId], current: { title: t.title, artist: t.artist, genre: t.genre, track: t.track, bpm: t.bpm }, after: () => { d.dismiss(); openTrack(itemId); } }) }, "Edit tags…") : null,
+      op ? h("button", { class: "btn sm" + (!t.mb_trackid ? " primary" : ""), onClick: () => rematchDialog({ kind: "track", itemId, artist: t.artist, title: t.title, localLength: t.length || 0, currentMbid: t.mb_trackid || "", after: () => { if (d.body.isConnected) { d.dismiss(); openTrack(itemId); } } }) }, "Re-match MB…") : null,
       op ? h("button", { class: "btn sm", onClick: action(null, async () => { const r = await api("/api/library/beet", { action: "write", item_id: itemId }); if (r.ok) openJob(r.job.id); else toast(r.error, "bad"); }) }, "Write") : null,
       op ? h("button", { class: "btn sm", onClick: action(null, async () => { const r = await api("/api/library/beet", { action: "fingerprint", item_id: itemId }); if (r.ok) openJob(r.job.id); else toast(r.error, "bad"); }) }, "Fingerprint") : null,
       h("a", { class: "btn sm", href: `/api/dl/track?id=${encodeURIComponent(itemId)}`, download: "" }, "Download"),

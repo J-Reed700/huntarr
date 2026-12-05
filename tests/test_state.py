@@ -179,6 +179,46 @@ class StateTests(unittest.TestCase):
         self.assertEqual(self.st.drop_wants("%", "%", "gapfill", literal=True), 1)
         self.assertEqual(self.st.want_by_key("gap:2").status, "skipped")  # type: ignore[union-attr]
 
+    def test_requeue_exhausted_options_and_miss_clamp(self):
+        self.st.upsert_want("sp:1", "Artist A", "Album 1", 2020, 10, "saved_albums")
+        self.st.upsert_want("upg:1", "Artist B", "Album 2", 2019, 8, "upgrade")
+        self.st.upsert_want("sp:2", "Artist C", "Album 3", 2021, 5, "saved_albums")
+
+        w1 = self.st.want_id_by_key("sp:1")
+        w2 = self.st.want_id_by_key("upg:1")
+        w3 = self.st.want_id_by_key("sp:2")
+        assert w1 and w2 and w3
+        # Simulate 8 search misses on exhausted wants
+        self.st._conn.execute(
+            "UPDATE wants SET status='exhausted', attempts=3, search_misses=8 WHERE id IN (?, ?)",
+            (w1, w2),
+        )
+        self.st._conn.commit()
+
+        # 1. Exclude upgrades, keep misses clamped at 7 (search_miss_cap - 1)
+        n = self.st.requeue_exhausted(
+            exclude_upgrades=True, reset_searches=False, max_search_misses=7
+        )
+        self.assertEqual(n, 1)
+        r1 = self.st.want_by_key("sp:1")
+        r2 = self.st.want_by_key("upg:1")
+        r3 = self.st.want_by_key("sp:2")
+        assert r1 and r2 and r3
+        self.assertEqual(r1.status, "wanted")
+        self.assertEqual(r1.attempts, 0)
+        self.assertEqual(r1.search_misses, 7)
+        self.assertEqual(r2.status, "exhausted")
+        self.assertEqual(r3.status, "wanted")
+
+        # 2. Requeue remaining exhausted upgrade with reset_searches=True
+        n2 = self.st.requeue_exhausted(exclude_upgrades=False, reset_searches=True)
+        self.assertEqual(n2, 1)
+        r2b = self.st.want_by_key("upg:1")
+        assert r2b
+        self.assertEqual(r2b.status, "wanted")
+        self.assertEqual(r2b.search_misses, 0)
+        self.assertEqual(r2b.attempts, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

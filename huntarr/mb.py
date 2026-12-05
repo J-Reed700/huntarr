@@ -38,6 +38,15 @@ _cache: OrderedDict[str, tuple[float, object]] = OrderedDict()
 
 _LUCENE_SPECIAL_RE = re.compile(r'([+\-!(){}[\]^"~*?:\\/])')
 _LUCENE_BOOL_RE = re.compile(r"\b(AND|OR|NOT)\b")
+_MBID_RE = re.compile(
+    r"\b([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\b"
+)
+
+
+def extract_mbid(text: str | None) -> str | None:
+    """Extract a canonical lowercase MusicBrainz UUID from a bare ID or MB URL."""
+    m = _MBID_RE.search((text or "").strip())
+    return m.group(1).lower() if m else None
 
 
 def _user_agent(cfg: HuntarrConfig | None = None) -> str:
@@ -51,6 +60,10 @@ def _session(cfg: HuntarrConfig | None = None) -> HttpSession:
 
 class MBUnavailable(RuntimeError):
     """MB failed AND no cached copy exists — callers degrade gracefully."""
+
+
+class MBNotFound(LookupError):
+    """MB returned HTTP 404 for a specific entity UUID."""
 
 
 def _escape_lucene(text: str) -> str:
@@ -114,6 +127,9 @@ def mb_get(path: str, params: dict, *, cfg: HuntarrConfig | None = None) -> dict
             last_err = f"{resp.status_code}"
             continue
 
+        if resp.status_code == 404:
+            raise MBNotFound(f"MusicBrainz entity not found ({path})")
+
         last_err = f"{resp.status_code} {resp.text[:80]}"
         break
 
@@ -162,7 +178,7 @@ def rg_track_count(rgid: str) -> int | None:
 
 
 _SESSIONISH = ("session", "acoustic", "live", "apple music", "spotify",
-               "amazon", "triple j", "radio", "unplugged", "by request")
+               "amazon", "triple j", "radio", "unplugged", "by request", "karaoke", "instrumental")
 
 
 def _rel_score(rel: dict) -> tuple:
@@ -271,3 +287,268 @@ def artist_release_groups(artist_id: str) -> list[dict]:
         log.info("MB artist_release_groups(%s) hit 500-RG cap", artist_id)
     rgs.sort(key=lambda r: (bool(r["secondary"]), -(r["year"] or 0)))
     return rgs
+
+
+def _release_summary(rel: dict) -> dict:
+    rg = rel.get("release-group") or {}
+    media = [m for m in (rel.get("media") or []) if isinstance(m, dict)]
+    formats = []
+    tracks = 0
+    for m in media:
+        tracks += int(m.get("track-count") or len(m.get("tracks") or []) or 0)
+        fmt = (m.get("format") or "").strip()
+        if fmt and fmt not in formats:
+            formats.append(fmt)
+    if not tracks:
+        tracks = int(rel.get("track-count") or 0)
+    labels = []
+    for li in rel.get("label-info") or []:
+        if isinstance(li, dict):
+            name = ((li.get("label") or {}).get("name") or "").strip()
+            if name and name not in labels:
+                labels.append(name)
+    date = (rel.get("date") or rg.get("first-release-date") or "").strip()
+    return {
+        "id": rel.get("id", ""),
+        "rgid": rg.get("id", ""),
+        "album": rel.get("title", ""),
+        "artist": credit(rel.get("artist-credit")),
+        "date": date,
+        "year": extract_year(date),
+        "country": (rel.get("country") or "").strip(),
+        "status": (rel.get("status") or "").strip(),
+        "format": " + ".join(formats),
+        "tracks": tracks,
+        "discs": len(media) or 1,
+        "label": ", ".join(labels[:2]),
+        "type": (rg.get("primary-type") or "").strip(),
+        "disambiguation": (rel.get("disambiguation") or "").strip(),
+        "score": int(rel.get("score") or 0),
+    }
+
+
+def _build_lucene_query(raw_q: str, *, primary_field: str, **fields: str) -> str:
+    """Build a cross-entity Lucene query from structured fields and/or free text.
+
+    In MusicBrainz Lucene, unfielded tokens only match the endpoint's default
+    title field (e.g. ``release`` on ``/release``, ``recording`` on ``/recording``),
+    so free-text queries like ``Taylor Swift Red`` would otherwise return only
+    releases literally titled *Taylor Swift Red* (karaoke albums). Expanding each
+    free-text token across ``(primary_field:tok OR artist:tok OR creditname:tok)``
+    matches both artist and title tokens cleanly.
+    """
+    clauses: list[str] = [
+        f'{field}:"{_escape_lucene(val.strip())}"'
+        for field, val in fields.items()
+        if (val or "").strip()
+    ]
+    q = (raw_q or "").strip()
+    if q:
+        raw_tokens = q.split()
+        # Skip standalone punctuation separators ("-", "—") unless the whole query
+        # is punctuation-only (preserving band names like "!!!" or "†††").
+        tokens = [t for t in raw_tokens if any(ch.isalnum() for ch in t)] or raw_tokens
+        for tok in tokens:
+            esc = _escape_lucene(tok)
+            if esc:
+                clauses.append(
+                    f"({primary_field}:{esc} OR artist:{esc} OR creditname:{esc})"
+                )
+    return " AND ".join(clauses)
+
+
+def search_releases(
+    query: str = "",
+    *,
+    artist: str = "",
+    album: str = "",
+    limit: int = 15,
+    cfg: HuntarrConfig | None = None,
+) -> list[dict]:
+    """Search MusicBrainz releases (or fetch by release / release-group MBID/URL)."""
+    raw_q = (query or "").strip()
+    mbid = extract_mbid(raw_q)
+    cap = max(1, min(limit, 25))
+    if mbid:
+        if "release-group/" in raw_q.lower():
+            try:
+                data = mb_get(
+                    "/release",
+                    {
+                        "release-group": mbid,
+                        "inc": "artist-credits+release-groups+media+labels",
+                        "limit": cap,
+                    },
+                    cfg=cfg,
+                )
+            except MBNotFound:
+                return []
+            return [
+                _release_summary(rel)
+                for rel in (data.get("releases") or [])
+                if isinstance(rel, dict) and rel.get("id")
+            ]
+        try:
+            data = mb_get(
+                f"/release/{mbid}",
+                {"inc": "artist-credits+release-groups+media+labels"},
+                cfg=cfg,
+            )
+            return [_release_summary(data)] if data.get("id") else []
+        except MBNotFound:
+            return []
+
+    lucene = _build_lucene_query(raw_q, primary_field="release", release=album, artist=artist)
+    if not lucene:
+        return []
+    data = mb_get("/release", {"query": lucene, "limit": max(cap, 25)}, cfg=cfg)
+    raw_rels = [
+        rel for rel in (data.get("releases") or [])
+        if isinstance(rel, dict) and rel.get("id")
+    ]
+    # Demote karaoke/session/secondary/unofficial releases so canonical studio
+    # editions surface first even when Lucene TF-IDF favors multi-field repeats.
+    raw_rels.sort(key=lambda r: (_rel_score(r), -int(r.get("score") or 0)))
+    return [_release_summary(rel) for rel in raw_rels[:cap]]
+
+
+def release_detail(release_id: str, *, cfg: HuntarrConfig | None = None) -> dict:
+    """Fetch a MusicBrainz release including its full disc/track listing."""
+    mbid = extract_mbid(release_id)
+    if not mbid:
+        raise ValueError("invalid MusicBrainz release id")
+    data = mb_get(
+        f"/release/{mbid}",
+        {"inc": "recordings+artist-credits+release-groups+labels+media"},
+        cfg=cfg,
+    )
+    summary = _release_summary(data)
+    tracks: list[dict] = []
+    for disc_idx, m in enumerate(data.get("media") or [], start=1):
+        if not isinstance(m, dict):
+            continue
+        disc_pos = int(m.get("position") or disc_idx)
+        for tr in m.get("tracks") or []:
+            if not isinstance(tr, dict):
+                continue
+            rec = tr.get("recording") or {}
+            ac = tr.get("artist-credit") or rec.get("artist-credit")
+            tracks.append({
+                "disc": disc_pos,
+                "number": str(tr.get("number") or tr.get("position") or ""),
+                "position": int(tr.get("position") or 0),
+                "title": tr.get("title") or rec.get("title") or "",
+                "artist": credit(ac) or summary["artist"],
+                "length_ms": int(tr.get("length") or rec.get("length") or 0),
+                "recording_id": rec.get("id", ""),
+            })
+    summary["tracklist"] = tracks
+    if tracks and not summary["tracks"]:
+        summary["tracks"] = len(tracks)
+    return summary
+
+
+def _recording_summary(rec: dict) -> dict:
+    ac = rec.get("artist-credit") or []
+    first_artist_id = ""
+    for c in ac:
+        if isinstance(c, dict) and isinstance(c.get("artist"), dict) and c["artist"].get("id"):
+            first_artist_id = c["artist"]["id"]
+            break
+    releases = [
+        r for r in (rec.get("releases") or [])
+        if isinstance(r, dict) and r.get("id")
+    ]
+    best = min(releases, key=_rel_score) if releases else {}
+    rg = best.get("release-group") or {}
+    return {
+        "id": rec.get("id", ""),
+        "title": rec.get("title", ""),
+        "artist": credit(ac),
+        "artist_id": first_artist_id,
+        "length_ms": int(rec.get("length") or 0),
+        "album": rg.get("title") or best.get("title") or "",
+        "year": rg_year(rg) or extract_year(best.get("date")),
+        "rgid": rg.get("id", ""),
+        "release_id": best.get("id", ""),
+        "disambiguation": (rec.get("disambiguation") or "").strip(),
+        "score": int(rec.get("score") or 0),
+    }
+
+
+def search_recordings(
+    query: str = "",
+    *,
+    artist: str = "",
+    title: str = "",
+    limit: int = 15,
+    cfg: HuntarrConfig | None = None,
+) -> list[dict]:
+    """Search MusicBrainz recordings (or fetch one directly if query is an MBID/URL)."""
+    mbid = extract_mbid(query)
+    if mbid:
+        try:
+            data = mb_get(
+                f"/recording/{mbid}",
+                {"inc": "artist-credits+releases+release-groups"},
+                cfg=cfg,
+            )
+            return [_recording_summary(data)] if data.get("id") else []
+        except MBNotFound:
+            return []
+
+    lucene = _build_lucene_query(query, primary_field="recording", recording=title, artist=artist)
+    if not lucene:
+        return []
+    data = mb_get("/recording", {"query": lucene, "limit": max(1, min(limit, 25))}, cfg=cfg)
+    return [
+        _recording_summary(rec)
+        for rec in (data.get("recordings") or [])
+        if isinstance(rec, dict) and rec.get("id") and not rec.get("video")
+    ]
+
+
+def _artist_summary(a: dict) -> dict:
+    area = (a.get("area") or {}).get("name") or ""
+    extra = ", ".join(
+        x for x in (a.get("type"), a.get("disambiguation"), area) if x
+    )
+    return {
+        "id": a.get("id", ""),
+        "name": a.get("name", ""),
+        "sort_name": a.get("sort-name") or a.get("name", ""),
+        "type": (a.get("type") or "").strip(),
+        "country": (a.get("country") or area or "").strip(),
+        "disambiguation": (a.get("disambiguation") or "").strip(),
+        "extra": extra,
+        "score": int(a.get("score") or 0),
+    }
+
+
+def search_artists(
+    query: str,
+    *,
+    limit: int = 12,
+    cfg: HuntarrConfig | None = None,
+) -> list[dict]:
+    """Search MusicBrainz artists (or fetch one directly if query is an MBID/URL)."""
+    raw_q = (query or "").strip()
+    if not raw_q:
+        return []
+    mbid = extract_mbid(raw_q)
+    if mbid:
+        try:
+            data = mb_get(f"/artist/{mbid}", {}, cfg=cfg)
+            return [_artist_summary(data)] if data.get("id") else []
+        except MBNotFound:
+            return []
+    data = mb_get(
+        "/artist",
+        {"query": _escape_lucene(raw_q), "limit": max(1, min(limit, 25))},
+        cfg=cfg,
+    )
+    return [
+        _artist_summary(a)
+        for a in (data.get("artists") or [])
+        if isinstance(a, dict) and a.get("id")
+    ]

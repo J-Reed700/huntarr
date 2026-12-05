@@ -89,6 +89,7 @@ LAYER_MAP: dict[str, int] = {
     "huntarr.recovery": 4,
     "huntarr.helpers": 4,
     "huntarr.helpers.library_remove": 4,
+    "huntarr.helpers.library_rematch": 4,
     # Layer 5 — entrypoints & delivery (CLI, PID-1 scheduler, HTTP Web UI)
     "huntarr.__main__": 5,
     "huntarr.cli": 5,

@@ -43,8 +43,8 @@ export async function openJob(id) {
         h("span", { class: "ml-auto" }),
         job.status === "running" ? h("button", { class: "btn sm danger", onClick: action(null, async () => { const c = await api("/api/jobs/cancel", { id }); toast("Sent SIG" + c.signal); }) }, "Cancel") : null,
         job.status === "running" ? h("button", { class: "btn sm ghost danger", title: "SIGKILL", onClick: action(null, async () => { if (await confirm({ title: "Force kill?", body: "SIGKILL leaves no chance to clean up.", ok: "Kill", danger: true })) { await api("/api/jobs/cancel", { id, force: true }); toast("Killed"); } }) }, "Kill") : null,
-        job.status !== "running" && job.mode === "dry-run" && job.kind !== "huntarr" ? h("button", { class: "btn sm primary", onClick: action(null, () => rerun(job, true)) }, "Run for real") : null,
-        job.status !== "running" ? h("button", { class: "btn sm", onClick: action(null, () => rerun(job, job.mode === "apply")) }, "Re-run") : null),
+        job.status !== "running" && job.mode === "dry-run" && job.kind !== "huntarr" && job.kind !== "library" ? h("button", { class: "btn sm primary", onClick: action(null, () => rerun(job, true)) }, "Run for real") : null,
+        job.status !== "running" && job.kind !== "library" ? h("button", { class: "btn sm", onClick: action(null, () => rerun(job, job.mode === "apply")) }, "Re-run") : null),
       h("div", { class: "mono xs muted mb wrap-anywhere" }, job.command),
       job.status === "running" ? h("div", { class: "mb" }, h("div", { class: "progress lg striped" }, h("div", { style: { width: (p.pct ?? 100) + "%", opacity: p.pct === null ? ".35" : "1" } })), h("div", { class: "xs muted mt-xs" }, p.pct !== null ? `${p.pct}%${p.total ? ` · ${p.done}/${p.total}` : ""}` : "running…", p.last ? " · " + p.last : "")) : null,
       job.meta?.query ? h("div", { class: "hint mb" }, "query: ", h("code", { class: "mono" }, job.meta.query)) : null);

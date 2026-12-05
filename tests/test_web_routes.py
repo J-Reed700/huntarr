@@ -705,6 +705,87 @@ class WebRoutesTest(unittest.TestCase):
             self.assertEqual(st_head, 200)
             m_served.assert_not_called()
 
+    def test_provider_priority_and_requeue_exhausted_endpoints(self) -> None:
+        # 1. GET /api/automation exposes provider_priority, POST updates & persists it
+        st_get, _, raw = _http_req(
+            self.port, "GET", "/api/automation", headers=self._op_headers()
+        )
+        self.assertEqual(st_get, 200)
+        data = json.loads(raw)
+        self.assertEqual(data["settings"]["provider_priority"], ["slskd", "prowlarr", "ytmusic"])
+
+        st_post, _, raw_p = _http_req(
+            self.port,
+            "POST",
+            "/api/automation",
+            body={"provider_priority": "ytmusic,slskd,prowlarr"},
+            headers=self._op_headers(post=True),
+        )
+        self.assertEqual(st_post, 200)
+        self.assertEqual(
+            json.loads(raw_p)["applied"]["provider_priority"],
+            ["ytmusic", "slskd", "prowlarr"],
+        )
+
+        st_get2, _, raw2 = _http_req(
+            self.port, "GET", "/api/automation", headers=self._op_headers()
+        )
+        self.assertEqual(st_get2, 200)
+        self.assertEqual(
+            json.loads(raw2)["settings"]["provider_priority"],
+            ["ytmusic", "slskd", "prowlarr"],
+        )
+
+        # Invalid provider_priority rejected with 400
+        st_bad, _, _ = _http_req(
+            self.port,
+            "POST",
+            "/api/automation/settings",
+            body={"provider_priority": "bogus"},
+            headers=self._op_headers(post=True),
+        )
+        self.assertEqual(st_bad, 400)
+
+        # 2. POST /api/wants/requeue-exhausted requires operator and requeues atomically
+        with state.HuntarrState(self.cfg.state_db) as st:
+            st.upsert_want("sp:ex1", "Artist X", "Album X", 2022, 6, "saved_albums")
+            st.upsert_want("upg:ex2", "Artist Y", "Album Y", 2020, 8, "upgrade")
+            st._conn.execute(
+                "UPDATE wants SET status='exhausted', search_misses=8 WHERE spotify_album_id IN ('sp:ex1','upg:ex2')"
+            )
+            st._conn.commit()
+
+        # Viewer forbidden
+        st_forb, _, _ = _http_req(
+            self.port,
+            "POST",
+            "/api/wants/requeue-exhausted",
+            body={},
+            headers=self._view_headers(),
+        )
+        self.assertEqual(st_forb, 403)
+
+        with mock.patch("huntarr.web.common.spawn_pass") as m_spawn:
+            st_req, _, raw_rq = _http_req(
+                self.port,
+                "POST",
+                "/api/wants/requeue-exhausted",
+                body={"exclude_upgrades": True, "reset_searches": False},
+                headers=self._op_headers(post=True),
+            )
+            self.assertEqual(st_req, 200)
+            payload = json.loads(raw_rq)
+            self.assertEqual(payload["requeued"], 1)
+            m_spawn.assert_called_once()
+
+        with state.HuntarrState(self.cfg.state_db) as st:
+            w_ex1 = st.want_by_key("sp:ex1")
+            w_ex2 = st.want_by_key("upg:ex2")
+            assert w_ex1 and w_ex2
+            self.assertEqual(w_ex1.status, "wanted")
+            self.assertEqual(w_ex1.search_misses, self.cfg.search_miss_cap - 1)
+            self.assertEqual(w_ex2.status, "exhausted")
+
 
 if __name__ == "__main__":
     unittest.main()

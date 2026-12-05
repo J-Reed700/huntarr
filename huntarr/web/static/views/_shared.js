@@ -40,3 +40,5 @@ export {
   blockButton,
   openRemoval,
 } from "./_library_drawers.js";
+
+export { rematchDialog } from "./_rematch_dialog.js";

@@ -93,6 +93,7 @@ def automation(ctx: Ctx):
                 "max_attempts": cfg.max_attempts,
                 "search_miss_cap": cfg.search_miss_cap,
                 "prefer_lossless": cfg.prefer_lossless,
+                "provider_priority": list(cfg.provider_priority),
             },
             "readonly": {
                 "owned_coverage": cfg.owned_coverage,
@@ -106,13 +107,14 @@ def automation(ctx: Ctx):
                 "playlist_exclude": cfg.playlist_exclude,
             },
             "limits": {
-                k: v for k, v in HuntarrConfig.UI_TUNABLE.items() if v is not None
+                k: v for k, v in HuntarrConfig.UI_TUNABLE.items() if isinstance(v, tuple)
             },
             "apply": cfg.apply,
         },
     )
 
 
+@post("/api/automation")
 @post("/api/automation/settings")
 def settings(ctx: Ctx):
     updates = ctx.body if isinstance(ctx.body, dict) else {}

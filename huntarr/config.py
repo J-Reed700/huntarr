@@ -28,6 +28,8 @@ from huntarr.domain import atomic_write_json, atomic_write_text, env_get, env_pr
 log = logging.getLogger("huntarr.config")
 
 _VALID_WANT_SOURCES = frozenset({"saved_albums", "playlists"})
+_DEFAULT_PROVIDER_PRIORITY = ("slskd", "prowlarr", "ytmusic")
+_VALID_PROVIDERS = frozenset(_DEFAULT_PROVIDER_PRIORITY)
 _ENV_PREFIXES = (
     "HUNTARR_",
     "HUNTER_",
@@ -172,11 +174,47 @@ def clear_config_cache() -> None:
         _CONFIG_CACHE = None
 
 
-def parse_tunable(key: str, raw: Any) -> int | bool:
+def normalize_provider_priority(raw: Any) -> tuple[str, ...]:
+    """Validate and normalize a provider priority ordering.
+
+    Accepts a comma-separated string or a list/tuple of provider names from
+    ``{"slskd", "prowlarr", "ytmusic"}``. Deduplicates while preserving order
+    and appends any omitted providers in their default order. Raises
+    ``ValueError`` on empty input, invalid types, or unknown provider names.
+    """
+    if isinstance(raw, str):
+        items = [p.strip().lower() for p in raw.split(",") if p.strip()]
+    elif isinstance(raw, (list, tuple)):
+        items = []
+        for p in raw:
+            if not isinstance(p, str):
+                raise ValueError("provider_priority items must be strings")
+            s = p.strip().lower()
+            if s:
+                items.append(s)
+    else:
+        raise ValueError("provider_priority must be a comma-separated string or list")
+    if not items:
+        raise ValueError("provider_priority cannot be empty")
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for item in items:
+        if item not in _VALID_PROVIDERS:
+            raise ValueError(f"unknown provider: {item}")
+        if item not in seen:
+            seen.add(item)
+            ordered.append(item)
+    for p in _DEFAULT_PROVIDER_PRIORITY:
+        if p not in seen:
+            ordered.append(p)
+    return tuple(ordered)
+
+
+def parse_tunable(key: str, raw: Any) -> int | bool | tuple[str, ...]:
     """Validate and coerce a single ``UI_TUNABLE`` setting.
 
     Rejects unknown keys, booleans for integer fields, non-integer floats,
-    and out-of-range values with ``ValueError``.
+    unknown provider names, and out-of-range values with ``ValueError``.
     """
     if key not in HuntarrConfig.UI_TUNABLE:
         raise ValueError(f"unknown tunable: {key}")
@@ -185,6 +223,8 @@ def parse_tunable(key: str, raw: Any) -> int | bool:
         if isinstance(raw, bool):
             return raw
         raise ValueError(f"{key} must be a boolean")
+    if spec == "providers":
+        return normalize_provider_priority(raw)
     if isinstance(raw, bool):
         raise ValueError(f"{key} must be an integer, not bool")
     if isinstance(raw, int):
@@ -209,13 +249,15 @@ def parse_tunable(key: str, raw: Any) -> int | bool:
     return val
 
 
-def save_tunables(cfg: "HuntarrConfig", patch: dict[str, Any]) -> dict[str, int | bool]:
+def save_tunables(
+    cfg: "HuntarrConfig", patch: dict[str, Any]
+) -> dict[str, int | bool | list[str]]:
     """Validate *patch* against ``UI_TUNABLE`` and atomically persist to
     ``settings.json``. Returns the dict of keys actually applied."""
     target = cfg.state_dir / "settings.json"
     with _WRITE_LOCK, lock.hold(cfg.state_dir / "settings.lock", blocking=True):
         current = _read_json_dict(target)
-        applied: dict[str, int | bool] = {}
+        applied: dict[str, int | bool | list[str]] = {}
         for key, raw in patch.items():
             if key not in HuntarrConfig.UI_TUNABLE:
                 continue
@@ -224,7 +266,8 @@ def save_tunables(cfg: "HuntarrConfig", patch: dict[str, Any]) -> dict[str, int 
             except ValueError as exc:
                 log.warning("ignoring invalid tunable %s: %s", key, exc)
                 continue
-            current[key] = applied[key] = val
+            stored: int | bool | list[str] = list(val) if isinstance(val, tuple) else val
+            current[key] = applied[key] = stored
         if applied:
             atomic_write_json(target, current, indent=2)
             clear_config_cache()
@@ -423,9 +466,10 @@ class HuntarrConfig:
     ytmusic_proxy: str = ""
     ytmusic_sleep_seconds: float = 2.0
     ytmusic_cookies_file: Path | None = None
+    provider_priority: tuple[str, ...] = _DEFAULT_PROVIDER_PRIORITY
 
     # Knobs the web UI may override live via /state/settings.json.
-    UI_TUNABLE: ClassVar[dict[str, tuple[int, int] | None]] = {
+    UI_TUNABLE: ClassVar[dict[str, tuple[int, int] | str | None]] = {
         "interval": (300, 86_400),
         "max_grabs_per_pass": (1, 50),
         "min_bitrate": (0, 1500),
@@ -437,6 +481,7 @@ class HuntarrConfig:
         "prefer_lossless": None,          # bool
         "prowlarr_fallback": None,        # bool
         "ytmusic_fallback": None,         # bool
+        "provider_priority": "providers", # ordered tuple of slskd/prowlarr/ytmusic
     }
 
     parse_tunable = staticmethod(parse_tunable)
@@ -503,6 +548,25 @@ class HuntarrConfig:
             except ValueError:
                 return default
             return val if isinstance(val, bool) else default
+
+        def ov_priority(default: tuple[str, ...]) -> tuple[str, ...]:
+            if "provider_priority" not in ov:
+                return default
+            try:
+                val = parse_tunable("provider_priority", ov["provider_priority"])
+            except ValueError:
+                return default
+            return val if isinstance(val, tuple) else default
+
+        raw_pri = (env_get("HUNTARR_PROVIDER_PRIORITY") or "").strip()
+        if raw_pri:
+            try:
+                env_provider_priority = normalize_provider_priority(raw_pri)
+            except ValueError as exc:
+                log.warning("Invalid HUNTARR_PROVIDER_PRIORITY=%r ignored: %s", raw_pri, exc)
+                env_provider_priority = _DEFAULT_PROVIDER_PRIORITY
+        else:
+            env_provider_priority = _DEFAULT_PROVIDER_PRIORITY
 
         # Pair-consistent Spotify app credentials: env pair OR file pair,
         # never mixed across the two sources.
@@ -722,6 +786,7 @@ class HuntarrConfig:
                 "HUNTARR_YTMUSIC_SLEEP_SECONDS", 2.0, 0.0, 30.0
             ),
             ytmusic_cookies_file=state_dir / "yt_cookies.txt",
+            provider_priority=ov_priority(env_provider_priority),
         )
 
     @property
@@ -767,6 +832,7 @@ __all__ = [
     "beets_quarantine_root_str",
     "clear_config_cache",
     "delete_spotify_token",
+    "normalize_provider_priority",
     "parse_tunable",
     "save_apply_override",
     "save_spotify_app",
