@@ -538,7 +538,7 @@ class WebSecurityAndRoutesRegressions(unittest.TestCase):
         finally:
             a.close()
 
-        self._spawn_patch = mock.patch.object(common, "spawn_pass")
+        self._spawn_patch = mock.patch.object(common, "request_pass")
         self._spawn_patch.start()
 
         self.httpd = start_ui(self.cfg, host="127.0.0.1", port=0)
