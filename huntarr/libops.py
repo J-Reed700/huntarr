@@ -548,14 +548,15 @@ def _summary(m: dict) -> dict:
     plan = m.get("plan") or {}
     moved_count = res.get(Result.MOVED)
     if moved_count is None:
-        moved_count = sum(1 for e in m.get(Entry.ITEMS, []) if e.get(Entry.MOVED))
+        moved_count = sum(1 for e in m.get(Entry.ITEMS, []) if e.get(Entry.DONE))
     return {
         "id": m.get("id"), "job_id": m.get("job_id") or "",
         "ts": m.get("ts"), "requested_by": m.get("requested_by"),
         "reason": m.get("reason"), "artists": plan.get("artists", []),
         "tracks": res.get(Result.MOVED, len(m.get(Entry.ITEMS, []))),
         "moved_count": moved_count,
-        "albums": res.get(Result.ALBUMS_REMOVED, len(m.get(Entry.ALBUMS, []))),
+        "albums": res.get(Result.ALBUMS_REMOVED,
+                          sum(1 for a in m.get(Entry.ALBUMS, []) if a.get(Entry.DONE))),
         "bytes": res.get(Result.BYTES, plan.get("bytes")), "errors": len(m.get(Entry.ERRORS, [])),
         "undone_ts": m.get("undone_ts"),
         "complete": bool(res), "targets": m.get("targets"),
