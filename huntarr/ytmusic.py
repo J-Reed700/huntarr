@@ -93,6 +93,10 @@ _ORPHAN_AGE_S = 3600.0
 _PROXY_ENV_VARS = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy")
 _NO_PROXY_ENV_VARS = ("NO_PROXY", "no_proxy")
 _PR_SET_PDEATHSIG = 1  # <linux/prctl.h>
+# A proxy password shorter than this is hidden in yt-dlp output only where it
+# sits in a URL, since on its own it matches too much other text.
+_MIN_BARE_PASSWORD_LEN = 6
+
 # yt-dlp says this for every music.youtube.com playlist. The URL stays on
 # music.youtube.com regardless: that host picks the music clients, which are
 # what offer the Premium 256k AAC format 141.
@@ -425,7 +429,10 @@ def _private_cookie_jar(cookies_path: Path | None) -> Iterator[Path | None]:
 
 def _redact_proxy(cfg: HuntarrConfig, text: str) -> str:
     """Hide the proxy URL (it may embed credentials) in yt-dlp output, and
-    its password on its own, plain or %-encoded."""
+    its password, plain or %-encoded, wherever it sits in a URL
+    (":<password>@"). A password of ``_MIN_BARE_PASSWORD_LEN`` or more
+    characters is hidden on its own too; a shorter one would hide every word
+    that happens to contain it."""
     proxy = cfg.ytmusic_proxy
     if not proxy:
         return text
@@ -437,7 +444,9 @@ def _redact_proxy(cfg: HuntarrConfig, text: str) -> str:
     if password:
         plain = urllib.parse.unquote(password)
         for form in (password, plain, urllib.parse.quote(plain), urllib.parse.quote(plain, safe="")):
-            hidden.setdefault(form, "<redacted>")
+            hidden.setdefault(f":{form}@", ":<redacted>@")
+            if len(plain) >= _MIN_BARE_PASSWORD_LEN:
+                hidden.setdefault(form, "<redacted>")
     for secret in sorted(hidden, key=len, reverse=True):
         text = text.replace(secret, hidden[secret])
     return text
