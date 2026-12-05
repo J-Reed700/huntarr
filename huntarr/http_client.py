@@ -283,9 +283,11 @@ class HttpSession:
                 if attempt + 1 < attempts:
                     time.sleep(min(2.0 ** min(attempt, 30), retry_cap))
                     continue
-                # requests echoes a scheme-less URL verbatim (MissingSchema), out
-                # of the URL pattern's reach; the raw exception is not chained.
-                detail = str(exc).replace(url, redact_url(url)) if url else str(exc)
+                # requests echoes a scheme-less URL (MissingSchema), whitespace
+                # trimmed, out of the URL pattern's reach; the raw exception is
+                # not chained.
+                echoed = url.strip()
+                detail = str(exc).replace(echoed, redact_url(echoed)) if echoed else str(exc)
                 raise HttpError(f"{method.upper()} {redact_url(url)}: {detail}") from None
 
             if resp.status_code == 429:
