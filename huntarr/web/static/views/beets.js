@@ -1,22 +1,22 @@
-import { api, h, mount, fmt, toast, errToast, action, setQuery, poll, confirm, link, qs, setTopActions, store, modal, ls, userKey, route } from "../app.js";
+import { api, h, mount, fmt, toast, errToast, action, setQuery, confirm, link, qs, setTopActions, store, modal, ls, userKey, route } from "../app.js";
 import { openJob, statusBadge, modeBadge, logView, setLog, field, createTabs, quoteArg, confirmBeetsRun } from "./_shared.js";
 
 export default {
-  async render(root, r) {
-    const defs = [["pipeline", "Pipeline"], ["console", "Console"], ["scripts", "Scripts"], ["quarantine", "Quarantine"], ["logs", "Logs"]];
-    const tabCtl = createTabs(defs, r.q.tab || "pipeline", (tab, ctx) => ({ pipeline, console: consoleView, scripts, quarantine, logs })[tab](ctx));
+  async render(root, r, scope) {
+    const defs = [["pipeline", "Pipeline"], ["console", "Console", ["cmd", "query"]], ["scripts", "Scripts"], ["quarantine", "Quarantine", ["refresh"]], ["logs", "Logs", ["log"]]];
+    const tabCtl = createTabs(scope, defs, r.q.tab || "pipeline", (tab, ctx) => ({ pipeline, console: consoleView, scripts, quarantine, logs })[tab](ctx));
     const out = tabCtl.out;
     setTopActions(h("a", { class: "btn sm", href: "#/jobs" }, "Jobs"));
     const offlineBanner = !store.status?.console ? h("div", { class: "notice bad mb" }, h("div", { class: "body" }, h("b", {}, "Console offline. "), "The docker socket isn't mounted in this container. Mount /var/run/docker.sock (read-only) with Docker group access to enable the beets console.")) : null;
     mount(root, h("div", { class: "page-head" }, h("div", {}, h("h1", {}, "Beets"), h("div", { class: "sub" }, "The import pipeline and the beets CLI, driven from here. Every command runs inside the beets container with a live log; mutations dry-run first."))), offlineBanner, tabCtl.el, out);
 
     // ---------------- pipeline ----------------
-    async function pipeline({ alive, setPoll }) {
+    async function pipeline({ scope }) {
       const box = h("div", {});
       mount(out, box);
       const paint = async () => {
         const p = await api("/api/beets/pipeline");
-        if (!alive()) return;
+        if (!scope.alive()) return;
         const w = p.watcher;
         const m = p.maintenance || {};
         const qt = p.quarantine || {};
@@ -42,7 +42,7 @@ export default {
         const jobsCard = h("div", { class: "card" }, h("h3", {}, "Recent jobs", h("a", { class: "right", href: "#/jobs" }, "all →")), p.jobs.length ? h("div", { class: "list" }, ...p.jobs.map(j => h("div", { class: "item click", onClick: () => openJob(j.id) }, h("div", { class: "main" }, h("div", { class: "t small" }, j.title), h("div", { class: "s" }, fmt.ago(j.started_ts), " · ", fmt.dur(j.duration))), h("div", { class: "end" }, modeBadge(j.mode), statusBadge(j.status))))) : h("div", { class: "hint" }, "none yet"));
         mount(box, h("div", { class: "spread" }, h("div", { class: "stack", style: { gap: "12px" } }, watcherCard, srcCard), h("div", { class: "stack", style: { gap: "12px" } }, maintCard, qCard, jobsCard)));
       };
-      setPoll(poll(paint, 15000));
+      scope.poll(paint, 15000);
     }
     async function showConfig() {
       const c = await api("/api/beets/config").catch(errToast); if (!c) return;
@@ -58,10 +58,10 @@ export default {
     }
 
     // ---------------- console ----------------
-    async function consoleView({ alive }) {
+    async function consoleView({ scope }) {
       const rq = route().q;
       const cat = await api("/api/beets/commands");
-      if (!alive()) return;
+      if (!scope.alive()) return;
       const cmds = cat.commands;
       let cur = cmds.find(c => c.name === (rq.cmd || "list")) || cmds[0];
       let lastPreview = null;
@@ -162,9 +162,9 @@ export default {
     }
 
     // ---------------- scripts ----------------
-    async function scripts({ alive }) {
+    async function scripts({ scope }) {
       const [cat, hres] = await Promise.all([api("/api/beets/scripts"), api("/api/huntarr/commands")]);
-      if (!alive()) return;
+      if (!scope.alive()) return;
       const hcmds = hres.commands;
       const tierCls = { safe: "ok", recovery: "warn", heavy: "info", maint: "dim" };
       const card = (s) => {
@@ -193,15 +193,15 @@ export default {
     }
 
     // ---------------- quarantine ----------------
-    async function quarantine({ alive }, forceRefresh = false) {
+    async function quarantine({ scope }, forceRefresh = false) {
       const tree = h("div", { class: "tree card tight" });
       const pane = h("div", {});
       mount(out, h("div", { class: "hint mb" }, "Failed imports by date and reason. Each reason dir says what went wrong: ", h("code", {}, "beet_rc_N"), " non-zero exit · ", h("code", {}, "unverified"), " no fingerprint/MB match · ", h("code", {}, "duplicates"), " identical existing · ", h("code", {}, "recovery"), " what dedup/cleanup scripts moved (never deleted)."),
         h("div", { class: "spread tree" }, tree, pane));
       const q = await api("/api/beets/quarantine?refresh=" + (forceRefresh || route().q.refresh ? "1" : "0"));
-      if (!alive()) return;
+      if (!scope.alive()) return;
       if (!q.ok) { mount(pane, h("div", { class: "notice bad" }, q.error)); return; }
-      mount(tree, h("div", { class: "row between", style: { padding: "4px 8px" } }, h("b", {}, `${fmt.num(q.total)} entries`), h("button", { class: "btn xs ghost", onClick: () => quarantine({ alive }, true) }, "↻")),
+      mount(tree, h("div", { class: "row between", style: { padding: "4px 8px" } }, h("b", {}, `${fmt.num(q.total)} entries`), h("button", { class: "btn xs ghost", onClick: () => quarantine({ scope }, true) }, "↻")),
         ...q.buckets.map(b => h("details", { open: b === q.buckets[0] }, h("summary", { class: "node" }, b.name, h("span", { class: "n" }, fmt.num(b.total))), h("div", { class: "kids" }, ...b.reasons.map(rs => h("div", { class: "node", onClick: (e) => { tree.querySelectorAll(".node.active").forEach(n => n.classList.remove("active")); e.currentTarget.classList.add("active"); showReason(b.name, rs.name); } }, rs.name, h("span", { class: "n" }, rs.count + (rs.capped ? "+" : ""))))))));
       mount(pane, h("div", { class: "empty" }, "Pick a bucket → reason."));
       let reasonGen = 0;
@@ -209,7 +209,7 @@ export default {
         const myR = ++reasonGen;
         mount(pane, h("div", { class: "skel" }, h("div"), h("div")));
         const d = await api(`/api/beets/quarantine/entries${qs({ bucket, reason, offset })}`);
-        if (!alive() || myR !== reasonGen) return;
+        if (!scope.alive() || myR !== reasonGen) return;
         const isDate = /^\d{4}-\d{2}-\d{2}$/.test(bucket);
         mount(pane, h("div", { class: "row mb" }, h("h3", { style: { fontSize: "15px" } }, `${bucket} / ${reason}`), h("span", { class: "muted small" }, `${fmt.num(d.total)} entries`), h("span", { class: "ml-auto" }),
             isDate ? h("button", { class: "btn sm", onClick: action(null, async () => { const r = await api("/api/beets/scripts/run", { id: "recover_quarantine", apply: false, date: bucket }); if (r.ok) openJob(r.job.id); else toast(r.error, "bad"); }) }, "Recover (dry-run)") : null,
@@ -231,9 +231,9 @@ export default {
     }
 
     // ---------------- logs ----------------
-    async function logs({ alive, setPoll }) {
+    async function logs({ scope }) {
       const names = (await api("/api/beets/logs")).sources;
-      if (!alive()) return;
+      if (!scope.alive()) return;
       let name = route().q.log || "beets-watcher", lines = 300, follow = true, auto = true, raw = "";
       if (!names.includes(name) && names.length) name = names[0];
       const sel_ = h("select", { class: "select sm", onChange: (e) => { name = e.target.value; setQuery({ log: name }); tick(true); } }, ...names.map(n => h("option", { value: n, selected: n === name }, n)));
@@ -244,16 +244,20 @@ export default {
       filt.addEventListener("input", paintLog);
       logEl.addEventListener("scroll", () => { follow = logEl.scrollTop + logEl.clientHeight >= logEl.scrollHeight - 30; });
       mount(out, h("div", { class: "filterbar" }, sel_, linesSel, filt, h("label", { class: "row small ml-auto" }, h("input", { type: "checkbox", checked: true, onChange: (e) => { auto = e.target.checked; } }), "auto-refresh")), logEl);
+      // switching log or line count while a fetch is in flight must not let
+      // the older response paint over the newer one
+      let fetchGen = 0;
       const tick = async (force = false) => {
         if (!force && !auto && raw) return;
+        const mine = ++fetchGen;
         try {
           const res = await api(`/api/beets/logs${qs({ name, lines })}`);
-          if (!alive()) return;
+          if (!scope.alive() || mine !== fetchGen) return;
           raw = res.text;
           paintLog();
-        } catch (e) { if (alive()) setLog(logEl, e.message); }
+        } catch (e) { if (scope.alive() && mine === fetchGen) setLog(logEl, e.message); }
       };
-      setPoll(poll(() => tick(false), 5000));
+      scope.poll(() => tick(false), 5000);
     }
     tabCtl.go();
   },

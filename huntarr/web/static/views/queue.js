@@ -1,13 +1,13 @@
-import { api, h, mount, fmt, toast, action, busy, sel, setQuery, poll, confirm, refreshStatusSoon, setTopActions, store, onCleanup, can } from "../app.js";
+import { api, h, mount, fmt, toast, action, busy, sel, setQuery, confirm, refreshStatusSoon, setTopActions, store, can } from "../app.js";
 import { openWant, pickCandidates, pickYtMusic, openJob, statusBadge, debouncedInput } from "./_shared.js";
 
 const STATUSES = ["wanted", "grabbed", "exhausted", "done", "skipped"];
 
 export default {
-  async render(root, r) {
+  async render(root, r, scope) {
     const op = can("operator");
     let status = r.q.status || "wanted,grabbed,exhausted", source = r.q.source || "", q = r.q.q || "", sort = r.q.sort || "updated", offset = 0, rows = [], total = 0, loadGen = 0;
-    const input = debouncedInput({ placeholder: "filter artist / album", value: q, delay: 350, onInput: (v) => { q = v; setQuery({ q }); load(); } });
+    const input = debouncedInput(scope, { placeholder: "filter artist / album", value: q, delay: 350, onInput: (v) => { q = v; setQuery({ q }); load(); } });
     const chips = h("div", { class: "chips" });
     const srcSel = h("select", { class: "select sm" });
     const sortSel = h("select", { class: "select sm" }, ...[["updated", "Recently updated"], ["created", "Newest"], ["artist", "Artist"], ["attempts", "Most attempts"], ["status", "Status"]].map(([v, l]) => h("option", { value: v, selected: sort === v }, l)));
@@ -20,7 +20,7 @@ export default {
       head, table);
     const paintChips = (counts = store.status?.counts || {}) => mount(chips, ...STATUSES.map(s => { const on = status.split(",").includes(s); return h("span", { class: "chip" + (on ? " active" : ""), onClick: () => { const set = new Set(status.split(",").filter(Boolean)); set.has(s) ? set.delete(s) : set.add(s); status = [...set].join(","); setQuery({ status }); load(); } }, s, counts[s] !== undefined ? h("span", { class: "n" }, fmt.num(counts[s])) : null); }));
     paintChips();
-    onCleanup(store.on((s) => { if (root.isConnected) paintChips(s?.counts || {}); }));
+    scope.onCleanup(store.on((s) => paintChips(s?.counts || {})));
     srcSel.addEventListener("change", () => { source = srcSel.value; setQuery({ source }); load(); });
     sortSel.addEventListener("change", () => { sort = sortSel.value; setQuery({ sort }); load(); });
     sel.configure("wants", [
@@ -40,10 +40,10 @@ export default {
           status.includes("grabbed") ? api("/api/transfers").catch(() => null) : null,
         ]);
       } catch (e) {
-        if (myGen === loadGen && root.isConnected) mount(table, h("div", { class: "notice bad" }, e.message));
+        if (myGen === loadGen && scope.alive()) mount(table, h("div", { class: "notice bad" }, e.message));
         return;
       }
-      if (myGen !== loadGen || !root.isConnected) return;
+      if (myGen !== loadGen || !scope.alive()) return;
       offset = nextOffset;
       rows = more ? rows.concat(res.wants) : res.wants; total = res.total;
       if (t) { dl = {}; for (const w of t.grabbed) dl[w.id] = w.dl; }
@@ -78,7 +78,6 @@ export default {
       return tr;
     }
     await load();
-    if (!root.isConnected) return;
-    poll(async () => { if (status.includes("grabbed")) { const t = await api("/api/transfers").catch(() => null); if (t && root.isConnected) { dl = {}; for (const w of t.grabbed) dl[w.id] = w.dl; paint(); } } }, 8000, { immediate: false });
+    scope.poll(async () => { if (status.includes("grabbed")) { const t = await api("/api/transfers").catch(() => null); if (t && scope.alive()) { dl = {}; for (const w of t.grabbed) dl[w.id] = w.dl; paint(); } } }, 8000, { immediate: false });
   },
 };

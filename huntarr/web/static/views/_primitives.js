@@ -1,5 +1,5 @@
 /* Shared UI primitives, badges, tabs, inputs, and job-waiter helper. */
-import { api, h, clear, fmt, toast, confirm, artUrl, libArtUrl, sel, setQuery, onCleanup } from "../app.js";
+import { api, h, clear, mount, fmt, toast, confirm, artUrl, libArtUrl, sel, setQuery, loadError } from "../app.js";
 
 export const quoteArg = (a) => (a === "" || /[\s"'\\]/.test(a)) ? JSON.stringify(a) : a;
 export const coverArtUrl = (a) => (a.has_art && (a.id || a.album_id)) ? libArtUrl(a.id || a.album_id) : (a.rgid ? artUrl(a.rgid) : "");
@@ -9,21 +9,38 @@ export function statCard(k, v, d, hrefOrClick, cls = "") {
   return h(typeof hrefOrClick === "function" ? "div" : "a", attrs, h("div", { class: "k" }, k), h("div", { class: "v" }, v), d ? h("div", { class: "d" }, d) : null);
 }
 
-export function debouncedInput({ placeholder = "", value = "", delay = 300, cls = "input", type = "search", onInput, style, ...rest } = {}) {
+export function debouncedInput(scope, { placeholder = "", value = "", delay = 300, cls = "input", type = "search", onInput, style, ...rest } = {}) {
   let timer = null;
-  onCleanup(() => clearTimeout(timer));
+  scope.onCleanup(() => clearTimeout(timer));
   const inp = h("input", { class: cls, type, placeholder, value, enterkeyhint: "search", style, ...rest });
   inp.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(() => onInput(inp.value.trim()), delay); });
   return inp;
 }
 
-export function createTabs(defs, initialTab, onSwitch, { switchQuery = {} } = {}) {
+// Returns run(): each call disposes the previous run's child of `parent` and
+// runs load(child) in a fresh one, so only the latest load can paint or poll.
+// A load that throws leaves the error in `out` with a Retry that runs again.
+export function scopedLoader(parent, out, load) {
+  let current = null;
+  const run = async () => {
+    current?.dispose();
+    const s = current = parent.child();
+    try { await load(s); }
+    catch (e) { if (s.alive()) mount(out, loadError(e, run)); }
+  };
+  return run;
+}
+
+// defs: [key, label, ownedQueryKeys?]. Each tab owns the query keys it reads,
+// and switching tabs drops every owned key, so one tab's filters never leak
+// into another. onSwitch(tab, { out, scope }) runs in a child scope that dies
+// when the tab is left or the view goes.
+export function createTabs(scope, defs, initialTab, onSwitch) {
   let tab = defs.some(([k]) => k === initialTab) ? initialTab : defs[0][0];
-  let tabGen = 0, stopSubPoll = null, lastCounts = null;
+  let lastCounts = null;
+  const owned = Object.fromEntries(defs.flatMap(([, , keys = []]) => keys.map(k => [k, ""])));
   const el = h("div", { class: "tabs" });
   const out = h("div", {});
-  const clearPoll = () => { if (stopSubPoll) { stopSubPoll(); stopSubPoll = null; } };
-  onCleanup(clearPoll);
   const buttons = new Map();
   const badges = new Map();
   for (const [k, l] of defs) {
@@ -44,17 +61,11 @@ export function createTabs(defs, initialTab, onSwitch, { switchQuery = {} } = {}
       else { badge.textContent = ""; badge.hidden = true; }
     }
   };
-  const go = () => {
-    clearPoll();
-    sel.clear();
-    const myGen = ++tabGen;
-    const alive = () => myGen === tabGen && out.isConnected;
-    return onSwitch(tab, { alive, out, setPoll: (fn) => { clearPoll(); stopSubPoll = fn; } });
-  };
+  const go = scopedLoader(scope, out, (s) => { sel.clear(); return onSwitch(tab, { out, scope: s }); });
   const switchTo = (k, extraQuery = {}) => {
     if (!defs.some(([id]) => id === k)) return;
     tab = k;
-    setQuery({ ...switchQuery, tab, ...extraQuery });
+    setQuery({ ...owned, tab, ...extraQuery });
     paint();
     go();
   };
@@ -129,12 +140,14 @@ export function setLog(el, text) {
   }
 }
 
-export function waitForJob(id, { every = 2000, maxMs = 3_600_000 } = {}) {
+// Resolves with the job's result once it stops running, or null if `scope`
+// goes away first.
+export function waitForJob(scope, id, { every = 2000, maxMs = 3_600_000 } = {}) {
   const t0 = Date.now();
   let stopped = false, timer = null, errs = 0;
   return new Promise((resolve) => {
     const cancel = () => { stopped = true; clearTimeout(timer); resolve(null); };
-    onCleanup(cancel);
+    scope.onCleanup(cancel);
     const tick = async () => {
       if (stopped) return;
       let r = null;

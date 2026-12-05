@@ -102,7 +102,7 @@ export function authGate(mode) {
       h("h1", {}, copy[0]), h("p", { class: "hint" }, copy[1]), form,
       mode === "password" ? h("button", { class: "btn ghost sm", onClick: () => logout() }, "Sign out instead") : null));
   document.body.appendChild(gateEl);
-  setTimeout(() => ({ setup: setupToken, login: user, password: cur })[mode].focus(), 40);
+  ({ setup: setupToken, login: user, password: cur })[mode].focus();
 }
 export async function logout() {
   try { await api("/api/auth/logout", {}); } catch {}
@@ -182,10 +182,14 @@ export function action(btn, fn) {
 // phone's Back gesture closes the top sheet instead of leaving the view.
 // UI closes go through history.back() and let popstate do the teardown;
 // programmatic teardown (route change) skips history entirely.
+// overlayClose resolves once the sheet is really gone, so a caller can open
+// the next sheet without racing the history.back() it triggered.
 const overlays = [];
 let ovlSeq = 0;
 function overlayOpen(destroy) {
-  const ctl = { id: ++ovlSeq, destroy };
+  let resolveClosed;
+  const ctl = { id: ++ovlSeq, destroy, closed: new Promise((res) => { resolveClosed = res; }) };
+  ctl.resolveClosed = resolveClosed;
   overlays.push(ctl);
   try { history.pushState({ ...(history.state || {}), ovl: ctl.id }, "", location.href); } catch {}
   return ctl;
@@ -194,11 +198,14 @@ function overlayDestroy(ctl) {
   const i = overlays.indexOf(ctl); if (i < 0) return;
   overlays.splice(i, 1);
   try { ctl.destroy(); } catch (e) { console.warn("overlay teardown", e); }
+  ctl.resolveClosed();
 }
 function overlayClose(ctl) {
-  if (!overlays.includes(ctl)) return;
-  if (history.state?.ovl === ctl.id) { history.back(); return; }   // popstate → overlayDestroy
-  overlayDestroy(ctl);
+  if (overlays.includes(ctl)) {
+    if (history.state?.ovl === ctl.id) history.back();   // popstate → overlayDestroy
+    else overlayDestroy(ctl);
+  }
+  return ctl.closed;
 }
 window.addEventListener("popstate", () => {
   const cur = history.state?.ovl || 0;
@@ -206,19 +213,42 @@ window.addEventListener("popstate", () => {
 });
 export const isPhone = () => matchMedia("(max-width: 640px)").matches;
 
+// ---------- focus ----------
+// A sheet keeps keyboard focus inside itself while open and hands it back to
+// whatever opened it when it closes.
+const FOCUSABLE = "a[href], button:not([disabled]), input:not([disabled]):not([type=hidden]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex='-1'])";
+const focusables = (box) => [...box.querySelectorAll(FOCUSABLE)].filter(el => !el.closest("[hidden]"));
+function trapFocus(box, initial) {
+  const opener = document.activeElement;
+  box.addEventListener("keydown", (e) => {
+    if (e.key !== "Tab") return;
+    const els = focusables(box);
+    if (!els.length) { e.preventDefault(); return; }
+    const first = els[0], last = els[els.length - 1], at = document.activeElement;
+    if (e.shiftKey ? (at === first || !els.includes(at)) : (at === last || !els.includes(at))) { e.preventDefault(); (e.shiftKey ? last : first).focus(); }
+  });
+  (initial || box).focus();
+  return () => { if (opener?.isConnected) opener.focus(); };
+}
+
 // ---------- modal / confirm ----------
+// Like a drawer, a modal's scope lives exactly as long as the modal.
 export function modal({ title, body, actions = [], wide = false, onClose }) {
   const host = $("#modal-host");
+  const scope = createScope({ paused: () => document.hidden });
   const scrim = h("div", { class: "modal-scrim" });
-  const ctl = overlayOpen(() => { scrim.remove(); onClose && onClose(); });
+  let restoreFocus = null;
+  const ctl = overlayOpen(() => { scope.dispose(); scrim.remove(); restoreFocus(); onClose && onClose(); });
   const close = () => overlayClose(ctl);
+  const titleId = `ovl-title-${ctl.id}`;
   const foot = h("div", { class: "modal-foot" }, h("button", { class: "btn ghost", onClick: close }, "Close"),
     ...actions.map(a => h("button", { class: "btn " + (a.cls || ""), onClick: async (ev) => { try { await busy(ev.currentTarget, Promise.resolve(a.onClick(close))); if (!a.keep) close(); } catch (e) { errToast(e); } } }, a.label)));
-  const box = h("div", { class: "modal" + (wide ? " wide" : ""), role: "dialog", "aria-modal": "true", "aria-label": typeof title === "string" ? title : "dialog" }, h("div", { class: "modal-head" }, title), h("div", { class: "modal-body" }, body), foot);
+  const box = h("div", { class: "modal" + (wide ? " wide" : ""), role: "dialog", "aria-modal": "true", "aria-labelledby": titleId, tabindex: "-1" }, h("div", { class: "modal-head", id: titleId }, title), h("div", { class: "modal-body" }, body), foot);
   scrim.appendChild(box);
   scrim.addEventListener("click", (e) => { if (e.target === scrim) close(); });
   host.appendChild(scrim);
-  return { close, box };
+  restoreFocus = trapFocus(box, focusables(box)[0]);
+  return { close, box, scope };
 }
 // Mobile-friendly replacement for window.prompt(): resolves the trimmed text, or null.
 export function promptText({ title = "Name", value = "", placeholder = "", ok = "OK", hint = "" } = {}) {
@@ -229,7 +259,6 @@ export function promptText({ title = "Name", value = "", placeholder = "", ok = 
     const m = modal({ title, body: h("div", { class: "stack" }, inp, hint ? h("div", { class: "hint" }, hint) : null), onClose: () => done(null),
       actions: [{ label: ok, cls: "primary", onClick: () => done(inp.value.trim()) }] });
     inp.addEventListener("keydown", (e) => { if (e.key === "Enter") { done(inp.value.trim()); m.close(); } });
-    setTimeout(() => inp.focus(), 40);
   });
 }
 // localStorage that never throws (private mode / storage blocked)
@@ -254,20 +283,25 @@ export function confirm({ title = "Are you sure?", body = "", ok = "Confirm", da
         if (typed && inp.value.trim() !== typed) { toast("confirmation text does not match", "warn"); inp.focus(); return; }
         done(true); close();
       } }] });
-    if (inp) setTimeout(() => inp.focus(), 40);
   });
 }
 
 // ---------- drawer ----------
+// d.scope lives exactly as long as the drawer: loaders check d.scope.alive()
+// after every await, and its polls stop when the drawer goes.
 export function drawer({ title, body, wide = false, narrow = false, onClose, actions }) {
   const host = $("#drawer-host");
+  const scope = createScope({ paused: () => document.hidden });
   const scrim = h("div", { class: "drawer-scrim" });
   const bodyEl = h("div", { class: "drawer-body" }, body);
   const titleEl = h("h2", {}, title);
   const actEl = h("div", { class: "row nowrap" }, actions);
   const head = h("div", { class: "drawer-head" }, titleEl, actEl, h("button", { class: "icon-btn", onClick: () => close(), "aria-label": "Close" }, "✕"));
-  const box = h("div", { class: "drawer" + (wide ? " wide" : "") + (narrow ? " narrow" : ""), role: "dialog", "aria-modal": "true" }, head, bodyEl);
-  const ovl = overlayOpen(() => { scrim.remove(); box.remove(); onClose && onClose(); });
+  const box = h("div", { class: "drawer" + (wide ? " wide" : "") + (narrow ? " narrow" : ""), role: "dialog", "aria-modal": "true", tabindex: "-1" }, head, bodyEl);
+  let restoreFocus = null;
+  const ovl = overlayOpen(() => { scope.dispose(); scrim.remove(); box.remove(); restoreFocus(); onClose && onClose(); });
+  titleEl.id = `ovl-title-${ovl.id}`;
+  box.setAttribute("aria-labelledby", titleEl.id);
   const close = () => overlayClose(ovl);
   scrim.addEventListener("click", close);
   // phone: drag the sheet handle down to dismiss
@@ -276,7 +310,8 @@ export function drawer({ title, body, wide = false, narrow = false, onClose, act
   head.addEventListener("touchmove", (e) => { if (y0 === null) return; dy = Math.max(0, e.touches[0].clientY - y0); box.style.transform = `translateY(${dy}px)`; }, { passive: true });
   head.addEventListener("touchend", () => { if (y0 === null) return; box.classList.remove("dragging"); box.style.transform = ""; if (dy > 90) close(); y0 = null; });
   host.append(scrim, box);
-  return { close, dismiss: () => overlayDestroy(ovl), body: bodyEl, setTitle: (t) => mount(titleEl, t), setActions: (a) => mount(actEl, a), _ovl: ovl };
+  restoreFocus = trapFocus(box);
+  return { close, scope, body: bodyEl, setTitle: (t) => mount(titleEl, t), setActions: (a) => mount(actEl, a) };
 }
 // route change: tear everything down without touching history
 export function closeDrawers() { [...overlays].forEach(o => overlayDestroy(o)); }
@@ -354,9 +389,8 @@ const VIEWS = {
 };
 const MOBILE_TABS = ["dashboard", "discover", "queue", "library"];   // + "More" → full menu sheet
 let current = { name: "", mod: null };
-// one long-lived registry: render() disposes everything the previous view registered
-const viewScope = createScope({ paused: () => document.hidden || !!gateEl || !!session.me?.must_change_pw });
-let navGen = 0;
+// each render() gets a fresh scope for the view it shows and disposes the last one
+let viewScope = createScope();
 let _readyResolve;
 export const store = {
   status: null, listeners: new Set(),
@@ -368,7 +402,7 @@ export const store = {
 };
 store.resetReady();
 
-export const safeDecode = (s) => { try { return decodeURIComponent(s); } catch { return s; } };
+const safeDecode = (s) => { try { return decodeURIComponent(s); } catch { return s; } };
 export function route() {
   const hash = location.hash.replace(/^#\/?/, "");
   const [pathPart, queryPart] = hash.split("?");
@@ -384,13 +418,10 @@ export function setQuery(params, replace = true) {
   const hash = "#/" + [r.name, ...r.path.map(encodeURIComponent)].join("/") + qs(merged);
   if (replace) history.replaceState(history.state, "", hash); else location.hash = hash;
 }
-export const onCleanup = viewScope.onCleanup;
-export const poll = viewScope.poll;
 export function setCrumbs(parts) { mount($("#crumbs"), parts.flatMap((p, i) => [i ? h("span", { class: "sep" }, "›") : null, typeof p === "string" ? h("span", { class: i === parts.length - 1 ? "cur" : "muted" }, p) : p])); }
 export function setTopActions(...els) { mount($("#top-actions"), els); }
 
 async function render() {
-  const gen = ++navGen;
   const r = route();
   const def = VIEWS[r.name] || VIEWS.dashboard;
   const name = VIEWS[r.name] ? r.name : "dashboard";
@@ -407,24 +438,34 @@ async function render() {
     mount(viewRoot, h("div", { class: "notice warn" }, h("div", { class: "body" }, h("b", {}, "Restricted. "), `This page requires ${def.role} access.`)));
     return;
   }
+  // a failing poll says so above the view and clears itself once a poll succeeds
+  const pollNote = h("div", { class: "notice warn mb", role: "status", hidden: true });
+  const scope = viewScope = createScope({
+    paused: () => document.hidden || !!gateEl || !!session.me?.must_change_pw,
+    onError: (e) => { pollNote.hidden = !e; mount(pollNote, e ? h("div", { class: "body" }, h("b", {}, "Refresh failed: "), e.message || String(e), " — retrying.") : null); },
+  });
   const host = h("div", { class: "view-host" });
-  mount(viewRoot, host);
+  mount(viewRoot, pollNote, host);
   mount(host, h("div", { class: "skel" }, h("div"), h("div"), h("div")));
   await store.ready;
-  if (gen !== navGen) return;
+  if (!scope.alive()) return;
   try {
     const mod = (current.mod && current.name === name) ? current.mod : (await import(`./views/${name}.js`)).default;
-    if (gen !== navGen) return;
+    if (!scope.alive()) return;
     current.mod = mod;
     current.name = name;
-    await mod.render(host, r);
-    if (gen !== navGen) return;
+    await mod.render(host, r, scope);
+    if (!scope.alive()) return;
   } catch (e) {
-    if (gen !== navGen) return;
+    if (!scope.alive()) return;
     console.error(e);
-    mount(host, h("div", { class: "notice bad" }, h("div", { class: "body" }, h("b", {}, "This view failed to load. "), String(e?.message || e))));
+    mount(host, loadError(e, render, "This view failed to load. "));
   }
   window.scrollTo(0, 0);
+}
+// A load that failed: why, and a Retry that runs it again in place.
+export function loadError(err, retry, lead = "") {
+  return h("div", { class: "notice bad", role: "alert" }, h("div", { class: "body" }, lead ? h("b", {}, lead) : null, err?.message || String(err)), h("button", { class: "btn sm", onClick: () => retry() }, "Retry"));
 }
 
 // ---------- nav ----------
@@ -587,7 +628,7 @@ function openPalette() {
     e.preventDefault(); opts.forEach((o, i) => o.classList.toggle("active", i === palIdx)); opts[palIdx]?.scrollIntoView({ block: "nearest" });
   });
   host.onclick = (e) => { if (e.target === host) closePalette(); };
-  run(); setTimeout(() => inp.focus(), 30);
+  run(); inp.focus();
 }
 function closePalette() { if (palCtl) overlayClose(palCtl); else { clearTimeout(palTimer); const host = $("#palette"); host.hidden = true; clear(host); } }
 document.addEventListener("keydown", (e) => {

@@ -35,8 +35,8 @@ export async function openWant(id) {
   const op = can("operator");
   const load = async () => {
     let data;
-    try { data = await api(`/api/want?id=${encodeURIComponent(id)}`); } catch (e) { mount(d.body, h("div", { class: "notice bad" }, e.message)); return; }
-    if (!d.body.isConnected) return;
+    try { data = await api(`/api/want?id=${encodeURIComponent(id)}`); } catch (e) { if (d.scope.alive()) mount(d.body, h("div", { class: "notice bad" }, e.message)); return; }
+    if (!d.scope.alive()) return;
     const w = data.want;
     d.setTitle(`${w.artist} — ${w.album}`);
     const rg = w.spotify_album_id?.startsWith("request:rg:") || w.spotify_album_id?.startsWith("release:rg:") ? w.spotify_album_id.slice(11) : "";
@@ -45,7 +45,7 @@ export async function openWant(id) {
         h("div", { class: "stack gap-xs" }, h("div", { class: "row" }, statusBadge(w.status), h("span", { class: "badge dim" }, w.source), w.year ? h("span", { class: "muted" }, w.year) : null),
           h("div", { class: "muted small" }, `${w.track_count ? w.track_count + " tracks · " : ""}${w.attempts} grab${w.attempts === 1 ? "" : "s"} · ${w.search_misses || 0} search misses · priority ${w.priority ?? 0}`),
           data.owned ? h("div", { class: "row small" }, data.owned.owned ? h("span", { class: "badge ok" }, `owned ${data.owned.have}/${data.owned.expected || "?"}`) : h("span", { class: "badge dim" }, `library: ${data.owned.have}/${data.owned.expected || "?"}`),
-            data.owned.album_id ? h("a", { class: "btn xs ghost", href: "#", onClick: (e) => { e.preventDefault(); d.dismiss(); openAlbum(data.owned.album_id); } }, "Open in library") : null) : null)),
+            data.owned.album_id ? h("a", { class: "btn xs ghost", href: "#", onClick: (e) => { e.preventDefault(); d.close().then(() => openAlbum(data.owned.album_id)); } }, "Open in library") : null) : null)),
       h("div", { class: "row mb" },
         op ? h("button", { class: "btn sm primary", onClick: action(null, async () => { await api("/api/retry", { id }); toast("Retrying now — pass spawned", "ok"); refreshStatusSoon(); load(); }) }, "Retry now") : null,
         op ? h("button", { class: "btn sm", onClick: () => pickCandidates(id, { title: `${w.artist} — ${w.album}`, tracks: w.track_count }) }, "Pick source…") : null,
@@ -86,7 +86,7 @@ export async function openMbArtist(id, name) {
   const d = drawer({ title: name, wide: true, body: h("div", { class: "skel" }, h("div"), h("div"), h("div")) });
   let albums = [];
   try { albums = (await api(`/api/artist_albums${qs({ id, name })}`)).albums; } catch (e) { mount(d.body, h("div", { class: "notice bad" }, e.message)); return; }
-  if (!d.body.isConnected) return;
+  if (!d.scope.alive()) return;
   const types = ["album", "ep", "single", "live", "compilation", "other"];
   let filt = new Set(["album", "ep"]);
   const list = h("div", { class: "grid covers" });

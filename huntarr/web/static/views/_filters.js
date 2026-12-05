@@ -3,7 +3,7 @@
    drill-in view over the server's /groups endpoints, and "select all N
    matching" across the whole filtered set. Every list view (artists, albums,
    tracks) is built from these so they behave identically. */
-import { api, h, mount, fmt, toast, busy, sel, setQuery, qs, onCleanup } from "../app.js";
+import { api, h, mount, fmt, toast, busy, sel, setQuery, qs } from "../app.js";
 
 const FACET_CACHE_TTL_MS = 5 * 60 * 1000;
 let _facetCache = null;
@@ -38,17 +38,19 @@ export function toggleFlag(state, k, exclusive = []) {
   if (set.has(k)) set.delete(k); else { exclusive.forEach(x => set.delete(x)); set.add(k); }
   state.filter = [...set].join(",");
 }
+// every query key a filtered list keeps in the URL (a tab built on these owns them all)
+export const FACET_KEYS = ["q", "filter", "genre", "decade", "type", "fmt", "added", "sort", "letter", "artist", "label", "group", "scope", "year", "min_kbps", "max_kbps", "min_albums", "max_albums"];
 export function facetParams(state) {
   const p = {};
-  for (const k of ["q", "filter", "genre", "decade", "type", "fmt", "added", "sort", "letter", "artist", "label", "group", "scope", "year", "min_kbps", "max_kbps", "min_albums", "max_albums"]) if (state[k]) p[k] = state[k];
+  for (const k of FACET_KEYS) if (state[k]) p[k] = state[k];
   return p;
 }
 
 /** Facet bar. spec: { search, chips:[[k,l,exclusiveWith[]]], selects:{genre,decade,type,fmt,added}, sorts:[[v,l]], groups:[[v,l]], letters } */
-export function facetBar(state, spec, onChange) {
+export function facetBar(scope, state, spec, onChange) {
   const bar = h("div", { class: "facets" });
   let timer = null;
-  onCleanup(() => clearTimeout(timer));
+  scope.onCleanup(() => clearTimeout(timer));
   const input = spec.search ? h("input", { class: "input", type: "search", placeholder: spec.search, value: state.q || "", enterkeyhint: "search" }) : null;
   if (input) input.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(() => { state.q = input.value.trim(); setQuery({ q: state.q }); onChange(); }, 320); });
   const selects = h("div", { class: "facet-selects" });

@@ -1,8 +1,8 @@
-import { api, h, mount, fmt, toast, action, poll, setQuery, setTopActions } from "../app.js";
+import { api, h, mount, fmt, toast, action, setQuery, setTopActions } from "../app.js";
 import { openJob, statusBadge, modeBadge } from "./_shared.js";
 
 export default {
-  async render(root, r) {
+  async render(root, r, scope) {
     if (r.q.id) { openJob(r.q.id); setQuery({ id: "" }); }
     let kind = r.q.kind || "", status = r.q.status || "", loadGen = 0;
     const list = h("div", {});
@@ -16,8 +16,8 @@ export default {
     async function load() {
       const myGen = ++loadGen;
       let res;
-      try { res = await api(`/api/jobs?kind=${encodeURIComponent(kind)}&status=${encodeURIComponent(status)}&limit=120`); } catch (e) { if (myGen === loadGen && root.isConnected) mount(list, h("div", { class: "notice bad" }, e.message)); return; }
-      if (myGen !== loadGen || !root.isConnected) return;
+      try { res = await api(`/api/jobs?kind=${encodeURIComponent(kind)}&status=${encodeURIComponent(status)}&limit=120`); } catch (e) { if (myGen === loadGen && scope.alive()) mount(list, h("div", { class: "notice bad" }, e.message)); return; }
+      if (myGen !== loadGen || !scope.alive()) return;
       const running = res.jobs.filter(j => j.status === "running"), done = res.jobs.filter(j => j.status !== "running");
       const row = (j) => h("tr", { class: "click", onClick: () => openJob(j.id) },
         h("td", {}, statusBadge(j.status)), h("td", {}, h("div", { class: "b ellip", style: { maxWidth: "520px" } }, j.title), j.status === "running" && j.progress ? h("div", { class: "row small muted", style: { gap: "6px" } }, h("div", { class: "progress striped", style: { width: "120px" } }, h("div", { style: { width: (j.progress.pct ?? 100) + "%", opacity: j.progress.pct === null ? ".35" : "1" } })), j.progress.pct !== null ? `${j.progress.pct}%` : "", h("span", { class: "ellip xs", style: { maxWidth: "360px" } }, j.progress.last || "")) : h("div", { class: "muted xs ellip", style: { maxWidth: "520px" } }, j.command)),
@@ -27,6 +27,6 @@ export default {
       mount(list, h("div", { class: "section-title" }, `Running (${running.length})`), running.length ? table(running) : h("div", { class: "hint mb" }, "Nothing running."),
         h("div", { class: "section-title" }, `History (${done.length})`), done.length ? table(done) : h("div", { class: "empty" }, h("div", { class: "big" }, "▶"), "No jobs yet. Start one from Beets → Scripts, the Console, or any album page."));
     }
-    poll(load, 4000);
+    scope.poll(load, 4000);
   },
 };

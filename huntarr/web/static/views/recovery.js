@@ -10,12 +10,12 @@ const SORTS = [["artist", "Artist · album · track"], ["album", "Album"], ["tit
                ["added", "Recently added first"], ["size", "Largest first"]];
 
 export default {
-  async render(root, r) {
+  async render(root, r, scope) {
     const state = { q: r.q.q || "", sort: r.q.sort || "artist", fmt: r.q.fmt || "",
                     artist: r.q.artist || "", album_id: +(r.q.album_id || 0),
                     offset: 0, limit: 100 };
     const head = h("div", {}), filterHost = h("div", { class: "facets" }), body = h("div", {});
-    const searchInp = debouncedInput({
+    const searchInp = debouncedInput(scope, {
       placeholder: "Search artist, album or title",
       value: state.q,
       delay: 320,
@@ -159,8 +159,8 @@ export default {
       if (!res) mount(body, h("div", { class: "skel" }, h("div"), h("div"), h("div")));
       let next;
       try { next = await api("/api/recovery" + qs({ ...params(), offset: state.offset, limit: state.limit, refresh: refresh ? 1 : "" })); }
-      catch (e) { if (myGen === loadGen && root.isConnected) mount(body, h("div", { class: "notice bad" }, e.message)); return; }
-      if (myGen !== loadGen || !root.isConnected) return;
+      catch (e) { if (myGen === loadGen && scope.alive()) mount(body, h("div", { class: "notice bad" }, e.message)); return; }
+      if (myGen !== loadGen || !scope.alive()) return;
       res = next;
       paintHead();
       paintFilterControls();
