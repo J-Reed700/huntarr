@@ -34,7 +34,7 @@ from huntarr import beetcmd, blocklist, config as huntarr_config, domain, libque
 from huntarr.config import HuntarrConfig
 from huntarr.dockerctl import DockerClient, DockerError
 from huntarr.helpers.library_remove import (
-    HUGE, PRUNE_SUBDIR, RUN_ID_RE, Entry, Result, fingerprint, load_run, space_needed,
+    HUGE, PRUNE_SUBDIR, RUN_ID_RE, Entry, Manifest, Result, fingerprint, load_run, space_needed,
 )
 
 if TYPE_CHECKING:
@@ -544,22 +544,22 @@ def removals(cfg: HuntarrConfig, limit: int = 60) -> list[dict]:
 
 
 def _summary(m: dict) -> dict:
-    res = m.get("result") or {}
-    plan = m.get("plan") or {}
+    res = m.get(Manifest.RESULT) or {}
+    plan = m.get(Manifest.PLAN) or {}
     moved_count = res.get(Result.MOVED)
     if moved_count is None:
         moved_count = sum(1 for e in m.get(Entry.ITEMS, []) if e.get(Entry.DONE))
     return {
-        "id": m.get("id"), "job_id": m.get("job_id") or "",
-        "ts": m.get("ts"), "requested_by": m.get("requested_by"),
-        "reason": m.get("reason"), "artists": plan.get("artists", []),
+        "id": m.get(Manifest.ID), "job_id": m.get(Manifest.JOB_ID) or "",
+        "ts": m.get(Manifest.TS), "requested_by": m.get(Manifest.REQUESTED_BY),
+        "reason": m.get(Manifest.REASON), "artists": plan.get("artists", []),
         "tracks": res.get(Result.MOVED, len(m.get(Entry.ITEMS, []))),
         "moved_count": moved_count,
         "albums": res.get(Result.ALBUMS_REMOVED,
                           sum(1 for a in m.get(Entry.ALBUMS, []) if a.get(Entry.DONE))),
         "bytes": res.get(Result.BYTES, plan.get("bytes")), "errors": len(m.get(Entry.ERRORS, [])),
-        "undone_ts": m.get("undone_ts"),
-        "complete": bool(res), "targets": m.get("targets"),
+        "undone_ts": m.get(Manifest.UNDONE_TS),
+        "complete": bool(res), "targets": m.get(Manifest.TARGETS),
     }
 
 
