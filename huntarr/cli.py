@@ -316,6 +316,13 @@ def cmd_user(cfg: HuntarrConfig, args: argparse.Namespace) -> int:
     return 0
 
 
+# Housekeeping starts a run every 5 s and a run normally takes well under a
+# second; the slowest legitimate one (docker calls at their 30 s timeout, a
+# backlog of finalizers) takes a few minutes. 15 minutes without a finished
+# run means it is stuck, not slow.
+HOUSEKEEPING_STALE_S = 900
+
+
 def cmd_health(cfg: HuntarrConfig) -> int:
     """Compose healthcheck (`huntarr health`). Runs BEFORE logging setup.
 
@@ -323,7 +330,8 @@ def cmd_health(cfg: HuntarrConfig) -> int:
     with ``starting_until`` (boot + pass deadline + kill/timeout grace, i.e.
     the longest its first pass may take). Until then the heartbeat age is not
     a problem, as there is no fresh heartbeat before the first pass ends;
-    every other check still applies.
+    every other check still applies. One of them is housekeeping: unhealthy
+    when no run has finished for ``HOUSEKEEPING_STALE_S``.
     """
     problems: list[str] = []
     now = time.time()
@@ -368,6 +376,13 @@ def cmd_health(cfg: HuntarrConfig) -> int:
         problems.append(f"{failures} consecutive pass failures (last rc={sup.get('rc')})")
     if busy_streak >= pipeline.FAILURE_ALERT_AFTER + 1:
         problems.append(f"pass lock busy for {busy_streak} consecutive cycles")
+    try:
+        housekeeping_age = int(now - float(sup["housekeeping_ts"]))
+    except (KeyError, TypeError, ValueError):
+        housekeeping_age = None
+    if housekeeping_age is not None and housekeeping_age > HOUSEKEEPING_STALE_S:
+        problems.append(f"housekeeping last finished {housekeeping_age}s ago "
+                        f"(limit {HOUSEKEEPING_STALE_S}s)")
 
     st = storage.summary(cfg)
     if not st["ok"]:
@@ -381,6 +396,7 @@ def cmd_health(cfg: HuntarrConfig) -> int:
             "starting": starting,
             "consecutive_failures": failures,
             "lock_busy_streak": busy_streak,
+            "housekeeping_age_s": housekeeping_age,
             "storage": {
                 k: v.get("live")
                 for k, v in st.items()

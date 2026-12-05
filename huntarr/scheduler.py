@@ -137,13 +137,35 @@ class _Housekeeper:
             self._wake.clear()
 
 
-def _write_supervisor(cfg: HuntarrConfig, payload: dict[str, Any]) -> None:
-    path = cfg.state_dir / "supervisor.json"
-    try:
-        cfg.state_dir.mkdir(parents=True, exist_ok=True)
-        domain.atomic_write_json(path, payload, indent=None)
-    except OSError as exc:
-        log.warning("supervisor.json write failed: %s", exc)
+class _SupervisorFile:
+    """``supervisor.json``, read by ``huntarr health``. The main loop sets the
+    cycle state; the housekeeping thread stamps ``housekeeping_ts`` as each
+    run ends. Both write under one lock, and each write keeps the other's
+    part. The stamp starts at boot, so a first run that never ends shows too."""
+
+    def __init__(self, cfg: HuntarrConfig) -> None:
+        self._dir = cfg.state_dir
+        self._lock = threading.Lock()
+        self._cycle: dict[str, Any] = {}
+        self._housekeeping_ts = int(time.time())
+
+    def set_cycle(self, cycle: dict[str, Any]) -> None:
+        with self._lock:
+            self._cycle = cycle
+            self._write()
+
+    def housekeeping_done(self) -> None:
+        with self._lock:
+            self._housekeeping_ts = int(time.time())
+            self._write()
+
+    def _write(self) -> None:
+        payload = {**self._cycle, "housekeeping_ts": self._housekeeping_ts}
+        try:
+            self._dir.mkdir(parents=True, exist_ok=True)
+            domain.atomic_write_json(self._dir / "supervisor.json", payload, indent=None)
+        except OSError as exc:
+            log.warning("supervisor.json write failed: %s", exc)
 
 
 def _should_alert(streak: int, threshold: int) -> bool:
@@ -245,8 +267,8 @@ def run_forever() -> int:
     from huntarr.web.server import start_ui
 
     boot = time.time()
-    _write_supervisor(
-        cfg,
+    supervisor = _SupervisorFile(cfg)
+    supervisor.set_cycle(
         {
             "status": "starting",
             "ts": int(boot),
@@ -254,7 +276,12 @@ def run_forever() -> int:
         },
     )
     http_server = start_ui(cfg)
-    housekeeper = _Housekeeper(JOB_REFRESH_EVERY, lambda: _housekeep(cfg))
+
+    def housekeep() -> None:
+        _housekeep(cfg)
+        supervisor.housekeeping_done()
+
+    housekeeper = _Housekeeper(JOB_REFRESH_EVERY, housekeep)
 
     log.info(
         "huntarr %s starting | interval=%ss apply=%s spotify=%s slskd=%s",
@@ -320,8 +347,7 @@ def run_forever() -> int:
                 lock_busy_streak,
                 max(0, int(cfg.interval - elapsed)),
             )
-            _write_supervisor(
-                cfg,
+            supervisor.set_cycle(
                 {
                     "status": "running",
                     "ts": int(time.time()),

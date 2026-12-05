@@ -84,6 +84,9 @@ class SlowHousekeeping(unittest.TestCase):
             stalled = supervisor.is_alive()
             release.set()
             supervisor.join(5)
+            for thread in threading.enumerate():
+                if thread.name == "housekeeping":   # the released run stamps supervisor.json
+                    thread.join(5)
         self.assertFalse(stalled, "R1 MINOR-2: a hung housekeeping tick blocked shutdown")
         self.assertEqual(child.rc, -15, "the pass child was not terminated")
 
