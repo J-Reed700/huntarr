@@ -1,4 +1,4 @@
-import { api, h, mount, fmt, toast, errToast, action, setQuery, poll, confirm, link, qs, setTopActions, store, modal, ls, route } from "../app.js";
+import { api, h, mount, fmt, toast, errToast, action, setQuery, poll, confirm, link, qs, setTopActions, store, modal, ls, userKey, route } from "../app.js";
 import { openJob, statusBadge, modeBadge, logView, setLog, field, createTabs, quoteArg, confirmBeetsRun } from "./_shared.js";
 
 export default {
@@ -93,7 +93,7 @@ export default {
       rawInp.addEventListener("input", () => { lastPreview = null; paintActions(); });
       queryInp.addEventListener("input", () => { lastPreview = null; });
       posInp.addEventListener("input", () => { lastPreview = null; });
-      let hist = []; try { hist = JSON.parse(ls.get("beet_hist", "[]")); } catch { hist = []; }
+      let hist = []; try { hist = JSON.parse(ls.get(userKey("beet_hist"), "[]")); } catch { hist = []; }
       const paintPicker = () => (pickSel.value = cur.name, mount(picker, ...groups.map(g => h("div", {}, h("div", { class: "nav-group", style: { padding: "8px 6px 2px" } }, g), ...cmds.filter(c => c.group === g).map(c => h("div", { class: "nav-item" + (c === cur ? " active" : "") + (c.cls === "blocked" ? " muted" : ""), style: { padding: "5px 8px", fontSize: "13px" }, onClick: () => { cur = c; lastPreview = null; setQuery({ cmd: c.name }); paintPicker(); paintForm(); } }, c.title, h("span", { class: "cnt " + (c.cls === "mutate" ? "warn" : "") }, c.cls)))))));
       const flagEls = {};
       const paintForm = () => {
@@ -147,7 +147,7 @@ export default {
           const res = await confirmBeetsRun(b, "Apply");
           if (!res) return;
           const cmdline = res.argv ? "beet " + res.argv.map(quoteArg).join(" ") : (res.job?.title || "");
-          if (cmdline) { hist.unshift({ cmd: cmdline, ts: Date.now() / 1000 }); ls.set("beet_hist", JSON.stringify(hist.slice(0, 30))); paintHist(); }
+          if (cmdline) { hist.unshift({ cmd: cmdline, ts: Date.now() / 1000 }); ls.set(userKey("beet_hist"), JSON.stringify(hist.slice(0, 30))); paintHist(); }
           if (res.quick) { mount(preview, h("div", { class: "card" }, h("h3", {}, "Output", h("span", { class: "right" }, `exit ${res.exit_code}`)), logView(res.output || "(no output)", { tall: true }))); return; }
           if (res.ok) { toast("Job started", "ok"); openJob(res.job.id); } else toast(res.error, "bad");
         } catch (e) { errToast(e); }
