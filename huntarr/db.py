@@ -260,7 +260,8 @@ _COLUMN_MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("jobs", "finalize_error", "TEXT NOT NULL DEFAULT ''"),
 )
 
-# One-time data fixes that run only in the migration that adds the column.
+# One-time data fixes that run only in the migration that adds the column,
+# and commit with it (see ``_migrate_columns``).
 _COLUMN_BACKFILLS: dict[tuple[str, str], str] = {
     # Jobs finalized before the outbox columns existed carry meta.finalized_ts.
     ("jobs", "finalize_state"): (
@@ -271,6 +272,12 @@ _COLUMN_BACKFILLS: dict[tuple[str, str], str] = {
 
 
 def _migrate_columns(conn: sqlite3.Connection) -> None:
+    """Add the missing columns and run their backfills in one write
+    transaction, which the caller commits. A crash part-way leaves the
+    tables as they were, so the next open redoes the whole migration. The
+    write lock is taken before the columns are read, so two processes cannot
+    both add the same column."""
+    conn.execute("BEGIN IMMEDIATE")
     cols_by_table: dict[str, set[str]] = {}
     for table, col, col_def in _COLUMN_MIGRATIONS:
         if table not in cols_by_table:
@@ -278,15 +285,10 @@ def _migrate_columns(conn: sqlite3.Connection) -> None:
                 r[1] for r in conn.execute(f"PRAGMA table_info({table})")
             }
         if col not in cols_by_table[table]:
-            try:
-                conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {col_def}")
-            except sqlite3.OperationalError as exc:
-                if "duplicate column name" not in str(exc).lower():
-                    raise
-            else:
-                backfill = _COLUMN_BACKFILLS.get((table, col))
-                if backfill:
-                    conn.execute(backfill)
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {col_def}")
+            backfill = _COLUMN_BACKFILLS.get((table, col))
+            if backfill:
+                conn.execute(backfill)
             cols_by_table[table].add(col)
 
 
