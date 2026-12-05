@@ -1,5 +1,5 @@
 import { api, h, mount, fmt, toast, action, busy, sel, setQuery, setCrumbs, navigate, link, cover, artUrl, qs, confirm, refreshStatusSoon, setTopActions, promptText, ls, can, safeDecode, store } from "../app.js";
-import { openAlbum, openTrack, qualityBadge, covBar, wantBadge, modifyDialog, openJob, openMbArtist, removeDialog, blockButton, openRemoval, queueDownload, createTabs, statCard, debouncedInput, confirmBeetsRun, coverArtUrl } from "./_shared.js";
+import { openAlbum, openTrack, qualityBadge, covBar, wantBadge, modifyDialog, rematchDialog, openJob, openMbArtist, removeDialog, blockButton, openRemoval, queueDownload, createTabs, statCard, debouncedInput, confirmBeetsRun, coverArtUrl } from "./_shared.js";
 import { libraryArtists, followedRoster } from "./artists.js";
 import { facetBar, facetParams, groupView, applyGroupPick, selectAllButton } from "./_filters.js";
 
@@ -325,6 +325,7 @@ async function artistShelf(root, name) {
         h("button", { class: "btn sm", onClick: () => a.mbid ? openMbArtist(a.mbid, name) : navigate(link("discover", { q: name, kind: "artist" })) }, "Discography (MB)"),
         op ? h("button", { class: "btn sm", onClick: action(null, async () => { const r = await api("/api/library/beet", { action: "fetchart", artist: name }); if (r.ok) openJob(r.job.id); else toast(r.error, "bad"); }) }, "Fetch missing art") : null,
         op ? h("button", { class: "btn sm", onClick: () => modifyDialog({ query: artistQuery, album: true, current: { albumartist: name }, after: () => artistShelf(root, name) }) }, "Rename artist…") : null,
+        op ? h("button", { class: "btn sm" + (!a.mbid ? " primary" : ""), onClick: () => rematchDialog({ kind: "artist", artist: name, currentMbid: a.mbid || "", after: (picked) => { const next = (picked?.name || name).trim(); history.replaceState(history.state, "", link("library", {}, "artist", next)); if (root.isConnected) artistShelf(root, next); } }) }, "Re-match MB…") : null,
         op ? h("a", { class: "btn sm ghost", href: link("beets", { tab: "console", cmd: "list", query: artistQuery }) }, "Console") : null,
         h("button", { class: "btn sm", title: "every file by this artist as one zip", onClick: action(null, async () => { await queueDownload({ title: name, artists: [name] }); }) }, "Download all"),
         a.blocked ? h("span", { class: "badge bad", title: "future imports of this albumartist are quarantined" }, "blocked") : null,

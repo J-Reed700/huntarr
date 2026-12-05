@@ -28,8 +28,9 @@ import threading
 import time
 import zlib
 from collections import Counter
+from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Protocol
 
 from huntarr import blocklist, config as huntarr_config, domain, libquery
 from huntarr.config import HuntarrConfig
@@ -44,20 +45,23 @@ PRUNE_SUBDIR = "library_prune"
 HUGE = 5000                       # mirrors the script's --allow-huge cap
 TYPED_CONFIRM_TRACKS = 30         # UI: ask to type the name above this
 
-_HELPER_BOOTSTRAP = (
-    "import base64,os,sys,zlib;"
-    "ns={'__name__':'__main__','__file__':'<huntarr:library_remove>'};"
-    "exec(compile(zlib.decompress(base64.b64decode(os.environ.pop('_HUNTARR_HELPER_B64'))),ns['__file__'],'exec'),ns)"
-)
-_BUNDLED_HELPER_B64: str | None = None
+_BUNDLED_CACHE: dict[str, str] = {}
 
 
-def _bundled_removal_b64() -> str:
-    global _BUNDLED_HELPER_B64
-    if _BUNDLED_HELPER_B64 is None:
-        src = (Path(__file__).resolve().parent / "helpers" / "library_remove.py").read_bytes()
-        _BUNDLED_HELPER_B64 = base64.b64encode(zlib.compress(src, 9)).decode("ascii")
-    return _BUNDLED_HELPER_B64
+def _bundled_helper_spec(script_name: str, env_key: str) -> tuple[str, dict[str, str]]:
+    """Return ``(bootstrap_code, env)`` for executing a bundled helper inside beets."""
+    b64 = _BUNDLED_CACHE.get(script_name)
+    if b64 is None:
+        src = (Path(__file__).resolve().parent / "helpers" / script_name).read_bytes()
+        b64 = base64.b64encode(zlib.compress(src, 9)).decode("ascii")
+        _BUNDLED_CACHE[script_name] = b64
+    tag = script_name.removesuffix(".py")
+    bootstrap = (
+        "import base64,os,sys,zlib;"
+        f"ns={{'__name__':'__main__','__file__':'<huntarr:{tag}>'}};"
+        f"exec(compile(zlib.decompress(base64.b64decode(os.environ.pop({env_key!r}))),ns['__file__'],'exec'),ns)"
+    )
+    return bootstrap, {env_key: b64}
 
 
 def _uses_external_removal_script(cfg: HuntarrConfig) -> bool:
@@ -72,8 +76,9 @@ def _removal_exec_spec(
     py = huntarr_config.beets_python_bin(cfg)
     if _uses_external_removal_script(cfg):
         return [py, huntarr_config.beets_job_script(cfg, "library_remove.py"), *extra_args], None, False
+    bootstrap, env = _bundled_helper_spec("library_remove.py", "_HUNTARR_HELPER_B64")
     argv = [
-        py, "-c", _HELPER_BOOTSTRAP,
+        py, "-c", bootstrap,
         "--music-root", str(getattr(cfg, "beets_music_root", None) or cfg.music_root),
         "--quarantine-root", huntarr_config.beets_quarantine_root_str(cfg),
     ]
@@ -81,7 +86,7 @@ def _removal_exec_spec(
     if fstype:
         argv += ["--required-fstype", fstype]
     argv += extra_args
-    return argv, {"_HUNTARR_HELPER_B64": _bundled_removal_b64()}, True
+    return argv, env, True
 
 
 def _parse_result_json(text: str) -> dict | None:
@@ -393,15 +398,49 @@ def _finish_undo(cfg: HuntarrConfig, job: dict, meta: dict) -> None:
     blocklist.invalidate()
 
 
+def _finish_rematch(cfg: HuntarrConfig, job: dict, meta: dict) -> None:
+    if job.get("mode") != "apply":
+        return
+    _invalidate_library()
+    who = meta.get("requested_by") or "ui"
+    rkind = meta.get("rematch_kind") or "album"
+    label = meta.get("label") or rkind
+    mbid = meta.get("mbid") or ""
+    from huntarr.state import HuntarrState
+
+    with HuntarrState(cfg.state_db) as st:
+        if job.get("status") == "ok":
+            if rkind == "artist":
+                old_a = meta.get("artist") or ""
+                new_a = meta.get("new_name") or ""
+                if old_a and new_a:
+                    st.sync_renamed_artist(old_a, new_a, mbid)
+                    st.rename_want_artist(old_a, new_a)
+            st.log_event("rematch", label, mbid, f"{rkind} re-matched by {who}")
+        else:
+            why = f"job {job.get('status')}" + (
+                f" (exit {job.get('exit_code')})" if job.get("exit_code") is not None else ""
+            )
+            st.log_event("rematch_failed", label, mbid, f"{rkind} re-match failed ({why}) · by {who}")
+
+
+def on_beet_job(_jobs: Jobs, job: dict) -> None:
+    """Finalizer for kind='beet': invalidate library caches once mutations finish."""
+    if job.get("mode") == "apply":
+        _invalidate_library()
+
+
 def on_library_job(jobs: Jobs, job: dict) -> None:
     """Finalizer for kind="library": the confirm/compensate half of
-    start_removal and start_undo. Wired into Jobs from Layer 5 composition roots."""
+    start_removal, start_undo, and start_rematch. Wired into Jobs from Layer 5 composition roots."""
     meta = job.get("meta") or {}
     op = meta.get("op")
     if op == "remove":
         _finish_removal(jobs.cfg, job, meta)
     elif op == "undo":
         _finish_undo(jobs.cfg, job, meta)
+    elif op == "rematch":
+        _finish_rematch(jobs.cfg, job, meta)
 
 
 # --------------------------------------------------------------------------
@@ -680,19 +719,187 @@ def blocklist_delta_for_wants(cfg: HuntarrConfig, names: list[str]) -> int:
         return st.drop_wants_for_blocked(norm_keys)
 
 
+class RematchSpec(Protocol):
+    """Typed, self-validating target specification for a MusicBrainz re-match job."""
+    kind: str
+    mbid: str
+
+    def exclusive_key(self) -> str: ...
+    def to_argv(self) -> list[str]: ...
+    def to_meta(self) -> dict: ...
+
+
+@dataclass(frozen=True)
+class AlbumRematch:
+    album_id: int
+    mbid: str
+    from_scratch: bool = False
+    allow_unmatched: bool = False
+    fetch_art: bool = True
+    move: bool = True
+    kind: str = "album"
+
+    def __post_init__(self) -> None:
+        if int(self.album_id) <= 0:
+            raise ValueError("album_id must be positive")
+
+    def exclusive_key(self) -> str:
+        return f"rematch:album:{self.album_id}"
+
+    def to_argv(self) -> list[str]:
+        args = ["--mode=album", f"--mbid={self.mbid}", f"--album-id={int(self.album_id)}"]
+        if self.move:
+            args.append("--move")
+        if self.fetch_art:
+            args.append("--fetch-art")
+        if self.from_scratch:
+            args.append("--from-scratch")
+        if self.allow_unmatched:
+            args.append("--allow-unmatched")
+        return args
+
+    def to_meta(self) -> dict:
+        return {"album_id": int(self.album_id)}
+
+
+@dataclass(frozen=True)
+class TrackRematch:
+    item_id: int
+    mbid: str
+    title: str = ""
+    artist: str = ""
+    artist_id: str = ""
+    album: str = ""
+    year: int = 0
+    release_id: str = ""
+    rgid: str = ""
+    update_album: bool = False
+    move: bool = True
+    kind: str = "track"
+
+    def __post_init__(self) -> None:
+        if int(self.item_id) <= 0:
+            raise ValueError("item_id must be positive")
+
+    def exclusive_key(self) -> str:
+        return f"rematch:track:{self.item_id}"
+
+    def to_argv(self) -> list[str]:
+        args = ["--mode=track", f"--mbid={self.mbid}", f"--item-id={int(self.item_id)}"]
+        if self.move:
+            args.append("--move")
+        for flag, val in (
+            ("--title", self.title),
+            ("--track-artist", self.artist),
+            ("--artist-id", self.artist_id),
+        ):
+            if val:
+                args.append(f"{flag}={val}")
+        if self.update_album:
+            args.append("--update-album")
+            for flag, val in (
+                ("--album", self.album),
+                ("--year", str(int(self.year)) if self.year else ""),
+                ("--release-id", self.release_id),
+                ("--rgid", self.rgid),
+            ):
+                if val:
+                    args.append(f"{flag}={val}")
+        return args
+
+    def to_meta(self) -> dict:
+        return {"item_id": int(self.item_id)}
+
+
+@dataclass(frozen=True)
+class ArtistRematch:
+    artist: str
+    new_name: str
+    mbid: str
+    sort_name: str = ""
+    fetch_art: bool = True
+    move: bool = True
+    kind: str = "artist"
+
+    def __post_init__(self) -> None:
+        if not self.artist or not self.artist.strip() or not self.new_name.strip():
+            raise ValueError("artist and new_name are required")
+
+    def exclusive_key(self) -> str:
+        return f"rematch:artist:{self.artist.casefold()}"
+
+    def to_argv(self) -> list[str]:
+        args = [
+            "--mode=artist",
+            f"--mbid={self.mbid}",
+            f"--artist={self.artist}",
+            f"--new-name={self.new_name.strip()}",
+        ]
+        if self.sort_name.strip():
+            args.append(f"--sort-name={self.sort_name.strip()}")
+        if self.move:
+            args.append("--move")
+        if self.fetch_art:
+            args.append("--fetch-art")
+        return args
+
+    def to_meta(self) -> dict:
+        return {"artist": self.artist, "new_name": self.new_name.strip()}
+
+
+def start_rematch(
+    cfg: HuntarrConfig,
+    jobs: Jobs,
+    spec: RematchSpec,
+    *,
+    label: str,
+    apply: bool = False,
+    requested_by: str = "",
+) -> dict:
+    """Launch a tracked beets-container job for any RematchSpec."""
+    py = huntarr_config.beets_python_bin(cfg)
+    bootstrap, env = _bundled_helper_spec("library_rematch.py", "_HUNTARR_REMATCH_B64")
+    extra = spec.to_argv()
+    if not apply:
+        extra.append("--dry-run")
+    return jobs.start_beets(
+        kind="library",
+        title=f"rematch ({spec.kind}) · {label}",
+        argv=[py, "-c", bootstrap, *extra],
+        mode="apply" if apply else "dry-run",
+        meta={
+            "op": "rematch",
+            "cmd": "rematch",
+            "rematch_kind": spec.kind,
+            "mbid": spec.mbid,
+            "label": label,
+            "requested_by": requested_by or None,
+            **spec.to_meta(),
+        },
+        exclusive=spec.exclusive_key(),
+        env=env,
+    )
+
+
 __all__ = [
+    "AlbumRematch",
+    "ArtistRematch",
     "HUGE",
+    "RematchSpec",
     "TYPED_CONFIRM_TRACKS",
+    "TrackRematch",
     "blocklist_delta_for_wants",
     "blocklist_edit",
     "blocklist_view",
     "job_result",
+    "on_beet_job",
     "on_library_job",
     "plan_park_keys",
     "removal",
     "removal_preflight",
     "removal_plan",
     "removals",
+    "start_rematch",
     "start_removal",
     "start_undo",
 ]

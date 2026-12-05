@@ -29,7 +29,29 @@ export default {
           parked ? h("button", { class: "btn sm", onClick: action(null, async () => { const r = await api("/api/automation/program", { program: name, action: "resume" }); toast(`${r.resumed} resumed`, "ok"); automation(out, alive); refreshStatusSoon(); }) }, "Resume") : null,
           (open || parked) ? h("button", { class: "btn sm danger", onClick: action(null, async () => { if (await confirm({ title: `Clear all ${name} wants?`, body: "Done wants stay. Everything open or parked becomes skipped.", ok: "Clear", danger: true, typed: name })) { const r = await api("/api/automation/program", { program: name, action: "clear" }); toast(`${r.cleared} cleared`); automation(out, alive); refreshStatusSoon(); } }) }, "Clear") : null)); };
       const knob = (key, label, hint) => { const spec = lim[key]; const inp = h("input", { class: "input sm", type: "number", value: s[key], min: spec?.[0], max: spec?.[1], style: { maxWidth: "120px" } }); inp.addEventListener("change", action(null, async () => { const r = await api("/api/automation/settings", { [key]: +inp.value }); toast(`${label} → ${r.applied[key]}`, "ok"); })); return field(label, inp, hint + (spec ? ` (${spec[0]}–${spec[1]})` : "")); };
-      const boolKnob = (key, label, hint) => { const t = h("button", { class: "toggle" + (s[key] ? " on" : ""), onClick: action(null, async (e) => { const btn = e.currentTarget; const on = !btn.classList.contains("on"); await api("/api/automation/settings", { [key]: on }); btn.classList.toggle("on", on); toast(`${label} ${on ? "on" : "off"}`, "ok"); }) }); return h("div", { class: "toggle-row" }, t, h("div", {}, h("div", { class: "lbl" }, label), h("div", { class: "sub" }, hint))); };
+      const boolKnob = (key, label, hint) => { const t = h("button", { class: "toggle" + (s[key] ? " on" : ""), onClick: action(null, async (e) => { const btn = e.currentTarget; const on = !btn.classList.contains("on"); await api("/api/automation/settings", { [key]: on }); s[key] = on; btn.classList.toggle("on", on); toast(`${label} ${on ? "on" : "off"}`, "ok"); }) }); return h("div", { class: "toggle-row" }, t, h("div", {}, h("div", { class: "lbl" }, label), h("div", { class: "sub" }, hint))); };
+      const priPresets = [
+        ["slskd,prowlarr,ytmusic", "Soulseek (slskd) → Prowlarr → YouTube Music (lossless first, default)"],
+        ["ytmusic,slskd,prowlarr", "YouTube Music → Soulseek (slskd) → Prowlarr (YouTube first, fast)"],
+        ["prowlarr,slskd,ytmusic", "Prowlarr → Soulseek (slskd) → YouTube Music (torrents first)"],
+        ["slskd,ytmusic,prowlarr", "Soulseek (slskd) → YouTube Music → Prowlarr"],
+        ["ytmusic,prowlarr,slskd", "YouTube Music → Prowlarr → Soulseek (slskd)"],
+        ["prowlarr,ytmusic,slskd", "Prowlarr → YouTube Music → Soulseek (slskd)"],
+      ];
+      const curPri = Array.isArray(s.provider_priority) ? s.provider_priority.join(",") : (s.provider_priority || "slskd,prowlarr,ytmusic");
+      const priOpts = priPresets.some(([v]) => v === curPri) ? priPresets : [...priPresets, [curPri, curPri.split(",").join(" → ")]];
+      const priSel = h("select", { class: "select", style: { maxWidth: "540px" } }, ...priOpts.map(([v, lbl]) => h("option", { value: v, selected: v === curPri }, lbl)));
+      priSel.addEventListener("change", action(null, async () => {
+        const r = await api("/api/automation/settings", { provider_priority: priSel.value });
+        const arr = Array.isArray(r.applied.provider_priority) ? r.applied.provider_priority : String(r.applied.provider_priority).split(",");
+        if (arr[0] === "ytmusic" && !s.ytmusic_fallback) {
+          toast(`Priority saved (${arr.join(" → ")}) — enable YouTube Music fallback above so it runs!`, "warn");
+        } else if (arr[0] === "prowlarr" && !s.prowlarr_fallback) {
+          toast(`Priority saved (${arr.join(" → ")}) — enable Prowlarr fallback above so it runs!`, "warn");
+        } else {
+          toast(`Provider priority → ${arr.join(" → ")}`, "ok");
+        }
+      }));
       mount(out,
         h("div", { class: "notice " + (a.apply ? "good" : "warn") + " mb" }, h("div", { class: "body" }, h("b", {}, a.apply ? "LIVE. " : "SHADOW. "), a.apply ? "Passes enqueue downloads and write playlists." : "Passes search and log but enqueue nothing. Flip the pill in the top bar to go live.")),
         h("div", { class: "grid c2 mb" },
@@ -37,13 +59,15 @@ export default {
           prog("Lossless upgrades", "Lossy-only albums become lowest-priority wants that only accept lossless candidates. Retire when the same beets album row holds lossless files; nightly dedup keeps the best master.", progCtl("upgrade", p.upgrade, p.upgrade_candidates)),
           prog("Release watch", `${p.release_watch.followed} followed artists checked every ${p.release_watch.check_hours}h on MusicBrainz; new releases matching each artist's type profile auto-want.`, h("a", { class: "btn sm", href: "#/artists" }, "Manage artists")),
           prog("Spotify hunts", `${p.playlist_hunts} playlists hunting. Saved albums ${p.spotify_sync.want_sources.includes("saved_albums") ? "auto-want" : "do not auto-want"} (HUNTARR_WANT_SOURCES).`, h("a", { class: "btn sm", href: "#/spotify" }, "Spotify tab")),
-          prog("Prowlarr fallback", `After ${s.prowlarr_after_misses} straight Soulseek misses, search Prowlarr's audio indexers (torrent + usenet); the grab lands in your configured downloads directory for the watcher. ${p.prowlarr.configured ? "" : "PROWLARR_API_KEY not set."}`, h("div", { class: "stack" }, boolKnob("prowlarr_fallback", "Enabled", "Soulseek is always tried first"), knob("prowlarr_after_misses", "After misses", "consecutive Soulseek misses before asking Prowlarr"))),
-          prog("YouTube Music fallback", `Last-resort official album/single download via yt-dlp after ${s.ytmusic_after_misses} misses (never runs on lossless upgrades). ${p.ytmusic?.configured ? `Drops into ${p.ytmusic.drop_dir}.` : "Mount HUNTARR_YTMUSIC_DROP_DIR to enable."}`, h("div", { class: "stack" }, boolKnob("ytmusic_fallback", "Enabled", "Only after Soulseek + Prowlarr miss"), knob("ytmusic_after_misses", "After misses", "misses before trying YouTube Music"), knob("ytmusic_max_per_pass", "Max grabs / pass", "polite per-pass YouTube cap"), h("a", { class: "btn sm", href: "#/settings?tab=ytmusic" }, "YouTube account & Premium →"))),
+          prog("Prowlarr fallback", `After ${s.prowlarr_after_misses} straight Soulseek misses, search Prowlarr's audio indexers (torrent + usenet); the grab lands in your configured downloads directory for the watcher. ${p.prowlarr.configured ? "" : "PROWLARR_API_KEY not set."}`, h("div", { class: "stack" }, boolKnob("prowlarr_fallback", "Enabled", "Soulseek is always tried first unless Provider priority puts Prowlarr ahead"), knob("prowlarr_after_misses", "After misses", "consecutive Soulseek misses before asking Prowlarr"))),
+          prog("YouTube Music fallback", `Official album/single download via yt-dlp (never runs on lossless upgrades). ${p.ytmusic?.configured ? `Drops into ${p.ytmusic.drop_dir}.` : "Mount HUNTARR_YTMUSIC_DROP_DIR to enable."}`, h("div", { class: "stack" }, boolKnob("ytmusic_fallback", "Enabled", "Fallback after misses (or primary when Provider priority puts YouTube first)"), knob("ytmusic_after_misses", "After misses", "misses before trying YouTube Music when used as fallback"), knob("ytmusic_max_per_pass", "Max grabs / pass", "polite per-pass YouTube cap"), h("a", { class: "btn sm", href: "#/settings?tab=ytmusic" }, "YouTube account & Premium →"))),
           prog("Housekeeping", `Weekly in-pass reseed keeps gapfill/upgrade fresh once started (last ${p.last_reseed_age_days ?? "—"} d ago). huntarr.db is snapshotted daily to /state/backups.`, h("a", { class: "btn sm", href: "#/settings?tab=system" }, "Backups"))),
         h("div", { class: "section-title" }, "Tuning"),
-        h("div", { class: "card" }, h("div", { class: "grid c3" },
-          knob("interval", "Pass interval (s)", "scheduler cadence"), knob("max_grabs_per_pass", "Max grabs / pass", "avalanche guard"), knob("min_bitrate", "Min bitrate (kbps)", "lossy floor; 0 = off"),
-          knob("max_attempts", "Max grab attempts", "before exhausted"), knob("search_miss_cap", "Search-miss cap", "candidate-less searches before 'unfindable'")),
+        h("div", { class: "card" },
+          h("div", { class: "mb" }, field("Provider priority", priSel, "Order providers are tried during each hunt pass. Lossless upgrades always skip YouTube Music.")),
+          h("div", { class: "grid c3" },
+            knob("interval", "Pass interval (s)", "scheduler cadence"), knob("max_grabs_per_pass", "Max grabs / pass", "avalanche guard"), knob("min_bitrate", "Min bitrate (kbps)", "lossy floor; 0 = off"),
+            knob("max_attempts", "Max grab attempts", "before exhausted"), knob("search_miss_cap", "Search-miss cap", "candidate-less searches before 'unfindable'")),
           h("div", { class: "mt" }, boolKnob("prefer_lossless", "Prefer lossless", "rank lossless candidates first")),
           h("details", { class: "acc mt" }, h("summary", {}, "Env-only settings (read-only)"), h("div", { class: "acc-body" }, h("dl", { class: "kv small" }, ...Object.entries(a.readonly).flatMap(([k, v]) => [h("dt", {}, k), h("dd", { class: "mono" }, String(v))]))))));
     }
@@ -118,7 +142,7 @@ export default {
                 fileInp,
                 h("button", { class: "btn ml-auto", onClick: action(null, async () => {
                   const r = await api("/api/ytmusic/test", {});
-                  toast(r.ok ? (r.premium ? `Premium verified: ${r.max_audio}` : `Connected (free): ${r.max_audio}`) : `Probe failed: ${r.error}`, r.ok && r.premium ? "ok" : r.ok ? "warn" : "bad", 6000);
+                  toast(r.ok ? (r.premium ? `Premium verified: ${r.max_audio}` : `${r.signed_in ? "Connected" : "Not signed in"} (free): ${r.max_audio}`) : `Probe failed: ${r.error}`, r.ok && r.premium ? "ok" : r.ok ? "warn" : "bad", 6000);
                   ytmusic(out, alive);
                 }) }, "Test Premium quality")))),
           h("div", { class: "card" },

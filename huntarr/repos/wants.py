@@ -220,6 +220,21 @@ class WantsRepo:
         ).fetchall()
         return [_row_to_want(r) for r in rows]
 
+    def eligible_for_ytmusic(self, min_misses: int, limit: int) -> list[Want]:
+        """Return wanted non-upgrade items that already met the YouTube Music miss threshold."""
+        if limit <= 0:
+            return []
+        now = int(time.time())
+        rows = self._db.execute(
+            "SELECT * FROM wants WHERE status='wanted'"
+            " AND source != 'upgrade'"
+            " AND search_misses >= ?"
+            " AND (next_attempt_ts <= ? OR drop_window_until > ?)"
+            " ORDER BY priority, search_misses DESC, created_ts LIMIT ?",
+            (max(0, int(min_misses)), now, now, limit),
+        ).fetchall()
+        return [_row_to_want(r) for r in rows]
+
     def set_priority(self, spotify_album_id: str, priority: int) -> bool:
         cur = self._db.execute(
             "UPDATE wants SET priority=? WHERE spotify_album_id=?",
@@ -343,6 +358,79 @@ class WantsRepo:
         )
         self._db.commit()
         return cur.rowcount > 0
+
+    def requeue_exhausted(
+        self,
+        *,
+        exclude_upgrades: bool = False,
+        reset_searches: bool = False,
+        max_search_misses: int | None = None,
+        min_search_misses: int | None = None,
+        source: str = "",
+    ) -> int:
+        """Atomically move ``exhausted`` wants back to ``wanted`` in one transaction.
+
+        When *reset_searches* is False and *max_search_misses* is provided (e.g.
+        ``search_miss_cap - 1``), clamps ``search_misses`` to that ceiling so
+        ``reconcile()`` does not immediately re-exhaust them. When
+        *min_search_misses* is also provided, raises non-upgrade search-exhausted
+        wants (excluding grab-exhausted wants that had ``search_misses == 0``) to
+        that floor so fallback providers trigger immediately.
+        """
+        now = int(time.time())
+        args: list[Any] = []
+        if reset_searches:
+            misses_expr = "0"
+        elif max_search_misses is not None and min_search_misses is not None:
+            lo = max(0, int(min_search_misses))
+            hi = max(lo, int(max_search_misses))
+            misses_expr = (
+                "CASE WHEN source='upgrade'"
+                " THEN MIN(search_misses, ?)"
+                " ELSE MIN(MAX(search_misses, ?), ?) END"
+            )
+            args.extend([hi, lo, hi])
+        elif max_search_misses is not None:
+            misses_expr = "MIN(search_misses, ?)"
+            args.append(max(0, int(max_search_misses)))
+        elif min_search_misses is not None:
+            misses_expr = (
+                "CASE WHEN source='upgrade'"
+                " THEN search_misses ELSE MAX(search_misses, ?) END"
+            )
+            args.append(max(0, int(min_search_misses)))
+        else:
+            misses_expr = "search_misses"
+        args.append(now)
+        where = "status='exhausted'"
+        if exclude_upgrades:
+            where += " AND source != 'upgrade'"
+        if source:
+            where += " AND source = ?"
+            args.append(source)
+        with self._db.transaction():
+            cur = self._db.execute(
+                f"UPDATE wants SET status='wanted', next_attempt_ts=0, attempts=0,"
+                f" search_misses={misses_expr},"
+                f" grabbed_ts=NULL, grabbed_username=NULL, grabbed_dir=NULL,"
+                f" parked_prev_status='', note='requeued exhausted via ui', updated_ts=?"
+                f" WHERE {where}",
+                args,
+            )
+            return cur.rowcount
+
+    def rename_want_artist(self, old_name: str, new_name: str) -> int:
+        """Sync open want artist names when an artist is re-matched in beets."""
+        if not old_name or not new_name or old_name == new_name:
+            return 0
+        cur = self._db.execute(
+            "UPDATE wants SET artist=?, updated_ts=?"
+            " WHERE (artist=? OR TRIM(artist)=? COLLATE NOCASE)"
+            " AND status IN ('wanted', 'grabbed', 'exhausted')",
+            (new_name, int(time.time()), old_name, old_name.strip()),
+        )
+        self._db.commit()
+        return cur.rowcount
 
     def want_id_by_key(self, spotify_album_id: str) -> int | None:
         row = self._db.execute(
