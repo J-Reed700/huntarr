@@ -66,6 +66,9 @@ PRIORITY_DEFAULT = 0
 PRIORITY_MIN = -1000
 PRIORITY_MAX = 100
 
+# Open wants: still to be acquired — neither done nor dismissed (skipped).
+OPEN_STATUSES = ("wanted", "grabbed", "exhausted")
+
 _FEAT_RE = re.compile(
     r"\s*[(\[]\s*(?:feat\.?|ft\.?|featuring)\b.*$|"
     r"\s+(?:feat\.?|ft\.?|featuring)(?=\s|\.|$).*$",
@@ -441,6 +444,7 @@ __all__ = [
     "LOSSLESS_EXTENSIONS",
     "LOSSLESS_FORMATS",
     "LOSSLESS_SQL",
+    "OPEN_STATUSES",
     "PRIORITY_DEFAULT",
     "PRIORITY_MAX",
     "PRIORITY_MIN",
