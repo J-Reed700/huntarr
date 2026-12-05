@@ -44,6 +44,9 @@ _WANTED_BY_A_SOURCE = (
     " OR EXISTS (SELECT 1 FROM want_sources s WHERE s.want_id = wants.id"
     f" AND {_ACTIVE_SQL}))"
 )
+# Open, or parked for lack of an active source (bind domain.SOURCE_PARK_NOTE): a want
+# that a source may still hunt, so a block or a removal must reach it too.
+_LIVE = f"(status IN ({_OPEN}) OR (status='skipped' AND note=?))"
 _LINKED_LIKE = (
     "EXISTS (SELECT 1 FROM want_sources s WHERE s.want_id = wants.id"
     f" AND {_LABEL_SQL} LIKE ? ESCAPE '\\')"
@@ -401,8 +404,15 @@ class WantsRepo:
         return changed
 
     def open_drop_window(self, want_id: int, seconds: int) -> None:
+        """Hunt a fresh release every pass for ``seconds``; an exhausted want for the
+        album is hunted afresh."""
         self._db.execute(
-            "UPDATE wants SET drop_window_until=?, next_attempt_ts=0 WHERE id=?",
+            "UPDATE wants SET drop_window_until=?, next_attempt_ts=0,"
+            " attempts=CASE WHEN status='exhausted' THEN 0 ELSE attempts END,"
+            " search_misses=CASE WHEN status='exhausted' THEN 0 ELSE search_misses END,"
+            " note=CASE WHEN status='exhausted' THEN '' ELSE note END,"
+            " status=CASE WHEN status='exhausted' THEN 'wanted' ELSE status END"
+            " WHERE id=?",
             (int(time.time()) + seconds, want_id),
         )
         self._db.commit()
@@ -486,34 +496,36 @@ class WantsRepo:
     ) -> bool:
         """End a claim (a grab never sent, or one that failed) only while the want is
         still claimed by that same username/dir; a concurrent drop, retry or newer grab is
-        left alone. ``retry_in`` seconds delays the next hunt. A want sent back to the
-        queue that no linked source still wants is parked instead (ACQ-10)."""
+        left alone. ``retry_in`` seconds delays the next hunt."""
         now = int(time.time())
-        with self._db.transaction():
-            cur = self._db.execute(
-                "UPDATE wants SET status=?, updated_ts=?,"
-                " next_attempt_ts=COALESCE(?, next_attempt_ts),"
-                " grabbed_ts=NULL, grabbed_username=NULL, grabbed_dir=NULL"
-                " WHERE id=? AND status='grabbed'"
-                " AND grabbed_username IS ? AND grabbed_dir IS ?",
-                (
-                    _check_status(to_status),
-                    now,
-                    None if retry_in is None else now + retry_in,
-                    want_id,
-                    username,
-                    dir_,
-                ),
-            )
-            if not cur.rowcount:
-                return False
-            if to_status == "wanted":
-                self._db.execute(
-                    "UPDATE wants SET status='skipped', note=?"
-                    f" WHERE id=? AND NOT {_WANTED_BY_A_SOURCE}",
-                    (domain.SOURCE_PARK_NOTE, want_id),
-                )
-        return True
+        cur = self._db.execute(
+            "UPDATE wants SET status=?, updated_ts=?,"
+            " next_attempt_ts=COALESCE(?, next_attempt_ts),"
+            " grabbed_ts=NULL, grabbed_username=NULL, grabbed_dir=NULL"
+            " WHERE id=? AND status='grabbed'"
+            " AND grabbed_username IS ? AND grabbed_dir IS ?",
+            (
+                _check_status(to_status),
+                now,
+                None if retry_in is None else now + retry_in,
+                want_id,
+                username,
+                dir_,
+            ),
+        )
+        self._db.commit()
+        return cur.rowcount > 0
+
+    def park_if_unsourced(self, want_id: int) -> bool:
+        """Park a queued want that no linked source wants any more (its artist unfollowed,
+        its playlists' hunt off while it was grabbed), as park_source parks (ACQ-10)."""
+        cur = self._db.execute(
+            "UPDATE wants SET status='skipped', note=?, updated_ts=?"
+            f" WHERE id=? AND status='wanted' AND NOT {_WANTED_BY_A_SOURCE}",
+            (domain.SOURCE_PARK_NOTE, int(time.time()), want_id),
+        )
+        self._db.commit()
+        return cur.rowcount > 0
 
     def set_grab_dir(self, want_id: int, username: str, claimed_dir: str, dir_: str) -> bool:
         """Record where a claimed grab landed, only while the want is still claimed by it."""
@@ -764,8 +776,7 @@ class WantsRepo:
         if not norm_keys:
             return 0
         rows = self._db.execute(
-            "SELECT id, artist FROM wants"
-            f" WHERE status IN ({_OPEN})"
+            f"SELECT id, artist FROM wants WHERE {_LIVE}", (domain.SOURCE_PARK_NOTE,)
         ).fetchall()
         ids = [
             r["id"]
@@ -784,38 +795,43 @@ class WantsRepo:
             )
 
     def park_wants(self, artists: list[str], keys: list[str], note: str) -> int:
+        """Park (under ``note``) the wants a removal job takes away, including ones parked
+        for lack of an active source, so no source brings them back."""
         now = int(time.time())
         with self._db.transaction():
             n = 0
             if artists:
                 n += self._db.chunked_exec(
                     "UPDATE wants SET parked_prev_status=status, status='skipped',"
-                    " updated_ts=?, note=?"
-                    f" WHERE status IN ({_OPEN})"
+                    f" updated_ts=?, note=? WHERE {_LIVE}"
                     " AND artist IN ({ph})",
-                    (now, note),
+                    (now, note, domain.SOURCE_PARK_NOTE),
                     artists,
                 )
             if keys:
                 n += self._db.chunked_exec(
                     "UPDATE wants SET parked_prev_status=status, status='skipped',"
-                    " updated_ts=?, note=?"
-                    f" WHERE status IN ({_OPEN})"
+                    f" updated_ts=?, note=? WHERE {_LIVE}"
                     " AND id IN ({ph})",
-                    (now, note),
+                    (now, note, domain.SOURCE_PARK_NOTE),
                     self._ids_for_keys(keys),
                 )
             return n
 
     def restore_parked(self, note: str) -> int:
+        """Hand back what a failed removal parked: each want to its earlier status, a
+        source-parked one to its sources (queued if one is active again)."""
+        source_parked = f"parked_prev_status = 'skipped' AND NOT {_WANTED_BY_A_SOURCE}"
         cur = self._db.execute(
             "UPDATE wants"
-            " SET status = CASE WHEN parked_prev_status != '' THEN parked_prev_status ELSE 'wanted' END,"
+            f" SET status = CASE WHEN {source_parked} THEN 'skipped'"
+            "                    WHEN parked_prev_status IN ('', 'skipped') THEN 'wanted'"
+            "                    ELSE parked_prev_status END,"
+            f"     note = CASE WHEN {source_parked} THEN ? ELSE '' END,"
             "     parked_prev_status = '',"
-            "     updated_ts = ?,"
-            "     note = ''"
+            "     updated_ts = ?"
             " WHERE status = 'skipped' AND note = ?",
-            (int(time.time()), note),
+            (domain.SOURCE_PARK_NOTE, int(time.time()), note),
         )
         self._db.commit()
         return cur.rowcount

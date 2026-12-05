@@ -320,6 +320,12 @@ def _legacy_source_refs(
     return []
 
 
+# Notes the old code gave explicit skips (user drops, blocklist). Any other skipped want
+# on a source the old code parked was parked by it, or bulk-dropped, which its resume
+# brought back alike.
+_LEGACY_SKIP_NOTES = ("dropped via ui", "dropped via spotify tab", "blocked")
+
+
 def _has_legacy_source(conn: sqlite3.Connection) -> bool:
     return "source" in {r[1] for r in conn.execute("PRAGMA table_info(wants)")}
 
@@ -360,20 +366,16 @@ def _migrate_want_sources(conn: sqlite3.Connection) -> None:
         " JOIN playlists p ON p.spotify_id = pt.playlist_id AND p.hunt = 1"
         " ORDER BY w.id"
     )
-    # Wants the old code parked (playlist hunt off, gapfill/upgrade program paused) get
-    # the park note, so turning their source back on still returns them. The old code
-    # did not tell user drops on those sources apart from parks; neither can this.
-    # A removal job's parks keep their own note, which the job restores by.
+    # Wants the old code parked (playlist hunt off or forgotten, gapfill/upgrade program
+    # paused) get the park note, so turning their source back on still returns them.
+    # Explicit skips keep theirs, as do a removal job's parks, which it restores by.
     conn.execute(
         "UPDATE wants SET note = ? WHERE status = 'skipped' AND parked_prev_status = ''"
-        " AND EXISTS ("
+        f" AND note NOT IN ({','.join('?' * len(_LEGACY_SKIP_NOTES))}) AND EXISTS ("
         " SELECT 1 FROM want_sources s WHERE s.want_id = wants.id AND ("
-        "  (s.kind = 'playlist' AND s.ref != '' AND NOT EXISTS"
-        "   (SELECT 1 FROM playlists p WHERE p.spotify_id = s.ref AND p.hunt = 1))"
-        "  OR (s.kind IN ('gapfill', 'upgrade') AND NOT EXISTS"
-        "   (SELECT 1 FROM want_sources s2 JOIN wants w2 ON w2.id = s2.want_id"
-        "    WHERE s2.kind = s.kind AND w2.status != 'skipped'))))",
-        (domain.SOURCE_PARK_NOTE,),
+        "  s.kind IN ('gapfill', 'upgrade') OR (s.kind = 'playlist' AND NOT EXISTS"
+        "   (SELECT 1 FROM playlists p WHERE p.spotify_id = s.ref AND p.hunt = 1))))",
+        (domain.SOURCE_PARK_NOTE, *_LEGACY_SKIP_NOTES),
     )
     conn.execute("ALTER TABLE wants DROP COLUMN source")
 
