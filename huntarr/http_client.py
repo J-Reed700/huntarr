@@ -8,19 +8,53 @@ from __future__ import annotations
 import email.utils
 import math
 import os
+import re
 import threading
 import time
 import weakref
 from datetime import datetime, timezone
 from typing import Any
+from urllib.parse import urlsplit
 
 import requests
 
 from huntarr import __version__
 
+# Absolute URLs inside free text, and urllib3's "... with url: /path?query".
+_URL_IN_TEXT_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9+.-]*://[^\s'\"<>]+")
+_URLLIB3_TARGET_RE = re.compile(r"(\burl: )\S+")
+
+
+def redact_url(url: str) -> str:
+    """Reduce *url* to ``scheme://host[:port]`` for logs and error text.
+
+    Service and webhook secrets ride in every other part: userinfo
+    (``user:pass@``), the path (a Discord token, an ntfy topic) and the query
+    (Gotify ``?token=``, Subsonic ``t``/``s``). Whatever followed the
+    authority becomes ``/…``; a URL without scheme or host becomes ``…``.
+    """
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return "…"
+    host = parts.netloc.rpartition("@")[2]
+    if not parts.scheme or not host:
+        return "…"
+    tail = parts.path not in ("", "/") or parts.query or parts.fragment
+    return f"{parts.scheme}://{host}{'/…' if tail else ''}"
+
+
+def _redact_text(text: str) -> str:
+    text = _URL_IN_TEXT_RE.sub(lambda m: redact_url(m.group(0)), text)
+    return _URLLIB3_TARGET_RE.sub(r"\1…", text)
+
 
 class HttpError(RuntimeError):
-    """HTTP transport or status error with optional status & Retry-After."""
+    """HTTP transport or status error with optional status & Retry-After.
+
+    The message is redacted on construction (every embedded URL goes through
+    :func:`redact_url`), so no caller can leak URL secrets into logs.
+    """
 
     def __init__(
         self,
@@ -29,7 +63,7 @@ class HttpError(RuntimeError):
         status: int | None = None,
         retry_after: float | None = None,
     ):
-        super().__init__(message)
+        super().__init__(_redact_text(message))
         self.status = status
         self.retry_after = retry_after
 
@@ -249,7 +283,10 @@ class HttpSession:
                 if attempt + 1 < attempts:
                     time.sleep(min(2.0 ** min(attempt, 30), retry_cap))
                     continue
-                raise HttpError(f"{method.upper()} {url}: {exc}") from exc
+                # requests echoes a scheme-less URL verbatim (MissingSchema), out
+                # of the URL pattern's reach; the raw exception is not chained.
+                detail = str(exc).replace(url, redact_url(url)) if url else str(exc)
+                raise HttpError(f"{method.upper()} {redact_url(url)}: {detail}") from None
 
             if resp.status_code == 429:
                 ra = parse_retry_after(
@@ -363,4 +400,5 @@ __all__ = [
     "build_requests_session",
     "default_user_agent",
     "parse_retry_after",
+    "redact_url",
 ]
