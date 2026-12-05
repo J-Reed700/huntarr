@@ -52,6 +52,22 @@ class ImageGatedOnTestsTests(unittest.TestCase):
                             f"N-9: {name}:{jid} `if:` must not override the test gate",
                         )
 
+    def test_image_is_smoke_tested_before_it_is_published(self) -> None:
+        """G-6: the built image itself must show the privilege drop and a passing healthcheck,
+        on pull requests too, before any push."""
+        for name, _text, jobs in _image_workflows():
+            for jid, body in jobs.items():
+                if "push: ${{" not in body:
+                    continue
+                with self.subTest(workflow=name, job=jid):
+                    smoke = body[: body.index("push: ${{")]
+                    self.assertIn("load: true", smoke, "G-6: build a local image to test before pushing")
+                    for check in ("PUID=1234", "1234 1234 1234:1234", "--group-add", "id -G", "huntarr health"):
+                        self.assertIn(check, smoke, f"G-6: smoke test is missing {check!r}")
+                    for step in re.split(r"(?m)^      - ", smoke):
+                        if "load: true" in step or "huntarr health" in step:
+                            self.assertNotRegex(step, r"(?m)^        if:", "G-6: the smoke test runs on every event")
+
     def test_release_triggers_survive_and_pull_requests_never_push(self) -> None:
         for name, text, jobs in _image_workflows():
             with self.subTest(workflow=name):

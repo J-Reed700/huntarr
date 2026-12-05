@@ -23,9 +23,10 @@ COPY huntarr/ /app/huntarr/
 RUN python -m compileall -q /app/huntarr
 
 # The entrypoint drops root to the `huntarr` account (PUID/PGID); the operator
-# CLI (`docker exec huntarr huntarr <cmd>`) does the same.
-COPY --chmod=0755 docker/entrypoint.sh /usr/local/bin/huntarr-entrypoint
-COPY --chmod=0755 docker/huntarr-cli.sh /usr/local/bin/huntarr
+# CLI (`docker exec huntarr huntarr <cmd>`) does the same. Both are executable
+# in git and COPY keeps the mode (no BuildKit-only --chmod needed).
+COPY docker/entrypoint.sh /usr/local/bin/huntarr-entrypoint
+COPY docker/huntarr-cli.sh /usr/local/bin/huntarr
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONPATH=/app \
