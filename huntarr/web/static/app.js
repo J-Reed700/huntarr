@@ -1,6 +1,7 @@
 /* huntarr — app core: API client, DOM builder, hash router, view lifecycle,
    polling, overlays (drawer / modal / toast / palette), selection bar. */
 import { createScope } from "./core/scope.js";
+import { overlayOpen, overlayClose, overlayDestroy, topOverlay, closeAllOverlays, focusables, trapFocus } from "./core/overlay.js";
 
 // ---------- API + session ----------
 // Who am I. Filled by boot() from /api/auth/me; every 401 re-opens the gate.
@@ -36,7 +37,7 @@ export const libArtUrl = (id) => `/api/library/album_art?id=${encodeURIComponent
 let gateEl = null;
 function stopBackgroundForGate() {
   viewScope.dispose();
-  closeDrawers();
+  closeAllOverlays();
   closePalette();
 }
 function authUnavailable(err) {
@@ -177,59 +178,7 @@ export function action(btn, fn) {
   };
 }
 
-// ---------- overlay history ----------
-// Every sheet (drawer, modal, mobile menu) pushes a history entry so the
-// phone's Back gesture closes the top sheet instead of leaving the view.
-// UI closes go through history.back() and let popstate do the teardown;
-// programmatic teardown (route change) skips history entirely.
-// overlayClose resolves once the sheet is really gone, so a caller can open
-// the next sheet without racing the history.back() it triggered.
-const overlays = [];
-let ovlSeq = 0;
-function overlayOpen(destroy) {
-  let resolveClosed;
-  const ctl = { id: ++ovlSeq, destroy, closed: new Promise((res) => { resolveClosed = res; }) };
-  ctl.resolveClosed = resolveClosed;
-  overlays.push(ctl);
-  try { history.pushState({ ...(history.state || {}), ovl: ctl.id }, "", location.href); } catch {}
-  return ctl;
-}
-function overlayDestroy(ctl) {
-  const i = overlays.indexOf(ctl); if (i < 0) return;
-  overlays.splice(i, 1);
-  try { ctl.destroy(); } catch (e) { console.warn("overlay teardown", e); }
-  ctl.resolveClosed();
-}
-function overlayClose(ctl) {
-  if (overlays.includes(ctl)) {
-    if (history.state?.ovl === ctl.id) history.back();   // popstate → overlayDestroy
-    else overlayDestroy(ctl);
-  }
-  return ctl.closed;
-}
-window.addEventListener("popstate", () => {
-  const cur = history.state?.ovl || 0;
-  for (const ctl of [...overlays].reverse()) if (ctl.id > cur) overlayDestroy(ctl);
-});
 export const isPhone = () => matchMedia("(max-width: 640px)").matches;
-
-// ---------- focus ----------
-// A sheet keeps keyboard focus inside itself while open and hands it back to
-// whatever opened it when it closes.
-const FOCUSABLE = "a[href], button:not([disabled]), input:not([disabled]):not([type=hidden]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex='-1'])";
-const focusables = (box) => [...box.querySelectorAll(FOCUSABLE)].filter(el => !el.closest("[hidden]"));
-function trapFocus(box, initial) {
-  const opener = document.activeElement;
-  box.addEventListener("keydown", (e) => {
-    if (e.key !== "Tab") return;
-    const els = focusables(box);
-    if (!els.length) { e.preventDefault(); return; }
-    const first = els[0], last = els[els.length - 1], at = document.activeElement;
-    if (e.shiftKey ? (at === first || !els.includes(at)) : (at === last || !els.includes(at))) { e.preventDefault(); (e.shiftKey ? last : first).focus(); }
-  });
-  (initial || box).focus();
-  return () => { if (opener?.isConnected) opener.focus(); };
-}
 
 // ---------- modal / confirm ----------
 // Like a drawer, a modal's scope lives exactly as long as the modal.
@@ -237,17 +186,18 @@ export function modal({ title, body, actions = [], wide = false, onClose }) {
   const host = $("#modal-host");
   const scope = createScope({ paused: () => document.hidden });
   const scrim = h("div", { class: "modal-scrim" });
-  let restoreFocus = null;
-  const ctl = overlayOpen(() => { scope.dispose(); scrim.remove(); restoreFocus(); onClose && onClose(); });
+  const ctl = overlayOpen(() => { scope.dispose(); scrim.remove(); onClose && onClose(); });
   const close = () => overlayClose(ctl);
   const titleId = `ovl-title-${ctl.id}`;
   const foot = h("div", { class: "modal-foot" }, h("button", { class: "btn ghost", onClick: close }, "Close"),
     ...actions.map(a => h("button", { class: "btn " + (a.cls || ""), onClick: async (ev) => { try { await busy(ev.currentTarget, Promise.resolve(a.onClick(close))); if (!a.keep) close(); } catch (e) { errToast(e); } } }, a.label)));
   const box = h("div", { class: "modal" + (wide ? " wide" : ""), role: "dialog", "aria-modal": "true", "aria-labelledby": titleId, tabindex: "-1" }, h("div", { class: "modal-head", id: titleId }, title), h("div", { class: "modal-body" }, body), foot);
   scrim.appendChild(box);
-  scrim.addEventListener("click", (e) => { if (e.target === scrim) close(); });
+  // detail > 1: the second click of a double-click on a list row lands on the
+  // scrim of the sheet the first click opened
+  scrim.addEventListener("click", (e) => { if (e.target === scrim && e.detail < 2) close(); });
   host.appendChild(scrim);
-  restoreFocus = trapFocus(box, focusables(box)[0]);
+  trapFocus(ctl, box, focusables(box)[0]);
   return { close, box, scope };
 }
 // Mobile-friendly replacement for window.prompt(): resolves the trimmed text, or null.
@@ -298,24 +248,21 @@ export function drawer({ title, body, wide = false, narrow = false, onClose, act
   const actEl = h("div", { class: "row nowrap" }, actions);
   const head = h("div", { class: "drawer-head" }, titleEl, actEl, h("button", { class: "icon-btn", onClick: () => close(), "aria-label": "Close" }, "✕"));
   const box = h("div", { class: "drawer" + (wide ? " wide" : "") + (narrow ? " narrow" : ""), role: "dialog", "aria-modal": "true", tabindex: "-1" }, head, bodyEl);
-  let restoreFocus = null;
-  const ovl = overlayOpen(() => { scope.dispose(); scrim.remove(); box.remove(); restoreFocus(); onClose && onClose(); });
+  const ovl = overlayOpen(() => { scope.dispose(); scrim.remove(); box.remove(); onClose && onClose(); });
   titleEl.id = `ovl-title-${ovl.id}`;
   box.setAttribute("aria-labelledby", titleEl.id);
   const close = () => overlayClose(ovl);
-  scrim.addEventListener("click", close);
+  scrim.addEventListener("click", (e) => { if (e.detail < 2) close(); });   // see modal()
   // phone: drag the sheet handle down to dismiss
   let y0 = null, dy = 0;
   head.addEventListener("touchstart", (e) => { if (!isPhone()) return; y0 = e.touches[0].clientY; dy = 0; box.classList.add("dragging"); }, { passive: true });
   head.addEventListener("touchmove", (e) => { if (y0 === null) return; dy = Math.max(0, e.touches[0].clientY - y0); box.style.transform = `translateY(${dy}px)`; }, { passive: true });
   head.addEventListener("touchend", () => { if (y0 === null) return; box.classList.remove("dragging"); box.style.transform = ""; if (dy > 90) close(); y0 = null; });
   host.append(scrim, box);
-  restoreFocus = trapFocus(box);
+  trapFocus(ovl, box);
   return { close, scope, body: bodyEl, setTitle: (t) => mount(titleEl, t), setActions: (a) => mount(actEl, a) };
 }
-// route change: tear everything down without touching history
-export function closeDrawers() { [...overlays].forEach(o => overlayDestroy(o)); }
-document.addEventListener("keydown", (e) => { if (e.key === "Escape") { const top = overlays[overlays.length - 1]; if (top) overlayClose(top); } });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") { const top = topOverlay(); if (top) overlayClose(top); } });
 
 // ---------- selection bar ----------
 class Selection {
@@ -427,7 +374,7 @@ async function render() {
   const name = VIEWS[r.name] ? r.name : "dashboard";
   viewScope.dispose();
   sel.clear();
-  closeDrawers();
+  closeAllOverlays();
   setTopActions();
   const viewRoot = $("#view");
   document.querySelectorAll("#nav .nav-item, #tabbar a").forEach(a => a.classList.toggle("active", a.dataset.view === name));
@@ -634,10 +581,10 @@ function closePalette() { if (palCtl) overlayClose(palCtl); else { clearTimeout(
 document.addEventListener("keydown", (e) => {
   if (gateEl || session.me?.must_change_pw) return;
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
-    if (!palCtl && overlays.length) return;
+    if (!palCtl && topOverlay()) return;
     e.preventDefault(); palCtl ? closePalette() : openPalette();
   }
-  if (e.key === "/" && !overlays.length && !/input|textarea|select/i.test(document.activeElement?.tagName || "")) { e.preventDefault(); openPalette(); }
+  if (e.key === "/" && !topOverlay() && !/input|textarea|select/i.test(document.activeElement?.tagName || "")) { e.preventDefault(); openPalette(); }
 });
 
 // ---------- boot ----------

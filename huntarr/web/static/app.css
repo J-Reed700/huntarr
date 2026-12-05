@@ -166,6 +166,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 
 .btn:focus-visible, .chip:focus-visible, .check:focus-visible, .toggle:focus-visible, .tabs button:focus-visible, .nav-item:focus-visible, .seg button:focus-visible, .stat:focus-visible, .item.click:focus-visible, tr.click:focus-visible, .icon-btn:focus-visible, #tabbar a:focus-visible, .cover-card:focus-visible { outline: 2px solid var(--acc-line); outline-offset: 2px; }
 .input:focus-visible, .select:focus-visible { outline: none; }
+#view:focus { outline: none; }   /* focus lands here when a closing sheet has nowhere better to go */
 
 kbd { font-family: var(--mono); font-size: 11px; background: var(--panel3); border: 1px solid var(--line2); border-bottom-width: 2px; border-radius: 5px; padding: 1px 6px; color: var(--dim); }
 
