@@ -7,6 +7,7 @@ from __future__ import annotations
 import contextlib
 import errno
 import os
+import stat
 import subprocess
 import sys
 import tempfile
@@ -188,12 +189,59 @@ class DurableMoveTests(unittest.TestCase):
         finished = self.dst.with_name("finished.flac")
         finished.parent.mkdir(parents=True)
         finished.write_bytes(b"finished")
-        os.link(finished, self.dst.with_name(f".{self.dst.name}{library_remove.PARTIAL_SUFFIX}"))
+        os.link(finished, library_remove._partial_of(self.dst))
 
         self._move(_SyncTrace(), cross_device=True)
 
         self.assertEqual(finished.read_bytes(), b"finished", "n2: the copy wrote through a leftover partial")
         self.assertEqual(self.dst.read_bytes(), b"audio" * 1000)
+
+    def test_a_track_whose_name_nearly_fills_the_limit_moves_across_filesystems(self) -> None:
+        """SR2: names are capped at 255 bytes; the copy's partial file must
+        fit wherever the track's own name does."""
+        src = self.src.with_name("x" * 245 + ".flac")
+        self.src.rename(src)
+        dst = self.dst.with_name(src.name)
+
+        with mock.patch("os.rename", self._across(os.rename)), mock.patch("os.link", self._across(os.link)):
+            try:
+                library_remove._move_exact(src, dst)
+            except OSError as exc:
+                self.fail(f"SR2: a long name could not be moved: {exc}")
+
+        self.assertEqual(dst.read_bytes(), b"audio" * 1000)
+        self.assertFalse(src.exists())
+
+    def test_an_unlink_that_removed_the_source_but_failed_keeps_the_copy(self) -> None:
+        """SR4: an unlink can remove the file and still report an error (NFS
+        answers a retransmitted REMOVE with ENOENT); the copy is then the only
+        one left and must not be deleted as a failed move's leftover."""
+        src, real_unlink = self.src, os.unlink
+
+        def unlink_then_fail(path, *args, **kw):
+            real_unlink(path, *args, **kw)
+            if Path(path) == src:
+                raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), str(path))
+
+        with mock.patch("os.unlink", unlink_then_fail), contextlib.suppress(OSError):
+            library_remove._move_exact(src, self.dst)
+
+        self.assertTrue(self.dst.is_file(), "SR4: the move deleted the only copy left")
+        self.assertEqual(self.dst.read_bytes(), b"audio" * 1000)
+
+    def test_a_link_answered_with_a_symlink_does_not_let_the_source_go(self) -> None:
+        """SR6: mergerfs with link-exdev=*-symlink answers a link it cannot make
+        with a symlink and success; only a second name for the very file may
+        let the source go."""
+        def symlinking(a, b, *args, **kw):
+            os.symlink(a, b)
+
+        with mock.patch("os.link", symlinking):
+            library_remove._move_exact(self.src, self.dst)
+
+        self.assertFalse(self.dst.is_symlink(), "SR6: the quarantine holds a symlink to a deleted file")
+        self.assertEqual(self.dst.read_bytes(), b"audio" * 1000)
+        self.assertFalse(self.src.exists())
 
 
 class DurableRunTests(unittest.TestCase):
@@ -231,6 +279,30 @@ class DurableRunTests(unittest.TestCase):
         self.assertTrue(res["ok"], res)
         self.assertIn(("fsync", _inode(self.lib.quarantine)), trace.calls,
                       "n1: the quarantine root was never fsynced after library_prune was created")
+
+    def test_folders_that_cannot_be_fsynced_neither_fail_a_removal_nor_its_undo(self) -> None:
+        """SR3: some filesystems refuse fsync on a directory (EINVAL or EBADF;
+        PostgreSQL ignores both there); that is no failed move, and the
+        source's folder is synced only after the move is already done."""
+        real_fsync = os.fsync
+
+        def no_dir_fsync(fd: int) -> None:
+            if stat.S_ISDIR(os.fstat(fd).st_mode):
+                raise OSError(errno.EINVAL, os.strerror(errno.EINVAL))
+            real_fsync(fd)
+
+        with mock.patch("os.fsync", no_dir_fsync):
+            try:
+                _, removed = self.lib.run("--artist=A", "--apply")
+                rows_after_removal = self._item_ids()
+                _, undone = self.lib.undo()
+            except OSError as exc:
+                self.fail(f"SR3: a folder that cannot be fsynced failed the run: {exc}")
+
+        self.assertEqual((removed["ok"], removed["moved"]), (True, 2), f"SR3: {removed}")
+        self.assertEqual(rows_after_removal, [], "SR3: beets kept the rows of files that left")
+        self.assertTrue(undone["ok"], f"SR3: {undone}")
+        self.assertEqual([p.read_bytes() for _, p in self.tracks], [b"audio", b"audio"])
 
     def test_an_undo_killed_between_link_and_unlink_can_be_rerun(self) -> None:
         """n2: a move on one filesystem links the destination before it drops
