@@ -17,6 +17,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from huntarr.jobs import Jobs
+from tests.job_rows import seed_job
 
 
 class PidIdentity(unittest.TestCase):
@@ -32,12 +33,9 @@ class PidIdentity(unittest.TestCase):
         self.log.write_text("# huntarr job j\n", encoding="utf-8")
 
     def _insert_orphan_row(self, **extra) -> None:
-        Jobs(self.cfg)._insert({
-            "id": "j", "kind": "huntarr", "title": "huntarr pass",
-            "argv": [sys.executable, "-m", "huntarr.cli", "pass"], "mode": "run",
-            "runner": "local", "pid": os.getpid(), "log": str(self.log),
-            "started_ts": int(time.time()), "meta": {}, **extra,
-        })
+        seed_job(self.cfg.state_db, id="j", kind="huntarr", title="huntarr pass",
+                 argv=[sys.executable, "-m", "huntarr.cli", "pass"], runner="local",
+                 pid=os.getpid(), log=str(self.log), started_ts=int(time.time()), **extra)
 
     def _require_probe_injection(self) -> None:
         self.assertIn("pid_identity", inspect.signature(Jobs).parameters,

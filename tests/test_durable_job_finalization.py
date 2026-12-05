@@ -124,22 +124,32 @@ class DurableFinalization(unittest.TestCase):
         self.assertEqual(Jobs(self.cfg).get("j_h").get("finalize_state"), "done")
 
     def test_pending_finalization_survives_history_pruning(self) -> None:
-        """DATA-6: bounded job history never drops a row whose finalizer has not run."""
+        """DATA-6 (R1 MAJOR-3): starting a job prunes history to the newest
+        finished rows, but never a row whose finalizer is still owed."""
         _insert_terminal(self.cfg, "j_old", started_ts=1)
+        extra = 5
         con = db.open_huntarr_db(self.cfg.state_db)
         try:
             con.executemany(
                 "INSERT INTO jobs(id, kind, title, argv, mode, runner, log, status, started_ts,"
-                " finished_ts, meta) VALUES(?, 'beet', 't', '[]', 'run', 'beets', 'x', 'ok', ?, ?, '{}')",
-                [(f"j{i}", 100 + i, 101 + i) for i in range(400)],
+                " finished_ts, meta, finalize_state) VALUES(?, 'beet', 't', '[]', 'run', 'beets',"
+                " 'x', 'ok', ?, ?, '{}', 'done')",
+                [(f"j{i}", 100 + i, 101 + i) for i in range(jobs_mod._KEEP_ROWS + extra)],
             )
             con.commit()
         finally:
             con.close()
-        Jobs(self.cfg)._insert({
-            "id": "j_new", "kind": "beet", "title": "t", "argv": ["x"], "mode": "run",
-            "runner": "beets", "log": "x", "started_ts": self.now, "meta": {},
-        })
+        j = Jobs(self.cfg)
+        j.docker = mock.MagicMock(available=True)
+        j.docker.exec_run.return_value = {"exec_id": "e_new"}
+        self.assertTrue(j.start_beets(kind="beet", title="t", argv=["beet", "ls"])["ok"])
+
+        con = db.open_huntarr_db(self.cfg.state_db)
+        try:
+            done = con.execute("SELECT COUNT(*) FROM jobs WHERE finalize_state='done'").fetchone()[0]
+        finally:
+            con.close()
+        self.assertEqual(done, jobs_mod._KEEP_ROWS, "DATA-6: job history is not bounded")
         seen: list[str] = []
         self._refresh(lambda _j, job: seen.append(job["id"]))
         self.assertEqual(seen, ["j_old"], "DATA-6: pending finalization was pruned away")
