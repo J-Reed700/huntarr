@@ -69,9 +69,11 @@ PRIORITY_DEFAULT = 0
 PRIORITY_MIN = -1000
 PRIORITY_MAX = 100
 
+# A bare "feat"/"ft"/"featuring" counts only when a featured name follows it,
+# so "Little Feat" keeps its last word.
 _FEAT_RE = re.compile(
     r"\s*[(\[]\s*(?:feat\.?|ft\.?|featuring)\b.*$|"
-    r"\s+(?:feat\.?|ft\.?|featuring)(?=\s|\.|$).*$",
+    r"\s+(?:feat\.?|ft\.?|featuring)(?=[\s.]+\S).*$",
     re.IGNORECASE,
 )
 _PARENS_EDITION_RE = re.compile(
