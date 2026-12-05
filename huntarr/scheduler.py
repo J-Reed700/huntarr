@@ -2,11 +2,12 @@
 
 Spawns `huntarr pass` as a bounded subprocess on its interval, or promptly
 when the UI requests one (`pass_trigger`) and the pass lock is free; a
-requested pass that could not run keeps its request for a later retry. Every few seconds — idle or
-mid-pass — it does the housekeeping no request path may do: reaps exited
-children so PID 1 never accumulates zombies, settles finished jobs and drains
-their finalizers (`Jobs.refresh()` with `job_finalizers.REGISTRY`), and
-expires download bundles. Recovers interrupted bundles on startup, reports
+requested pass that could not run keeps its request for a later retry.
+Every few seconds, idle or mid-pass, a housekeeping thread does the work no
+request path may do. It reaps exited children so PID 1 never accumulates
+zombies, settles finished jobs and drains their finalizers (`Jobs.refresh()`
+with `job_finalizers.REGISTRY`), and expires download bundles. A slow run
+there never delays the supervisor. Recovers interrupted bundles on startup, reports
 "starting" to `huntarr health` until the first pass ends, and shuts down the
 HTTP UI server cleanly on SIGTERM/SIGINT.
 """
@@ -33,6 +34,7 @@ KILL_GRACE = 120          # seconds past the pass deadline before SIGTERM -> SIG
 STOP_GRACE = 8.0          # seconds to wait after SIGTERM on shutdown before SIGKILL
 TIMEOUT_GRACE = 10.0      # seconds to wait after SIGTERM on deadline timeout
 JOB_REFRESH_EVERY = 5.0   # housekeeping cadence, idle or mid-pass
+HOUSEKEEPING_STOP_GRACE = 1.0  # shutdown waits this long for a housekeeping run in progress
 REQUEST_POLL_S = 1.0      # idle slice: how fast a UI pass request is noticed
 REQUEST_RETRY_S = 30.0    # first retry of a requested pass that could not run; doubles to the interval
 TRACKED_REAP_TIMEOUT = 1.0  # an exited tracked child is collected within this
@@ -92,21 +94,40 @@ def _housekeep(cfg: HuntarrConfig) -> None:
         log.warning("download sweep failed: %s", exc)
 
 
-class _Cadence:
-    """Runs *fn* now, or on ``tick()`` once *period_s* has passed since it last ran."""
+class _Housekeeper:
+    """Runs *fn* on its own daemon thread: at start, every *period_s*, and
+    again soon after ``wake()``. The supervisor owns it. A slow run (a hung
+    docker socket, a busy database) never delays a pass or shutdown, and
+    ``stop`` waits at most *timeout* for a run in progress."""
 
     def __init__(self, period_s: float, fn: Callable[[], None]) -> None:
         self._period_s = period_s
         self._fn = fn
-        self._last = float("-inf")
+        self._wake = threading.Event()
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, name="housekeeping", daemon=True)
 
-    def tick(self) -> None:
-        if time.monotonic() - self._last >= self._period_s:
-            self.now()
+    def start(self) -> None:
+        self._thread.start()
 
-    def now(self) -> None:
-        self._last = time.monotonic()
-        self._fn()
+    def wake(self) -> None:
+        self._wake.set()
+
+    def stop(self, timeout: float) -> None:
+        self._stop.set()
+        self._wake.set()
+        self._thread.join(timeout)
+        if self._thread.is_alive():
+            log.warning("housekeeping still running at shutdown — leaving it to the exit")
+
+    def _run(self) -> None:
+        while not self._stop.is_set():
+            try:
+                self._fn()
+            except Exception:                      # noqa: BLE001
+                log.exception("housekeeping failed")
+            self._wake.wait(self._period_s)
+            self._wake.clear()
 
 
 def _write_supervisor(cfg: HuntarrConfig, payload: dict[str, Any]) -> None:
@@ -144,17 +165,13 @@ def _terminate_proc(
     return waited if force_rc is None else force_rc
 
 
-def _wait_for_pass(
-    proc: subprocess.Popen[bytes], budget_s: float, on_tick: Callable[[], None]
-) -> int:
-    """Wait for *proc* in 0.5s slices, calling *on_tick* each slice and
-    forwarding SIGTERM on shutdown or timeout."""
+def _wait_for_pass(proc: subprocess.Popen[bytes], budget_s: float) -> int:
+    """Wait for *proc* in 0.5s slices, forwarding SIGTERM on shutdown or timeout."""
     deadline = time.monotonic() + budget_s
     while True:
         rc = proc.poll()
         if rc is not None:
             return rc
-        on_tick()
 
         if _stop_event.is_set():
             log.info("shutdown requested — terminating active pass child")
@@ -202,7 +219,7 @@ def run_forever() -> int:
         },
     )
     http_server = start_ui(cfg)
-    housekeeping = _Cadence(JOB_REFRESH_EVERY, lambda: _housekeep(cfg))
+    housekeeper = _Housekeeper(JOB_REFRESH_EVERY, lambda: _housekeep(cfg))
 
     log.info(
         "huntarr %s starting | interval=%ss apply=%s spotify=%s slskd=%s",
@@ -218,6 +235,7 @@ def run_forever() -> int:
     requested = False      # this cycle was started early by a UI request
     retry_after = 0.0      # back-off before a kept request may start a pass
 
+    housekeeper.start()
     try:
         while not _stop_event.is_set():
             cfg = HuntarrConfig.from_env()
@@ -238,7 +256,7 @@ def run_forever() -> int:
             else:
                 budget = cfg.pass_deadline + KILL_GRACE
                 try:
-                    rc = _wait_for_pass(proc, float(budget), housekeeping.tick)
+                    rc = _wait_for_pass(proc, float(budget))
                 finally:
                     proc_registry.unregister(proc)
                 if _stop_event.is_set() and rc not in (0, 3):
@@ -259,7 +277,7 @@ def run_forever() -> int:
             elif rc not in (None, 3):
                 retry_after = 0.0
 
-            housekeeping.now()
+            housekeeper.wake()            # settle the pass's jobs and drain their finalizers
             elapsed = max(0.0, time.monotonic() - started_mono)
             log.info(
                 "cycle done rc=%s in %.0fs | failures=%d busy=%d | next in %ds",
@@ -301,7 +319,6 @@ def run_forever() -> int:
             requested = False
             wake_mono = started_mono + cfg.interval
             while not _stop_event.is_set() and time.monotonic() < wake_mono:
-                housekeeping.tick()
                 if (time.monotonic() - started_mono >= retry_after
                         and pass_trigger.pending(cfg.state_dir) and not is_pass_busy(cfg)):
                     log.info("pass requested from the UI — starting it now")
@@ -312,6 +329,7 @@ def run_forever() -> int:
                     break
                 _stop_event.wait(min(REQUEST_POLL_S, rem))
     finally:
+        housekeeper.stop(HOUSEKEEPING_STOP_GRACE)
         if http_server is not None:
             try:
                 http_server.shutdown()

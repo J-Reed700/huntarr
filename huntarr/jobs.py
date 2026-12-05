@@ -92,6 +92,15 @@ def _exclusive_key(r: sqlite3.Row) -> str | None:
         return None
 
 
+def _update_if_any(c: sqlite3.Connection, assign: str, assign_args: tuple,
+                   where: str, where_args: tuple) -> None:
+    """UPDATE jobs only when some row matches. An UPDATE takes the write lock
+    even when it changes nothing, and the reconciler runs every few seconds."""
+    if c.execute(f"SELECT EXISTS(SELECT 1 FROM jobs WHERE {where})", where_args).fetchone()[0]:
+        c.execute(f"UPDATE jobs SET {assign} WHERE {where}", (*assign_args, *where_args))
+        c.commit()
+
+
 def _finalize_backoff(attempt: int) -> int:
     return min(_FINALIZE_BACKOFF_CAP_S, _FINALIZE_BACKOFF_S << (attempt - 1))
 
@@ -224,12 +233,8 @@ class Jobs:
         now = int(time.time())
         c = _conn(self.db)
         try:
-            c.execute(
-                "UPDATE jobs SET status='failed', finished_ts=?"
-                " WHERE status='starting' AND started_ts < ?",
-                (now, now - 120),
-            )
-            c.commit()
+            _update_if_any(c, "status='failed', finished_ts=?", (now,),
+                           "status='starting' AND started_ts < ?", (now - 120,))
             rows = c.execute(
                 "SELECT * FROM jobs WHERE status='running'").fetchall()
             for r in rows:
@@ -259,12 +264,9 @@ class Jobs:
         qmarks = ",".join("?" * len(kinds))
         c = _conn(self.db)
         try:
-            c.execute(
-                "UPDATE jobs SET finalize_state='done' WHERE finalize_state='pending'"
-                f" AND status NOT IN ('starting', 'running') AND kind NOT IN ({qmarks})",
-                kinds,
-            )
-            c.commit()
+            _update_if_any(c, "finalize_state='done'", (),
+                           "finalize_state='pending' AND status NOT IN ('starting', 'running')"
+                           f" AND kind NOT IN ({qmarks})", tuple(kinds))
             due = c.execute(
                 "SELECT * FROM jobs WHERE finalize_state='pending'"
                 " AND status NOT IN ('starting', 'running') AND finalize_next_ts <= ?"

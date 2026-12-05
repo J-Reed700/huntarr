@@ -87,11 +87,9 @@ class TestScheduler(unittest.TestCase):
         proc = MagicMock(spec=subprocess.Popen)
         proc.poll.side_effect = [None, None, 0]
         scheduler._stop_event.set()
-        tick = MagicMock()
-        rc = scheduler._wait_for_pass(proc, 60.0, tick)
+        rc = scheduler._wait_for_pass(proc, 60.0)
         self.assertEqual(rc, 0)
         proc.terminate.assert_called_once()
-        tick.assert_called_once()
 
         # Timeout sends SIGTERM then SIGKILL if child refuses to exit
         scheduler._stop_event.clear()
@@ -105,7 +103,7 @@ class TestScheduler(unittest.TestCase):
 
         with patch("huntarr.scheduler.time.monotonic", side_effect=lambda: clock["t"]), \
              patch("huntarr.scheduler.time.sleep", side_effect=advance):
-            rc2 = scheduler._wait_for_pass(proc2, 0.0, lambda: None)
+            rc2 = scheduler._wait_for_pass(proc2, 0.0)
         self.assertEqual(rc2, -9)
         proc2.terminate.assert_called_once()
         proc2.kill.assert_called_once()
@@ -146,7 +144,7 @@ class TestScheduler(unittest.TestCase):
 
             cycles = {"n": 0}
 
-            def fake_wait(proc, budget, on_tick):
+            def fake_wait(proc, budget):
                 cycles["n"] += 1
                 if cycles["n"] >= 4:
                     scheduler._stop_event.set()
@@ -167,8 +165,9 @@ class TestScheduler(unittest.TestCase):
             mock_rec.assert_called_once_with(cfg)
             http_srv.shutdown.assert_called_once()
             http_srv.server_close.assert_called_once()
-            self.assertGreaterEqual(fake_jobs.refresh.call_count, 4)
-            self.assertGreaterEqual(mock_reap.call_count, 4)
+            # Housekeeping runs on its own thread; wakes during a run coalesce.
+            self.assertGreaterEqual(fake_jobs.refresh.call_count, 1)
+            self.assertGreaterEqual(mock_reap.call_count, 1)
             # Only 1 failure alert (on cycle 3, NOT re-fired on cycle 4 when rc==3)
             mock_send.assert_called_once()
             self.assertTrue(mock_send.call_args.kwargs["force"])
