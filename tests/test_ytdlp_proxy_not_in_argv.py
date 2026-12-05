@@ -1,5 +1,6 @@
 """SEC-12: the YouTube Music proxy URL (which may embed credentials) reaches
-yt-dlp through its environment, never its argv."""
+yt-dlp through its environment, never its argv, is never bypassed by an
+inherited NO_PROXY, and never surfaces in yt-dlp output huntarr keeps."""
 from __future__ import annotations
 
 import json
@@ -26,6 +27,26 @@ if "--dump-single-json" in sys.argv:
     print(json.dumps({"formats": []}))
     raise SystemExit(0)
 """ + WRITE_ONE_TRACK
+
+FAIL_ECHOING_PROXY = """
+import os, sys
+print(f"ERROR: Unable to connect to proxy {os.environ['HTTPS_PROXY']}", file=sys.stderr)
+raise SystemExit(1)
+"""
+
+
+def _candidate() -> ytmusic.YtAlbumCandidate:
+    return ytmusic.YtAlbumCandidate(
+        browse_id="MPREb_p",
+        playlist_id="OLAK5uy_proxy01",
+        title="Album",
+        artist="Artist",
+        year=2024,
+        track_count=1,
+        kind="album",
+        url="https://music.youtube.com/playlist?list=OLAK5uy_proxy01",
+        score=95.0,
+    )
 
 
 class YtDlpProxyEnvTests(unittest.TestCase):
@@ -69,24 +90,32 @@ class YtDlpProxyEnvTests(unittest.TestCase):
 
     def test_download_passes_proxy_via_environment_only(self) -> None:
         """SEC-12: download_album hands the proxy to yt-dlp via HTTP(S)_PROXY/ALL_PROXY."""
-        cand = ytmusic.YtAlbumCandidate(
-            browse_id="MPREb_p",
-            playlist_id="OLAK5uy_proxy01",
-            title="Album",
-            artist="Artist",
-            year=2024,
-            track_count=1,
-            kind="album",
-            url="https://music.youtube.com/playlist?list=OLAK5uy_proxy01",
-            score=95.0,
-        )
-        ytmusic.download_album(self.cfg, cand)
+        ytmusic.download_album(self.cfg, _candidate())
         self._assert_proxy_only_in_env()
 
     def test_probe_passes_proxy_via_environment_only(self) -> None:
         """SEC-12: probe_account hands the proxy to yt-dlp via HTTP(S)_PROXY/ALL_PROXY."""
         ytmusic.probe_account(self.cfg)
         self._assert_proxy_only_in_env()
+
+    def test_inherited_no_proxy_cannot_bypass_the_proxy(self) -> None:
+        """SEC-12: a NO_PROXY inherited from the container never lets
+        YouTube traffic skip the configured proxy."""
+        with mock.patch.dict(os.environ, {"NO_PROXY": "*", "no_proxy": "*"}):
+            ytmusic.probe_account(self.cfg)
+        seen = json.loads(self.record.read_text())
+        for var in ("NO_PROXY", "no_proxy"):
+            self.assertNotIn(var, seen["env"], f"SEC-12: inherited {var} lets yt-dlp bypass the proxy")
+
+    def test_proxy_echoed_by_ytdlp_is_redacted(self) -> None:
+        """SEC-12: a yt-dlp error line echoing the proxy never carries its
+        credentials into the raised error or the probe result."""
+        with mock.patch.dict(os.environ, install_fake_ytdlp(self.tmp / "fail-bin", FAIL_ECHOING_PROXY)):
+            with self.assertRaises(ytmusic.YtMusicError) as ctx:
+                ytmusic.download_album(self.cfg, _candidate())
+            probe = ytmusic.probe_account(self.cfg)
+        self.assertNotIn("s3cret-pw", str(ctx.exception), "SEC-12: proxy credentials in a download error")
+        self.assertNotIn("s3cret-pw", json.dumps(probe), "SEC-12: proxy credentials in the probe result")
 
 
 if __name__ == "__main__":

@@ -18,6 +18,7 @@ Design invariants:
 """
 from __future__ import annotations
 
+import ctypes
 import json
 import logging
 import os
@@ -26,10 +27,11 @@ import secrets
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -73,12 +75,17 @@ _SAFE_NAME_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
 # rest of the pass (sync, artist watch, mirror) still runs.
 _DEADLINE_MARGIN_S = 60.0
 _STAGING_PREFIX = ".huntarr_yt_"
-# Far beyond the longest possible download (900 s), so only folders orphaned
-# by a killed process are swept.
-_STALE_STAGING_S = 3600.0
+# Private cookie-jar copies live in this folder beside the canonical jar.
+_COOKIE_COPY_DIR = "yt_cookie_copies"
+_COOKIE_COPY_PREFIX = "huntarr_ytcookies_"
+# Far beyond the longest possible yt-dlp run (900 s), so only staging folders
+# and cookie copies orphaned by a killed process are swept.
+_ORPHAN_AGE_S = 3600.0
 # yt-dlp reads its proxy from the environment, which (unlike argv) other
-# processes cannot see.
+# processes cannot see. An inherited bypass list would let traffic skip it.
 _PROXY_ENV_VARS = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy")
+_NO_PROXY_ENV_VARS = ("NO_PROXY", "no_proxy")
+_PR_SET_PDEATHSIG = 1  # <linux/prctl.h>
 
 
 class YtMusicError(RuntimeError):
@@ -318,19 +325,43 @@ def _base_ytdlp_cmd() -> list[str]:
     return cmd
 
 
+def _sweep_orphans(parent: Path, pattern: str) -> None:
+    """Remove *pattern* entries of *parent* left behind by a process killed
+    mid-run; anything younger than ``_ORPHAN_AGE_S`` may still be in use."""
+    cutoff = time.time() - _ORPHAN_AGE_S
+    for path in parent.glob(pattern):
+        try:
+            if path.lstat().st_mtime >= cutoff:
+                continue
+            if path.is_dir():
+                shutil.rmtree(path)
+            else:
+                path.unlink()
+        except OSError:
+            continue
+        log.info("removed orphaned yt-dlp leftover %s", path)
+
+
 @contextmanager
 def _private_cookie_jar(cookies_path: Path | None) -> Iterator[Path | None]:
     """yt-dlp rewrites its ``--cookies`` jar on exit, so each run gets a
-    private 0600 copy that is deleted afterwards. ``save_cookies`` replaces
-    the canonical file atomically, so a plain read is consistent."""
-    try:
-        data = cookies_path.read_bytes() if cookies_path is not None else None
-    except (FileNotFoundError, IsADirectoryError):
-        data = None
-    if data is None:
+    private 0600 copy in a 0700 folder beside the canonical jar, deleted
+    afterwards (or swept by a later run if this process is killed first).
+    ``save_cookies`` replaces the canonical file atomically, so a plain read
+    is consistent."""
+    data: bytes | None = None
+    if cookies_path is not None:
+        try:
+            data = cookies_path.read_bytes()
+        except (FileNotFoundError, IsADirectoryError):
+            pass
+    if cookies_path is None or data is None:
         yield None
         return
-    fd, name = tempfile.mkstemp(prefix="huntarr_ytcookies_", suffix=".txt")
+    copies = cookies_path.parent / _COOKIE_COPY_DIR
+    copies.mkdir(mode=0o700, exist_ok=True)
+    _sweep_orphans(copies, f"{_COOKIE_COPY_PREFIX}*")
+    fd, name = tempfile.mkstemp(prefix=_COOKIE_COPY_PREFIX, suffix=".txt", dir=copies)
     copy = Path(name)
     try:
         with os.fdopen(fd, "wb") as fh:
@@ -340,13 +371,35 @@ def _private_cookie_jar(cookies_path: Path | None) -> Iterator[Path | None]:
         copy.unlink(missing_ok=True)
 
 
-def _log_ytdlp_warnings(cfg: HuntarrConfig, stderr: str) -> None:
+def _redact_proxy(cfg: HuntarrConfig, text: str) -> str:
+    """Hide the proxy URL (it may embed credentials) in yt-dlp output."""
+    return text.replace(cfg.ytmusic_proxy, "<proxy>") if cfg.ytmusic_proxy else text
+
+
+def _log_ytdlp_warnings(stderr: str) -> None:
     """Log each distinct yt-dlp warning once (e.g. a missing JS runtime)."""
     for line in dict.fromkeys(raw.strip() for raw in stderr.splitlines()):
         if line.startswith("WARNING:"):
-            if cfg.ytmusic_proxy:
-                line = line.replace(cfg.ytmusic_proxy, "<proxy>")
             log.warning("yt-dlp %s", line)
+
+
+def _die_with_parent_hook() -> Callable[[], None] | None:
+    """A pre-exec hook (Linux only) that has the kernel SIGKILL yt-dlp when
+    this process dies. yt-dlp runs in its own session, so a force cancel
+    (SIGKILL to the job's process group) or any exit that skips cleanup
+    would otherwise leave it running."""
+    if not sys.platform.startswith("linux"):
+        return None
+    prctl = ctypes.CDLL(None).prctl
+    option, sig = ctypes.c_int(_PR_SET_PDEATHSIG), ctypes.c_ulong(signal.SIGKILL)
+    parent = os.getpid()
+
+    def _hook() -> None:
+        prctl(option, sig)
+        if os.getppid() != parent:  # the parent died before prctl took effect
+            os._exit(1)
+
+    return _hook
 
 
 @contextmanager
@@ -370,12 +423,15 @@ def _sigterm_raises_exit() -> Iterator[None]:
 
 def _run_ytdlp(cfg: HuntarrConfig, args: list[str], *, timeout: float) -> subprocess.CompletedProcess[str]:
     """Run yt-dlp in its own session. On timeout or interruption the whole
-    process group (ffmpeg, JS runtime) is killed before the exception propagates.
-    The proxy is passed through the environment, never argv; cookies through
-    a private copy of the jar."""
+    process group (ffmpeg, JS runtime) is killed before the exception propagates;
+    on Linux yt-dlp also dies with this process. The proxy is passed through
+    the environment, never argv, and redacted from the output; cookies go
+    through a private copy of the jar."""
     env = dict(os.environ)
     if cfg.ytmusic_proxy:
         env.update(dict.fromkeys(_PROXY_ENV_VARS, cfg.ytmusic_proxy))
+        for var in _NO_PROXY_ENV_VARS:
+            env.pop(var, None)
     with _sigterm_raises_exit(), _private_cookie_jar(cfg.ytmusic_cookies_file) as jar:
         cmd = _base_ytdlp_cmd() + (["--cookies", str(jar)] if jar else []) + args
         with subprocess.Popen(
@@ -385,6 +441,7 @@ def _run_ytdlp(cfg: HuntarrConfig, args: list[str], *, timeout: float) -> subpro
             text=True,
             env=env,
             start_new_session=True,
+            preexec_fn=_die_with_parent_hook(),
         ) as proc:
             try:
                 out, err = proc.communicate(timeout=timeout)
@@ -394,21 +451,9 @@ def _run_ytdlp(cfg: HuntarrConfig, args: list[str], *, timeout: float) -> subpro
                 except ProcessLookupError:
                     pass
                 raise
-    _log_ytdlp_warnings(cfg, err)
+    out, err = _redact_proxy(cfg, out), _redact_proxy(cfg, err)
+    _log_ytdlp_warnings(err)
     return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
-
-
-def _sweep_stale_staging(drop: Path) -> None:
-    """Remove staging folders orphaned by a process that was killed mid-download."""
-    cutoff = time.time() - _STALE_STAGING_S
-    for path in drop.glob(f"{_STAGING_PREFIX}*"):
-        try:
-            stale = path.is_dir() and path.stat().st_mtime < cutoff
-        except OSError:
-            continue
-        if stale:
-            log.info("removing orphaned YouTube Music staging folder %s", path)
-            shutil.rmtree(path, ignore_errors=True)
 
 
 def _make_ytm_client(cfg: HuntarrConfig):
@@ -769,7 +814,8 @@ def download_album(
     cannot pick up half-finished albums; renames into place once complete.
     With a pass *deadline* (epoch seconds) the download is capped to end
     ``_DEADLINE_MARGIN_S`` before it; a cut-short or never-started download
-    raises ``YtMusicDeferred``.
+    raises ``YtMusicDeferred``, as does a local failure (yt-dlp cannot start,
+    a filesystem error).
     """
     if not ytdlp_available():
         raise YtMusicError("yt-dlp is not installed in this container")
@@ -811,9 +857,12 @@ def download_album(
         if budget < timeout_s:
             timeout_s, capped = budget, True
 
-    _sweep_stale_staging(drop)
+    _sweep_orphans(drop, f"{_STAGING_PREFIX}*")
     staging = drop / f"{_STAGING_PREFIX}{secrets.token_hex(6)}"
-    staging.mkdir(parents=True, exist_ok=False)
+    try:
+        staging.mkdir(parents=True, exist_ok=False)
+    except OSError as exc:
+        raise YtMusicDeferred(f"could not create a staging folder in {drop}: {exc}") from exc
 
     sleep_s = max(0.0, float(cfg.ytmusic_sleep_seconds))
 
@@ -845,8 +894,6 @@ def download_album(
                     f"yt-dlp stopped after {timeout_s:.0f}s to honour the pass deadline"
                 ) from exc
             raise YtMusicError(f"yt-dlp timed out after {timeout_s:.0f}s") from exc
-        except OSError as exc:
-            raise YtMusicDeferred(f"could not run yt-dlp: {exc}") from exc
         audio_files = sorted(
             p.name
             for p in staging.iterdir()
@@ -890,6 +937,9 @@ def download_album(
             premium_audio=premium,
             format_note=fmt_note,
         )
+    except OSError as exc:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise YtMusicDeferred(f"YouTube Music download failed locally: {exc}") from exc
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
         raise
