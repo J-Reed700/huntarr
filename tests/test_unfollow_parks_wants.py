@@ -9,11 +9,12 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import config, mb, pipeline
+from huntarr import config, mb, pipeline, reconcile
 from huntarr.db import reset_schema_cache
 from huntarr.state import HuntarrState
 from huntarr.web.context import Ctx
 from huntarr.web.routes import artists as artists_routes
+from huntarr.web.routes import wants as wants_routes
 
 
 class UnfollowParksWantsTest(unittest.TestCase):
@@ -72,6 +73,28 @@ class UnfollowParksWantsTest(unittest.TestCase):
         self._post(artists_routes.follow, {"id": "mbid-band", "name": "Band"})
         for rgid in ("rg-drop", "rg-old", "rg-req"):
             self.assertEqual(self._status(rgid), "wanted", f"ACQ-10: {rgid} not resumed by follow")
+
+    def test_follow_again_keeps_a_user_drop(self) -> None:
+        """ACQ-10: following again resumes what unfollow parked, not what the user dropped."""
+        self._post(wants_routes.drop, {"id": self.st.want_id_by_key("release:rg:rg-old")})
+        self._post(artists_routes.unfollow, {"id": "mbid-band"})
+        self._post(artists_routes.follow, {"id": "mbid-band", "name": "Band"})
+        self.assertEqual(self._status("rg-drop"), "wanted")
+        self.assertEqual(self._status("rg-old"), "skipped", "ACQ-10: follow resurrected a user drop")
+
+    def test_failed_grab_after_unfollow_is_parked(self) -> None:
+        """ACQ-10: a release grabbed when the artist was unfollowed is parked, not re-hunted,
+        when that grab fails."""
+        cfg = dataclasses.replace(self.cfg, grab_stale_seconds=3600, max_attempts=3)
+        wid = self.st.want_id_by_key("release:rg:rg-old")
+        self.assertTrue(self.st.mark_grabbed(wid, "p1", "Band/Older"))
+        self.st._conn.execute("UPDATE wants SET grabbed_ts=? WHERE id=?", (int(time.time()) - 7200, wid))
+        self.st._conn.commit()
+        self._post(artists_routes.unfollow, {"id": "mbid-band"})
+        lib = mock.MagicMock()
+        lib.lookup_owned.return_value.owned = False
+        reconcile.reconcile(cfg, self.st, lib, None, now=time.time())
+        self.assertEqual(self._status("rg-old"), "skipped", "ACQ-10: failed grab of an unfollowed artist re-queued")
 
 
 if __name__ == "__main__":

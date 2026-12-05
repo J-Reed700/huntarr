@@ -61,7 +61,8 @@ def _prowlarr_fallback(
 ) -> str | None:
     """Ask Prowlarr indexers after repeated Soulseek misses.
 
-    Returns ``"grabbed"``, ``"would_grab"``, or ``None``.
+    Returns ``"grabbed"``, ``"would_grab"``, ``"changed"`` (the want changed during the
+    search, so nothing was sent), or ``None``.
     """
     lossless_only = want.source == "upgrade"
     for text, has_artist in search_texts_for_want(want):
@@ -97,14 +98,18 @@ def _prowlarr_fallback(
             state.bump_backoff(want.id, max(cfg.interval * 2, 3600), count_attempt=False)
             return "would_grab"
         for rel in ranked[:2]:
+            if not state.claim_grab(want.id, *rel.key):
+                log.info("%s — %s changed during the search — not grabbing", want.artist, want.album)
+                return "changed"
             try:
                 prowlarr.grab(rel)
             except ProwlarrError as exc:
                 log.warning("prowlarr grab failed on %s: %s — trying next", rel.indexer, exc)
+                state.release_grab(want.id, *rel.key)
                 state.note_tried(want.id, *rel.key)
                 tried.add(rel.key)
                 continue
-            state.mark_grabbed(want.id, *rel.key)
+            state.record_grab(want.id, *rel.key)
             log.info(
                 "GRABBED %s — %s via prowlarr/%s (%s, %d MB, lossless=%s): %s",
                 want.artist,
@@ -129,7 +134,8 @@ def _ytmusic_fallback(
     """Last-resort official YouTube Music album/single fallback after repeated misses.
 
     Never fires for lossless upgrade wants (`source == "upgrade"`).
-    Returns ``"grabbed"``, ``"would_grab"``, or ``None``.
+    Returns ``"grabbed"``, ``"would_grab"``, ``"changed"`` (the want changed during the
+    search or the download, so the download is not tracked), or ``None``.
     """
     if want.source == "upgrade":
         return None
@@ -166,6 +172,11 @@ def _ytmusic_fallback(
         state.bump_backoff(want.id, max(cfg.interval * 2, 3600), count_attempt=False)
         return "would_grab"
 
+    # Claimed under the playlist id; the landed folder is known only after the download.
+    claimed_dir = best.playlist_id
+    if not state.claim_grab(want.id, "ytmusic", claimed_dir):
+        log.info("%s — %s changed during the search — not downloading", want.artist, want.album)
+        return "changed"
     try:
         res = ytmusic.download_album(
             cfg,
@@ -175,12 +186,16 @@ def _ytmusic_fallback(
         )
     except ytmusic.YtMusicError as exc:
         log.warning("ytmusic download failed for %s — %s (%s): %s", want.artist, want.album, best.playlist_id, exc)
+        state.release_grab(want.id, "ytmusic", claimed_dir)
         state.note_tried(want.id, "ytmusic", best.playlist_id)
         tried.add(("ytmusic", best.playlist_id))
         return None
 
     grab_dir = _ytmusic_grab_dir(best.playlist_id, res.dir_path)
-    state.mark_grabbed(want.id, "ytmusic", grab_dir)
+    if not state.set_grab_dir(want.id, "ytmusic", claimed_dir, grab_dir):
+        log.info("%s — %s changed during the download — not tracking it", want.artist, want.album)
+        return "changed"
+    state.record_grab(want.id, "ytmusic", grab_dir)
     state.log_event(
         "ytmusic",
         want.artist,
@@ -439,6 +454,8 @@ def hunt(
             if pw == "would_grab":
                 stats["prowlarr_would_grab"] += 1
                 continue
+            if pw == "changed":
+                continue
 
         yt_used = stats["ytmusic"] if apply else stats["ytmusic_would_grab"]
         if (
@@ -454,6 +471,8 @@ def hunt(
                 continue
             if yt == "would_grab":
                 stats["ytmusic_would_grab"] += 1
+                continue
+            if yt == "changed":
                 continue
 
         if not ranked:

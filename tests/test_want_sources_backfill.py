@@ -9,9 +9,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import config
+from huntarr import config, db
 from huntarr.db import reset_schema_cache
 from huntarr.state import HuntarrState
+from huntarr.web import common
 from huntarr.web.context import Ctx
 from huntarr.web.routes import artists as artists_routes
 from huntarr.web.routes import spotify as spotify_routes
@@ -32,6 +33,7 @@ CREATE TABLE wants (
     grabbed_username TEXT,
     grabbed_dir TEXT,
     note TEXT NOT NULL DEFAULT '',
+    parked_prev_status TEXT NOT NULL DEFAULT '',
     created_ts INTEGER NOT NULL,
     updated_ts INTEGER NOT NULL
 );
@@ -83,6 +85,19 @@ INSERT INTO wants (spotify_album_id, artist, album, source, created_ts, updated_
     ('release:rg:rg-1', 'Band', 'Release One', 'release:Band', 1, 1),
     ('release:rg:rg-2', 'Band', 'Fresh Drop', 'drop', 1, 1),
     ('sp-saved', 'Band', 'Saved One', 'saved_albums', 1, 1);
+-- Parked by the old code: a playlist with hunt off and a paused upgrade program.
+INSERT INTO playlists (spotify_id, name, hunt, last_seen_ts) VALUES ('pl-off', 'Off', 0, 1);
+INSERT INTO sp_tracks (track_id, title, artist, album, album_id) VALUES ('t5', 'Song', 'O', 'Album O', 'alb-off');
+INSERT INTO sp_playlist_tracks (playlist_id, track_id) VALUES ('pl-off', 't5');
+INSERT INTO wants (spotify_album_id, artist, album, source, status, created_ts, updated_ts) VALUES
+    ('alb-off', 'O', 'Album O', 'playlist:Off', 'skipped', 1, 1),
+    ('upgrade:beets:7', 'U', 'Album U', 'upgrade', 'skipped', 1, 1);
+-- Parked by a removal job that is still running.
+INSERT INTO sp_tracks (track_id, title, artist, album, album_id) VALUES ('t6', 'Song', 'R', 'Album R', 'alb-rm');
+INSERT INTO sp_playlist_tracks (playlist_id, track_id) VALUES ('pl-off', 't6');
+INSERT INTO wants (spotify_album_id, artist, album, source, status, note, parked_prev_status,
+                   created_ts, updated_ts) VALUES
+    ('alb-rm', 'R', 'Album R', 'playlist:Off', 'skipped', 'parked by removal job j1', 'wanted', 1, 1);
 """
 
 
@@ -100,6 +115,12 @@ class LegacySourceBackfillTest(unittest.TestCase):
         legacy.close()
         reset_schema_cache()
         self.st = HuntarrState(self.cfg.state_db)
+        for p in (
+            mock.patch.object(common, "spawn_pass"),
+            mock.patch("huntarr.library.get_cached_library", return_value=None),
+        ):
+            p.start()
+            self.addCleanup(p.stop)
 
     def tearDown(self) -> None:
         self.st.close()
@@ -128,6 +149,34 @@ class LegacySourceBackfillTest(unittest.TestCase):
         self.assertEqual(self._status("release:rg:rg-1"), "skipped", "ACQ-10: release want kept hunting")
         self.assertEqual(self._status("release:rg:rg-2"), "skipped", "ACQ-10: drop want kept hunting")
         self.assertEqual(self._status("sp-saved"), "wanted")
+
+    def test_legacy_parked_wants_resume_with_their_source(self) -> None:
+        """ACQ-3: wants the old code parked (hunt off, program paused) still come back when
+        their source is turned on again."""
+        self._post(spotify_routes.playlist_toggle, {"id": "pl-off", "field": "hunt", "value": True})
+        self.assertEqual(self._status("alb-off"), "wanted", "ACQ-3: legacy hunt-off park not resumed")
+        self.assertEqual(self.st.resume_source("upgrade"), 1, "ACQ-3: legacy paused program not resumed")
+
+    def test_backfill_keeps_a_removal_park(self) -> None:
+        """ACQ-3: the backfill leaves a removal job's parked wants for that job to restore."""
+        self.assertEqual(self.st.restore_parked("parked by removal job j1"), 1,
+                         "ACQ-3: backfill took over a removal job's parked want")
+        self.assertEqual(self._status("alb-rm"), "wanted")
+
+    def test_opening_a_migrated_db_needs_no_write_lock(self) -> None:
+        """ACQ-3: once migrated, opening the DB does not wait for another writer."""
+        reset_schema_cache()
+        writer = sqlite3.connect(self.cfg.state_db)
+        writer.execute("BEGIN IMMEDIATE")
+        try:
+            conn = db.open_huntarr_db(self.cfg.state_db, timeout=0.2)
+        except sqlite3.OperationalError as exc:
+            self.fail(f"ACQ-3: opening a migrated DB waited for the write lock: {exc}")
+        else:
+            conn.close()
+        finally:
+            writer.rollback()
+            writer.close()
 
     def test_labels_survive_the_backfill(self) -> None:
         """ACQ-3: a want still reports the label of the source that first wanted it."""

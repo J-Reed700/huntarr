@@ -9,13 +9,14 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import config, hunting, spsync
+from huntarr import config, hunting, mb, pipeline, reconcile, spsync
 from huntarr.db import reset_schema_cache
 from huntarr.slskd_client import SlskdClient
 from huntarr.state import HuntarrState
 from huntarr.web import common
 from huntarr.web.context import Ctx
 from huntarr.web.routes import spotify as spotify_routes
+from huntarr.web.routes import wants as wants_routes
 
 
 def _cfg(state_dir: Path) -> config.HuntarrConfig:
@@ -132,6 +133,75 @@ class WantSourcesTest(unittest.TestCase):
         due = [w for w in self.st.eligible_for_hunt(50) if w.album == "New Record"]
         self.assertEqual(len(due), 1, f"ACQ-3(b): the same album is due {len(due)} times")
         self.assertTrue(self.st.has_want("release:rg:rg-z"), "ACQ-3(b): the second key is unknown")
+
+    def test_hunt_on_again_keeps_a_user_drop(self) -> None:
+        """ACQ-3: hunt ON returns what hunt OFF parked, not an album the user dropped."""
+        self._playlist("pl-road", "Road Trip", ["alb-x", "alb-y"], hunt=True)
+        drop = {"id": self.st.want_id_by_key("alb-y")}
+        wants_routes.drop(Ctx(mock.Mock(), self.cfg, "POST", "/api/drop", {}, drop))
+        self._toggle_hunt("pl-road", False)
+        self._toggle_hunt("pl-road", True)
+        self.assertEqual(self._status("alb-x"), "wanted")
+        self.assertEqual(self._status("alb-y"), "skipped", "ACQ-3: hunt ON resurrected a user drop")
+
+    def test_an_active_source_unparks_a_parked_album(self) -> None:
+        """ACQ-3: a want is active while any linked source is, so a parked album comes back
+        when an active source (saved albums) asks for it; a dropped one stays dropped."""
+        self._playlist("pl-road", "Road Trip", ["alb-x", "alb-y"], hunt=True)
+        drop = {"id": self.st.want_id_by_key("alb-y")}
+        wants_routes.drop(Ctx(mock.Mock(), self.cfg, "POST", "/api/drop", {}, drop))
+        self._toggle_hunt("pl-road", False)
+        self.st.upsert_want("alb-x", "Artist alb-x", "Album alb-x", 2024, 10, "saved_albums")
+        self.st.upsert_want("alb-y", "Artist alb-y", "Album alb-y", 2024, 10, "saved_albums")
+        self.assertEqual(self._status("alb-x"), "wanted", "ACQ-3: saved album left parked")
+        self.assertEqual(self._status("alb-y"), "skipped", "ACQ-3: a new source resurrected a user drop")
+
+    def test_same_title_albums_from_different_years_stay_apart(self) -> None:
+        """ACQ-3: identity by names must not merge an artist's distinct same-titled albums."""
+        self.assertTrue(self.st.upsert_want("sp-blue", "Weezer", "Weezer", 1994, 10, "saved_albums"))
+        self.assertTrue(
+            self.st.upsert_want("sp-green", "Weezer", "Weezer", 2001, 10, "saved_albums"),
+            "ACQ-3: the 2001 album was merged into the 1994 one",
+        )
+        self.assertTrue(
+            self.st.upsert_want("release:rg:rg-white", "Weezer", "Weezer", 2016, 10, "release:Weezer"),
+            "ACQ-3: the 2016 release was merged into an older namesake",
+        )
+
+    def test_removal_finds_a_want_by_its_alias(self) -> None:
+        """ACQ-3: library removal parks the want for an album it knows by a second key."""
+        self.st.upsert_want("sp_album_2", "Artist Z", "New Record", 2026, 12, "saved_albums")
+        self.st.upsert_want("release:rg:rg-z", "Artist Z", "New Record", 2026, 12, "release:Artist Z")
+        keys = ["release:rg:rg-z"]
+        self.assertEqual(self.st.open_wants_count_for_keys(keys), 1, "ACQ-3: removal plan misses an aliased want")
+        self.assertEqual(len(self.st.wants_for_artists_and_keys([], keys)), 1, "ACQ-3: removal plan misses an aliased want")
+        self.assertEqual(self.st.park_wants([], keys, "parked by removal job 1"), 1, "ACQ-3: removal left an aliased want hunting")
+        self.assertEqual(self._status("sp_album_2"), "skipped")
+
+    def test_reconcile_matches_a_merged_album_by_release_group(self) -> None:
+        """ACQ-3: a want that gained a release-group key is checked against the library by it."""
+        self.st.upsert_want("sp_album_2", "Artist Z", "New Record", 2026, 12, "saved_albums")
+        self.st.upsert_want("release:rg:rg-z", "Artist Z", "New Record", 2026, 12, "release:Artist Z")
+        lib = mock.MagicMock()
+        lib.lookup_owned.return_value.owned = False
+        reconcile.reconcile(self.cfg, self.st, lib, None, now=time.time())
+        self.assertEqual(lib.lookup_owned.call_args.kwargs["rgid"], "rg-z", "ACQ-3: merged want lost its release group")
+
+    def test_fresh_release_of_a_wanted_album_opens_its_drop_window(self) -> None:
+        """ACQ-3/ACQ-4: a new release merged into an open want still gets its drop window."""
+        self.cfg = dataclasses.replace(self.cfg, drop_window_hours=48)
+        self.st.upsert_want("sp-fresh", "Band", "Fresh", 2026, 10, "saved_albums")
+        self.st.follow_artist("mbid-band", "Band")
+        self.st._conn.execute("UPDATE artists SET followed_ts=?", (int(time.time()) - 30 * 86400,))
+        self.st._conn.commit()
+        today = time.strftime("%Y-%m-%d")
+        rgs = [{"rgid": "rg-fresh", "album": "Fresh", "year": 2026, "date": today, "type": "Album", "secondary": []}]
+        with mock.patch.object(mb, "artist_release_groups", return_value=rgs), \
+             mock.patch.object(mb, "rg_track_count", return_value=10):
+            pipeline.watch_artists(self.cfg, self.st, None, time.time() + 60)
+        w = self.st.want_by_key("release:rg:rg-fresh")
+        self.assertEqual(w.spotify_album_id, "sp-fresh")
+        self.assertTrue(w.in_drop_window(time.time()), "ACQ-3: merged new release has no drop window")
 
     def test_hunter_grabs_an_album_once_per_pass(self) -> None:
         """ACQ-3(b): two open wants for one album (legacy duplicates) are grabbed once."""

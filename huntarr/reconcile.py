@@ -208,11 +208,20 @@ def reconcile(
             )
             outcome = "exhausted"
             moved = state.set_status(
-                want.id, "exhausted", f"{want.attempts} attempts, {why}", from_statuses=("grabbed",)
+                want.id,
+                "exhausted",
+                f"{want.attempts} attempts, {why}",
+                from_statuses=("grabbed",),
+                grabbed_by=(want.grabbed_username, want.grabbed_dir),
             )
         else:
             outcome = "failed_fast" if fast else "reverted"
-            moved = state.revert_to_wanted(want.id, 0 if fast else _backoff(cfg, want.attempts))
+            moved = state.release_grab(
+                want.id,
+                want.grabbed_username,
+                want.grabbed_dir,
+                retry_in=0 if fast else _backoff(cfg, want.attempts),
+            )
         if moved:
             stats[outcome] += 1
 
@@ -260,7 +269,10 @@ def reconcile(
                 album_id = int(want.spotify_album_id.rsplit(":", 1)[1])
             except ValueError:
                 if state.set_status(
-                    want.id, "exhausted", "invalid upgrade album key", from_statuses=(want.status,)
+                    want.id,
+                    "exhausted",
+                    "invalid upgrade album key",
+                    from_statuses=("wanted", "grabbed"),
                 ):
                     stats["exhausted"] += 1
                 continue
@@ -333,11 +345,10 @@ def reconcile(
                     continue
 
         # --- Standard & recovery wants --------------------------------------
-        rgid = domain.extract_rgid_from_key(want.spotify_album_id)
         result = lib.lookup_owned(
             want.artist,
             want.album,
-            rgid=rgid,
+            rgid=want.rgid or None,
             expected_tracks=want.track_count,
             min_coverage=cfg.owned_coverage,
         )

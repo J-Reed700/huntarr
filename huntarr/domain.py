@@ -71,6 +71,9 @@ PRIORITY_MAX = 100
 # dismissed (skipped).
 WANT_STATUSES = ("wanted", "grabbed", "done", "exhausted", "skipped")
 OPEN_STATUSES = ("wanted", "grabbed", "exhausted")
+# Note of a want skipped because no linked source wants it any more. Only such wants
+# return when a source wants them again; a user drop or a removal park never does.
+SOURCE_PARK_NOTE = "parked: no active source"
 
 _FEAT_RE = re.compile(
     r"\s*[(\[]\s*(?:feat\.?|ft\.?|featuring)\b.*$|"
@@ -325,23 +328,26 @@ def split_source_label(label: str) -> tuple[str, str]:
 @dataclass(frozen=True)
 class AlbumIdentity:
     """Canonical identity of a wanted album across its want keys: the MusicBrainz
-    release group when known (``rgid``), else normalized artist + album (``names``).
-    Empty fields are unknown; a bound key's identity is all unknown and matches nothing."""
+    release group when known (``rgid``), else normalized artist + album (``names``) of
+    the same year, so an artist's same-titled albums stay apart. Empty fields and year 0
+    are unknown; a bound key's identity is all unknown and matches nothing."""
 
     rgid: str
     names: str
+    year: int
 
     @classmethod
-    def of(cls, key: str, artist: str, album: str) -> AlbumIdentity:
+    def of(cls, key: str, artist: str, album: str, year: int) -> AlbumIdentity:
         if key.startswith(_BOUND_KEY_PREFIXES):
-            return cls("", "")
+            return cls("", "", 0)
         a, b = norm_artist(artist), norm_album(album)
-        return cls(extract_rgid_from_key(key) or "", f"{a}|{b}" if a and b else "")
+        return cls(extract_rgid_from_key(key) or "", f"{a}|{b}" if a and b else "", year or 0)
 
     def matches(self, other: AlbumIdentity) -> bool:
         if self.rgid and other.rgid:
             return self.rgid == other.rgid
-        return bool(self.names) and self.names == other.names
+        same_year = not self.year or not other.year or self.year == other.year
+        return bool(self.names) and self.names == other.names and same_year
 
 
 def grab_provider(username: str | None) -> str:
@@ -478,7 +484,6 @@ def atomic_write_json(
 
 __all__ = [
     "AUDIO_EXTENSIONS",
-    "AlbumIdentity",
     "LOSSLESS_EXTENSIONS",
     "LOSSLESS_FORMATS",
     "LOSSLESS_SQL",
@@ -488,7 +493,9 @@ __all__ = [
     "PRIORITY_MIN",
     "PRIORITY_OPERATOR",
     "PRIORITY_URGENT",
+    "SOURCE_PARK_NOTE",
     "WANT_STATUSES",
+    "AlbumIdentity",
     "atomic_write_bytes",
     "atomic_write_json",
     "atomic_write_text",

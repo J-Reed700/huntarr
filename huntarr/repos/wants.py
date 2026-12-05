@@ -37,6 +37,13 @@ _ACTIVE_SQL = (
     " (SELECT 1 FROM artists a WHERE a.mbid = s.ref)"
     " ELSE 1 END"
 )
+# Some linked source still wants the album (a want without links, which only raw-SQL
+# fixtures make, counts as wanted).
+_WANTED_BY_A_SOURCE = (
+    "(NOT EXISTS (SELECT 1 FROM want_sources s WHERE s.want_id = wants.id)"
+    " OR EXISTS (SELECT 1 FROM want_sources s WHERE s.want_id = wants.id"
+    f" AND {_ACTIVE_SQL}))"
+)
 _LINKED_LIKE = (
     "EXISTS (SELECT 1 FROM want_sources s WHERE s.want_id = wants.id"
     f" AND {_LABEL_SQL} LIKE ? ESCAPE '\\')"
@@ -82,6 +89,7 @@ class Want:
     drop_window_until: int
     created_ts: int
     updated_ts: int
+    rgid: str                   # the album's MusicBrainz release group, from any of its keys
 
     def in_drop_window(self, now: float) -> bool:
         """A new release is hunted every pass until its drop window closes; empty
@@ -110,6 +118,7 @@ def _row_to_want(row: sqlite3.Row) -> Want:
         drop_window_until=row["drop_window_until"],
         created_ts=row["created_ts"],
         updated_ts=row["updated_ts"],
+        rgid=row["ident_rgid"],
     )
 
 
@@ -146,8 +155,9 @@ class WantsRepo:
         ``source_ref`` (Spotify playlist id, artist MBID) when the source has a stable id.
 
         An album already open under another key gains this key as an alias, and each
-        source wanting it gains a link, instead of a second want (ACQ-3).
-        Returns True when new (or resurrected when resurrect=True)."""
+        source wanting it gains a link, instead of a second want (ACQ-3). Returns True
+        when the album enters the queue: a new want, a want parked for lack of an active
+        source that this new source wants, or (resurrect=True) a dropped or exhausted one."""
         if _blocklist.is_blocked(artist, cfg):
             has_want_fn = getattr(self._owner, "has_want", self.has_want)
             if not has_want_fn(spotify_album_id):
@@ -161,7 +171,7 @@ class WantsRepo:
 
         now = int(time.time())
         kind, name = domain.split_source_label(source)
-        ident = domain.AlbumIdentity.of(spotify_album_id, artist, album)
+        ident = domain.AlbumIdentity.of(spotify_album_id, artist, album, year)
         with self._db.transaction():
             want_id = self.want_id_by_key(spotify_album_id)
             if want_id is None:
@@ -178,14 +188,16 @@ class WantsRepo:
                 )
                 self._link(cur.lastrowid, kind, source_ref, name)
                 return True
-            self._link(want_id, kind, source_ref, name)
+            unparked = self._link(want_id, kind, source_ref, name) and bool(
+                self._unpark("id=?", (want_id,))
+            )
             if track_count:
                 self._db.execute(
                     "UPDATE wants SET track_count=? WHERE id=? AND track_count IS NULL",
                     (track_count, want_id),
                 )
             if not resurrect:
-                return False
+                return unparked
             cur = self._db.execute(
                 "UPDATE wants SET status='wanted', attempts=0,"
                 " search_misses=0, next_attempt_ts=0,"
@@ -194,11 +206,11 @@ class WantsRepo:
                 " WHERE id=? AND status IN ('skipped','exhausted')",
                 (now, want_id),
             )
-            return cur.rowcount > 0
+            return unparked or cur.rowcount > 0
 
     def _open_want_for(self, ident: domain.AlbumIdentity) -> int | None:
-        """The open want for the same album, by release group, else by names unless
-        both release groups are known (and so differ)."""
+        """The open want for the same album, by release group, else by names and year
+        unless both release groups are known (and so differ)."""
         if ident.rgid:
             row = self._db.execute(
                 f"SELECT id FROM wants WHERE ident_rgid=? AND status IN ({_OPEN})"
@@ -211,8 +223,9 @@ class WantsRepo:
             return None
         row = self._db.execute(
             f"SELECT id FROM wants WHERE ident_names=? AND status IN ({_OPEN})"
-            " AND (ident_rgid='' OR ?='') ORDER BY id LIMIT 1",
-            (ident.names, ident.rgid),
+            " AND (ident_rgid='' OR ?='') AND (year=0 OR ?=0 OR year=?)"
+            " ORDER BY id LIMIT 1",
+            (ident.names, ident.rgid, ident.year, ident.year),
         ).fetchone()
         return row[0] if row else None
 
@@ -226,12 +239,29 @@ class WantsRepo:
                 (ident.rgid, want_id),
             )
 
-    def _link(self, want_id: int, kind: str, ref: str, name: str) -> None:
-        self._db.execute(
+    def _link(self, want_id: int, kind: str, ref: str, name: str) -> bool:
+        """Link a source to a want, refreshing its display name; True when the link is new."""
+        cur = self._db.execute(
             "INSERT INTO want_sources (want_id, kind, ref, name) VALUES (?,?,?,?)"
-            " ON CONFLICT(want_id, kind, ref) DO UPDATE SET name=excluded.name",
+            " ON CONFLICT(want_id, kind, ref) DO NOTHING",
             (want_id, kind, ref, name),
         )
+        if cur.rowcount:
+            return True
+        self._db.execute(
+            "UPDATE want_sources SET name=? WHERE want_id=? AND kind=? AND ref=?",
+            (name, want_id, kind, ref),
+        )
+        return False
+
+    def _unpark(self, scope: str, args: tuple[Any, ...]) -> int:
+        """Return to the queue the wants in ``scope`` that were parked for lack of an
+        active source, once a linked source wants them again."""
+        return self._db.execute(
+            "UPDATE wants SET status='wanted', note='', updated_ts=?"
+            f" WHERE status='skipped' AND note=? AND {scope} AND {_WANTED_BY_A_SOURCE}",
+            (int(time.time()), domain.SOURCE_PARK_NOTE, *args),
+        ).rowcount
 
     def update_track_count(
         self, spotify_album_id: str, track_count: int | None
@@ -285,10 +315,11 @@ class WantsRepo:
             args.append(year)
         if artist or album:
             row = self._db.execute(
-                "SELECT spotify_album_id, artist, album FROM wants WHERE id=?", (want_id,)
+                "SELECT spotify_album_id, artist, album, year FROM wants WHERE id=?",
+                (want_id,),
             ).fetchone()
             if row:
-                ident = domain.AlbumIdentity.of(row[0], artist or row[1], album or row[2])
+                ident = domain.AlbumIdentity.of(row[0], artist or row[1], album or row[2], row[3])
                 sets.append("ident_names=?")
                 args.append(ident.names)
         if not sets:
@@ -313,9 +344,9 @@ class WantsRepo:
         grabbed, or due earlier in the order, waits."""
         now = int(time.time())
         taken = [
-            domain.AlbumIdentity(r[0], r[1])
+            domain.AlbumIdentity(r[0], r[1], r[2])
             for r in self._db.execute(
-                "SELECT ident_rgid, ident_names FROM wants WHERE status='grabbed'"
+                "SELECT ident_rgid, ident_names, year FROM wants WHERE status='grabbed'"
             )
         ]
         rows = self._db.execute(
@@ -333,7 +364,7 @@ class WantsRepo:
         ).fetchall()
         due: list[Want] = []
         for r in rows:
-            ident = domain.AlbumIdentity(r["ident_rgid"], r["ident_names"])
+            ident = domain.AlbumIdentity(r["ident_rgid"], r["ident_names"], r["year"])
             if any(ident.matches(t) for t in taken):
                 continue
             taken.append(ident)
@@ -377,11 +408,21 @@ class WantsRepo:
         self._db.commit()
 
     def set_status(
-        self, want_id: int, status: str, note: str = "", *, from_statuses: Iterable[str]
+        self,
+        want_id: int,
+        status: str,
+        note: str = "",
+        *,
+        from_statuses: Iterable[str],
+        grabbed_by: tuple[str | None, str | None] | None = None,
     ) -> bool:
         """Compare-and-set: move the want to ``status`` only while it is still in one of
-        ``from_statuses``. False means a concurrent change won and nothing was written."""
+        ``from_statuses`` (and, with ``grabbed_by``, still claimed by that username/dir).
+        False means a concurrent change won and nothing was written."""
         where, expected = _status_in(from_statuses)
+        if grabbed_by is not None:
+            where += " AND grabbed_username IS ? AND grabbed_dir IS ?"
+            expected = [*expected, *grabbed_by]
         row = self._db.execute(
             "SELECT artist, album FROM wants WHERE id=?", (want_id,)
         ).fetchone()
@@ -435,15 +476,51 @@ class WantsRepo:
             self._events.log_event("grab", row["artist"], row["album"], f"peer {username}")
 
     def release_grab(
-        self, want_id: int, username: str, dir_: str, to_status: str = "wanted"
+        self,
+        want_id: int,
+        username: str | None,
+        dir_: str | None,
+        to_status: str = "wanted",
+        *,
+        retry_in: int | None = None,
     ) -> bool:
-        """Undo a claim whose grab was never sent, only while the want is still claimed
-        by that same candidate; a concurrent drop or retry is left alone."""
+        """End a claim (a grab never sent, or one that failed) only while the want is
+        still claimed by that same username/dir; a concurrent drop, retry or newer grab is
+        left alone. ``retry_in`` seconds delays the next hunt. A want sent back to the
+        queue that no linked source still wants is parked instead (ACQ-10)."""
+        now = int(time.time())
+        with self._db.transaction():
+            cur = self._db.execute(
+                "UPDATE wants SET status=?, updated_ts=?,"
+                " next_attempt_ts=COALESCE(?, next_attempt_ts),"
+                " grabbed_ts=NULL, grabbed_username=NULL, grabbed_dir=NULL"
+                " WHERE id=? AND status='grabbed'"
+                " AND grabbed_username IS ? AND grabbed_dir IS ?",
+                (
+                    _check_status(to_status),
+                    now,
+                    None if retry_in is None else now + retry_in,
+                    want_id,
+                    username,
+                    dir_,
+                ),
+            )
+            if not cur.rowcount:
+                return False
+            if to_status == "wanted":
+                self._db.execute(
+                    "UPDATE wants SET status='skipped', note=?"
+                    f" WHERE id=? AND NOT {_WANTED_BY_A_SOURCE}",
+                    (domain.SOURCE_PARK_NOTE, want_id),
+                )
+        return True
+
+    def set_grab_dir(self, want_id: int, username: str, claimed_dir: str, dir_: str) -> bool:
+        """Record where a claimed grab landed, only while the want is still claimed by it."""
         cur = self._db.execute(
-            "UPDATE wants SET status=?, updated_ts=?,"
-            " grabbed_ts=NULL, grabbed_username=NULL, grabbed_dir=NULL"
+            "UPDATE wants SET grabbed_dir=?, updated_ts=?"
             " WHERE id=? AND status='grabbed' AND grabbed_username=? AND grabbed_dir=?",
-            (_check_status(to_status), int(time.time()), want_id, username, dir_),
+            (dir_, int(time.time()), want_id, username, claimed_dir),
         )
         self._db.commit()
         return cur.rowcount > 0
@@ -462,18 +539,6 @@ class WantsRepo:
                 return False
             self.record_grab(want_id, username, dir_)
         return True
-
-    def revert_to_wanted(self, want_id: int, backoff_seconds: int) -> bool:
-        """Compare-and-set grabbed → wanted after a failed grab."""
-        now = int(time.time())
-        cur = self._db.execute(
-            "UPDATE wants SET status='wanted', next_attempt_ts=?, updated_ts=?,"
-            " grabbed_ts=NULL, grabbed_username=NULL, grabbed_dir=NULL"
-            " WHERE id=? AND status='grabbed'",
-            (now + backoff_seconds, now, want_id),
-        )
-        self._db.commit()
-        return cur.rowcount > 0
 
     def bump_backoff(
         self,
@@ -603,14 +668,22 @@ class WantsRepo:
             artists,
         )
 
+    def _ids_for_keys(self, keys: list[str]) -> list[int]:
+        """The wants known by any of ``keys``, as the key they were created under or an alias."""
+        ids: set[int] = set()
+        for sql in (
+            "SELECT id FROM wants WHERE spotify_album_id IN ({ph})",
+            "SELECT want_id FROM want_aliases WHERE key IN ({ph})",
+        ):
+            ids.update(r[0] for r in self._db.chunked_rows(sql, keys))
+        return sorted(ids)
+
     def open_wants_count_for_keys(self, keys: list[str]) -> int:
         if not keys:
             return 0
         return self._db.chunked_count(
-            "SELECT COUNT(*) FROM wants"
-            f" WHERE status IN ({_OPEN})"
-            " AND spotify_album_id IN ({ph})",
-            keys,
+            f"SELECT COUNT(*) FROM wants WHERE status IN ({_OPEN}) AND id IN ({{ph}})",
+            self._ids_for_keys(keys),
         )
 
     def wants_for_artists_and_keys(
@@ -618,7 +691,7 @@ class WantsRepo:
     ) -> list[Want]:
         seen_ids: set[int] = set()
         out: list[Want] = []
-        for col, vals in (("artist", artists), ("spotify_album_id", keys)):
+        for col, vals in (("artist", artists), ("id", self._ids_for_keys(keys))):
             for r in self._db.chunked_rows(
                 f"{_WANTS} WHERE status IN ({_OPEN})"
                 f" AND {col} IN ({{ph}})",
@@ -633,10 +706,14 @@ class WantsRepo:
         out: dict[str, dict[str, Any]] = {}
         clean = [k for k in keys if k]
         for sql in (
-            "SELECT spotify_album_id AS key, id, status, attempts FROM wants"
-            " WHERE spotify_album_id IN ({ph})",
-            "SELECT a.key, w.id, w.status, w.attempts FROM want_aliases a"
-            " JOIN wants w ON w.id = a.want_id WHERE a.key IN ({ph})",
+            (
+                "SELECT spotify_album_id AS key, id, status, attempts FROM wants"
+                " WHERE spotify_album_id IN ({ph})"
+            ),
+            (
+                "SELECT a.key, w.id, w.status, w.attempts FROM want_aliases a"
+                " JOIN wants w ON w.id = a.want_id WHERE a.key IN ({ph})"
+            ),
         ):
             for r in self._db.chunked_rows(sql, clean):
                 out[r["key"]] = {
@@ -724,9 +801,9 @@ class WantsRepo:
                     "UPDATE wants SET parked_prev_status=status, status='skipped',"
                     " updated_ts=?, note=?"
                     f" WHERE status IN ({_OPEN})"
-                    " AND spotify_album_id IN ({ph})",
+                    " AND id IN ({ph})",
                     (now, note),
-                    keys,
+                    self._ids_for_keys(keys),
                 )
             return n
 
@@ -818,24 +895,23 @@ class WantsRepo:
         unfollowed, program paused): park its wanted wants that no other active source
         still wants (ACQ-3, ACQ-10)."""
         cur = self._db.execute(
-            "UPDATE wants SET status='skipped', updated_ts=? WHERE status='wanted'"
+            "UPDATE wants SET status='skipped', note=?, updated_ts=? WHERE status='wanted'"
             " AND id IN (SELECT want_id FROM want_sources WHERE kind=? AND ref=?)"
             " AND NOT EXISTS (SELECT 1 FROM want_sources s WHERE s.want_id = wants.id"
             f" AND NOT (s.kind=? AND s.ref=?) AND {_ACTIVE_SQL})",
-            (int(time.time()), kind, ref, kind, ref),
+            (domain.SOURCE_PARK_NOTE, int(time.time()), kind, ref, kind, ref),
         )
         self._db.commit()
         return cur.rowcount
 
     def resume_source(self, kind: str, ref: str = "") -> int:
-        """A source wants albums again: its parked wants return to the queue."""
-        cur = self._db.execute(
-            "UPDATE wants SET status='wanted', updated_ts=? WHERE status='skipped'"
-            " AND id IN (SELECT want_id FROM want_sources WHERE kind=? AND ref=?)",
-            (int(time.time()), kind, ref),
+        """A source wants albums again: the wants it links that were parked for lack of
+        an active source return to the queue; user drops stay dropped."""
+        n = self._unpark(
+            "id IN (SELECT want_id FROM want_sources WHERE kind=? AND ref=?)", (kind, ref)
         )
         self._db.commit()
-        return cur.rowcount
+        return n
 
 
 __all__ = ["ARTIST_SOURCE_KINDS", "Want", "WantsRepo"]
