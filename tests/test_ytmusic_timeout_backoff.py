@@ -20,6 +20,7 @@ from huntarr.state import HuntarrState
 from tests.fake_ytdlp import WRITE_ONE_TRACK, install_fake_ytdlp
 
 PLAYLIST_ID = "OLAK5uy_timeout01"
+ROOT = Path(__file__).resolve().parent.parent
 
 # Starts a grandchild (as yt-dlp does with ffmpeg/node), records both pids,
 # then hangs.
@@ -29,6 +30,20 @@ _child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
 pathlib.Path(os.environ["FAKE_YTDLP_PIDS"]).write_text(f"{os.getpid()} {_child.pid}")
 time.sleep(60)
 """
+
+# Makes its own staging folder look hours old (as a wall-clock jump or NAS
+# mtime skew would), has another huntarr process sweep the drop folder, then
+# finishes the download into it.
+SWEEP_OWN_STAGING = f"""
+import os, pathlib, sys, time
+sys.path.insert(0, {str(ROOT)!r})
+from huntarr import ytmusic
+_args = sys.argv[1:]
+_staging = pathlib.Path(_args[_args.index("-o") + 1]).parent
+_old = time.time() - 6 * 3600
+os.utime(_staging, (_old, _old))
+ytmusic._sweep_orphans(_staging.parent, ytmusic._STAGING_PREFIX + "*")
+""" + WRITE_ONE_TRACK
 
 
 def _candidate() -> ytmusic.YtAlbumCandidate:
@@ -307,6 +322,19 @@ class YtMusicTimeoutBackoffTests(unittest.TestCase):
         self.assertFalse(stale.exists(), "ACQ-1: orphaned staging folder was never swept")
         self.assertTrue(live.is_dir())
         self.assertTrue(Path(res.dir_path).is_dir())
+
+    def test_live_staging_folder_survives_a_sweep_after_a_clock_jump(self) -> None:
+        """Review D-10: liveness is the run's lock, not the folder's age, so a
+        sweep by another process never deletes a download in progress whose
+        folder merely looks old."""
+        with mock.patch.dict(os.environ, install_fake_ytdlp(self.bin, SWEEP_OWN_STAGING)):
+            try:
+                res = ytmusic.download_album(self.cfg, _candidate())
+            except ytmusic.YtMusicError as exc:
+                self.fail(f"D-10: a sweep deleted a live run's staging folder: {exc}")
+        self.assertEqual(res.files, ("01 - Track.m4a",))
+        self.assertEqual(sorted(p.name for p in Path(res.dir_path).iterdir()), ["01 - Track.m4a"])
+        self.assertEqual(list(self.drop.glob(".huntarr_yt_*")), [])
 
     def _start_grab_job(self) -> tuple[subprocess.Popen[bytes], int, int]:
         """Start a yt-grab job in its own process group, as ``jobs`` does; return

@@ -59,6 +59,13 @@ time.sleep(60)
 """
 
 
+def _age(copy: Path) -> None:
+    """Make a cookie copy and its folder look hours old."""
+    old = time.time() - 6 * 3600
+    for path in (copy, copy.parent):
+        os.utime(path, (old, old))
+
+
 def _candidate() -> ytmusic.YtAlbumCandidate:
     return ytmusic.YtAlbumCandidate(
         browse_id="MPREb_c",
@@ -176,11 +183,38 @@ class YtDlpCookieJarIsolationTests(unittest.TestCase):
         """DATA-9: a run SIGKILLed mid-download cannot delete its cookie copy;
         a later run sweeps it once it is older than any run can last."""
         orphan = self._orphan_a_cookie_copy()
-        old = time.time() - 6 * 3600
-        os.utime(orphan, (old, old))
+        _age(orphan)
         with mock.patch.dict(os.environ, self.env):
             ytmusic.probe_account(self.cfg)
         self.assertFalse(orphan.exists(), "DATA-9: a cookie copy orphaned by a killed run was never swept")
+
+    def test_orphaned_copy_is_swept_even_without_a_canonical_jar(self) -> None:
+        """Review D-17: removing the canonical jar by hand does not strand a
+        killed run's copy; the next run sweeps it anyway."""
+        orphan = self._orphan_a_cookie_copy()
+        _age(orphan)
+        self.jar.unlink()
+        with mock.patch.dict(os.environ, self.env):
+            ytmusic.probe_account(self.cfg)
+        self.assertFalse(orphan.exists(), "D-17: an orphaned cookie copy outlived the canonical jar")
+
+    def test_cookie_copy_folder_is_private(self) -> None:
+        """Review D-17: the folder holding the copies is 0700."""
+        with mock.patch.dict(os.environ, self.env):
+            ytmusic.probe_account(self.cfg)
+        copies = ytmusic._cookie_copy_dir(self.jar)
+        self.assertEqual(stat.S_IMODE(copies.stat().st_mode), 0o700, "D-17: cookie copy folder is not 0700")
+
+    def test_live_cookie_copy_survives_a_sweep_after_a_clock_jump(self) -> None:
+        """Review D-10: a run's cookie copy that merely looks old (a wall-clock
+        jump) is still in use, so another run's sweep keeps it."""
+        with ytmusic._private_cookie_jar(self.jar) as live:
+            assert live is not None
+            _age(live)
+            with mock.patch.dict(os.environ, self.env):
+                ytmusic.probe_account(self.cfg)
+            self.assertTrue(live.exists(), "D-10: a sweep deleted a live run's cookie copy")
+        self.assertFalse(live.exists())
 
     def test_cookies_saved_during_a_download_survive_it(self) -> None:
         """DATA-9: a cookie save racing a download is not clobbered when yt-dlp exits."""
