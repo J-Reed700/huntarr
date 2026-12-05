@@ -26,6 +26,7 @@ import secrets
 import shutil
 import signal
 import subprocess
+import tempfile
 import threading
 import time
 from collections.abc import Iterator
@@ -75,6 +76,9 @@ _STAGING_PREFIX = ".huntarr_yt_"
 # Far beyond the longest possible download (900 s), so only folders orphaned
 # by a killed process are swept.
 _STALE_STAGING_S = 3600.0
+# yt-dlp reads its proxy from the environment, which (unlike argv) other
+# processes cannot see.
+_PROXY_ENV_VARS = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy")
 
 
 class YtMusicError(RuntimeError):
@@ -305,17 +309,44 @@ def ytdlp_available() -> bool:
     return shutil.which("yt-dlp") is not None
 
 
-def _base_ytdlp_cmd(cfg: HuntarrConfig) -> list[str]:
-    cmd = ["yt-dlp", "--no-warnings", "--no-progress"]
+def _base_ytdlp_cmd() -> list[str]:
+    cmd = ["yt-dlp", "--no-progress"]
     if shutil.which("node"):
         cmd.extend(["--js-runtimes", "node"])
     elif shutil.which("deno"):
         cmd.extend(["--js-runtimes", "deno"])
-    if cfg.ytmusic_cookies_file and cfg.ytmusic_cookies_file.is_file():
-        cmd.extend(["--cookies", str(cfg.ytmusic_cookies_file)])
-    if cfg.ytmusic_proxy:
-        cmd.extend(["--proxy", cfg.ytmusic_proxy])
     return cmd
+
+
+@contextmanager
+def _private_cookie_jar(cookies_path: Path | None) -> Iterator[Path | None]:
+    """yt-dlp rewrites its ``--cookies`` jar on exit, so each run gets a
+    private 0600 copy that is deleted afterwards. ``save_cookies`` replaces
+    the canonical file atomically, so a plain read is consistent."""
+    try:
+        data = cookies_path.read_bytes() if cookies_path is not None else None
+    except (FileNotFoundError, IsADirectoryError):
+        data = None
+    if data is None:
+        yield None
+        return
+    fd, name = tempfile.mkstemp(prefix="huntarr_ytcookies_", suffix=".txt")
+    copy = Path(name)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+        yield copy
+    finally:
+        copy.unlink(missing_ok=True)
+
+
+def _log_ytdlp_warnings(cfg: HuntarrConfig, stderr: str) -> None:
+    """Log each distinct yt-dlp warning once (e.g. a missing JS runtime)."""
+    for line in dict.fromkeys(raw.strip() for raw in stderr.splitlines()):
+        if line.startswith("WARNING:"):
+            if cfg.ytmusic_proxy:
+                line = line.replace(cfg.ytmusic_proxy, "<proxy>")
+            log.warning("yt-dlp %s", line)
 
 
 @contextmanager
@@ -339,14 +370,20 @@ def _sigterm_raises_exit() -> Iterator[None]:
 
 def _run_ytdlp(cfg: HuntarrConfig, args: list[str], *, timeout: float) -> subprocess.CompletedProcess[str]:
     """Run yt-dlp in its own session. On timeout or interruption the whole
-    process group (ffmpeg, JS runtime) is killed before the exception propagates."""
-    cmd = _base_ytdlp_cmd(cfg) + args
-    with _sigterm_raises_exit():
+    process group (ffmpeg, JS runtime) is killed before the exception propagates.
+    The proxy is passed through the environment, never argv; cookies through
+    a private copy of the jar."""
+    env = dict(os.environ)
+    if cfg.ytmusic_proxy:
+        env.update(dict.fromkeys(_PROXY_ENV_VARS, cfg.ytmusic_proxy))
+    with _sigterm_raises_exit(), _private_cookie_jar(cfg.ytmusic_cookies_file) as jar:
+        cmd = _base_ytdlp_cmd() + (["--cookies", str(jar)] if jar else []) + args
         with subprocess.Popen(
             cmd,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            env=env,
             start_new_session=True,
         ) as proc:
             try:
@@ -357,6 +394,7 @@ def _run_ytdlp(cfg: HuntarrConfig, args: list[str], *, timeout: float) -> subpro
                 except ProcessLookupError:
                     pass
                 raise
+    _log_ytdlp_warnings(cfg, err)
     return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
 
 
