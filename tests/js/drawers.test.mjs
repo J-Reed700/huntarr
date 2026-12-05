@@ -98,6 +98,15 @@ test("R1-F1: a removal still reports its outcome after the user closed its sheet
   assert.equal(b.calls("/api/library/genres").length, fetched + 1, "R1-F1: the finished removal must invalidate the genre/type facet cache");
 });
 
+test("R1-F16: waitForJob drops its cleanup from the scope once the job is done", async () => {
+  b.route("/api/library/job_result", () => ({ job: { status: "done" }, result: { ok: true } }));
+  const { waitForJob } = await b.import("_primitives.js");
+  const live = new Set();
+  const scope = { onCleanup: (fn) => { live.add(fn); return () => live.delete(fn); } };
+  assert.ok(await waitForJob(scope, "j1"));
+  assert.equal(live.size, 0, "R1-F16: a finished job's cancel stays registered on a long-lived scope");
+});
+
 async function modifyFromAlbum(label) {
   drawers.openAlbum(3);
   const edit = await until(() => b.button("Edit tags…", b.$("#drawer-host")), { what: "album drawer" });

@@ -62,7 +62,9 @@ export default {
       mount(left, dlCard, passCard, doneCard);
       mount(right, jobsCard, srcCard, actCard, svcCard);
     };
-    scope.poll(paint, 15000);
+    // a failed first load is the view's error, with a Retry; later polls report to the banner
+    await paint();
+    scope.poll(paint, 15000, { immediate: false });
   },
 };
 const sum = (o) => Object.values(o || {}).reduce((a, b) => a + b, 0);

@@ -1,4 +1,4 @@
-import { api, h, mount, fmt, toast, action, setQuery, setTopActions } from "../app.js";
+import { api, h, mount, fmt, toast, action, setQuery, setTopActions, loadError } from "../app.js";
 import { openJob, statusBadge, modeBadge } from "./_shared.js";
 
 export default {
@@ -10,13 +10,13 @@ export default {
     const bar = h("div", { class: "filterbar" });
     setTopActions(h("a", { class: "btn sm", href: "#/beets?tab=scripts" }, "Scripts"), h("a", { class: "btn sm", href: "#/beets?tab=console" }, "Console"));
     mount(root, h("div", { class: "page-head" }, h("div", {}, h("h1", {}, "Jobs"), h("div", { class: "sub" }, "Every process the UI started: beet commands, automation scripts, huntarr passes. Live logs, exit codes, cancel."))), bar, list);
-    const paintBar = () => mount(bar, chips([["", "All kinds"], ["beet", "beet"], ["script", "scripts"], ["library", "library"], ["huntarr", "huntarr"]], kind, (k) => { kind = k; setQuery({ kind }); paintBar(); load(); }), chips([["", "Any status"], ["running", "Running"], ["ok", "OK"], ["failed", "Failed"], ["killed", "Killed"], ["lost", "Lost"]], status, (k) => { status = k; setQuery({ status }); paintBar(); load(); }),
+    const paintBar = () => mount(bar, chips([["", "All kinds"], ["beet", "beet"], ["script", "scripts"], ["library", "library"], ["huntarr", "huntarr"]], kind, (k) => { kind = k; setQuery({ kind }); paintBar(); refresh(); }), chips([["", "Any status"], ["running", "Running"], ["ok", "OK"], ["failed", "Failed"], ["killed", "Killed"], ["lost", "Lost"]], status, (k) => { status = k; setQuery({ status }); paintBar(); refresh(); }),
       h("button", { class: "btn xs ghost ml-auto", onClick: action(null, async () => { const r = await api("/api/jobs/prune_logs", {}); toast(`${r.pruned} old logs removed`); }) }, "Prune logs >14d"));
     paintBar();
     async function load() {
       const myGen = ++loadGen;
       let res;
-      try { res = await api(`/api/jobs?kind=${encodeURIComponent(kind)}&status=${encodeURIComponent(status)}&limit=120`); } catch (e) { if (myGen === loadGen && scope.alive()) mount(list, h("div", { class: "notice bad" }, e.message)); return; }
+      try { res = await api(`/api/jobs?kind=${encodeURIComponent(kind)}&status=${encodeURIComponent(status)}&limit=120`); } catch (e) { if (myGen === loadGen) throw e; return; }
       if (myGen !== loadGen || !scope.alive()) return;
       const running = res.jobs.filter(j => j.status === "running"), done = res.jobs.filter(j => j.status !== "running");
       const row = (j) => h("tr", { class: "click", onClick: () => openJob(j.id) },
@@ -27,6 +27,10 @@ export default {
       mount(list, h("div", { class: "section-title" }, `Running (${running.length})`), running.length ? table(running) : h("div", { class: "hint mb" }, "Nothing running."),
         h("div", { class: "section-title" }, `History (${done.length})`), done.length ? table(done) : h("div", { class: "empty" }, h("div", { class: "big" }, "▶"), "No jobs yet. Start one from Beets → Scripts, the Console, or any album page."));
     }
-    scope.poll(load, 4000);
+    // a filter change that fails shows why in place, with a Retry
+    const refresh = () => load().catch((e) => { if (scope.alive()) mount(list, loadError(e, refresh)); });
+    // a failed first load is the view's error, with a Retry; later polls report to the banner
+    await load();
+    scope.poll(load, 4000, { immediate: false });
   },
 };
