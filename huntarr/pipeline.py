@@ -93,20 +93,21 @@ def watch_artists(
     for artist in due:
         if time.time() > deadline:
             break
-        try:
-            rgs = mb.artist_release_groups(artist["mbid"])
-        except Exception as exc:                       # noqa: BLE001
-            log.warning("artist check failed for %s: %s", artist["name"], exc)
-            continue
-
-        followed_date = time.strftime("%Y-%m-%d", time.localtime(artist["followed_ts"]))
-        today = time.strftime("%Y-%m-%d")
         keys = artist.keys() if hasattr(artist, "keys") else []
         want_types = {
             t.strip().lower()
             for t in (artist["want_types"] if "want_types" in keys else "album,ep").split(",")
             if t.strip()
         }
+        try:
+            # Albums and EPs always feed the release calendar.
+            rgs = mb.artist_release_groups(artist["mbid"], want_types | {"album", "ep"})
+        except Exception as exc:                       # noqa: BLE001
+            log.warning("artist check failed for %s: %s", artist["name"], exc)
+            continue
+
+        followed_date = time.strftime("%Y-%m-%d", time.localtime(artist["followed_ts"]))
+        today = time.strftime("%Y-%m-%d")
 
         hit_deadline = False
         for rg in rgs:
