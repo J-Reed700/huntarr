@@ -3,7 +3,8 @@
 Spawns `huntarr pass` as a bounded subprocess, settles finished jobs via
 `Jobs.refresh()` every ~30s during idle waits, recovers interrupted download
 bundles on startup, reaps child processes so PID 1 never accumulates zombies,
-and shuts down the HTTP UI server cleanly on SIGTERM/SIGINT.
+reports "starting" to `huntarr health` until the first pass ends, and shuts
+down the HTTP UI server cleanly on SIGTERM/SIGINT.
 """
 from __future__ import annotations
 
@@ -147,6 +148,15 @@ def run_forever() -> int:
     from huntarr.jobs import Jobs
     from huntarr.web.server import start_ui
 
+    boot = time.time()
+    _write_supervisor(
+        cfg,
+        {
+            "status": "starting",
+            "ts": int(boot),
+            "starting_until": int(boot + cfg.pass_deadline + KILL_GRACE + TIMEOUT_GRACE),
+        },
+    )
     http_server = start_ui(cfg)
     job_finalizers = {"library": libops.on_library_job}
 
@@ -201,6 +211,7 @@ def run_forever() -> int:
             _write_supervisor(
                 cfg,
                 {
+                    "status": "running",
                     "ts": int(time.time()),
                     "rc": rc,
                     "cycle_s": int(elapsed),
