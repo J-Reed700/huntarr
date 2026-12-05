@@ -51,7 +51,7 @@ class UndoAlbumIdentityTests(unittest.TestCase):
         self.assertTrue(res["ok"], f"M1: an edited album strands its removed track forever: {res}")
         self.assertEqual(self._album_of(tracks[0][1]), aid)
 
-    def test_the_release_id_tells_albums_added_together_apart(self) -> None:
+    def test_a_retitled_album_with_a_release_id_is_found(self) -> None:
         """M1: with beets' mb_albumid column, an album is its added time and
         its release id; a title edit still does not lose it."""
         self.lib.sql("ALTER TABLE albums ADD COLUMN mb_albumid TEXT")
@@ -64,6 +64,78 @@ class UndoAlbumIdentityTests(unittest.TestCase):
 
         self.assertTrue(res["ok"], f"M1: a retitled album with a release id strands its track: {res}")
         self.assertEqual(self._album_of(tracks[0][1]), aid)
+
+    def _edition(self, name: str = "Alb") -> int:
+        """Another album of A's named *name*, with a track in a folder of its own."""
+        aid = self.lib.add_album("A", name)
+        self.lib.add_item(aid, "A", name, "01", path=self.lib.music / "A" / f"{name} [{aid}]" / "01.flac")
+        return aid
+
+    def _track_back_after_its_album(self, aid: int, tracks: list[tuple[int, Path]]) -> int:
+        """Run 1 takes a track of *aid*, run 2 the rest, and a new album takes
+        the id; both runs are undone, latest first. Returns the id the
+        album came back under."""
+        run1 = self._remove(f"--item-id={tracks[0][0]}")
+        run2 = self._remove(f"--album-id={aid}")
+        self.assertEqual(self.lib.add_album("New", "Stranger"), aid, "the fixture must reuse the id")
+        self.assertTrue(self._undo(run2)["ok"])
+        res = self._undo(run1)
+        self.assertTrue(res["ok"], res)
+        return self._album_of(tracks[1][1])
+
+    def test_the_release_id_tells_albums_added_together_apart(self) -> None:
+        """R3-m3 (A2): two editions of an album, added in one import, differ
+        only by release id; a track rejoins its own edition."""
+        self.lib.sql("ALTER TABLE albums ADD COLUMN mb_albumid TEXT")
+        other = self._edition()
+        aid, tracks = self._album(2)
+        self.lib.sql("UPDATE albums SET added=1700000000.0, mb_albumid='mbid-' || id")
+
+        back = self._track_back_after_its_album(aid, tracks)
+
+        self.assertNotEqual(back, other, "R3-m3: the album came back as the other edition added with it")
+        self.assertEqual(self._album_of(tracks[0][1]), back,
+                         "R3-m3: the track joined the other edition added with its own")
+
+    def test_a_track_prefers_its_old_album_among_albums_alike(self) -> None:
+        """R3-m3 (A7): albums alike in all a track's record holds (imported
+        twice, say): the track goes back to the one it was taken from."""
+        first = self.lib.add_album("A", "Alb")
+        aid, tracks = self._album(2)
+        last = self.lib.add_album("A", "Alb")
+        self.lib.sql("UPDATE albums SET added=1700000000.0")
+        run = self._remove(f"--item-id={tracks[0][0]}")
+
+        self.assertTrue(self._undo(run)["ok"])
+
+        self.assertEqual(self._album_of(tracks[0][1]), aid,
+                         f"R3-m3: the track left its album for one alike (first {first}, last {last})")
+
+    def test_a_track_whose_album_row_was_gone_is_not_filed_under_a_stranger(self) -> None:
+        """R3-m3 (A6): a track whose album row was already gone when it was
+        removed must not join an album that took that id since."""
+        iid, path = self.lib.add_item(99, "A", "Alb", "01")
+        run = self._remove(f"--item-id={iid}")
+        self.lib.insert("INSERT INTO albums (id, albumartist, album, added) VALUES (99, 'Stranger', 'Other', 1.0)")
+
+        res = self._undo(run)
+
+        self.assertIsNone(self._album_of(path), "R3-m3: the track was filed under a stranger album")
+        self.assertEqual(res.get("conflicts"), 1, res)
+
+    def test_an_album_made_for_a_track_that_fails_to_go_back_is_not_kept(self) -> None:
+        """R3-m3 (O16, m1): an album is made with the first of its tracks to
+        come back, in one commit; when that track's row cannot be written,
+        no empty album is left behind."""
+        aid, tracks = self._album(2)
+        run = self._remove(f"--album-id={aid}")
+        self.lib.sql("CREATE TRIGGER no_items BEFORE INSERT ON items BEGIN SELECT RAISE(ABORT, 'disk full'); END")
+
+        res = self._undo(run)
+
+        self.assertFalse(res["ok"], res)
+        self.assertEqual(self.lib.sql("SELECT id FROM albums"), [],
+                         "R3-m3: undo left an album none of whose tracks came back")
 
     def test_a_track_follows_its_album_back_under_a_new_id(self) -> None:
         """M1: run 1 takes a track, run 2 the rest of its album, and a new album
