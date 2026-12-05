@@ -1,6 +1,7 @@
 """Container PID 1 — the pass supervisor.
 
-Spawns `huntarr pass` as a bounded subprocess, settles finished jobs via
+Spawns `huntarr pass` as a bounded subprocess on its interval, or promptly
+when the UI requests one (`pass_trigger`), settles finished jobs via
 `Jobs.refresh()` every ~30s during idle waits, recovers interrupted download
 bundles on startup, reaps child processes so PID 1 never accumulates zombies,
 reports "starting" to `huntarr health` until the first pass ends, and shuts
@@ -17,7 +18,7 @@ import threading
 import time
 from typing import Any
 
-from huntarr import __version__, domain, proc_registry
+from huntarr import __version__, domain, pass_trigger, proc_registry
 from huntarr.config import HuntarrConfig
 from huntarr.notify import Notifier
 from huntarr.pipeline import FAILURE_ALERT_AFTER
@@ -28,6 +29,7 @@ KILL_GRACE = 120          # seconds past the pass deadline before SIGTERM -> SIG
 STOP_GRACE = 8.0          # seconds to wait after SIGTERM on shutdown before SIGKILL
 TIMEOUT_GRACE = 10.0      # seconds to wait after SIGTERM on deadline timeout
 JOB_REFRESH_EVERY = 30.0  # settle finished background jobs promptly
+REQUEST_POLL_S = 1.0      # idle slice: how fast a UI pass request is noticed
 
 _stop_event = threading.Event()
 
@@ -177,6 +179,7 @@ def run_forever() -> int:
         while not _stop_event.is_set():
             cfg = HuntarrConfig.from_env()
             started_mono = time.monotonic()
+            pass_trigger.consume(cfg.state_dir)   # this pass serves any pending request
             rc: int | None
             try:
                 proc = subprocess.Popen([sys.executable, "-m", "huntarr.cli", "pass"])
@@ -251,10 +254,13 @@ def run_forever() -> int:
                     except Exception as exc:       # noqa: BLE001
                         log.warning("job refresh failed: %s", exc)
                     last_job_refresh = time.monotonic()
+                if pass_trigger.consume(cfg.state_dir):
+                    log.info("pass requested from the UI — starting it now")
+                    break
                 rem = wake_mono - time.monotonic()
                 if rem <= 0:
                     break
-                _stop_event.wait(min(5.0, rem))
+                _stop_event.wait(min(REQUEST_POLL_S, rem))
     finally:
         if http_server is not None:
             try:

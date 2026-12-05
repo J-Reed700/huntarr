@@ -117,7 +117,7 @@ def artist_check(ctx: Ctx):
     with common.state(ctx.cfg) as st:
         ok = st.reset_artist_check(mbid)
     if ok:
-        common.spawn_pass()
+        common.request_pass(ctx.cfg)
     return ctx.json(200 if ok else 404, {"queued": ok})
 
 

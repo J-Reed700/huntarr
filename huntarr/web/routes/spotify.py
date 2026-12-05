@@ -346,7 +346,7 @@ def request(ctx: Ctx):
                 added += 1
                 st.log_event("request", artist, album, "spotify pick via ui")
     if added:
-        common.spawn_pass()
+        common.request_pass(ctx.cfg)
     log.info(
         "spotify pick: %d/%d album(s) requested, %d already owned",
         added,
@@ -405,7 +405,7 @@ def playlist_toggle(ctx: Ctx):
                         f" {moved} resurrected"
                     ),
                 )
-                common.spawn_pass()
+                common.request_pass(ctx.cfg)
             else:
                 moved = st.set_source_status(src, "wanted", "skipped")
     log.info(
@@ -467,7 +467,7 @@ def spdc(ctx: Ctx):
         with ctx.auth() as a:
             a.audit(ctx.user, "POST /api/spotify/spdc", f"user={name}", "", ctx.ip)
     log.info("spotify connected via sp_dc cookie (user %s)", name)
-    common.spawn_pass()
+    common.request_pass(ctx.cfg)
     return ctx.json(200, {"connected": True, "user": name})
 
 
@@ -515,7 +515,7 @@ def exchange(ctx: Ctx):
     if ctx.user:
         with ctx.auth() as a:
             a.audit(ctx.user, "POST /api/spotify/exchange", "oauth", "", ctx.ip)
-    common.spawn_pass()
+    common.request_pass(ctx.cfg)
     return ctx.json(200, {"connected": True})
 
 

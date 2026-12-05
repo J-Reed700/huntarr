@@ -367,7 +367,7 @@ def want(ctx: Ctx):
                 "request", a["artist"], a["album"], f"{kind} from library via ui"
             )
     if added:
-        common.spawn_pass()
+        common.request_pass(ctx.cfg)
     return ctx.json(200, {"added": bool(added)})
 
 

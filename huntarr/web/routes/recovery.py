@@ -112,7 +112,7 @@ def requeue(ctx: Ctx):
     with common.state(ctx.cfg) as st:
         added, skipped = recovery.requeue_albums(ctx.cfg, st, still_gone)
     if added:
-        common.spawn_pass()
+        common.request_pass(ctx.cfg)
     return ctx.json(
         200,
         {

@@ -105,7 +105,7 @@ def request(ctx: Ctx):
             st.log_event("request", artist, album, "via ui")
     if added:
         common.fetch_counts_async(cfg, [(key, rgid)])
-        common.spawn_pass()
+        common.request_pass(ctx.cfg)
         log.info("request queued: %s — %s -> pass spawned", artist, album)
     return ctx.json(200, {"added": added})
 
@@ -154,7 +154,7 @@ def request_artist(ctx: Ctx):
                 cfg=cfg,
             )
     if added:
-        common.spawn_pass()
+        common.request_pass(ctx.cfg)
     log.info(
         "artist request: %s -> %d queued, %d already owned", name, added, skipped
     )
@@ -201,7 +201,7 @@ def request_bulk(ctx: Ctx):
     if backfill:
         common.fetch_counts_async(cfg, backfill)
     if added:
-        common.spawn_pass()
+        common.request_pass(ctx.cfg)
     return ctx.json(
         200, {"added": added, "skipped_owned": skipped, "skipped_blocked": blocked}
     )
@@ -237,7 +237,7 @@ def add(ctx: Ctx):
         if new:
             st.log_event("request", artist, album, "manual add via ui")
     if new:
-        common.spawn_pass()
+        common.request_pass(ctx.cfg)
     return ctx.json(200, {"added": bool(new)})
 
 
@@ -287,7 +287,7 @@ def retry(ctx: Ctx):
         for i in ids:
             n += 1 if st.retry_now(i) else 0
     if n:
-        common.spawn_pass()
+        common.request_pass(ctx.cfg)
     return ctx.json(200 if n else 404, {"retried": n})
 
 
@@ -588,7 +588,7 @@ def resolve_url(ctx: Ctx):
                 sp_album.name,
                 "spotify url, no MB match — free-text want",
             )
-        common.spawn_pass()
+        common.request_pass(ctx.cfg)
         return ctx.json(
             200,
             {

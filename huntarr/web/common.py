@@ -1,19 +1,19 @@
 """Shared helpers for route modules: the owned-oracle cache, state/DB
-context managers, zombie-free pass spawning, and async MB track-count backfill.
+context managers, pass requests, and async MB track-count backfill.
 """
 from __future__ import annotations
 
 import logging
 import sqlite3
-import subprocess
-import sys
 import threading
 from contextlib import contextmanager
 from typing import Any
 
 import requests
 
-from huntarr import domain, http_client, libops, library as library_mod, mb, proc_registry
+from huntarr import (
+    domain, http_client, libops, library as library_mod, mb, pass_trigger, proc_registry,
+)
 from huntarr.config import HuntarrConfig
 from huntarr.jobs import Jobs
 from huntarr.library import BeetsLibrary
@@ -168,15 +168,6 @@ def jobs(cfg: HuntarrConfig) -> Jobs:
     return Jobs(cfg, finalizers=_JOB_FINALIZERS)
 
 
-def _reap_proc(proc: subprocess.Popen) -> None:
-    try:
-        proc.wait()
-    except (OSError, subprocess.SubprocessError) as exc:
-        log.debug("pass child wait failed: %s", exc)
-    finally:
-        proc_registry.unregister(proc)
-
-
 def tracked_child_pids() -> set[int]:
     """PIDs of live tracked child subprocesses."""
     return proc_registry.tracked_pids()
@@ -187,23 +178,10 @@ def reap_children() -> int:
     return proc_registry.reap_exited()
 
 
-def spawn_pass(*extra: str) -> subprocess.Popen | None:
-    key = ("web_pass", tuple(extra))
-    existing = proc_registry.find_active_by_tag(key)
-    if existing is not None:
-        return existing
-    try:
-        proc = subprocess.Popen(
-            [sys.executable, "-m", "huntarr.cli", "pass", *extra]
-        )
-    except OSError as exc:
-        log.warning("failed to spawn pass: %s", exc)
-        return None
-    proc_registry.register(proc, tag=key)
-    threading.Thread(
-        target=_reap_proc, args=(proc,), daemon=True, name="pass-reaper"
-    ).start()
-    return proc
+def request_pass(cfg: HuntarrConfig) -> bool:
+    """Ask the scheduler for a pass: it starts one promptly, or right after
+    the one in flight. Requests coalesce; False if it could not be recorded."""
+    return pass_trigger.request(cfg.state_dir)
 
 
 class _CountBackfill:
