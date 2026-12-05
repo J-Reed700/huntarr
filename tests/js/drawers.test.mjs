@@ -38,10 +38,13 @@ test("UI-8: a track that loads after its drawer was torn down is not painted ove
   b.route("/api/library/track", () => d.promise);
   drawers.openTrack(8);
   await tick();
+  const sheet = open()[0];
   b.overlay.closeAllOverlays();                   // a route change tears overlays down
   d.resolve(TRACK);
   await tick(10);
   assert.equal(open().length, 0, "UI-8: a late track response opened a drawer over the new view");
+  // R1-F11: the drawer's alive() guard must stop the late response from building the dead sheet
+  assert.ok(sheet.querySelector(".skel") && !/Roygbiv/.test(sheet.textContent), "R1-F11/UI-8: a late track response was painted into the torn-down drawer");
 });
 
 test("UI-7: replacing the track drawer with its album leaves no orphan history entry", async () => {
