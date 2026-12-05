@@ -55,8 +55,7 @@ export async function pickYtMusic(wantId, { title = "", artist = "", album = "" 
                 h("button", { class: "btn sm primary", disabled: !r.configured, onClick: action(null, async () => {
                   const g = await api("/api/ytmusic/grab", { id: wantId, playlist_id: c.playlist_id });
                   toast("YouTube Music grab started", "ok");
-                  d.close();
-                  if (g.job?.id) openJob(g.job.id);
+                  if (g.job?.id) { d.dismiss(); openJob(g.job.id); } else { d.close(); }
                 }) }, "Grab")));
           }))
           : h("div", { class: "empty" }, h("div", { class: "big" }, "∅"), "No official YouTube Music album/single matched. Try simplifying the album title."));

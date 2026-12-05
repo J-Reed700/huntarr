@@ -146,6 +146,48 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(cfg.dl_keep_bytes, 24 * (1 << 30))
             self.assertEqual(cfg.dl_ttl_seconds, 6 * 3600)
 
+    def test_provider_priority_parsing_env_and_tunable_persistence(self):
+        # Default ordering
+        with self._env():
+            cfg = HuntarrConfig.from_env()
+            self.assertEqual(cfg.provider_priority, ("slskd", "prowlarr", "ytmusic"))
+
+        # Deduplicates, preserves order, fills omitted providers at end
+        self.assertEqual(
+            parse_tunable("provider_priority", "ytmusic,slskd"),
+            ("ytmusic", "slskd", "prowlarr"),
+        )
+        self.assertEqual(
+            parse_tunable("provider_priority", ["PROWLARR", "ytmusic", "prowlarr"]),
+            ("prowlarr", "ytmusic", "slskd"),
+        )
+        self.assertEqual(
+            parse_tunable("provider_priority", "ytmusic"),
+            ("ytmusic", "slskd", "prowlarr"),
+        )
+
+        # Rejects unknown providers, empty inputs, and invalid types
+        for bad in ("", "   ", [], ["spotify"], "ytmusic,bogus", 123, True, [1, "slskd"]):
+            with self.assertRaises(ValueError, msg=f"expected ValueError for {bad!r}"):
+                parse_tunable("provider_priority", bad)
+
+        # Env var overrides default; invalid env var falls back cleanly
+        with self._env(HUNTARR_PROVIDER_PRIORITY="prowlarr, slskd"):
+            cfg_env = HuntarrConfig.from_env()
+            self.assertEqual(cfg_env.provider_priority, ("prowlarr", "slskd", "ytmusic"))
+
+        with self._env(HUNTARR_PROVIDER_PRIORITY="not_a_provider"):
+            cfg_bad_env = HuntarrConfig.from_env()
+            self.assertEqual(cfg_bad_env.provider_priority, ("slskd", "prowlarr", "ytmusic"))
+
+        # settings.json tunable overrides env var and persists via save_tunables
+        with self._env(HUNTARR_PROVIDER_PRIORITY="prowlarr,slskd,ytmusic"):
+            cfg0 = HuntarrConfig.from_env()
+            applied = save_tunables(cfg0, {"provider_priority": "ytmusic,slskd,prowlarr"})
+            self.assertEqual(applied, {"provider_priority": ["ytmusic", "slskd", "prowlarr"]})
+            cfg1 = HuntarrConfig.from_env()
+            self.assertEqual(cfg1.provider_priority, ("ytmusic", "slskd", "prowlarr"))
+
 
 if __name__ == "__main__":
     unittest.main()

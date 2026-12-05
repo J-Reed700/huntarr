@@ -333,7 +333,12 @@ def run_pass(
 
                         apply_play_weights(cfg, state)
 
-                        if not skip_hunt and slskd_cm is not None:
+                        any_provider = (
+                            slskd_cm is not None
+                            or prowlarr_cm is not None
+                            or (cfg.ytmusic_fallback and cfg.ytmusic_configured)
+                        )
+                        if not skip_hunt and any_provider:
                             hunt_stats = hunt(
                                 cfg,
                                 state,
@@ -346,8 +351,8 @@ def run_pass(
                             if hunt_stats.get("transport_error", 0) >= 3 and "error" not in hunt_stats:
                                 hunt_stats["error"] = "slskd unreachable"
                             summary["hunt"] = hunt_stats
-                        elif not cfg.slskd_configured:
-                            log.warning("slskd not configured — hunt skipped")
+                        elif not skip_hunt and not any_provider:
+                            log.warning("no hunt provider configured — hunt skipped")
 
                     if not skip_spotify and cfg.spotify_configured and time.time() < deadline:
                         from huntarr import spsync

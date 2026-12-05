@@ -148,7 +148,7 @@ def run_forever() -> int:
     from huntarr.web.server import start_ui
 
     http_server = start_ui(cfg)
-    job_finalizers = {"library": libops.on_library_job}
+    job_finalizers = {"library": libops.on_library_job, "beet": libops.on_beet_job}
 
     log.info(
         "huntarr %s starting | interval=%ss apply=%s spotify=%s slskd=%s",

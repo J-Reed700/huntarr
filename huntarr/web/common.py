@@ -25,7 +25,7 @@ ART_CLIENT = http_client.PoliteClient(
     component="huntarr-art", timeout=10.0, min_interval=0.0
 )
 
-_JOB_FINALIZERS = {"library": libops.on_library_job}
+_JOB_FINALIZERS = {"library": libops.on_library_job, "beet": libops.on_beet_job}
 
 
 class _ChildrenSetView:

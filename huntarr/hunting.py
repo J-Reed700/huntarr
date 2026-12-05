@@ -299,6 +299,136 @@ def ytmusic_grab_wants(
     return 0 if grabbed > 0 or failed == 0 else 1
 
 
+def _slskd_try(
+    cfg: HuntarrConfig,
+    state: HuntarrState,
+    slskd: TransferClient,
+    want: Want,
+    apply: bool,
+    tried: set[tuple[str, str]],
+    banned: set[str],
+    reputation: dict[str, float],
+    artist_tokens: list[str],
+) -> str | None:
+    """Search Soulseek via slskd and enqueue (or dry-run) the best candidate.
+
+    Returns ``"grabbed"``, ``"would_grab"``, ``"enqueue_error"``,
+    ``"transport_error"``, or ``None`` (no candidate found).
+    """
+    ranked: list = []
+    transport_failed = False
+
+    for text, has_artist in search_texts_for_want(want):
+        try:
+            responses = slskd.search(text, cfg.search_timeout)
+        except SlskdError as exc:
+            if exc.status is not None and 400 <= exc.status < 500:
+                log.warning("slskd rejected query %r (%s) — trying next tier", text, exc)
+                continue
+            log.error("slskd search failed for %r: %s", text, exc)
+            transport_failed = True
+            break
+
+        ranked = rank_candidates(
+            responses,
+            want.track_count,
+            cfg.min_candidate_ratio,
+            cfg.max_candidate_ratio,
+            cfg.prefer_lossless,
+            tried,
+            min_bitrate=cfg.min_bitrate,
+            banned=banned,
+            reputation=reputation,
+        )
+        if not has_artist:
+            if not artist_tokens:
+                ranked = []
+            else:
+                ranked = [
+                    c
+                    for c in ranked
+                    if domain.tokens_match_path(
+                        artist_tokens, domain.normalize(c.dir), require_all=False
+                    )
+                ]
+        if want.source == "upgrade":
+            ranked = [c for c in ranked if c.lossless]
+        if ranked:
+            best = ranked[0]
+            log.info(
+                "%d candidate(s) for %s — %s via %r; best: %s:%s "
+                "(%d files, lossless=%s, ~%dkbps, slot=%s, queue=%d)",
+                len(ranked),
+                want.artist,
+                want.album,
+                text,
+                best.username,
+                domain.dir_leaf(best.dir),
+                best.audio_count,
+                best.lossless,
+                best.avg_bitrate,
+                best.has_free_slot,
+                best.queue_length,
+            )
+            break
+
+    if transport_failed and not ranked:
+        log.warning(
+            "slskd transport error for %s — %s: not counted as a miss",
+            want.artist,
+            want.album,
+        )
+        return "transport_error"
+
+    if not ranked:
+        return None
+
+    if not apply:
+        best = ranked[0]
+        log.info(
+            "[dry-run] would grab %s — %s from %s (%d files)",
+            want.artist,
+            want.album,
+            best.username,
+            best.audio_count,
+        )
+        state.bump_backoff(want.id, max(cfg.interval * 2, 3600), count_attempt=False)
+        return "would_grab"
+
+    for cand in ranked[:3]:
+        try:
+            slskd.enqueue(cand.username, list(cand.files))
+        except (SlskdError, KeyError) as exc:
+            log.warning(
+                "enqueue failed %s/%s: %s — trying next candidate",
+                cand.username,
+                cand.dir,
+                exc,
+            )
+            state.note_tried(want.id, cand.username, cand.dir)
+            tried.add((cand.username, cand.dir))
+            continue
+        state.mark_grabbed(want.id, cand.username, cand.dir)
+        state.record_peer_grab(cand.username)
+        log.info(
+            "GRABBED %s — %s from %s (%d files, ~%dkbps, leaf=%s)",
+            want.artist,
+            want.album,
+            cand.username,
+            cand.audio_count,
+            cand.avg_bitrate,
+            domain.dir_leaf(cand.dir),
+        )
+        return "grabbed"
+
+    state.bump_backoff(
+        want.id,
+        _backoff(cfg, want.attempts + 1),
+        count_attempt=False,
+    )
+    return "enqueue_error"
+
+
 def hunt(
     cfg: HuntarrConfig,
     state: HuntarrState,
@@ -308,7 +438,7 @@ def hunt(
     limit: int,
     deadline: float,
 ) -> dict[str, int]:
-    """Search slskd (and Prowlarr / YouTube Music fallbacks) until *limit* grabs or deadline."""
+    """Search configured providers in ``cfg.provider_priority`` order until *limit* grabs or deadline."""
     from huntarr import ytmusic
 
     stats = {
@@ -336,8 +466,26 @@ def hunt(
     if cfg.ytmusic_fallback and cfg.ytmusic_configured and not yt_ready:
         log.warning("ytmusic fallback enabled but yt-dlp binary is unavailable — skipping Tier-3 searches")
 
+    priority = tuple(
+        getattr(cfg, "provider_priority", ("slskd", "prowlarr", "ytmusic"))
+        or ("slskd", "prowlarr", "ytmusic")
+    )
+    slskd_pos = priority.index("slskd") if "slskd" in priority else len(priority)
+    prowlarr_before_slskd = "prowlarr" in priority and priority.index("prowlarr") < slskd_pos
+    ytmusic_before_slskd = "ytmusic" in priority and priority.index("ytmusic") < slskd_pos
+
     search_cap = max(limit * 3, 20)
-    for want in state.eligible_for_hunt(search_cap):
+    batch = list(state.eligible_for_hunt(search_cap))
+    # Give already-missed YouTube-eligible wants dedicated slots so they don't
+    # starve behind thousands of fresh 0-miss wants.
+    if yt_ready and not ytmusic_before_slskd and cfg.ytmusic_max_per_pass > 0:
+        yt_batch = state.eligible_for_ytmusic(cfg.ytmusic_after_misses, cfg.ytmusic_max_per_pass)
+        if yt_batch:
+            seen_ids = {w.id for w in yt_batch}
+            batch = list(yt_batch) + [w for w in batch if w.id not in seen_ids]
+
+    slskd_dead = False
+    for want in batch:
         if time.time() > deadline:
             log.warning("pass deadline hit — stopping hunt early")
             break
@@ -349,174 +497,149 @@ def hunt(
         if done_count >= limit:
             break
 
+        # Lossless-upgrade guardrail: upgrade wants ALWAYS skip YouTube Music
+        # and use the remaining lossless-capable providers in relative order.
+        providers = (
+            tuple(p for p in priority if p != "ytmusic")
+            if want.source == "upgrade"
+            else priority
+        )
+        yt_used_now = stats["ytmusic"] if apply else stats["ytmusic_would_grab"]
+        stale_slskd = bool(
+            (want.updated_ts and (time.time() - want.updated_ts) >= 14 * 86400)
+            or (
+                want.search_misses > cfg.ytmusic_after_misses
+                and (want.search_misses - cfg.ytmusic_after_misses) % 4 == 0
+            )
+        )
+        yt_eligible_now = (
+            yt_ready
+            and want.source != "upgrade"
+            and "ytmusic" in providers
+            and (ytmusic_before_slskd or want.search_misses >= cfg.ytmusic_after_misses)
+        )
+        # If this want is waiting on YouTube Music (already missed Soulseek and
+        # not due for a periodic FLAC re-check) and this pass's YouTube quota is
+        # already full, skip it cleanly without burning a Soulseek search or
+        # incrementing search_misses toward exhaustion.
+        if (
+            yt_eligible_now
+            and not ytmusic_before_slskd
+            and not stale_slskd
+            and yt_used_now >= cfg.ytmusic_max_per_pass
+        ):
+            continue
+
         stats["searched"] += 1
         tried = state.tried_candidates(want.id)
         artist_tokens = domain.extract_match_tokens(domain.norm_artist(want.artist))
-        ranked: list = []
-        transport_failed = False
 
-        for text, has_artist in search_texts_for_want(want):
-            try:
-                responses = slskd.search(text, cfg.search_timeout)
-            except SlskdError as exc:
-                if exc.status is not None and 400 <= exc.status < 500:
-                    log.warning("slskd rejected query %r (%s) — trying next tier", text, exc)
-                    consecutive_transport_failures = 0
+        # Recent Soulseek misses skip re-searching Soulseek altogether and go
+        # straight to YouTube Music (plus Prowlarr if enabled); stale/periodic
+        # wants get 1 fresh Soulseek FLAC shot first with immediate YT fallback.
+        if (
+            yt_eligible_now
+            and not ytmusic_before_slskd
+            and not stale_slskd
+            and yt_used_now < cfg.ytmusic_max_per_pass
+        ):
+            providers = ("ytmusic",) + tuple(p for p in providers if p not in ("ytmusic", "slskd"))
+
+        handled = False
+        non_miss_error = False
+        searched_primary = False
+        yt_skipped_by_cap = False
+        for provider in providers:
+            if provider == "slskd":
+                if slskd is None or slskd_dead:
                     continue
-                log.error("slskd search failed for %r: %s", text, exc)
-                transport_failed = True
-                break
-
-            consecutive_transport_failures = 0
-            ranked = rank_candidates(
-                responses,
-                want.track_count,
-                cfg.min_candidate_ratio,
-                cfg.max_candidate_ratio,
-                cfg.prefer_lossless,
-                tried,
-                min_bitrate=cfg.min_bitrate,
-                banned=banned,
-                reputation=reputation,
-            )
-            if not has_artist:
-                if not artist_tokens:
-                    ranked = []
-                else:
-                    ranked = [
-                        c
-                        for c in ranked
-                        if domain.tokens_match_path(
-                            artist_tokens, domain.normalize(c.dir), require_all=False
+                outcome = _slskd_try(
+                    cfg, state, slskd, want, apply, tried, banned, reputation, artist_tokens
+                )
+                if outcome == "transport_error":
+                    stats["transport_error"] += 1
+                    non_miss_error = True
+                    consecutive_transport_failures += 1
+                    if consecutive_transport_failures >= max_transport_failures:
+                        log.error(
+                            "slskd unreachable %d wants in a row — disabling slskd for rest of pass",
+                            consecutive_transport_failures,
                         )
-                    ]
-            if want.source == "upgrade":
-                ranked = [c for c in ranked if c.lossless]
-            if ranked:
-                best = ranked[0]
-                log.info(
-                    "%d candidate(s) for %s — %s via %r; best: %s:%s "
-                    "(%d files, lossless=%s, ~%dkbps, slot=%s, queue=%d)",
-                    len(ranked),
-                    want.artist,
-                    want.album,
-                    text,
-                    best.username,
-                    domain.dir_leaf(best.dir),
-                    best.audio_count,
-                    best.lossless,
-                    best.avg_bitrate,
-                    best.has_free_slot,
-                    best.queue_length,
-                )
-                break
+                        slskd_dead = True
+                    continue
+                consecutive_transport_failures = 0
+                searched_primary = True
+                if outcome == "grabbed":
+                    stats["grabbed"] += 1
+                    handled = True
+                    break
+                if outcome == "would_grab":
+                    stats["would_grab"] += 1
+                    handled = True
+                    break
+                if outcome == "enqueue_error":
+                    stats["enqueue_error"] += 1
+                    non_miss_error = True
+                    continue
+            elif provider == "prowlarr":
+                if prowlarr is None:
+                    continue
+                if not prowlarr_before_slskd and want.search_misses + 1 < cfg.prowlarr_after_misses:
+                    continue
+                searched_primary = True
+                pw = _prowlarr_fallback(cfg, prowlarr, state, want, apply, tried)
+                if pw == "grabbed":
+                    stats["prowlarr"] += 1
+                    handled = True
+                    break
+                if pw == "would_grab":
+                    stats["prowlarr_would_grab"] += 1
+                    handled = True
+                    break
+            elif provider == "ytmusic":
+                if not yt_ready or want.source == "upgrade":
+                    continue
+                if not ytmusic_before_slskd and want.search_misses + 1 < cfg.ytmusic_after_misses:
+                    continue
+                yt_used = stats["ytmusic"] if apply else stats["ytmusic_would_grab"]
+                if yt_used >= cfg.ytmusic_max_per_pass:
+                    yt_skipped_by_cap = True
+                    continue
+                yt = _ytmusic_fallback(cfg, state, want, apply, tried)
+                if yt == "grabbed":
+                    stats["ytmusic"] += 1
+                    handled = True
+                    break
+                if yt == "would_grab":
+                    stats["ytmusic_would_grab"] += 1
+                    handled = True
+                    break
 
-        if transport_failed and not ranked:
-            stats["transport_error"] += 1
-            consecutive_transport_failures += 1
-            log.warning(
-                "slskd transport error for %s — %s: not counted as a miss",
-                want.artist,
-                want.album,
-            )
-            if consecutive_transport_failures >= max_transport_failures:
-                log.error(
-                    "slskd unreachable %d wants in a row — aborting hunt phase",
-                    consecutive_transport_failures,
-                )
-                break
-            continue
-
-        if (
-            not ranked
-            and prowlarr is not None
-            and want.search_misses + 1 >= cfg.prowlarr_after_misses
-        ):
-            pw = _prowlarr_fallback(cfg, prowlarr, state, want, apply, tried)
-            if pw == "grabbed":
-                stats["prowlarr"] += 1
-                continue
-            if pw == "would_grab":
-                stats["prowlarr_would_grab"] += 1
-                continue
-
-        yt_used = stats["ytmusic"] if apply else stats["ytmusic_would_grab"]
-        if (
-            not ranked
-            and yt_ready
-            and want.source != "upgrade"
-            and want.search_misses + 1 >= cfg.ytmusic_after_misses
-            and yt_used < cfg.ytmusic_max_per_pass
-        ):
-            yt = _ytmusic_fallback(cfg, state, want, apply, tried)
-            if yt == "grabbed":
-                stats["ytmusic"] += 1
-                continue
-            if yt == "would_grab":
-                stats["ytmusic_would_grab"] += 1
-                continue
-
-        if not ranked:
-            state.bump_backoff(
-                want.id,
-                _backoff(cfg, want.search_misses + 1),
-                count_attempt=apply,
-            )
-            stats["no_candidate"] += 1
-            log.info(
-                "no candidate for %s — %s (miss %d, backing off)",
-                want.artist,
-                want.album,
-                want.search_misses + 1,
-            )
-            continue
-
-        if not apply:
-            best = ranked[0]
-            log.info(
-                "[dry-run] would grab %s — %s from %s (%d files)",
-                want.artist,
-                want.album,
-                best.username,
-                best.audio_count,
-            )
-            state.bump_backoff(want.id, max(cfg.interval * 2, 3600), count_attempt=False)
-            stats["would_grab"] += 1
-            continue
-
-        for cand in ranked[:3]:
-            try:
-                slskd.enqueue(cand.username, list(cand.files))
-            except (SlskdError, KeyError) as exc:
-                log.warning(
-                    "enqueue failed %s/%s: %s — trying next candidate",
-                    cand.username,
-                    cand.dir,
-                    exc,
-                )
-                state.note_tried(want.id, cand.username, cand.dir)
-                tried.add((cand.username, cand.dir))
-                continue
-            state.mark_grabbed(want.id, cand.username, cand.dir)
-            state.record_peer_grab(cand.username)
-            stats["grabbed"] += 1
-            log.info(
-                "GRABBED %s — %s from %s (%d files, ~%dkbps, leaf=%s)",
-                want.artist,
-                want.album,
-                cand.username,
-                cand.audio_count,
-                cand.avg_bitrate,
-                domain.dir_leaf(cand.dir),
-            )
+        if slskd_dead and prowlarr is None and not yt_ready:
             break
-        else:
-            state.bump_backoff(
-                want.id,
-                _backoff(cfg, want.attempts + 1),
-                count_attempt=False,
-            )
-            stats["enqueue_error"] += 1
+        if handled or non_miss_error:
+            continue
+
+        # Never increment search_misses into exhaustion when YouTube Music was
+        # eligible for this want but skipped solely due to per-pass rate quota
+        # (still record a real primary miss while search_misses + 1 < search_miss_cap).
+        if yt_skipped_by_cap:
+            can_count = apply and searched_primary and (want.search_misses + 1 < cfg.search_miss_cap)
+            state.bump_backoff(want.id, cfg.interval, count_attempt=can_count)
+            continue
+
+        state.bump_backoff(
+            want.id,
+            _backoff(cfg, want.search_misses + 1),
+            count_attempt=apply,
+        )
+        stats["no_candidate"] += 1
+        log.info(
+            "no candidate for %s — %s (miss %d, backing off)",
+            want.artist,
+            want.album,
+            want.search_misses + 1,
+        )
 
     return stats
 

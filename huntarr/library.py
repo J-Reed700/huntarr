@@ -8,6 +8,7 @@ closed DB handle.
 from __future__ import annotations
 
 import logging
+import re
 import sqlite3
 import threading
 import time
@@ -180,11 +181,82 @@ def _evaluate_matches(
     )
 
 
+# Only split explicit collaboration joiners — NEVER split bare ',', '&', 'and', or
+# unspaced '/' (which would corrupt band names like "Earth, Wind & Fire",
+# "Tyler, The Creator", "Belle and Sebastian", "AC/DC", "Above & Beyond").
+_CO_ARTIST_SPLIT_RE = re.compile(
+    r"(?:\s+(?:/|×|\bvs\.?|\bfeat\.?|\bft\.?|\bfeaturing|\bwith)\s+)",
+    re.IGNORECASE,
+)
+_LEADING_ARTICLE_RE = re.compile(r"^(?:a|an|the)\s+", re.IGNORECASE)
+_SUBTITLE_SPLIT_RE = re.compile(r"\s*(?::|\s[-–—])\s+")
+# Never strip subtitles that denote a distinct volume, part, sequel, or live/remix edition.
+_DISTINCT_SUBTITLE_RE = re.compile(
+    r"\b(?:live|remix(?:es)?|instrumental|acoustic|demos?|"
+    r"vol(?:ume)?\.?\s*\w+|part\s+\w+|pt\.?\s*\w+|chapter\s+\w+|"
+    r"act\s+\w+|season\s+\w+|episode\s+\w+|disc\s+\w+|book\s+\w+|"
+    r"[ivxlcdm]+|\d+)\b",
+    re.IGNORECASE,
+)
+
+
+def _artist_keys(artist: str) -> set[str]:
+    """Return normalized full artist plus explicit collaboration co-artists."""
+    out: set[str] = set()
+    full = norm_artist(artist)
+    if full:
+        out.add(full)
+    for part in _CO_ARTIST_SPLIT_RE.split(artist or ""):
+        np = norm_artist(part)
+        if np and np != "various artists" and len(np) >= 3:
+            out.add(np)
+    return out
+
+
+def _album_keys(
+    album: str,
+    artist_keys: set[str] | None = None,
+    *,
+    allow_subtitle_strip: bool = True,
+) -> set[str]:
+    """Return normalized album plus conservative base-title variants.
+
+    Subtitle stripping is applied ONE-WAY on library albums only
+    (``allow_subtitle_strip=True`` in ``_load``, ``False`` in ``owned``) and
+    never strips volume/part/sequel/live/remix suffixes so ``Dune: Part One``
+    can never collide with ``Dune: Part Two`` or ``Rumours: Live`` with ``Rumours``.
+    """
+    out: set[str] = set()
+    raw = (album or "").strip()
+    base = norm_album(raw)
+    if base:
+        out.add(base)
+        no_art = _LEADING_ARTICLE_RE.sub("", base).strip()
+        if len(no_art) >= 4:
+            out.add(no_art)
+    if allow_subtitle_strip:
+        parts = _SUBTITLE_SPLIT_RE.split(raw, maxsplit=1)
+        if len(parts) == 2:
+            head, tail = parts[0].strip(), parts[1].strip()
+            if head and tail and not _DISTINCT_SUBTITLE_RE.search(tail):
+                nh = norm_album(head)
+                is_artist_prefix = bool(
+                    artist_keys and any(nh == ak or ak.endswith(" " + nh) for ak in artist_keys)
+                )
+                if len(nh) >= 4 and not is_artist_prefix:
+                    out.add(nh)
+                    no_art_h = _LEADING_ARTICLE_RE.sub("", nh).strip()
+                    if len(no_art_h) >= 4:
+                        out.add(no_art_h)
+    return out
+
+
 class BeetsLibrary:
     def __init__(self, db_path: Path):
         self._albums_by_id: dict[int, tuple[int, int]] = {}
         self._lossless_by_album_id: dict[int, int] = {}
         self._by_key: dict[tuple[str, str], list[tuple[int, int, int]]] = {}
+        self._by_fuzzy_key: dict[tuple[str, str], list[tuple[int, int, int]]] = {}
         self._by_rgid: dict[str, list[tuple[int, int, int]]] = {}
 
         conn = open_readonly_db(db_path, timeout=15.0)
@@ -217,10 +289,17 @@ class BeetsLibrary:
 
             na = norm_artist(artist or "")
             nb = norm_album(album or "")
+            entry = (album_id, ic, tt)
             if na and nb:
-                self._by_key.setdefault((na, nb), []).append((album_id, ic, tt))
+                self._by_key.setdefault((na, nb), []).append(entry)
+            aks = _artist_keys(artist or "")
+            bks = _album_keys(album or "", aks)
+            for ak in aks:
+                for bk in bks:
+                    if (ak, bk) != (na, nb):
+                        self._by_fuzzy_key.setdefault((ak, bk), []).append(entry)
             if rgid:
-                self._by_rgid.setdefault(rgid, []).append((album_id, ic, tt))
+                self._by_rgid.setdefault(rgid, []).append(entry)
 
     def __enter__(self) -> "BeetsLibrary":
         return self
@@ -254,7 +333,31 @@ class BeetsLibrary:
         if not key[0] or not key[1]:
             return OwnedResult(False, None, 0, 0.0, expected_tracks or 0)
         matches = self._by_key.get(key, [])
-        return _evaluate_matches(matches, expected_tracks, min_coverage)
+        exact = _evaluate_matches(matches, expected_tracks, min_coverage)
+        if exact.owned:
+            return exact
+
+        # Fallback: match explicit collaboration co-artists and one-way library
+        # edition subtitles, evaluating each candidate album individually so two
+        # unrelated partial albums never sum their track counts together.
+        exact_ids: set[int] = {m[0] for m in matches}
+        seen_fuzzy: set[int] = set(exact_ids)
+        aks = _artist_keys(artist)
+        bks = _album_keys(album, aks, allow_subtitle_strip=False)
+        best = exact
+        for ak in aks:
+            for bk in bks:
+                for bucket in (self._by_key.get((ak, bk), ()), self._by_fuzzy_key.get((ak, bk), ())):
+                    for entry in bucket:
+                        if entry[0] in seen_fuzzy:
+                            continue
+                        seen_fuzzy.add(entry[0])
+                        cand = _evaluate_matches([*matches, entry], expected_tracks, min_coverage)
+                        if cand.owned and (not best.owned or cand.coverage > best.coverage):
+                            best = cand
+                        elif not best.owned and cand.item_count > best.item_count:
+                            best = cand
+        return best
 
     def lookup_owned(
         self,

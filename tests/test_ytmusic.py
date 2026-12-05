@@ -216,6 +216,8 @@ class YtMusicTests(unittest.TestCase):
             )
 
             def fake_run_ok(cmd, **kwargs):
+                fmt_arg = cmd[cmd.index("-f") + 1]
+                self.assertEqual(fmt_arg, "141/774/251/140/bestaudio[ext=m4a]/bestaudio")
                 out_tmpl = cmd[cmd.index("-o") + 1]
                 staging = Path(out_tmpl).parent
                 self.assertTrue(staging.name.startswith(".huntarr_yt_"))
@@ -416,6 +418,153 @@ class YtMusicTests(unittest.TestCase):
             sess = captured["session"]
             self.assertIsNotNone(sess)
             self.assertEqual(getattr(sess, "_default_timeout", None), 20.0)
+
+    def test_hunt_provider_priority_ytmusic_first_fallback_and_upgrade_guardrail(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            drop = tmp / "incoming"
+            drop.mkdir()
+            with mock.patch.dict(
+                os.environ,
+                {
+                    "HUNTARR_STATE_DIR": str(tmp),
+                    "HUNTARR_YTMUSIC_FALLBACK": "1",
+                    "HUNTARR_YTMUSIC_AFTER_MISSES": "6",
+                    "HUNTARR_YTMUSIC_MAX_PER_PASS": "1",
+                    "HUNTARR_YTMUSIC_DROP_DIR": str(drop),
+                    "HUNTARR_YTMUSIC_SLEEP_SECONDS": "0",
+                    "HUNTARR_PROVIDER_PRIORITY": "ytmusic,slskd,prowlarr",
+                },
+                clear=True,
+            ):
+                cfg = HuntarrConfig.from_env()
+
+            with HuntarrState(cfg.state_db) as st:
+                # 1. Normal want (0 misses) -> ytmusic tried FIRST (no after_misses wait), slskd NOT called
+                st.upsert_want("req:yt1", "Eidola", "Damballah", 2025, 2, "request")
+                # 2. Normal want -> ytmusic misses -> falls back to slskd
+                st.upsert_want("req:fb2", "Boards of Canada", "Geogaddi", 2002, 2, "request")
+                # 3. Lossless upgrade want -> ALWAYS skips ytmusic, tries slskd lossless-only
+                st.upsert_want("upgrade:beets:7", "Portishead", "Dummy", 1994, 2, "upgrade")
+
+                cand_yt1 = ytmusic.YtAlbumCandidate(
+                    browse_id="MPREb_1",
+                    playlist_id="OLAK5uy_eidola01",
+                    title="Damballah",
+                    artist="Eidola",
+                    year=2025,
+                    track_count=2,
+                    kind="single",
+                    url="https://music.youtube.com/playlist?list=OLAK5uy_eidola01",
+                    score=96.0,
+                )
+                fake_res = ytmusic.YtGrabResult(
+                    playlist_id=cand_yt1.playlist_id,
+                    artist="Eidola",
+                    album="Damballah",
+                    dir_path=str(drop / "Eidola - Damballah (2025) [YTMusic]"),
+                    track_count=2,
+                    files=("01 - Damballah.m4a", "02 - Intro.m4a"),
+                    premium_audio=True,
+                    format_note="256k AAC (Premium format 141)",
+                )
+
+                yt_searched: list[tuple[str, str]] = []
+
+                def fake_yt_search(_cfg, artist, album, **_kw):
+                    yt_searched.append((artist, album))
+                    if album == "Damballah":
+                        return [cand_yt1]
+                    return []
+
+                slskd_queries: list[str] = []
+
+                def fake_slskd_search(text, _timeout):
+                    slskd_queries.append(text)
+                    if "Geogaddi" in text:
+                        return [
+                            {
+                                "username": "peer_geo",
+                                "hasFreeUploadSlot": True,
+                                "files": [
+                                    {"filename": "Boards of Canada/Geogaddi/01.flac", "size": 20_000_000},
+                                    {"filename": "Boards of Canada/Geogaddi/02.flac", "size": 20_000_000},
+                                ],
+                            }
+                        ]
+                    if "Dummy" in text:
+                        return [
+                            {
+                                "username": "peer_lossy",
+                                "hasFreeUploadSlot": True,
+                                "files": [
+                                    {"filename": "Portishead/Dummy/01.mp3", "size": 5_000_000, "bitRate": 320},
+                                    {"filename": "Portishead/Dummy/02.mp3", "size": 5_000_000, "bitRate": 320},
+                                ],
+                            },
+                            {
+                                "username": "peer_flac",
+                                "hasFreeUploadSlot": True,
+                                "files": [
+                                    {"filename": "Portishead/Dummy/01.flac", "size": 25_000_000},
+                                    {"filename": "Portishead/Dummy/02.flac", "size": 25_000_000},
+                                ],
+                            },
+                        ]
+                    return []
+
+                fake_slskd = mock.MagicMock()
+                fake_slskd.search.side_effect = fake_slskd_search
+
+                with mock.patch("huntarr.ytmusic.ytdlp_available", return_value=True), \
+                     mock.patch("huntarr.ytmusic.search_albums", side_effect=fake_yt_search), \
+                     mock.patch("huntarr.ytmusic.download_album", return_value=fake_res):
+                    stats = pipeline.hunt(
+                        cfg, st, fake_slskd, None, apply=True, limit=5, deadline=9e12
+                    )
+
+                self.assertEqual(stats["ytmusic"], 1)
+                self.assertEqual(stats["grabbed"], 2)
+                # Eidola grabbed by ytmusic first -> slskd never searched for Eidola
+                self.assertFalse(any("Eidola" in q or "Damballah" in q for q in slskd_queries))
+                # Portishead is a lossless upgrade -> ytmusic NEVER searched for Portishead
+                self.assertFalse(any(a == "Portishead" for a, _ in yt_searched))
+                # Geogaddi fell back to slskd after ytmusic cap (max_per_pass=1)
+                self.assertEqual(st.want_by_key("req:yt1").grabbed_username, "ytmusic")
+                self.assertEqual(st.want_by_key("req:fb2").grabbed_username, "peer_geo")
+                self.assertEqual(st.want_by_key("upgrade:beets:7").grabbed_username, "peer_flac")
+
+    def test_hunt_provider_priority_prowlarr_first(self) -> None:
+        from huntarr.prowlarr import Release
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            with mock.patch.dict(
+                os.environ,
+                {
+                    "HUNTARR_STATE_DIR": str(tmp),
+                    "HUNTARR_PROWLARR_FALLBACK": "1",
+                    "HUNTARR_PROWLARR_AFTER_MISSES": "5",
+                    "HUNTARR_PROVIDER_PRIORITY": "prowlarr,slskd,ytmusic",
+                },
+                clear=True,
+            ):
+                cfg = HuntarrConfig.from_env()
+
+            with HuntarrState(cfg.state_db) as st:
+                st.upsert_want("req:pw1", "Air", "Moon Safari", 1998, 2, "request")
+                fake_slskd = mock.MagicMock()
+                fake_prowlarr = mock.MagicMock()
+                rel = Release("Air - Moon Safari FLAC", "g1", 1, "RED", "torrent", 100_000_000, 10, True, 1.0)
+                fake_prowlarr.search.return_value = [rel]
+
+                stats = pipeline.hunt(
+                    cfg, st, fake_slskd, fake_prowlarr, apply=True, limit=2, deadline=9e12
+                )
+                self.assertEqual(stats["prowlarr"], 1)
+                self.assertEqual(stats["grabbed"], 0)
+                fake_slskd.search.assert_not_called()
+                fake_prowlarr.grab.assert_called_once_with(rel)
 
 
 if __name__ == "__main__":

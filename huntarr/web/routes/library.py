@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import shlex
 
-from huntarr import beetcmd, beetsops, blocklist, domain, libops, libquery
+from huntarr import beetcmd, beetsops, blocklist, domain, libops, libquery, mb
 from huntarr.dockerctl import DockerClient
 from huntarr.web import common
 from huntarr.web.router import get, post
@@ -440,8 +440,6 @@ def beet_action(ctx: Ctx):
         },
         exclusive=f"beet:{action}:{query}",
     )
-    if res["ok"]:
-        common.invalidate_library()
     return ctx.json(200 if res["ok"] else 409, res)
 
 
@@ -511,8 +509,153 @@ def modify(ctx: Ctx):
         },
         exclusive=f"beet:modify:{query}",
     )
-    if res["ok"] and apply:
-        common.invalidate_library()
+    return ctx.json(200 if res["ok"] else 409, res)
+
+
+# ---- MusicBrainz re-match (album, track, artist) ---------------------------------
+
+_REMATCH_SEARCHERS = {
+    "album": lambda ctx, limit: mb.search_releases(
+        ctx.q("q"), artist=ctx.q("artist"), album=ctx.q("album"), limit=limit, cfg=ctx.cfg
+    ),
+    "track": lambda ctx, limit: mb.search_recordings(
+        ctx.q("q"), artist=ctx.q("artist"), title=ctx.q("title"), limit=limit, cfg=ctx.cfg
+    ),
+    "artist": lambda ctx, limit: mb.search_artists(
+        ctx.q("q") or ctx.q("artist"), limit=limit, cfg=ctx.cfg
+    ),
+}
+
+
+def _parse_album_rematch(ctx: Ctx, mbid: str, move: bool, fetch_art: bool) -> tuple[libops.RematchSpec, str]:
+    album_id = ctx.bi("album_id")
+    if not album_id:
+        raise ValueError("album_id required")
+    a = libquery.album(ctx.cfg, album_id)
+    if not a:
+        raise LookupError("unknown album")
+    spec = libops.AlbumRematch(
+        album_id=album_id,
+        mbid=mbid,
+        from_scratch=ctx.bb("from_scratch"),
+        allow_unmatched=ctx.bb("allow_unmatched"),
+        fetch_art=fetch_art,
+        move=move,
+    )
+    return spec, f"{a['artist']} — {a['album']}"
+
+
+def _parse_track_rematch(ctx: Ctx, mbid: str, move: bool, _fetch_art: bool) -> tuple[libops.RematchSpec, str]:
+    item_id = ctx.bi("item_id")
+    if not item_id:
+        raise ValueError("item_id required")
+    t = libquery.track(ctx.cfg, item_id)
+    if not t:
+        raise LookupError("unknown track")
+    spec = libops.TrackRematch(
+        item_id=item_id,
+        mbid=mbid,
+        title=ctx.b("title"),
+        artist=ctx.b("track_artist"),
+        artist_id=mb.extract_mbid(ctx.b("artist_id")) or "",
+        album=ctx.b("album"),
+        year=ctx.bi("year"),
+        release_id=mb.extract_mbid(ctx.b("release_id")) or "",
+        rgid=mb.extract_mbid(ctx.b("rgid")) or "",
+        update_album=ctx.bb("update_album"),
+        move=move,
+    )
+    return spec, f"{t['artist']} — {t['title']}"
+
+
+def _parse_artist_rematch(ctx: Ctx, mbid: str, move: bool, fetch_art: bool) -> tuple[libops.RematchSpec, str]:
+    # Preserve exact leading/trailing whitespace on artist_name so dirty tags can be repaired
+    artist_name = str(ctx.body.get("artist") or "")
+    new_name = ctx.b("new_name").strip()
+    if not artist_name.strip() or not new_name:
+        raise ValueError("artist and new_name required")
+    if not libquery.artist(ctx.cfg, artist_name):
+        raise LookupError("unknown artist")
+    spec = libops.ArtistRematch(
+        artist=artist_name,
+        new_name=new_name,
+        mbid=mbid,
+        sort_name=ctx.b("sort_name").strip(),
+        fetch_art=fetch_art,
+        move=move,
+    )
+    label = f"{artist_name} → {new_name}" if artist_name != new_name else artist_name
+    return spec, label
+
+
+_REMATCH_PARSERS = {
+    "album": _parse_album_rematch,
+    "track": _parse_track_rematch,
+    "artist": _parse_artist_rematch,
+}
+
+
+@get("/api/library/rematch/search", role="operator")
+def rematch_search(ctx: Ctx):
+    kind = (ctx.q("kind") or "album").strip().lower()
+    searcher = _REMATCH_SEARCHERS.get(kind)
+    if searcher is None:
+        return ctx.error(400, "kind must be album, track, or artist")
+    try:
+        items = searcher(ctx, ctx.qi("limit", 15, 1, 25))
+    except mb.MBUnavailable as exc:
+        return ctx.error(503, str(exc))
+    return ctx.json(200, {"kind": kind, "items": items})
+
+
+@get("/api/library/rematch/release", role="operator")
+def rematch_release(ctx: Ctx):
+    rid = ctx.q("id")
+    if not mb.extract_mbid(rid):
+        return ctx.error(400, "valid MusicBrainz release id required")
+    try:
+        detail = mb.release_detail(rid, cfg=ctx.cfg)
+    except ValueError as exc:
+        return ctx.error(400, str(exc))
+    except mb.MBNotFound as exc:
+        return ctx.error(404, str(exc))
+    except mb.MBUnavailable as exc:
+        return ctx.error(503, str(exc))
+    return ctx.json(200, detail)
+
+
+@post("/api/library/rematch")
+def rematch_apply(ctx: Ctx):
+    cfg = ctx.cfg
+    if not cfg.beets_console_available:
+        return ctx.error(503, "docker socket not mounted")
+    kind = (ctx.b("kind") or "").strip().lower()
+    parser = _REMATCH_PARSERS.get(kind)
+    if parser is None:
+        return ctx.error(400, "kind must be album, track, or artist")
+    mbid = mb.extract_mbid(ctx.b("mbid"))
+    if not mbid:
+        return ctx.error(400, "valid MusicBrainz UUID required")
+
+    move = ctx.body.get("move", True) is not False
+    fetch_art = ctx.body.get("fetch_art", True) is not False
+    try:
+        spec, label = parser(ctx, mbid, move, fetch_art)
+    except LookupError as exc:
+        return ctx.error(404, str(exc))
+    except ValueError as exc:
+        return ctx.error(400, str(exc))
+
+    # Cache invalidation, artist state sync, and Activity logging happen in
+    # libops.on_library_job AFTER the beets container job completes.
+    res = libops.start_rematch(
+        cfg,
+        common.jobs(cfg),
+        spec,
+        label=label,
+        apply=ctx.bb("apply"),
+        requested_by=ctx.username,
+    )
     return ctx.json(200 if res["ok"] else 409, res)
 
 
