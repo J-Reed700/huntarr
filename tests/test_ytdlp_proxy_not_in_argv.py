@@ -44,6 +44,14 @@ print(f"ERROR: proxy refused user vpnuser password {_pw} (sent {urllib.parse.quo
 raise SystemExit(1)
 """
 
+# Echoes the password inside a video id and in a proxy URL without scheme.
+FAIL_ECHOING_PASSWORD_IN_TEXT = """
+import os, sys, urllib.parse
+_pw = urllib.parse.urlsplit(os.environ["HTTPS_PROXY"]).password
+print(f"ERROR: [youtube] {_pw}nd123: unavailable through vpnuser:{_pw}@gluetun", file=sys.stderr)
+raise SystemExit(1)
+"""
+
 
 def _candidate() -> ytmusic.YtAlbumCandidate:
     return ytmusic.YtAlbumCandidate(
@@ -145,6 +153,23 @@ class YtDlpProxyEnvTests(unittest.TestCase):
                 for leaked in (plain, encoded):
                     self.assertNotIn(leaked, str(ctx.exception), "D-16: proxy password in a download error")
                     self.assertNotIn(leaked, probe, "D-16: proxy password in the probe result")
+
+    def test_short_proxy_password_is_hidden_only_inside_urls(self) -> None:
+        """Review D-28: a password under six characters is hidden where it
+        sits in a URL, not in every word that contains it; a longer one is
+        hidden everywhere."""
+        for password, hidden_everywhere in (("pw", False), ("pw2345", True)):
+            with self.subTest(password=password):
+                cfg = dataclasses.replace(self.cfg, ytmusic_proxy=f"http://vpnuser:{password}@gluetun:8888")
+                with mock.patch.dict(os.environ, install_fake_ytdlp(self.tmp / "txt-bin", FAIL_ECHOING_PASSWORD_IN_TEXT)):
+                    with self.assertRaises(ytmusic.YtMusicError) as ctx:
+                        ytmusic.download_album(cfg, _candidate())
+                error = str(ctx.exception)
+                self.assertIn("vpnuser:<redacted>@gluetun", error, "D-28: the password in a URL was not hidden")
+                if hidden_everywhere:
+                    self.assertNotIn(password, error, "D-28: a long password was left in the error")
+                else:
+                    self.assertIn(f"[youtube] {password}nd123:", error, "D-28: a short password mangled other text")
 
 
 if __name__ == "__main__":
