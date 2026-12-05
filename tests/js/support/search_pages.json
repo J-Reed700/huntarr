@@ -1,0 +1,67 @@
+{
+  "song@0": {
+    "results": [
+      {
+        "song": "La femme d'argent",
+        "rgid": "rg1",
+        "album": "T1",
+        "artist": "Air",
+        "year": 1998
+      },
+      {
+        "song": "Playground Love",
+        "rgid": "rg2",
+        "album": "T2",
+        "artist": "Air",
+        "year": 1998
+      }
+    ],
+    "has_more": true,
+    "next_offset": 2
+  },
+  "song@2": {
+    "results": [
+      {
+        "song": "Sexy Boy",
+        "rgid": "rg1",
+        "album": "T1",
+        "artist": "Air",
+        "year": 1998
+      },
+      {
+        "song": "Cherry Blossom Girl",
+        "rgid": "rg3",
+        "album": "T3",
+        "artist": "Air",
+        "year": 1998
+      }
+    ],
+    "has_more": false,
+    "next_offset": 4
+  },
+  "album@0": {
+    "results": [],
+    "has_more": true,
+    "next_offset": 1
+  },
+  "album@1": {
+    "results": [
+      {
+        "rgid": "rg1",
+        "album": "T1",
+        "artist": "Air",
+        "year": 1998,
+        "type": "Album"
+      },
+      {
+        "rgid": "rg2",
+        "album": "T2",
+        "artist": "Air",
+        "year": 1998,
+        "type": "Album"
+      }
+    ],
+    "has_more": false,
+    "next_offset": 3
+  }
+}

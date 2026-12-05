@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from huntarr import mb
@@ -19,6 +20,22 @@ def _artists(n: int, start: int = 0) -> list[dict]:
 def _rg(i: int, ptype: str = "Album") -> dict:
     return {"id": f"rg{i}", "title": f"T{i}", "primary-type": ptype,
             "artist-credit": [{"name": "Air"}], "first-release-date": "1998"}
+
+
+def _rec(title: str, rg: dict) -> dict:
+    return {"title": title, "artist-credit": [{"name": "Air"}],
+            "releases": [{"status": "Official", "date": "1998", "release-group": rg}]}
+
+
+# The MusicBrainz pages behind tests/js/support/search_pages.json, which the
+# Discover view's node tests serve as /api/search ("<kind>@<offset>").
+VIEW_FIXTURE = Path(__file__).parent / "js" / "support" / "search_pages.json"
+MB_PAGES = {
+    "song@0": {"count": 4, "recordings": [_rec("La femme d'argent", _rg(1)), _rec("Playground Love", _rg(2))]},
+    "song@2": {"count": 4, "recordings": [_rec("Sexy Boy", _rg(1)), _rec("Cherry Blossom Girl", _rg(3))]},
+    "album@0": {"count": 3, "release-groups": [_rg(9, "Broadcast")]},
+    "album@1": {"count": 3, "release-groups": [_rg(1), _rg(2)]},
+}
 
 
 class DiscoverSearchPagingTest(unittest.TestCase):
@@ -74,6 +91,16 @@ class DiscoverSearchPagingTest(unittest.TestCase):
             out = self._search("artist", offset=50)
         self.assertIs(out.get("has_more"), False, "UI-5: an empty page must not loop on Load more")
         self.assertEqual(out.get("next_offset"), 50)
+
+    def test_view_fixture_is_what_the_route_returns(self) -> None:
+        """R1-F2: the Discover view's tests render the route's exact rows."""
+        fixture = json.loads(VIEW_FIXTURE.read_text())
+        self.assertEqual(sorted(fixture), sorted(MB_PAGES))
+        for key, data in MB_PAGES.items():
+            kind, offset = key.split("@")
+            with patch.object(mb, "mb_get", return_value=data):
+                out = self._search(kind, int(offset))
+            self.assertEqual(out, fixture[key], f"R1-F2: {VIEW_FIXTURE.name}[{key}] no longer matches /api/search")
 
     def test_missing_count_falls_back_to_a_full_page(self) -> None:
         """UI-5: without MB's count, a full raw page means there may be more."""
