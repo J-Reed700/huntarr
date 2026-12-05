@@ -33,7 +33,8 @@ from huntarr import beetcmd, blocklist, config as huntarr_config, domain, libque
 from huntarr.config import HuntarrConfig
 from huntarr.dockerctl import DockerClient, DockerError
 from huntarr.helpers.library_remove import (
-    HUGE, PRUNE_SUBDIR, RUN_ID_RE, Entry, Manifest, Result, fingerprint, load_run, space_needed,
+    HUGE, MANIFEST_NAME, PRUNE_SUBDIR, RUN_ID_RE, Entry, Manifest, Result, fingerprint, load_run,
+    space_needed,
 )
 
 if TYPE_CHECKING:
@@ -534,7 +535,7 @@ def removals(cfg: HuntarrConfig, limit: int = 60) -> list[dict]:
     except OSError:
         return out
     for d in runs[:limit]:
-        m = load_run(d / "manifest.json")
+        m = load_run(d / MANIFEST_NAME)
         if not m:
             out.append({"id": d.name, "broken": True})
             continue
@@ -565,7 +566,7 @@ def _summary(m: dict) -> dict:
 def removal(cfg: HuntarrConfig, run_id: str) -> dict | None:
     if not RUN_ID_RE.match(run_id or ""):
         return None
-    m = load_run(prune_root(cfg) / run_id / "manifest.json")
+    m = load_run(prune_root(cfg) / run_id / MANIFEST_NAME)
     if not m:
         return None
     s = _summary(m)
@@ -583,7 +584,7 @@ def removal(cfg: HuntarrConfig, run_id: str) -> dict | None:
     s["extras"] = len(m.get(Entry.EXTRAS, []))
     s["errors_detail"] = m.get(Entry.ERRORS, [])[:50]
     q_root = huntarr_config.beets_quarantine_root_str(cfg)
-    s["manifest"] = f"{q_root}/{PRUNE_SUBDIR}/{run_id}/manifest.json"
+    s["manifest"] = f"{q_root}/{PRUNE_SUBDIR}/{run_id}/{MANIFEST_NAME}"
     s["run_dir"] = f"{q_root}/{PRUNE_SUBDIR}/{run_id}"
     return s
 
