@@ -7,6 +7,7 @@ from __future__ import annotations
 import contextlib
 import errno
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -46,6 +47,32 @@ def die_copying(src, dst, *args, **kw):
 
 os.rename, os.link = across(os.rename), across(os.link)
 shutil.copyfileobj, shutil.copyfile = die, die_copying
+sys.exit(library_remove.main(sys.argv[1:]))
+"""
+
+# Runs the helper's CLI on mergerfs with link-exdev=*-symlink: a link across
+# music/quarantine is answered with a symlink under the name asked for, and
+# the run is SIGKILLed before it can look at what it got.
+_KILLED_IN_A_SYMLINK_ANSWER = """
+import errno, os, signal, sys
+sys.path.insert(0, sys.argv.pop(1))
+music = sys.argv.pop(1)
+from huntarr.helpers import library_remove
+
+real_link, real_rename = os.link, os.rename
+
+def link(a, b, *args, **kw):
+    if str(a).startswith(music) != str(b).startswith(music):
+        os.symlink(os.path.abspath(a), b)
+        os.kill(os.getpid(), signal.SIGKILL)
+    return real_link(a, b, *args, **kw)
+
+def rename(a, b, *args, **kw):
+    if str(a).startswith(music) != str(b).startswith(music):
+        raise OSError(errno.EXDEV, "Invalid cross-device link")
+    return real_rename(a, b, *args, **kw)
+
+os.link, os.rename = link, rename
 sys.exit(library_remove.main(sys.argv[1:]))
 """
 
@@ -165,22 +192,77 @@ class DurableMoveTests(unittest.TestCase):
         self.assertEqual(self.src.read_bytes(), b"audio" * 1000, "n2: the source was dropped")
 
     def test_without_hard_links_a_file_that_appears_while_copying_is_not_replaced(self) -> None:
-        """n2: where the filesystem has no hard links the copy is committed by
-        rename, which replaces; a file that appeared at the destination while
-        the copy ran is refused, not overwritten."""
-        dst, real_copy = self.dst, library_remove.shutil.copyfileobj
+        """n2: a quarantine on its own filesystem without hard links (an exFAT
+        disk) commits the copy by rename, which replaces; a file that appeared
+        at the destination while the copy ran is refused, not overwritten."""
+        dst, real_copy, music = self.dst, library_remove.shutil.copyfileobj, str(self.music)
+
+        def no_hard_links(a, b, *args, **kw):
+            across = str(a).startswith(music) != str(b).startswith(music)
+            raise OSError(errno.EXDEV if across else errno.EPERM, "no hard link")
 
         def copy_while_a_stranger_arrives(fsrc, fdst, *args, **kw):
             dst.write_bytes(b"stranger")
             return real_copy(fsrc, fdst, *args, **kw)
 
-        with mock.patch("os.link", side_effect=OSError(errno.EPERM, "Operation not permitted")), \
+        with mock.patch("os.link", no_hard_links), mock.patch("os.rename", self._across(os.rename)), \
                 mock.patch.object(library_remove.shutil, "copyfileobj", copy_while_a_stranger_arrives), \
                 contextlib.suppress(FileExistsError):
             library_remove._move_exact(self.src, dst)
 
         self.assertEqual(dst.read_bytes(), b"stranger", "n2: without hard links the move replaced a file")
         self.assertEqual(self.src.read_bytes(), b"audio" * 1000, "n2: the source was dropped")
+
+    def _partials(self) -> list[str]:
+        return sorted(p.name for p in Path(self._td.name).rglob("*partial"))
+
+    def test_without_hard_links_a_move_on_one_filesystem_is_a_rename(self) -> None:
+        """R3-n2: on exFAT, or SMB without link support, a move within one
+        filesystem renames the file instead of copying every byte of it."""
+        before = _inode(self.src)
+
+        with mock.patch("os.link", side_effect=OSError(errno.EPERM, "Operation not permitted")):
+            library_remove._move_exact(self.src, self.dst)
+
+        self.assertEqual(_inode(self.dst), before, "R3-n2: a move within one filesystem copied the file")
+        self.assertFalse(self.src.exists())
+        self.assertEqual(self._partials(), [])
+
+    def test_a_link_that_names_another_file_leads_to_a_rename(self) -> None:
+        """R3-n2: mergerfs with path-hash inodes gives a hard link an inode
+        number of its own, which the move cannot tell from another file; it
+        renames instead of copying."""
+        before = _inode(self.src)
+
+        with mock.patch("os.link", lambda a, b, *args, **kw: shutil.copyfile(a, b)):
+            library_remove._move_exact(self.src, self.dst)
+
+        self.assertEqual(_inode(self.dst), before, "R3-n2: a link to another inode number led to a copy")
+        self.assertFalse(self.src.exists())
+        self.assertEqual(self._partials(), [])
+
+    def test_across_filesystems_a_move_still_copies(self) -> None:
+        """R3-n2: where link and rename both answer EXDEV, the move copies."""
+        before = _inode(self.src)
+
+        self._move(_SyncTrace(), cross_device=True)
+
+        self.assertNotEqual(_inode(self.dst), before)
+        self.assertEqual(self.dst.read_bytes(), b"audio" * 1000)
+        self.assertFalse(self.src.exists())
+        self.assertEqual(self._partials(), [])
+
+    def test_dropping_a_partial_that_is_a_symlink_keeps_what_it_names(self) -> None:
+        """R3-M1: a link killed inside mergerfs' symlink answer leaves a
+        symlink as the partial; dropping it removes the link, not its target."""
+        part = library_remove._partial_of(self.dst)
+        part.parent.mkdir(parents=True)
+        os.symlink(self.src, part)
+
+        library_remove._drop_partials({part.parent})
+
+        self.assertFalse(os.path.lexists(part), "R3-M1: a symlink partial was left behind")
+        self.assertEqual(self.src.read_bytes(), b"audio" * 1000)
 
     def test_a_leftover_partial_that_names_a_finished_file_is_not_written_through(self) -> None:
         """n2, m3: a move killed between linking its partial into place and
@@ -243,9 +325,7 @@ class DurableMoveTests(unittest.TestCase):
         self.assertEqual(self.dst.read_bytes(), b"audio" * 1000)
         self.assertFalse(self.src.exists())
 
-    def test_a_folder_that_fails_to_sync_keeps_the_source(self) -> None:
-        """SR3: only a filesystem that cannot fsync a directory at all is let
-        off; a folder whose sync fails (EIO) fails the move, source kept."""
+    def _move_with_failing_folder_sync(self) -> None:
         real_fsync = os.fsync
 
         def failing_dir_fsync(fd: int) -> None:
@@ -259,6 +339,17 @@ class DurableMoveTests(unittest.TestCase):
 
         self.assertEqual(self.src.read_bytes(), b"audio" * 1000, "SR3: the source went with its copy unsynced")
         self.assertFalse(self.dst.exists())
+
+    def test_a_folder_that_fails_to_sync_keeps_the_source(self) -> None:
+        """SR3: only a filesystem that cannot fsync a directory at all is let
+        off; a folder whose sync fails (EIO) fails the move, source kept."""
+        self._move_with_failing_folder_sync()
+
+    def test_without_hard_links_a_folder_that_fails_to_sync_keeps_the_source(self) -> None:
+        """SR3, R3-n2: a move by rename whose folder then fails to sync puts
+        the file back under its own name."""
+        with mock.patch("os.link", side_effect=OSError(errno.EPERM, "Operation not permitted")):
+            self._move_with_failing_folder_sync()
 
 
 class DurableRunTests(unittest.TestCase):
@@ -277,14 +368,18 @@ class DurableRunTests(unittest.TestCase):
     def _partials(self) -> list[str]:
         return sorted(str(p.relative_to(self.lib.root)) for p in self.lib.root.rglob("*partial"))
 
-    def _killed_mid_copy(self, *args: str) -> None:
-        script = self.lib.root / "killed_mid_copy.py"
-        script.write_text(_KILLED_MID_COPY)
+    def _symlinks(self) -> list[str]:
+        return sorted(str(p.relative_to(self.lib.root)) for p in self.lib.root.rglob("*") if p.is_symlink())
+
+    def _killed(self, script_text: str, *args: str) -> None:
+        """Runs the helper's CLI under *script_text*, which SIGKILLs it."""
+        script = self.lib.root / "killed.py"
+        script.write_text(script_text)
         proc = subprocess.run(
             [sys.executable, str(script), str(ROOT), str(self.lib.music), "--db", str(self.lib.db),
              "--music-root", str(self.lib.music), "--quarantine-root", str(self.lib.quarantine), *args],
             capture_output=True, text=True, timeout=60)
-        self.assertEqual(proc.returncode, -9, f"the run was not killed mid-copy: {proc.stdout}{proc.stderr}")
+        self.assertEqual(proc.returncode, -9, f"the run was not killed: {proc.stdout}{proc.stderr}")
 
     def test_the_first_run_syncs_the_quarantine_root(self) -> None:
         """n1: creating <quarantine>/library_prune is a new entry in the
@@ -342,7 +437,7 @@ class DurableRunTests(unittest.TestCase):
     def test_a_removal_killed_mid_copy_leaves_nothing_behind_its_undo(self) -> None:
         """m3: SIGKILL skips every cleanup handler; the partial copy it leaves
         in quarantine is gone once the run is undone."""
-        self._killed_mid_copy("--artist=A", "--apply")
+        self._killed(_KILLED_MID_COPY, "--artist=A", "--apply")
 
         _, res = self.lib.undo()
 
@@ -356,7 +451,7 @@ class DurableRunTests(unittest.TestCase):
         folder; re-running the undo removes it."""
         _, res = self.lib.run("--artist=A", "--apply")
         self.assertTrue(res["ok"], res)
-        self._killed_mid_copy("--undo", str(self.lib.manifest()), "--apply")
+        self._killed(_KILLED_MID_COPY, "--undo", str(self.lib.manifest()), "--apply")
 
         _, res = self.lib.undo()
 
@@ -364,6 +459,33 @@ class DurableRunTests(unittest.TestCase):
         self.assertEqual(self._partials(), [], "m3: a killed undo left a partial file in the music folder")
         self.assertEqual([p.read_bytes() for _, p in self.tracks], [b"audio", b"audio"])
         self.assertEqual(self._item_ids(), [iid for iid, _ in self.tracks])
+
+    def _assert_all_back(self, res: dict | None, what: str) -> None:
+        self.assertTrue(res["ok"], f"R3-M1: {what} can never be undone: {res}")
+        self.assertEqual(self._symlinks(), [], f"R3-M1: {what} left a symlink behind")
+        self.assertEqual([p.read_bytes() for _, p in self.tracks], [b"audio", b"audio"])
+        self.assertEqual(self._item_ids(), [iid for iid, _ in self.tracks])
+
+    def test_a_removal_killed_inside_a_symlink_answer_can_be_undone(self) -> None:
+        """R3-M1: mergerfs with link-exdev=*-symlink answers the move's link
+        with a symlink; a run killed before it could drop that symlink must
+        still undo, and leave none behind."""
+        self._killed(_KILLED_IN_A_SYMLINK_ANSWER, "--artist=A", "--apply")
+
+        _, res = self.lib.undo()
+
+        self._assert_all_back(res, "a removal killed inside a symlink answer")
+
+    def test_an_undo_killed_inside_a_symlink_answer_can_be_rerun(self) -> None:
+        """R3-M1: killed the same way, an undo would leave a symlink into
+        quarantine in the music folder; the re-run must finish the undo."""
+        _, res = self.lib.run("--artist=A", "--apply")
+        self.assertTrue(res["ok"], res)
+        self._killed(_KILLED_IN_A_SYMLINK_ANSWER, "--undo", str(self.lib.manifest()), "--apply")
+
+        _, res = self.lib.undo()
+
+        self._assert_all_back(res, "an undo killed inside a symlink answer")
 
 
 if __name__ == "__main__":
