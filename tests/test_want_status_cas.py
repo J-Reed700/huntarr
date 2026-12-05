@@ -6,6 +6,7 @@ import os
 import sqlite3
 import tempfile
 import time
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -128,6 +129,62 @@ class WantStatusCasTest(unittest.TestCase):
         with mock.patch.object(self.st, "all_open", return_value=snapshot):
             reconcile.reconcile(self.cfg, self.st, self.lib, None, now=time.time())
         self.assertEqual(self.st.get_want(self.wid).status, "wanted", "DATA-8: reconcile overwrote a retry")
+
+    def test_reconcile_leaves_a_newer_grab_alone(self) -> None:
+        """DATA-8: a stale reconcile snapshot must not revert a grab made after it."""
+        self._stale_grab()
+        snapshot = self.st.all_open()
+        with HuntarrState(self.cfg.state_db) as ui:
+            self.assertTrue(ui.retry_now(self.wid))
+            self.assertTrue(ui.mark_grabbed(self.wid, "p2", "U2/War (p2)"))
+        with mock.patch.object(self.st, "all_open", return_value=snapshot):
+            reconcile.reconcile(self.cfg, self.st, self.lib, None, now=time.time())
+        w = self.st.get_want(self.wid)
+        self.assertEqual((w.status, w.grabbed_username), ("grabbed", "p2"), "DATA-8: reconcile undid a newer grab")
+
+    def test_drop_during_search_blocks_prowlarr_grab(self) -> None:
+        """DATA-8: the Prowlarr fallback claims the want before it sends the grab."""
+        self.cfg = dataclasses.replace(self.cfg, prowlarr_after_misses=1)
+        slskd = mock.MagicMock(spec=SlskdClient)
+        slskd.search.return_value = []
+        prowlarr = mock.MagicMock()
+
+        def search(text: str, timeout: int) -> list:
+            self._ui_drop()
+            return ["release"]
+
+        prowlarr.search.side_effect = search
+        release = types.SimpleNamespace(
+            key=("prowlarr", "guid-1"), indexer="ix", protocol="torrent", size=1 << 20, lossless=True, title="U2 - War"
+        )
+        with mock.patch.object(hunting, "rank_releases", return_value=[release]):
+            stats = hunting.hunt(self.cfg, self.st, slskd, prowlarr, True, 2, time.time() + 60)
+        self.assertFalse(prowlarr.grab.called, "DATA-8: Prowlarr grabbed a want dropped mid-search")
+        self.assertEqual(stats["prowlarr"], 0, "DATA-8: counted a grab for a dropped want")
+        self.assertEqual(self.st.get_want(self.wid).status, "skipped", "DATA-8: drop overwritten")
+
+    def test_drop_during_search_blocks_ytmusic_download(self) -> None:
+        """DATA-8: the YouTube Music fallback claims the want before it downloads."""
+        drop_dir = Path(self._tmp.name) / "yt"
+        drop_dir.mkdir()
+        self.cfg = dataclasses.replace(
+            self.cfg, ytmusic_fallback=True, ytmusic_drop_dir=drop_dir, ytmusic_after_misses=1
+        )
+        slskd = mock.MagicMock(spec=SlskdClient)
+        slskd.search.return_value = []
+        cand = types.SimpleNamespace(playlist_id="pl-yt", title="War", track_count=2, score=40.0)
+
+        def search_albums(*args, **kwargs) -> list:
+            self._ui_drop()
+            return [cand]
+
+        with mock.patch("huntarr.ytmusic.ytdlp_available", return_value=True), \
+             mock.patch("huntarr.ytmusic.search_albums", side_effect=search_albums), \
+             mock.patch("huntarr.ytmusic.download_album") as download:
+            stats = hunting.hunt(self.cfg, self.st, slskd, None, True, 2, time.time() + 60)
+        self.assertFalse(download.called, "DATA-8: downloaded a want dropped mid-search")
+        self.assertEqual(stats["ytmusic"], 0, "DATA-8: counted a grab for a dropped want")
+        self.assertEqual(self.st.get_want(self.wid).status, "skipped", "DATA-8: drop overwritten")
 
     def test_manual_grab_and_pass_grab_record_one_grab(self) -> None:
         """DATA-8: /api/grab racing the pass must leave exactly one grab on the want."""

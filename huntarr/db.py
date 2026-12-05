@@ -320,17 +320,23 @@ def _legacy_source_refs(
     return []
 
 
+def _has_legacy_source(conn: sqlite3.Connection) -> bool:
+    return "source" in {r[1] for r in conn.execute("PRAGMA table_info(wants)")}
+
+
 def _migrate_want_sources(conn: sqlite3.Connection) -> None:
     """Replace the legacy ``wants.source`` label (first writer wins, keyed by display
     name) with ``want_sources`` links and backfill each want's album identity
     (``ident_rgid``, ``ident_names``). Idempotent: it runs while the column exists and
     drops it, under the write lock, so concurrent openers wait and then find nothing to
     do. The caller commits."""
+    if not _has_legacy_source(conn):
+        return
     conn.execute("BEGIN IMMEDIATE")
-    if "source" not in {r[1] for r in conn.execute("PRAGMA table_info(wants)")}:
+    if not _has_legacy_source(conn):
         return
     for want in conn.execute(
-        "SELECT id, spotify_album_id, artist, album, source FROM wants ORDER BY id"
+        "SELECT id, spotify_album_id, artist, album, year, source FROM wants ORDER BY id"
     ).fetchall():
         kind, name = domain.split_source_label(want["source"])
         for ref, ref_name in _legacy_source_refs(conn, want, kind, name) or [("", name)]:
@@ -338,7 +344,9 @@ def _migrate_want_sources(conn: sqlite3.Connection) -> None:
                 "INSERT OR IGNORE INTO want_sources (want_id, kind, ref, name) VALUES (?,?,?,?)",
                 (want["id"], kind, ref, ref_name),
             )
-        ident = domain.AlbumIdentity.of(want["spotify_album_id"], want["artist"], want["album"])
+        ident = domain.AlbumIdentity.of(
+            want["spotify_album_id"], want["artist"], want["album"], want["year"]
+        )
         conn.execute(
             "UPDATE wants SET ident_rgid = ?, ident_names = ? WHERE id = ?",
             (ident.rgid, ident.names, want["id"]),
@@ -351,6 +359,21 @@ def _migrate_want_sources(conn: sqlite3.Connection) -> None:
         " JOIN sp_playlist_tracks pt ON pt.track_id = t.track_id"
         " JOIN playlists p ON p.spotify_id = pt.playlist_id AND p.hunt = 1"
         " ORDER BY w.id"
+    )
+    # Wants the old code parked (playlist hunt off, gapfill/upgrade program paused) get
+    # the park note, so turning their source back on still returns them. The old code
+    # did not tell user drops on those sources apart from parks; neither can this.
+    # A removal job's parks keep their own note, which the job restores by.
+    conn.execute(
+        "UPDATE wants SET note = ? WHERE status = 'skipped' AND parked_prev_status = ''"
+        " AND EXISTS ("
+        " SELECT 1 FROM want_sources s WHERE s.want_id = wants.id AND ("
+        "  (s.kind = 'playlist' AND s.ref != '' AND NOT EXISTS"
+        "   (SELECT 1 FROM playlists p WHERE p.spotify_id = s.ref AND p.hunt = 1))"
+        "  OR (s.kind IN ('gapfill', 'upgrade') AND NOT EXISTS"
+        "   (SELECT 1 FROM want_sources s2 JOIN wants w2 ON w2.id = s2.want_id"
+        "    WHERE s2.kind = s.kind AND w2.status != 'skipped'))))",
+        (domain.SOURCE_PARK_NOTE,),
     )
     conn.execute("ALTER TABLE wants DROP COLUMN source")
 
