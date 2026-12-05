@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import io
 import json
+import sqlite3
 import sys
 import tempfile
 import time
@@ -164,6 +165,17 @@ class StreakCountsOnlyUnknownHolders(unittest.TestCase):
         self.assertEqual(spawned.call_count, 5)
         self.assertEqual(self._streak(), 5, "R2 OPS-6: an untracked holder no longer counts")
         self.assertFalse(self._healthy())
+
+    def test_a_failed_check_for_a_ui_pass_job_counts(self) -> None:
+        """R3 NIT-1: when the jobs table cannot be read the holder is
+        unknown, so every cycle spawns its pass and the streak builds."""
+        self._hold_the_pass_lock()
+        with mock.patch("huntarr.jobs.Jobs.exclusive_running",
+                        side_effect=sqlite3.OperationalError("database is locked")):
+            spawned = run_scheduler(self.cfg, cycles=99, on_pass=self._lock_busy_rc,
+                                    clock=FakeClock(stop_at=5 * _INTERVAL - 1))
+        self.assertEqual(spawned.call_count, 5)
+        self.assertEqual(self._streak(), 5, "R3 NIT-1: a failed check hid the wedge")
 
     def test_cycles_that_do_not_count_do_not_repeat_the_wedge_alert(self) -> None:
         """R2 OPS-6: after a wedge alert at streak 4, cycles under a live UI

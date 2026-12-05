@@ -145,7 +145,10 @@ class _SupervisorFile:
     """``supervisor.json``, read by ``huntarr health``. The main loop sets the
     cycle state; the housekeeping thread stamps ``housekeeping_ts`` as each
     run ends. Both write under one lock, and each write keeps the other's
-    part. The stamp starts at boot, so a first run that never ends shows too."""
+    part. The stamp starts at boot and is in every write, the first one
+    included, so a first run that never ends shows too. Health reads a
+    missing stamp as healthy (a file from before stamps existed), which is
+    safe only because this file always has one."""
 
     def __init__(self, cfg: HuntarrConfig) -> None:
         self._dir = cfg.state_dir

@@ -1,16 +1,17 @@
-"""``huntarr health`` notices stuck housekeeping (review R2 NIT-3).
+"""``huntarr health`` notices stuck housekeeping (review R2 NIT-3, R3 NIT-1).
 
 Housekeeping reaps zombies, settles jobs and drains their finalizers on its
 own thread, so a hung run no longer delays the supervisor, and so nothing
 else shows it. Each finished run stamps ``housekeeping_ts`` in
-supervisor.json. Health is unhealthy once that stamp is older than
-``cli.HOUSEKEEPING_STALE_S``.
+supervisor.json, which has a stamp from its first write at boot on. Health
+is unhealthy once that stamp is older than ``cli.HOUSEKEEPING_STALE_S``.
 """
 from __future__ import annotations
 
 import io
 import json
 import tempfile
+import threading
 import time
 import unittest
 from contextlib import redirect_stdout
@@ -62,6 +63,29 @@ class HousekeepingStamp(_StateDir):
         self.assertEqual(end.get("rc"), 0)
         self.assertEqual(end.get("housekeeping_ts"), 2_000, "the cycle write dropped the stamp")
 
+    def test_the_boot_write_already_has_a_stamp(self) -> None:
+        """R3 NIT-1: a first housekeeping run that never ends still shows,
+        since the stamp starts at boot. Health reads a missing stamp as
+        healthy (a file from before stamps existed); this is what makes that
+        safe."""
+        release = threading.Event()
+        self.addCleanup(release.set)
+        seen: dict = {}
+
+        def on_pass(_n: int) -> int:
+            seen["mid_pass"] = self._supervisor()
+            return 0
+
+        with mock.patch("huntarr.scheduler._housekeep", side_effect=lambda _cfg: release.wait(30)):
+            run_scheduler(self.cfg, on_pass=on_pass)
+        release.set()
+        for thread in threading.enumerate():
+            if thread.name == "housekeeping":   # the released run may stamp supervisor.json
+                thread.join(5)
+        self.assertEqual(seen["mid_pass"].get("status"), "starting")
+        self.assertIsInstance(seen["mid_pass"].get("housekeeping_ts"), int,
+                              "R3 NIT-1: the boot write has no housekeeping stamp")
+
 
 class HealthFlagsStaleHousekeeping(_StateDir):
     def _health(self, housekeeping_age_s: float) -> tuple[int, dict]:
@@ -69,7 +93,8 @@ class HealthFlagsStaleHousekeeping(_StateDir):
         (self.cfg.state_dir / "heartbeat.json").write_text(
             json.dumps({"ts": now, "status": "ok"}))
         (self.cfg.state_dir / "supervisor.json").write_text(json.dumps(
-            {"status": "running", "ts": int(now), "housekeeping_ts": int(now - housekeeping_age_s)}))
+            {"status": "running", "ts": int(now),
+             "housekeeping_ts": int(now - housekeeping_age_s)}))
         buf = io.StringIO()
         with mock.patch("huntarr.cli.storage.summary", return_value={"ok": True}), \
              redirect_stdout(buf):
