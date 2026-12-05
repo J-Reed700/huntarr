@@ -12,6 +12,7 @@ nothing is enqueued and no playlist is written. Set 1 in .env to go live.
 """
 from __future__ import annotations
 
+import ipaddress
 import json
 import logging
 import math
@@ -40,13 +41,26 @@ _ENV_PREFIXES = (
     "BEETS_",
     "DOCKER_SOCK",
 )
-_DEFAULT_TRUSTED_PROXIES = (
-    "127.0.0.0/8",
-    "::1/128",
-    "10.0.0.0/8",
-    "172.16.0.0/12",
-    "192.168.0.0/16",
+_IpNetwork = ipaddress.IPv4Network | ipaddress.IPv6Network
+# Loopback only: a LAN reverse proxy must be listed in HUNTARR_TRUSTED_PROXIES,
+# otherwise any LAN peer could forge X-Forwarded-For/-Proto/-Host.
+_DEFAULT_TRUSTED_PROXIES: tuple[_IpNetwork, ...] = (
+    ipaddress.ip_network("127.0.0.1/32"),
+    ipaddress.ip_network("::1/128"),
 )
+_DEFAULT_SESSION_LIFETIME_DAYS = 30
+
+
+def _parse_networks(name: str, cidrs: tuple[str, ...]) -> tuple[_IpNetwork, ...]:
+    nets: list[_IpNetwork] = []
+    for cidr in cidrs:
+        try:
+            nets.append(ipaddress.ip_network(cidr, strict=False))
+        except ValueError:
+            log.warning("%s: ignoring invalid CIDR %r", name, cidr)
+    return tuple(nets)
+
+
 _DEFAULT_BACKOFF = (86_400, 259_200, 604_800)
 
 _WRITE_LOCK = threading.Lock()
@@ -396,7 +410,9 @@ class HuntarrConfig:
     # --- Layer 0/1 additions (defaulted for SimpleNamespace/ctor compat) ---
     spotify_proxy: str = ""
     storage_fstype: str | None = None
-    trusted_proxies: tuple[str, ...] = _DEFAULT_TRUSTED_PROXIES
+    trusted_proxies: tuple[_IpNetwork, ...] = _DEFAULT_TRUSTED_PROXIES
+    allowed_hosts: tuple[str, ...] = ()  # Host allowlist, "host[:port]"; () = any
+    session_lifetime: int = _DEFAULT_SESSION_LIFETIME_DAYS * 86_400  # absolute, seconds
     app_name: str = "Huntarr"
     user_agent_contact: str = ""
     miss_retry_seconds: int = 259_200
@@ -673,7 +689,16 @@ class HuntarrConfig:
             music_root=music_root,
             spotify_proxy=_env_str("SPOTIFY_PROXY", ""),
             storage_fstype=storage_fstype,
-            trusted_proxies=_env_csv("HUNTARR_TRUSTED_PROXIES", _DEFAULT_TRUSTED_PROXIES),
+            trusted_proxies=(
+                _parse_networks(
+                    "HUNTARR_TRUSTED_PROXIES", _env_csv("HUNTARR_TRUSTED_PROXIES", ())
+                )
+                or _DEFAULT_TRUSTED_PROXIES
+            ),
+            allowed_hosts=_env_csv("HUNTARR_ALLOWED_HOSTS", ()),
+            session_lifetime=86_400 * _env_int(
+                "HUNTARR_SESSION_LIFETIME_DAYS", _DEFAULT_SESSION_LIFETIME_DAYS, 1, 365
+            ),
             app_name=_env_str("HUNTARR_APP_NAME", "Huntarr"),
             user_agent_contact=_env_str("HUNTARR_USER_AGENT_CONTACT", ""),
             miss_retry_seconds=_env_int(

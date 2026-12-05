@@ -1,6 +1,7 @@
 """Tests for huntarr.config (env parsing, validation, tunables, secrets, cache)."""
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import stat
@@ -54,7 +55,10 @@ class ConfigTests(unittest.TestCase):
             cfg = HuntarrConfig.from_env()
             self.assertEqual(cfg.spotify_proxy, "http://proxy.local:8888")
             self.assertIsNone(cfg.storage_fstype)
-            self.assertEqual(cfg.trusted_proxies, ("10.0.0.0/8", "192.168.0.0/16"))
+            self.assertEqual(
+                cfg.trusted_proxies,
+                (ipaddress.ip_network("10.0.0.0/8"), ipaddress.ip_network("192.168.0.0/16")),
+            )
             self.assertEqual(cfg.user_agent_contact, "ops@example.com")
             self.assertEqual(cfg.backoff_seconds, (60, 120, 300))
             self.assertEqual(cfg.miss_retry_seconds, 3600)

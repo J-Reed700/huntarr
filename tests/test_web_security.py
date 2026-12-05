@@ -77,12 +77,17 @@ class WebSecurityTests(unittest.TestCase):
             authmod._fails.clear()
         self.tmp.cleanup()
 
+    def _setup_token(self) -> str:
+        return (self.state_dir / authmod.SetupToken.FILENAME).read_text(encoding="utf-8").strip()
+
     def _setup_admin(self, username: str = "admin", password: str = "correct-horse-99") -> str:
         status, hdrs, data = _http_req(
             self.port,
             "POST",
             "/api/auth/setup",
-            body=json.dumps({"username": username, "password": password}).encode(),
+            body=json.dumps(
+                {"username": username, "password": password, "setup_token": self._setup_token()}
+            ).encode(),
             headers={"Content-Type": "application/json"},
         )
         self.assertEqual(status, 200, data)
@@ -94,13 +99,16 @@ class WebSecurityTests(unittest.TestCase):
         Auth(self.cfg.state_db).close()
         results: list[int] = []
         lock = threading.Lock()
+        setup_token = self._setup_token()
 
         def try_setup(i: int):
             st, _h, _d = _http_req(
                 self.port,
                 "POST",
                 "/api/auth/setup",
-                body=json.dumps({"username": f"admin{i}", "password": "correct-horse-99"}).encode(),
+                body=json.dumps(
+                    {"username": f"admin{i}", "password": "correct-horse-99", "setup_token": setup_token}
+                ).encode(),
                 headers={"Content-Type": "application/json"},
             )
             with lock:
@@ -156,7 +164,9 @@ class WebSecurityTests(unittest.TestCase):
             self.port,
             "POST",
             "/api/auth/setup",
-            body=json.dumps({"username": "admin", "password": "correct-horse-99"}).encode(),
+            body=json.dumps(
+                {"username": "admin", "password": "correct-horse-99", "setup_token": self._setup_token()}
+            ).encode(),
             headers={
                 "Content-Type": "application/json",
                 "X-Forwarded-Proto": "https",
@@ -319,7 +329,9 @@ class WebSecurityTests(unittest.TestCase):
             self.port,
             "POST",
             "/api/auth/setup",
-            body=json.dumps({"username": "admin", "password": "  padded-pw  "}).encode(),
+            body=json.dumps(
+                {"username": "admin", "password": "  padded-pw  ", "setup_token": self._setup_token()}
+            ).encode(),
             headers={"Content-Type": "application/json"},
         )
         self.assertEqual(st_bad, 400)

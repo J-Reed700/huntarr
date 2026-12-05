@@ -56,7 +56,7 @@ Huntarr never deletes or modifies your media files directly. It enqueues downloa
    ```
 
 4. **Open the Web UI** at `http://<host>:8080`.
-   - On first visit, Huntarr starts in **setup mode** and prompts you to create the initial `admin` account.
+   - On first visit, Huntarr starts in **setup mode** and prompts you to create the initial `admin` account. The form asks for a one-time **setup token**: it is printed in the container log at startup (`docker logs huntarr`) and stored in `<state>/setup-token` (mode `0600`), and is deleted once the admin exists.
    - Connect Spotify from **Settings → Spotify** (either via `sp_dc` browser cookie or OAuth developer app) if you want playlist/album sync.
    - Flip the **SHADOW ⇄ LIVE** switch in the top bar (or set `HUNTARR_APPLY=1` in `.env`) when you are ready to enqueue real downloads.
 
@@ -124,7 +124,9 @@ See [`.env.example`](.env.example) for the complete annotated list. Key variable
 |---|---|---|
 | `HUNTARR_UI_PORT` | `8080` | Web UI listen port (`0` disables the HTTP server) |
 | `HUNTARR_UI_TOKEN` | *(empty)* | Optional static admin API token (`X-Huntarr-Token` header) for scripts/automation |
-| `HUNTARR_TRUSTED_PROXIES` | `127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16` | Trusted reverse-proxy CIDRs for `X-Forwarded-For`, `X-Forwarded-Proto`, and `X-Forwarded-Host` |
+| `HUNTARR_TRUSTED_PROXIES` | `127.0.0.1/32,::1/128` | Trusted reverse-proxy CIDRs for `X-Forwarded-For`, `X-Forwarded-Proto`, and `X-Forwarded-Host` (loopback only; add your proxy's address or subnet) |
+| `HUNTARR_ALLOWED_HOSTS` | *(empty)* | Comma-separated `host[:port]` names the UI answers to (an entry without a port allows any port); other `Host` values get `400`. Empty allows any host |
+| `HUNTARR_SESSION_LIFETIME_DAYS` | `30` | Absolute sign-in session lifetime in days (`1`–`365`); activity never extends a session past it |
 | `DOCKER_SOCK` | `/var/run/docker.sock` | Docker socket path (mount `:ro` to enable container health checks and Beets console) |
 | `HUNTARR_SERVICES` | *(empty)* | Comma-separated container names to monitor on Dashboard/Settings; empty auto-discovers core containers (`huntarr`, `beets`, `slskd`, `navidrome`, `prowlarr`) |
 | `BEETS_CONTAINER` | `beets` | Target beets container name for `docker exec` |
@@ -143,7 +145,7 @@ See [`.env.example`](.env.example) for the complete annotated list. Key variable
 
 Huntarr's built-in HTTP server supports running behind any reverse proxy (Nginx, Caddy, Traefik, Apache, etc.):
 
-- **Forwarded headers:** Huntarr evaluates `X-Forwarded-For` right-to-left and only trusts `X-Forwarded-Proto` / `X-Forwarded-Host` when the TCP peer is inside `HUNTARR_TRUSTED_PROXIES`. If your proxy runs on a non-RFC1918 IP or custom bridge subnet, add its CIDR to `HUNTARR_TRUSTED_PROXIES`.
+- **Forwarded headers:** Huntarr evaluates `X-Forwarded-For` right-to-left and only trusts `X-Forwarded-Proto` / `X-Forwarded-Host` when the TCP peer is inside `HUNTARR_TRUSTED_PROXIES`, which defaults to loopback only. If your proxy reaches Huntarr from another host or a Docker network, add its address or subnet (e.g. `HUNTARR_TRUSTED_PROXIES=127.0.0.1/32,::1/128,172.18.0.0/16`); trust no wider range than the proxy needs, since any trusted peer can set these headers. Until then every request appears to come from the proxy's address, so the per-IP sign-in lockout and connection cap apply to all users together.
 - **HTTPS & cookies:** When `X-Forwarded-Proto: https` is present from a trusted proxy, Huntarr sets `Secure` on session cookies and emits `Strict-Transport-Security`.
 - **CSRF protection:** State-changing `POST` requests authenticated via cookies verify `Sec-Fetch-Site` and `Origin`/`Referer` against the effective `Host` (including trusted `X-Forwarded-Host`). Ensure your reverse proxy preserves the public `Host` or forwards `X-Forwarded-Host`.
 - **Streaming & timeouts:** ZIP bundle downloads (`/api/dl/...`) support HTTP `Range` requests and can be large; disable proxy response buffering if needed and allow generous read timeouts for `/api/candidates` (up to ~45s).

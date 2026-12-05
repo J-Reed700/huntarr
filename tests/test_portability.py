@@ -126,7 +126,11 @@ class PortabilityTests(unittest.TestCase):
                     port,
                     "POST",
                     "/api/auth/setup",
-                    body={"username": "admin1", "password": "strong-password-123"},
+                    body={
+                        "username": "admin1",
+                        "password": "strong-password-123",
+                        "setup_token": (cfg.state_dir / "setup-token").read_text(encoding="utf-8").strip(),
+                    },
                     headers={"Origin": f"http://127.0.0.1:{port}"},
                 )
                 self.assertEqual(code_setup, 200, body_setup)

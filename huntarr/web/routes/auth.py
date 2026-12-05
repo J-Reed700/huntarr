@@ -42,13 +42,27 @@ def me(ctx: Ctx):
 
 @post("/api/auth/setup", role="public", audit=False)
 def setup(ctx: Ctx):
-    """First run: create the admin atomically. Refused once any user exists."""
+    """First run: create the admin atomically. Refused once any user exists.
+
+    Needs the one-time ``setup_token`` (server log / ``<state>/setup-token``).
+    It is read before ``setup_required`` so that a request racing a finished
+    setup (token file already gone) still gets 409, never 403.
+    """
+    setup_token = authmod.SetupToken(ctx.cfg.state_dir)
+    token_ok = setup_token.matches(ctx.b("setup_token"))
     with ctx.auth() as a:
+        if not a.setup_required:
+            return ctx.error(409, "setup already completed")
+        if not token_ok:
+            return ctx.error(
+                403, "invalid setup token — see the server log or <state>/setup-token"
+            )
         try:
             pw = _raw_pw(ctx, "password")
             u = a.create_first_admin(
                 ctx.b("username"), pw, ctx.b("display")
             )
+            setup_token.discard()  # the admin exists: the token has done its job
             p, token, max_age = a.authenticate(
                 u["username"],
                 pw,
