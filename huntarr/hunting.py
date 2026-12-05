@@ -42,7 +42,8 @@ def search_texts_for_want(want: Want) -> list[tuple[str, bool]]:
 class CandidateSearch:
     """Outcome of one want's slskd search: the ranked candidates of the first
     tier that produced any, the last query sent, the transport error that
-    stopped the search, if any, and the last query slskd rejected (4xx)."""
+    stopped the search, if any, and the last query slskd rejected (4xx) when
+    slskd answered no query at all."""
 
     candidates: list[Candidate]
     query: str
@@ -73,9 +74,11 @@ def find_candidates(
     ranked: list[Candidate] = []
     query = ""
     rejected: SlskdError | None = None
+    answered = False
     for query, has_artist in tiers:
         try:
             responses = slskd.search(query, timeout)
+            answered = True
         except SlskdError as exc:
             if exc.status is not None and 400 <= exc.status < 500:
                 log.warning("slskd rejected query %r (%s) — trying next tier", query, exc)
@@ -100,7 +103,7 @@ def find_candidates(
             ranked = [c for c in ranked if c.lossless]
         if ranked:
             break
-    return CandidateSearch(ranked, query, rejected=rejected)
+    return CandidateSearch(ranked, query, rejected=None if answered else rejected)
 
 
 def _ytmusic_already_tried(tried: set[tuple[str, str]], playlist_id: str) -> bool:

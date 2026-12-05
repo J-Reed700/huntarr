@@ -136,6 +136,22 @@ class CandidateRouteFilterTests(unittest.TestCase):
         self.assertEqual(code, 200, f"ACQ-6: a rejected tier aborted the picker: {body}")
         self.assertEqual([c["username"] for c in body["candidates"]], ["p"])
 
+    def test_rejected_tier_then_empty_answers_is_no_candidates_not_an_error(self) -> None:
+        """Review D-26: once a later tier is answered, an earlier tier's 4xx
+        is not the outcome: no folder found is an empty 200, not a 502."""
+        want_id = self._want("Portishead", "Dummy", "request")
+
+        def search(text: str, _t: int) -> list[dict]:
+            if text == "Portishead Dummy":
+                raise SlskdError("slskd 400: no searchable token", status=400)
+            return []
+
+        self.slskd.search.side_effect = search
+        code, body = self._post({"id": want_id})
+        self.assertEqual(code, 200, f"D-26: an answered search reported tier 1's rejection: {body}")
+        self.assertEqual(body["candidates"], [])
+        self.assertEqual([c.args[0] for c in self.slskd.search.call_args_list], ["Portishead Dummy", "dummy"])
+
     def test_transport_failure_is_a_502(self) -> None:
         """ACQ-6: an unreachable slskd is still reported as a gateway error."""
         want_id = self._want("Portishead", "Dummy", "request")
