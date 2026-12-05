@@ -1,4 +1,4 @@
-import { api, h, mount, fmt, toast, action, busy, sel, setQuery, poll, confirm, refreshStatusSoon, setTopActions, store, onCleanup, can } from "../app.js";
+import { api, h, mount, fmt, toast, action, busy, sel, setQuery, poll, confirm, modal, refreshStatusSoon, setTopActions, store, onCleanup, can } from "../app.js";
 import { openWant, pickCandidates, pickYtMusic, openJob, statusBadge, debouncedInput } from "./_shared.js";
 
 const STATUSES = ["wanted", "grabbed", "exhausted", "done", "skipped"];
@@ -20,7 +20,7 @@ export default {
       head, table);
     const paintChips = (counts = store.status?.counts || {}) => mount(chips, ...STATUSES.map(s => { const on = status.split(",").includes(s); return h("span", { class: "chip" + (on ? " active" : ""), onClick: () => { const set = new Set(status.split(",").filter(Boolean)); set.has(s) ? set.delete(s) : set.add(s); status = [...set].join(","); setQuery({ status }); load(); } }, s, counts[s] !== undefined ? h("span", { class: "n" }, fmt.num(counts[s])) : null); }));
     paintChips();
-    onCleanup(store.on((s) => { if (root.isConnected) paintChips(s?.counts || {}); }));
+    onCleanup(store.on((s) => { if (root.isConnected) { paintChips(s?.counts || {}); paintHead(); } }));
     srcSel.addEventListener("change", () => { source = srcSel.value; setQuery({ source }); load(); });
     sortSel.addEventListener("change", () => { sort = sortSel.value; setQuery({ sort }); load(); });
     sel.configure("wants", [
@@ -51,12 +51,57 @@ export default {
       paintChips(store.status?.counts || {});
       paint();
     }
-    function paint() {
+    function openRequeueExhaustedModal(count) {
+      const exclUpg = h("input", { type: "checkbox", checked: false });
+      const resetMiss = h("input", { type: "checkbox", checked: false });
+      const scopeLabel = source ? `exhausted “${source}”` : "exhausted";
+      modal({
+        title: `Requeue ${source ? fmt.num(total) : fmt.num(count)} ${scopeLabel} want${(source ? total : count) === 1 ? "" : "s"}?`,
+        body: h("div", { class: "stack" },
+          h("div", { class: "hint" }, source ? `Moves exhausted wants in source “${source}” back to wanted so the next hunt pass retries them immediately.` : "Moves all exhausted wants across all sources back to wanted so the next hunt pass retries them immediately."),
+          h("label", { class: "row small" }, exclUpg, " Exclude lossless upgrades (leave upgrade wants exhausted)"),
+          h("label", { class: "row small" }, resetMiss, " Reset search-miss counts to 0 (leave unchecked so Prowlarr / YouTube Music fallbacks trigger immediately)")),
+        actions: [{
+          label: "Requeue all",
+          cls: "primary",
+          onClick: async () => {
+            const r = await api("/api/wants/requeue-exhausted", {
+              exclude_upgrades: exclUpg.checked,
+              reset_searches: resetMiss.checked,
+              source: source || "",
+            });
+            toast(`Requeued ${fmt.num(r.requeued)} exhausted want${r.requeued === 1 ? "" : "s"}`, "ok");
+            sel.clear();
+            load();
+            refreshStatusSoon();
+          },
+        }],
+      });
+    }
+    function paintHead() {
+      const statusList = status.split(",").filter(Boolean);
+      const exhaustedCount = store.status?.counts?.exhausted ?? (status === "exhausted" ? total : 0);
+      const showRequeueAll = op && statusList.includes("exhausted") && exhaustedCount > 0;
       mount(head, h("span", { class: "muted small" }, `${fmt.num(rows.length)} of ${fmt.num(total)}`),
-        op && source ? h("button", { class: "btn xs danger", onClick: action(null, async () => { if (await confirm({ title: `Clear every open ${source} want?`, body: "Done wants stay. This is the bulk 'stop this program' switch.", ok: "Clear", danger: true, typed: source })) { const r = await api("/api/drop_source", { source }); toast(`${r.dropped} wants skipped`); sel.clear(); load(); refreshStatusSoon(); } }) }, `Clear source “${source}”`) : null);
+        h("div", { class: "row" },
+          showRequeueAll ? h("button", { class: "btn xs primary", onClick: () => openRequeueExhaustedModal(exhaustedCount) }, `Requeue All Exhausted (${fmt.num(exhaustedCount)})`) : null,
+          op && source ? h("button", { class: "btn xs danger", onClick: action(null, async () => { if (await confirm({ title: `Clear every open ${source} want?`, body: "Done wants stay. This is the bulk 'stop this program' switch.", ok: "Clear", danger: true, typed: source })) { const r = await api("/api/drop_source", { source }); toast(`${r.dropped} wants skipped`); sel.clear(); load(); refreshStatusSoon(); } }) }, `Clear source “${source}”`) : null));
+    }
+    function paint() {
+      paintHead();
+      const allSelected = rows.length > 0 && rows.every(w => sel.has(w.id));
+      const allChk = op ? h("span", {
+        class: "check" + (allSelected ? " on" : ""),
+        title: allSelected ? "Deselect all on page" : "Select all on page",
+        onClick: () => {
+          const next = !rows.every(w => sel.has(w.id));
+          for (const w of rows) sel.set(w.id, w, next);
+          paint();
+        },
+      }, "✓") : null;
       if (!rows.length) { mount(table, h("div", { class: "empty" }, h("div", { class: "big" }, "≡"), "No wants match.")); return; }
       mount(table, h("div", { class: "table-wrap" }, h("table", { class: "table" },
-        h("thead", {}, h("tr", {}, op ? h("th", {}) : null, h("th", {}, "Status"), h("th", {}, "Album"), h("th", {}, "Source"), h("th", { class: "num" }, "Tracks"), h("th", { class: "num" }, "Tries"), h("th", {}, "Updated"), h("th", {}))),
+        h("thead", {}, h("tr", {}, op ? h("th", {}, allChk) : null, h("th", {}, "Status"), h("th", {}, "Album"), h("th", {}, "Source"), h("th", { class: "num" }, "Tracks"), h("th", { class: "num" }, "Tries"), h("th", {}, "Updated"), h("th", {}))),
         h("tbody", {}, ...rows.map(row)))),
         rows.length < total ? h("button", { class: "btn mt", onClick: (e) => busy(e.currentTarget, load(true)) }, `Load more (${fmt.num(total - rows.length)} left)`) : null);
     }

@@ -158,5 +158,53 @@ class ArtistsRepo:
             (since, until),
         ).fetchall()
 
+    def sync_renamed_artist(self, old_name: str, new_name: str, mbid: str) -> int:
+        """Update followed artist, canon, and calendar rows after an artist rematch."""
+        if not old_name or not new_name:
+            return 0
+        changed = 0
+        old_trim = old_name.strip()
+        with self._db.transaction():
+            if mbid:
+                existing_target = self._db.execute(
+                    "SELECT 1 FROM artists WHERE mbid=?", (mbid,)
+                ).fetchone()
+                if existing_target:
+                    changed += self._db.execute(
+                        "UPDATE artists SET name=? WHERE mbid=?", (new_name, mbid)
+                    ).rowcount
+                    changed += self._db.execute(
+                        "DELETE FROM artists WHERE (name=? OR TRIM(name)=? COLLATE NOCASE) AND mbid != ?",
+                        (old_name, old_trim),
+                    ).rowcount
+                else:
+                    rows = self._db.execute(
+                        "SELECT mbid FROM artists WHERE name=? OR TRIM(name)=? COLLATE NOCASE ORDER BY followed_ts ASC",
+                        (old_name, old_trim),
+                    ).fetchall()
+                    if rows:
+                        changed += self._db.execute(
+                            "UPDATE artists SET mbid=?, name=? WHERE mbid=?",
+                            (mbid, new_name, rows[0]["mbid"]),
+                        ).rowcount
+                        for extra in rows[1:]:
+                            changed += self._db.execute(
+                                "DELETE FROM artists WHERE mbid=?", (extra["mbid"],)
+                            ).rowcount
+                self._db.execute(
+                    "UPDATE canon SET artist=?, artist_mbid=? WHERE TRIM(artist)=? COLLATE NOCASE OR artist_mbid=?",
+                    (new_name, mbid, old_trim or old_name, mbid),
+                )
+                self._db.execute(
+                    "UPDATE calendar SET artist=?, artist_mbid=? WHERE TRIM(artist)=? COLLATE NOCASE OR artist_mbid=?",
+                    (new_name, mbid, old_trim or old_name, mbid),
+                )
+            else:
+                changed += self._db.execute(
+                    "UPDATE artists SET name=? WHERE name=? OR TRIM(name)=? COLLATE NOCASE",
+                    (new_name, old_name, old_trim),
+                ).rowcount
+        return changed
+
 
 __all__ = ["ArtistsRepo"]

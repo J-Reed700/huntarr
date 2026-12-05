@@ -291,6 +291,60 @@ def retry(ctx: Ctx):
     return ctx.json(200 if n else 404, {"retried": n})
 
 
+@post("/api/wants/requeue-exhausted")
+def requeue_exhausted(ctx: Ctx):
+    exclude_upgrades = ctx.bb("exclude_upgrades", False)
+    reset_searches = ctx.bb("reset_searches", False)
+    source = ctx.b("source").strip()
+    max_misses = None if reset_searches else max(0, ctx.cfg.search_miss_cap - 1)
+    fallback_floors: list[int] = []
+    if ctx.cfg.ytmusic_fallback and ctx.cfg.ytmusic_configured:
+        fallback_floors.append(ctx.cfg.ytmusic_after_misses)
+    if ctx.cfg.prowlarr_fallback and ctx.cfg.prowlarr_configured:
+        fallback_floors.append(ctx.cfg.prowlarr_after_misses)
+    min_misses = (
+        min(max(fallback_floors), max_misses)
+        if (not reset_searches and fallback_floors and max_misses is not None)
+        else None
+    )
+    with common.state(ctx.cfg) as st:
+        n = st.requeue_exhausted(
+            exclude_upgrades=exclude_upgrades,
+            reset_searches=reset_searches,
+            max_search_misses=max_misses,
+            min_search_misses=min_misses,
+            source=source,
+        )
+        if n:
+            flags = []
+            if source:
+                flags.append(f"source={source}")
+            if exclude_upgrades:
+                flags.append("excluding upgrades")
+            if reset_searches:
+                flags.append("searches reset")
+            detail = f"requeued {n} exhausted wants via ui" + (
+                f" ({', '.join(flags)})" if flags else ""
+            )
+            st.log_event("automation", detail=detail)
+    if n:
+        common.spawn_pass()
+    log.info(
+        "requeue_exhausted via ui: %d wants requeued (exclude_upgrades=%s, reset_searches=%s)",
+        n,
+        exclude_upgrades,
+        reset_searches,
+    )
+    return ctx.json(
+        200,
+        {
+            "requeued": n,
+            "exclude_upgrades": exclude_upgrades,
+            "reset_searches": reset_searches,
+        },
+    )
+
+
 @post("/api/want/priority")
 def priority(ctx: Ctx):
     want_id = ctx.body.get("id")

@@ -292,9 +292,11 @@ def ytdlp_available() -> bool:
 def _base_ytdlp_cmd(cfg: HuntarrConfig) -> list[str]:
     cmd = ["yt-dlp", "--no-warnings", "--no-progress"]
     if shutil.which("node"):
-        cmd.extend(["--js-runtimes", "node"])
+        cmd.extend(["--js-runtimes", "node", "--remote-components", "ejs:github"])
     elif shutil.which("deno"):
-        cmd.extend(["--js-runtimes", "deno"])
+        cmd.extend(["--js-runtimes", "deno", "--remote-components", "ejs:github"])
+    cache_dir = cfg.state_dir / "yt_dlp_cache"
+    cmd.extend(["--cache-dir", str(cache_dir)])
     if cfg.ytmusic_cookies_file and cfg.ytmusic_cookies_file.is_file():
         cmd.extend(["--cookies", str(cfg.ytmusic_cookies_file)])
     if cfg.ytmusic_proxy:
@@ -376,10 +378,11 @@ def probe_account(cfg: HuntarrConfig, *, test_url: str = _PROBE_TRACK_URL) -> di
         or (str(f.get("ext") or "") == "m4a" and float(f.get("abr") or 0) >= 240.0)
         for f in audio_only
     )
+    has_774 = any(str(f.get("format_id") or "") == "774" for f in audio_only)
     best = max(
         audio_only,
         key=lambda f: (
-            1 if str(f.get("format_id") or "") == "141" else 0,
+            2 if str(f.get("format_id") or "") == "141" else (1 if str(f.get("format_id") or "") == "774" else 0),
             float(f.get("abr") or f.get("tbr") or 0),
         ),
         default=None,
@@ -387,6 +390,9 @@ def probe_account(cfg: HuntarrConfig, *, test_url: str = _PROBE_TRACK_URL) -> di
     if has_141:
         max_audio = "256 kbps AAC (YouTube Premium · format 141)"
         best_id = "141"
+    elif has_774:
+        max_audio = "256 kbps Opus (YouTube Premium · format 774)"
+        best_id = "774"
     elif best:
         abr = int(round(float(best.get("abr") or best.get("tbr") or 0)))
         ext = best.get("ext") or best.get("acodec") or "audio"
@@ -398,7 +404,7 @@ def probe_account(cfg: HuntarrConfig, *, test_url: str = _PROBE_TRACK_URL) -> di
 
     res = {
         "ok": True,
-        "premium": has_141,
+        "premium": has_141 or has_774,
         "max_audio": max_audio,
         "best_format_id": best_id,
         "error": None,
@@ -706,10 +712,10 @@ def download_album(
     timeout_s = min(900, max(180, max(candidate.track_count, 1) * 45))
     sleep_s = max(0.0, float(cfg.ytmusic_sleep_seconds))
 
-    # Prefer 141 (YouTube Premium 256k AAC native m4a) -> 251 (160k Opus) -> 140 (128k AAC) -> bestaudio.
+    # Prefer 141 (YouTube Premium 256k AAC native m4a) -> 774 (256k Opus) -> 251 (160k Opus) -> 140 (128k AAC) -> bestaudio.
     # Extract audio with `--audio-format best` so native m4a/opus are kept without lossy transcoding!
     cmd = _base_ytdlp_cmd(cfg) + [
-        "-f", "141/251/140/bestaudio[ext=m4a]/bestaudio",
+        "-f", "141/774/251/140/bestaudio[ext=m4a]/bestaudio",
         "--extract-audio",
         "--audio-format", "best",
         "--embed-metadata",
@@ -757,12 +763,13 @@ def download_album(
                 fmt_ids.add(parts[0].strip())
                 exts.add(parts[2].strip())
 
-        premium = "141" in fmt_ids
-        fmt_note = (
-            "256k AAC (Premium format 141)"
-            if premium
-            else f"formats={','.join(sorted(fmt_ids)) or ','.join(sorted(exts)) or 'bestaudio'}"
-        )
+        premium = bool({"141", "774"} & fmt_ids)
+        if "141" in fmt_ids:
+            fmt_note = "256k AAC (Premium format 141)"
+        elif "774" in fmt_ids:
+            fmt_note = "256k Opus (Premium format 774)"
+        else:
+            fmt_note = f"formats={','.join(sorted(fmt_ids)) or ','.join(sorted(exts)) or 'bestaudio'}"
 
         # Atomically expose the finished album folder to beets' watcher
         os.replace(str(staging), str(final_dir))
