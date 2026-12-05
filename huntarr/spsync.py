@@ -724,9 +724,14 @@ def job_summary(job: dict | None) -> dict:
 def overview(state: HuntarrState, cfg: HuntarrConfig) -> dict:
     """Everything the Spotify tab needs in one read — cache-only, instant."""
     job = get_job(state)
+    busy = is_sync_busy(cfg)
+    if job and job.get("status") == "running" and not busy:
+        # Nobody holds sp_sync.lock: the run was interrupted (e.g. a restart
+        # mid-sync). Show it as resumable rather than live.
+        job["status"] = "partial"
     return {
         "connected": cfg.spotify_configured,
-        "busy": is_sync_busy(cfg),
+        "busy": busy,
         "cooldown_s": cooldown_remaining(state),
         "stale": needs_sync(state),
         "counts": state.sp_counts(),

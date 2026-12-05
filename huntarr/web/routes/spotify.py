@@ -4,7 +4,6 @@ from __future__ import annotations
 import json
 import tempfile
 import threading
-import time
 from pathlib import Path
 
 import requests
@@ -256,22 +255,25 @@ def sync(ctx: Ctx):
     from huntarr import spsync
 
     ignore_cd = ctx.bb("ignore_cooldown")
+    reset = ctx.bb("reset")
+    busy_msg = "sync is currently running — wait before resetting"
 
-    with _SYNC_LOCK:
-        locked = spsync.is_sync_busy(cfg)
-        if ctx.bb("reset") and locked:
-            return ctx.error(409, "sync is currently running — wait before resetting")
+    # sp_sync.lock decides whether a sync is running. _SYNC_LOCK is held for
+    # a UI worker's whole life so a second click cannot start another one
+    # before the first has taken sp_sync.lock.
+    if not _SYNC_LOCK.acquire(blocking=False):
+        if reset:
+            return ctx.error(409, busy_msg)
+        return ctx.json(200, {"status": "running", "busy": True})
+    started = False
+    try:
+        busy = spsync.is_sync_busy(cfg)
+        if reset and busy:
+            return ctx.error(409, busy_msg)
         with common.state(cfg) as st:
             cool = spsync.cooldown_remaining(st)
-            job = spsync.get_job(st)
-            busy = locked or bool(
-                job
-                and job.get("status") == "running"
-                and time.time() - job.get("updated_ts", 0) < 900
-            )
-            if ctx.bb("reset") and job:
+            if reset and spsync.get_job(st):
                 st.set_meta(spsync.JOB_META, "")
-                busy = False
         if cool > 0 and not ignore_cd:
             return ctx.json(200, {"status": "cooldown", "cooldown_s": cool})
         if busy:
@@ -289,8 +291,14 @@ def sync(ctx: Ctx):
                 )
             except Exception as exc:                    # noqa: BLE001
                 log.warning("ui-triggered sync run failed: %s", exc)
+            finally:
+                _SYNC_LOCK.release()
 
         threading.Thread(target=_work, daemon=True, name="sp-sync").start()
+        started = True
+    finally:
+        if not started:
+            _SYNC_LOCK.release()
     return ctx.json(200, {"status": "started", "scope": scope})
 
 
