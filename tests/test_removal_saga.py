@@ -58,7 +58,9 @@ class FinishRemovalTests(unittest.TestCase):
                                    beets_automation_dir=Path(d) / "auto", log_dir=Path(d) / "logs",
                                    beets_db=Path(d) / "beets.db", docker_sock=f"{d}/no.sock",
                                    beets_container="beets", beets_exec_user="abc",
-                                   music_root=Path(d) / "merged")
+                                   music_root=Path(d) / "merged",
+                                   effective_beets_music_root="/merged",
+                                   effective_beets_quarantine_root="/quarantine")
         (Path(d) / "q").mkdir()
         self.st = HuntarrState(self.cfg.state_db)
         _want(self.st, "k1", "Drake", "Scorpion")
@@ -115,6 +117,8 @@ class LibOpsHardeningTests(unittest.TestCase):
             beets_container="beets",
             beets_exec_user="abc",
             music_root=d / "merged",
+            effective_beets_music_root="/merged",
+            effective_beets_quarantine_root="/quarantine",
         )
         (d / "q" / "library_prune").mkdir(parents=True)
         (d / "auto" / "lib").mkdir(parents=True)

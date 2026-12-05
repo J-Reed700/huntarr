@@ -33,6 +33,9 @@ class BeetsOpsTests(unittest.TestCase):
             quarantine_dir=self.quarantine,
             log_dir=self.root / "logs",
             docker_sock=str(self.root / "docker.sock"),
+            # beets mounts the library at /merged and the quarantine at /quarantine
+            effective_beets_music_root="/merged",
+            effective_beets_quarantine_root="/quarantine",
         )
         beetsops.cache._d.clear()
 
