@@ -25,8 +25,8 @@ outbox: a settled job's kind may have a *finalizer*
 (``job_finalizers.REGISTRY``, handed in as ``Jobs(cfg, finalizers=...)``).
 Its progress lives in the row's
 ``finalize_*`` columns: ``pending`` until the hook succeeds (``done``); a hook
-that raises is retried with backoff and ends ``failed`` after
-``_FINALIZE_MAX_ATTEMPTS``. Delivery is at-least-once, so hooks must be
+that raises, or dies with the process, is retried with backoff and ends
+``failed`` after ``_FINALIZE_MAX_ATTEMPTS``. Delivery is at-least-once, so hooks must be
 idempotent. That is how a removal's huntarr-side bookkeeping follows the
 job's OUTCOME rather than its start (libops.start_removal).
 
@@ -272,10 +272,23 @@ class Jobs:
     def _finalize(self, job: dict, now: int) -> None:
         """One attempt. The claim bumps the attempt count and books the next
         retry in one compare-and-set, so a crash mid-hook is retried later
-        and only the claimant's outcome lands."""
+        and only the claimant's outcome lands. Attempts that died with the
+        process recorded no outcome; once they reach the cap the row fails
+        instead of being claimed again."""
         attempt = job["finalize_attempts"] + 1
         c = _conn(self.db)
         try:
+            if attempt > _FINALIZE_MAX_ATTEMPTS:
+                log.error("finalizer for job %s (%s) gave up: %d attempts, the last"
+                          " recorded no outcome", job["id"], job["kind"], attempt - 1)
+                c.execute(
+                    "UPDATE jobs SET finalize_state='failed', finalize_error=?"
+                    " WHERE id=? AND finalize_state='pending' AND finalize_attempts=?",
+                    (f"gave up after {attempt - 1} attempts; the last recorded no outcome",
+                     job["id"], attempt - 1),
+                )
+                c.commit()
+                return
             cur = c.execute(
                 "UPDATE jobs SET finalize_attempts=?, finalize_next_ts=?"
                 " WHERE id=? AND finalize_state='pending' AND finalize_attempts=?",
