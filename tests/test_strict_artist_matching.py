@@ -28,6 +28,7 @@ SAME_ARTIST = [
     ("Calvin Harris", "Calvin Harris feat. Rihanna"),
     ("R.E.M.", "REM"),
     ("The The", "The The"),
+    ("The The feat. Neneh Cherry", "The The"),
 ]
 
 
