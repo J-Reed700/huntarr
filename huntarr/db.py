@@ -271,25 +271,35 @@ _COLUMN_BACKFILLS: dict[tuple[str, str], str] = {
 }
 
 
-def _migrate_columns(conn: sqlite3.Connection) -> None:
-    """Add the missing columns and run their backfills in one write
-    transaction, which the caller commits. A crash part-way leaves the
-    tables as they were, so the next open redoes the whole migration. The
-    write lock is taken before the columns are read, so two processes cannot
-    both add the same column."""
-    conn.execute("BEGIN IMMEDIATE")
+def _missing_columns(conn: sqlite3.Connection) -> list[tuple[str, str, str]]:
     cols_by_table: dict[str, set[str]] = {}
+    missing = []
     for table, col, col_def in _COLUMN_MIGRATIONS:
         if table not in cols_by_table:
             cols_by_table[table] = {
                 r[1] for r in conn.execute(f"PRAGMA table_info({table})")
             }
         if col not in cols_by_table[table]:
-            conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {col_def}")
-            backfill = _COLUMN_BACKFILLS.get((table, col))
-            if backfill:
-                conn.execute(backfill)
-            cols_by_table[table].add(col)
+            missing.append((table, col, col_def))
+    return missing
+
+
+def _migrate_columns(conn: sqlite3.Connection) -> None:
+    """Add the missing columns and run their backfills in one write
+    transaction, which the caller commits. A crash part-way leaves the
+    tables as they were, so the next open redoes the whole migration.
+
+    Double-checked: an up-to-date database is detected without a lock, so
+    opening it never waits on a busy writer. Otherwise the columns are read
+    again under the write lock, so two processes cannot both add one."""
+    if not _missing_columns(conn):
+        return
+    conn.execute("BEGIN IMMEDIATE")
+    for table, col, col_def in _missing_columns(conn):
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {col_def}")
+        backfill = _COLUMN_BACKFILLS.get((table, col))
+        if backfill:
+            conn.execute(backfill)
 
 
 def _connect_rw(path: Path, timeout: float) -> sqlite3.Connection:
