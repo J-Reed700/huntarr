@@ -110,10 +110,15 @@ export async function logout() {
 }
 
 // ---------- DOM ----------
+// Only http(s) and relative URLs become links, so a javascript:/data: URL in
+// API data can never run. Browsers drop C0 controls and spaces while reading
+// the scheme, so the check does too.
+const isSafeHref = (v) => { const m = /^([a-z][a-z0-9+.-]*):/i.exec(String(v).replace(/[\u0000- ]/g, "")); return !m || /^https?$/i.test(m[1]); };
 export function h(tag, attrs, ...kids) {
   const el = document.createElement(tag);
   if (attrs) for (const [k, v] of Object.entries(attrs)) {
     if (v === null || v === undefined || v === false) continue;
+    if (k === "href" && !isSafeHref(v)) continue;
     if (k === "class") el.className = v;
     else if (k === "style" && typeof v === "object") Object.assign(el.style, v);
     else if (k.startsWith("on") && typeof v === "function") el.addEventListener(k.slice(2).toLowerCase(), v);
@@ -489,7 +494,7 @@ function enhance(n) {
 new MutationObserver((muts) => { for (const m of muts) for (const n of m.addedNodes) if (n.nodeType === 1) enhance(n); }).observe($("#app"), { childList: true, subtree: true });
 document.addEventListener("keydown", (e) => {
   if (e.key !== "Enter" && e.key !== " ") return;
-  const el = e.target; if (!(el instanceof Element) || !el.matches(A11Y_SEL) || /input|textarea|select|button|a/i.test(el.tagName)) return;
+  const el = e.target; if (!(el instanceof Element) || !el.matches(A11Y_SEL) || /^(INPUT|TEXTAREA|SELECT|BUTTON|A)$/.test(el.tagName)) return;
   e.preventDefault(); el.click();
 });
 
