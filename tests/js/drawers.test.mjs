@@ -145,6 +145,26 @@ test("R1-F4: Edit tags → Apply leaves the job drawer on top of the album, focu
   await until(() => open().length === 0, { what: "R1-F4: the next Back closes the album drawer" });
 });
 
+test("R2-3: an applied tag edit still invalidates the facet cache after the user closed its sheets, and skips `after`", async () => {
+  const result = deferred();
+  b.route("/api/library/job_result", () => result.promise);
+  const facets = await b.import("_filters.js");
+  await facets.genreOptions();
+  const fetched = b.calls("/api/library/genres").length;
+  const start = b.history.index;
+  await modifyFromAlbum("Apply");
+  (await until(() => modals().length === 2 && b.button("Apply", modals()[1]), { what: "confirm" })).click();
+  await until(() => b.calls("/api/library/job_result").length && open().length === 2 && !modals().length, { what: "job wait, job drawer over the album" });
+  while (b.history.index > start) { b.history.back(); await tick(5); }   // Back until every sheet is gone
+  assert.equal(open().length + modals().length, 0);
+  const albumLoads = b.calls("/api/library/album").length;
+  result.resolve({ job: { status: "done", exit_code: 0 }, result: { ok: true } });
+  await tick(20);
+  await facets.genreOptions();
+  assert.equal(b.calls("/api/library/genres").length, fetched + 1, "R2-3: the finished tag edit must invalidate the genre/type facet cache even with its sheets closed");
+  assert.equal(b.calls("/api/library/album").length, albumLoads, "R2-3: `after` repainted the album drawer the user had closed");
+});
+
 test("R1-F4: Edit tags → Dry-run closes the modal, then shows the job over the album", async () => {
   const start = b.history.index;
   await modifyFromAlbum("Dry-run");
