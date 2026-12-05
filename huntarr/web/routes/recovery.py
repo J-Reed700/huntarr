@@ -111,13 +111,13 @@ def requeue(ctx: Ctx):
 
     with common.state(ctx.cfg) as st:
         added, skipped = recovery.requeue_albums(ctx.cfg, st, still_gone)
-    if added:
-        common.request_pass(ctx.cfg)
+    pass_queued = common.request_pass(ctx.cfg) if added else False
     return ctx.json(
         200,
         {
             "ok": True,
             "queued": added,
+            "pass_queued": pass_queued,
             "skipped": skipped,
             "tracks": len(still_gone),
             "returned": returned,

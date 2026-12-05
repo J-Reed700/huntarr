@@ -95,7 +95,8 @@ def request(ctx: Ctx):
                 have.item_count,
                 have.expected,
             )
-            return ctx.json(200, {"added": False, **common.owned_payload(have)})
+            return ctx.json(200, {"added": False, "pass_queued": False,
+                                  **common.owned_payload(have)})
     key = f"request:rg:{rgid}"
     with common.state(cfg) as st:
         added = st.upsert_want(
@@ -103,11 +104,12 @@ def request(ctx: Ctx):
         )
         if added:
             st.log_event("request", artist, album, "via ui")
+    pass_queued = False
     if added:
         count_backfill.submit(cfg, [(key, rgid)])
-        common.request_pass(ctx.cfg)
-        log.info("request queued: %s — %s -> pass requested", artist, album)
-    return ctx.json(200, {"added": added})
+        pass_queued = common.request_pass(ctx.cfg)
+        log.info("request queued: %s — %s (pass queued: %s)", artist, album, pass_queued)
+    return ctx.json(200, {"added": added, "pass_queued": pass_queued})
 
 
 @post("/api/request_artist")
@@ -153,13 +155,13 @@ def request_artist(ctx: Ctx):
                 resurrect=True,
                 cfg=cfg,
             )
-    if added:
-        common.request_pass(ctx.cfg)
+    pass_queued = common.request_pass(ctx.cfg) if added else False
     log.info(
         "artist request: %s -> %d queued, %d already owned", name, added, skipped
     )
     return ctx.json(
-        200, {"added": added, "total": len(albums), "skipped_owned": skipped}
+        200, {"added": added, "total": len(albums), "skipped_owned": skipped,
+              "pass_queued": pass_queued}
     )
 
 
@@ -200,10 +202,10 @@ def request_bulk(ctx: Ctx):
                 st.log_event("request", artist, album, "bulk via ui")
     if backfill:
         count_backfill.submit(cfg, backfill)
-    if added:
-        common.request_pass(ctx.cfg)
+    pass_queued = common.request_pass(ctx.cfg) if added else False
     return ctx.json(
-        200, {"added": added, "skipped_owned": skipped, "skipped_blocked": blocked}
+        200, {"added": added, "skipped_owned": skipped, "skipped_blocked": blocked,
+              "pass_queued": pass_queued}
     )
 
 
@@ -222,7 +224,8 @@ def add(ctx: Ctx):
     if not ctx.bb("force"):
         have = common.already_have(cfg, artist, album)
         if have:
-            return ctx.json(200, {"added": False, **common.owned_payload(have)})
+            return ctx.json(200, {"added": False, "pass_queued": False,
+                                  **common.owned_payload(have)})
     with common.state(cfg) as st:
         new = st.upsert_want(
             f"manual:{norm_artist(artist)}:{norm_album(album)}",
@@ -236,9 +239,8 @@ def add(ctx: Ctx):
         )
         if new:
             st.log_event("request", artist, album, "manual add via ui")
-    if new:
-        common.request_pass(ctx.cfg)
-    return ctx.json(200, {"added": bool(new)})
+    pass_queued = common.request_pass(ctx.cfg) if new else False
+    return ctx.json(200, {"added": bool(new), "pass_queued": pass_queued})
 
 
 @post("/api/drop")
@@ -286,9 +288,8 @@ def retry(ctx: Ctx):
     with common.state(ctx.cfg) as st:
         for i in ids:
             n += 1 if st.retry_now(i) else 0
-    if n:
-        common.request_pass(ctx.cfg)
-    return ctx.json(200 if n else 404, {"retried": n})
+    pass_queued = common.request_pass(ctx.cfg) if n else False
+    return ctx.json(200 if n else 404, {"retried": n, "pass_queued": pass_queued})
 
 
 @post("/api/want/priority")
@@ -588,11 +589,12 @@ def resolve_url(ctx: Ctx):
                 sp_album.name,
                 "spotify url, no MB match — free-text want",
             )
-        common.request_pass(ctx.cfg)
+        pass_queued = common.request_pass(ctx.cfg)
         return ctx.json(
             200,
             {
                 "kind": "queued",
+                "pass_queued": pass_queued,
                 "detail": (
                     f"No MusicBrainz match for {sp_album.artist} — {sp_album.name};"
                     " queued as a free-text want instead."
