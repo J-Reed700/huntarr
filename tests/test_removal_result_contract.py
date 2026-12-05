@@ -69,6 +69,44 @@ class RemovalResultContractTests(unittest.TestCase):
         self.assertLessEqual(keys | {"items", "albums", "extras", "errors"}, named,
                              "m7: a run's entries carry keys the helper never names")
 
+    # the top-level keys of every manifest.json on disk, in the order written
+    MANIFEST_KEYS = ["id", "ts", "job_id", "requested_by", "reason", "targets", "plan", "undone_ts", "result"]
+
+    def test_a_removal_writes_its_manifest_under_the_keys_it_always_had(self) -> None:
+        """B2-1: the manifest's keys are named once, in Manifest; the file
+        written under those names is the one written before them."""
+        self.lib.run("--artist=A", "--apply", "--job-id", "job_1")
+
+        written = json.loads(self.lib.manifest().read_text())
+
+        self.assertEqual(list(written), self.MANIFEST_KEYS)
+        self.assertEqual({v for k, v in vars(library_remove.Manifest).items() if k.isupper()},
+                         set(self.MANIFEST_KEYS))
+
+    def test_a_manifest_written_with_the_literal_keys_reads_the_same(self) -> None:
+        """B2-1: manifests already on disk carry these literal keys: libops
+        reads one, and the helper's undo honours its undone_ts, by them."""
+        run_id = "20260102_030405_abcd_a"
+        run_dir = libops.prune_root(self.cfg) / run_id
+        run_dir.mkdir(parents=True)
+        targets = {"artists": ["A"], "album_ids": [], "item_ids": []}
+        (run_dir / "manifest.json").write_text(json.dumps({
+            "id": run_id, "ts": 1767323045, "job_id": "job_1", "requested_by": "t", "reason": "why",
+            "targets": targets, "plan": {"artists": ["A"], "bytes": 6000}, "undone_ts": 1767323999,
+            "result": {"ok": True, "moved": 2, "albums_removed": 1, "bytes": 6000, "errors": 0},
+        }, indent=1))
+
+        summary = libops.removal(self.cfg, run_id)
+        _, undo = self.lib.run("--undo", str(run_dir / "manifest.json"), "--apply")
+
+        self.assertEqual(
+            {k: summary[k] for k in ("id", "ts", "job_id", "requested_by", "reason", "artists", "bytes",
+                                     "undone_ts", "targets", "complete", "tracks", "albums")},
+            {"id": run_id, "ts": 1767323045, "job_id": "job_1", "requested_by": "t", "reason": "why",
+             "artists": ["A"], "bytes": 6000, "undone_ts": 1767323999, "targets": targets,
+             "complete": True, "tracks": 2, "albums": 1})
+        self.assertEqual(undo, {"ok": False, "error": "removal already undone"})
+
     def test_the_helper_and_the_preflight_want_the_same_room(self) -> None:
         """m8: libops asked for the plan's bytes x 1.05 + 1 GB free, the helper
         for its bytes x 1.05: a removal the UI refuses could run, and the other

@@ -124,6 +124,21 @@ class Entry:
     REF = "ref"         # journal marks: the entry an error or a done is about
 
 
+class Manifest:
+    """Top-level keys of a run's manifest.json. The helper writes them;
+    huntarr.libops reads them through these names. A manifest from before the
+    journal also holds the run's entries, under Entry's list names."""
+    ID = "id"
+    TS = "ts"
+    JOB_ID = "job_id"
+    REQUESTED_BY = "requested_by"
+    REASON = "reason"
+    TARGETS = "targets"
+    PLAN = "plan"
+    UNDONE_TS = "undone_ts"
+    RESULT = "result"
+
+
 def space_needed(nbytes: int) -> int:
     """The free space a removal of *nbytes* needs in quarantine: the libops
     preflight asks it of the plan's estimate, the job of the files' sizes."""
@@ -615,9 +630,9 @@ def _run_remove(
             return 1
 
         manifest_path, manifest = _open_run(quarantine_root, targets, {
-            "job_id": job_id, "requested_by": requested_by, "reason": reason,
-            "targets": {"artists": artists, "album_ids": album_ids, "item_ids": item_ids},
-            "plan": {"artists": _artists_of(targets), "bytes": est_bytes},
+            Manifest.JOB_ID: job_id, Manifest.REQUESTED_BY: requested_by, Manifest.REASON: reason,
+            Manifest.TARGETS: {"artists": artists, "album_ids": album_ids, "item_ids": item_ids},
+            Manifest.PLAN: {"artists": _artists_of(targets), "bytes": est_bytes},
         })
         journal = _Journal(manifest_path.parent / JOURNAL_NAME)
         try:
@@ -626,7 +641,7 @@ def _run_remove(
         finally:
             journal.close()
         result[Result.MANIFEST] = str(manifest_path)
-        manifest["result"] = result
+        manifest[Manifest.RESULT] = result
         _atomic_write_json(manifest_path, manifest)
         _emit_result(result)
         return 0 if result[Result.OK] else 1
@@ -667,7 +682,7 @@ def _open_run(quarantine_root: Path, targets: Targets, record: dict) -> tuple[Pa
     *record*; returns the manifest's path and the manifest."""
     # where an undo killed mid-copy left the partial of a file it restored
     _drop_partials({Path(_dec(r["path"])).parent for r in targets.items.values()})
-    artists = record["targets"]["artists"]
+    artists = record[Manifest.TARGETS]["artists"]
     label_seed = artists[0] if artists else next(
         (_dec(a["albumartist"]) for a in _full_albums(targets).values() if a["albumartist"]), "selection")
     run_id = f"{_dt.datetime.now():%Y%m%d_%H%M%S}_{secrets.token_hex(2)}_{_slug(label_seed)}"
@@ -675,7 +690,7 @@ def _open_run(quarantine_root: Path, targets: Targets, record: dict) -> tuple[Pa
     for d in _make_dirs(run_dir):
         _fsync_dir(d)
     manifest_path = run_dir / "manifest.json"
-    manifest = {"id": run_id, "ts": int(time.time()), **record, "undone_ts": None}
+    manifest = {Manifest.ID: run_id, Manifest.TS: int(time.time()), **record, Manifest.UNDONE_TS: None}
     _atomic_write_json(manifest_path, manifest)
     return manifest_path, manifest
 
@@ -1026,7 +1041,7 @@ def _run_undo(db_path: Path, manifest_path: Path, *, apply: bool) -> int:
     except (OSError, ValueError) as exc:
         _emit_result({Result.OK: False, Result.ERROR: f"unreadable manifest: {exc}"})
         return 1
-    if manifest.get("undone_ts"):
+    if manifest.get(Manifest.UNDONE_TS):
         _emit_result({Result.OK: False, Result.ERROR: "removal already undone"})
         return 1
     entries = _run_entries(manifest, manifest_path.parent)
@@ -1048,7 +1063,7 @@ def _run_undo(db_path: Path, manifest_path: Path, *, apply: bool) -> int:
         conn.close()
 
     if not undo.problems:
-        manifest["undone_ts"] = int(time.time())
+        manifest[Manifest.UNDONE_TS] = int(time.time())
         _atomic_write_json(manifest_path, manifest)
 
     res = {
