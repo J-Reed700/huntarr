@@ -62,13 +62,16 @@ INSERT INTO wants (spotify_album_id, artist, album, source, status, note, parked
     -- hunt, and one from a playlist since forgotten. The old code hunted both.
     ('alb-pick', 'K', 'Album K', 'playlist:Off', 'wanted', '', '', 1, 1),
     ('alb-lost', 'L', 'Album L', 'playlist:Gone', 'wanted', '', '', 1, 1),
-    -- gapfill paused by the old code beside a finished want and a want requested since;
-    -- upgrade running, one skipped.
+    -- gapfill paused by the old code beside a finished want, a reseed since and two the
+    -- user asked for since (from the library, and a Retry); upgrade running, one skipped.
     ('gapfill:beets:1', 'G', 'Album G1', 'gapfill', 'done', '', '', 1, 1),
     ('gapfill:beets:2', 'G', 'Album G2', 'gapfill', 'skipped', '', '', 1, 1),
     ('gapfill:beets:3', 'G', 'Album G3', 'gapfill', 'wanted', '', '', 1, 1),
+    ('gapfill:beets:4', 'G', 'Album G4', 'gapfill', 'wanted', '', '', 1, 1),
+    ('gapfill:beets:5', 'G', 'Album G5', 'gapfill', 'wanted', 'retry forced via ui', '', 1, 1),
     ('upgrade:beets:7', 'U', 'Album U7', 'upgrade', 'wanted', '', '', 1, 1),
     ('upgrade:beets:8', 'U', 'Album U8', 'upgrade', 'skipped', '', '', 1, 1);
+UPDATE wants SET priority = -50 WHERE spotify_album_id = 'gapfill:beets:4';
 INSERT INTO events (ts, kind, detail) VALUES
     (1, 'automation', 'gapfill resumed (0 wants back)'),
     (2, 'automation', 'gapfill paused (1 wants parked)');
@@ -189,15 +192,18 @@ class LegacySourceBackfillTest(unittest.TestCase):
 
     def test_paused_program_stays_paused(self) -> None:
         """ACQ-3 (R1-E4): a program whose last Pause/Resume/Clear in the old code was Pause is
-        paused: its parked want waits for resume, a want the old code hunted since keeps
-        hunting, its finished want stays done."""
+        paused: its parked want and its reseed wait for resume, the wants the user asked for
+        since (library request, Retry) keep hunting, its finished want stays done."""
         self.assertEqual(self._status("gapfill:beets:2"), "wanted", "R1-E4: a legacy paused want stayed skipped")
         self.assertFalse(self._hunted("gapfill:beets:2"), "R1-E4: the paused program hunts")
-        self.assertTrue(self._hunted("gapfill:beets:3"), "R1-E4: a want the old code hunted stopped")
+        self.assertFalse(self._hunted("gapfill:beets:3"), "R1-E4: a reseed of the paused program hunts")
+        self.assertTrue(self._hunted("gapfill:beets:4"), "R1-E4: a library request the old code hunted stopped")
+        self.assertTrue(self._hunted("gapfill:beets:5"), "R1-E4: a Retry the old code hunted stopped")
         resp = automation_routes.automation(Ctx(mock.Mock(), self.cfg, "GET", "/", {}, {}))
         self.assertIs(json.loads(resp.body)["programs"].get("gapfill_paused"), True, "R1-E4: pause not migrated")
         self._post(automation_routes.program, {"program": "gapfill", "action": "resume"})
         self.assertTrue(self._hunted("gapfill:beets:2"), "R1-E4: resume did not hunt the paused want")
+        self.assertTrue(self._hunted("gapfill:beets:3"), "R1-E4: resume did not hunt the reseed")
         self.assertEqual(self._status("gapfill:beets:1"), "done")
 
     def test_skips_of_a_running_program_stay_skipped(self) -> None:
