@@ -330,7 +330,13 @@ class Jobs:
             c.close()
 
     def _probe(self, r: sqlite3.Row) -> tuple[bool, int | None, str]:
-        """(finished?, exit_code, status) for a running row."""
+        """(finished?, exit_code, status) for a running row. Read-only: the
+        caller decides whether to settle.
+
+        A local job with no Popen handle in this process (huntarr restarted)
+        counts as alive only while its recorded ``proc_identity`` still
+        matches. Hosts without procfs have no identity, so such a job is
+        marked lost (fail-safe) unless its log footer has its exit code."""
         footer = self._exit_from_log(r["log"])
         if r["runner"] == "local":
             proc = proc_registry.get(_proc_tag(r["id"]))

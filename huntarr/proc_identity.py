@@ -4,6 +4,10 @@ Layer 0 — stdlib only. A PID is recycled after its process exits; the pair
 (boot id, start time in clock ticks since boot) is unique for the life of
 the machine, so a stored identity that still matches proves the very same
 process is alive.
+
+Without procfs (macOS dev runs) there is no identity, so a process can never
+be proven alive. Callers fail safe: a local job left by an earlier scheduler
+process is marked lost rather than trusted (``jobs.Jobs._probe``).
 """
 from __future__ import annotations
 

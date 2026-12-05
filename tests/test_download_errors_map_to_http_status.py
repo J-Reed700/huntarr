@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from huntarr import downloads
+from huntarr.web.routes.downloads import _ERROR_STATUS
 from tests.http_harness import LiveServer
 
 _GB = 1 << 30
@@ -47,6 +48,12 @@ class DownloadErrorStatusOverHttp(unittest.TestCase):
                 for i in range(downloads.MAX_ACTIVE_PER_USER)
             ])
             self.assertEqual(self._post(srv, _selection(10)), 429)
+
+
+class DownloadErrorStatusMap(unittest.TestCase):
+    def test_every_error_code_has_an_http_status(self) -> None:
+        """R1 NIT-4: a code missing from the map would answer 500 (KeyError), not a refusal."""
+        self.assertEqual(set(_ERROR_STATUS), set(downloads.DownloadErrorCode))
 
 
 class DownloadErrorCodes(unittest.TestCase):

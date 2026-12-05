@@ -106,7 +106,7 @@ def request(ctx: Ctx):
     if added:
         count_backfill.submit(cfg, [(key, rgid)])
         common.request_pass(ctx.cfg)
-        log.info("request queued: %s — %s -> pass spawned", artist, album)
+        log.info("request queued: %s — %s -> pass requested", artist, album)
     return ctx.json(200, {"added": added})
 
 
