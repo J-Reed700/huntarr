@@ -167,6 +167,13 @@ def blocklist_norm(text: str | None) -> str:
     return _PUNCT_UNDERSCORE_RE.sub("", s)
 
 
+def period_start(mb_date: str) -> str:
+    """First day a year- or month-precision MusicBrainz date can mean
+    ("2026" -> "2026-01-01", "2026-09" -> "2026-09-01")."""
+    d = mb_date[:10]
+    return d + "0000-01-01"[len(d):]
+
+
 def period_end(mb_date: str) -> str:
     """Last day a year- or month-precision MusicBrainz date can mean
     ("2026" -> "2026-12-31", "2026-09" -> "2026-09-31"), comparable as a
