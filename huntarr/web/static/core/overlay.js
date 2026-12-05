@@ -63,6 +63,9 @@ export function closeAllOverlays() { [...overlays].reverse().forEach(overlayDest
 window.addEventListener("popstate", () => {
   const cur = history.state?.ovl || 0;
   for (const ctl of [...overlays].reverse()) if (ctl.id > cur) overlayDestroy(ctl);
+  // a sheet still here was not what this Back closed (a newer sheet took its
+  // place first), so it can be closed again
+  for (const ctl of overlays) ctl.closing = false;
   const top = overlays.at(-1);
   if (top?.retired && top.id === cur) history.back();   // step over the retired sheet's entry
 });
