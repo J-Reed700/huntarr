@@ -62,8 +62,11 @@ class ImageGatedOnTestsTests(unittest.TestCase):
                 with self.subTest(workflow=name, job=jid):
                     smoke = body[: body.index("push: ${{")]
                     self.assertIn("load: true", smoke, "G-6: build a local image to test before pushing")
-                    for check in ("PUID=1234", "1234 1234 1234:1234", "--group-add", "id -G", "huntarr health"):
+                    # R2-1: `docker exec` runs as root, so only it reaches the wrapper's own drop.
+                    checks = ("PUID=1234", "1234 1234 1234:1234", "--group-add", "id -G", "huntarr health", "docker exec")
+                    for check in checks:
                         self.assertIn(check, smoke, f"G-6: smoke test is missing {check!r}")
+                    self.assertRegex(smoke, r"(?m)^\s+docker exec \S+ huntarr health", "R2-1: health via docker exec")
                     for step in re.split(r"(?m)^      - ", smoke):
                         if "load: true" in step or "huntarr health" in step:
                             self.assertNotRegex(step, r"(?m)^        if:", "G-6: the smoke test runs on every event")

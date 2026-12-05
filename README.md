@@ -99,7 +99,7 @@ Key variables include:
 ### Core & Storage
 | Variable | Default | Description |
 |---|---|---|
-| `PUID` / `PGID` | `1000` / `1000` | Numeric user/group Huntarr runs as inside the container; `/state` is handed to them at start (`PUID=0` keeps root, not recommended) |
+| `PUID` / `PGID` | `1000` / `1000` | Numeric user/group Huntarr runs as inside the container; `/state` is handed to them at start (`PUID=0` keeps root: right under rootless Docker, discouraged otherwise) |
 | `HUNTARR_APPLY` | `0` | `0` = shadow mode, `1` = live mode (overridden by UI toggle `/state/apply_override`) |
 | `HUNTARR_INTERVAL` | `1800` | Seconds between scheduled passes (`300`–`86400`) |
 | `HUNTARR_PASS_DEADLINE` | `1200` | Wall-clock timeout in seconds for a single pass (`60`–`7200`) |
@@ -155,14 +155,14 @@ The image starts as root only long enough to:
 
 1. give its `huntarr` account the numeric `PUID`/`PGID` (default `1000:1000`),
 2. hand files under the state directory that it does not already own to that user (no symlinks followed, no other mounts crossed; the music library and other volumes are never chowned),
-3. add the account to the group that owns the Docker socket, if one is mounted, and to every group the container was given with compose `group_add` (Docker gives those to root, and `su-exec` would otherwise drop them),
+3. add the account to the group that owns the Docker socket, if one is mounted, and to every group the container was given with compose `group_add` (Docker gives those to root, and `su-exec` would otherwise drop them). Groups root already belongs to in the image (`id -G root`: 0, 1, 2, 3, 4, 6, 10, 11, 20, 26 and 27 on Alpine) are not passed on, so a `group_add` gid among them is ignored; the start log lists them,
 
 and then runs Huntarr as that user (`su-exec`), so the scheduler remains PID 1. `docker exec huntarr huntarr <command>` and the healthcheck drop to the same user. Root-owned `/state` data left by older images is handed over on the first start.
 
 - Set `PUID`/`PGID` to the host user that should own `./state`. That user also needs read access to the music library and the Navidrome database, and write access to the YouTube Music drop folder if you use one.
 - The directory holding the beets database (`/beets` in the example compose file) must be **writable** by `PUID`:`PGID`. Huntarr opens the database read-only and never writes it, but SQLite creates the `-shm`/`-wal` files next to it even for readers. The simplest setup uses the same `PUID`/`PGID` as your beets container. The entrypoint logs a warning at start when the directory is not writable.
-- `PUID=0` keeps everything running as root and logs a warning at start. It is not recommended. `PGID=0` is allowed but also logs a warning. Ids must be plain decimal numbers (`1000`, not `01000`).
-- Starting the container as a non-root user (compose `user:`) skips this setup; you then manage `./state` ownership and the socket group (`group_add`) yourself.
+- `PUID=0` keeps everything running as root and logs a warning at start. Under rootful Docker that is host root, so it is discouraged. Under **rootless Docker, set `PUID=0`**: container root is your unprivileged host user there, and any other `PUID` makes `./state` owned by a sub-uid on the host. `PGID=0` is allowed but also logs a warning. Ids must be plain decimal numbers (`1000`, not `01000`).
+- Starting the container as a non-root user (compose `user:`) skips this setup; you then manage `./state` ownership and the socket group (`group_add`) yourself. Use this for a read-only root filesystem (compose `read_only: true`): the setup above edits `/etc/passwd` and `/etc/group`, so a group it cannot join is only logged, and a `PUID`/`PGID` other than `1000` stops the container.
 - Always use the `huntarr` command for `docker exec` (`docker exec huntarr huntarr <command>`). `docker exec huntarr python3 -m huntarr.cli <command>` bypasses that wrapper, runs as root and can leave root-owned files in `./state` that Huntarr then cannot write.
 
 **Upgrading from images that ran as root.** Only `/state` is handed over automatically. Other writable mounts keep whatever root created in them:
@@ -188,7 +188,7 @@ Huntarr makes only these Docker API calls (`huntarr/dockerctl.py`, unversioned p
 | `POST /exec/{id}/start` | Run that command and collect its output |
 | `GET /exec/{id}/json` | Read the command's exit code |
 
-Huntarr joins the socket's group only when that group may write the socket and is not group `0` (root). Rootless Docker and Docker Desktop usually expose a socket that fails one of those tests; the entrypoint then logs a warning and the Docker features stay off. Use a socket proxy whose socket is group-writable by a non-root group, or `PUID=0` (not recommended).
+Huntarr joins the socket's group when that group may write the socket, including group `0` (root), which some NAS hosts use; the entrypoint logs a warning then, but a socket that group can write already makes the group root-equivalent. A world-writable socket needs no group. A socket that neither its group nor everyone may write leaves the Docker features off, with a warning. Under rootless Docker, set `PUID=0` (see [Container User](#container-user-puidpgid)); otherwise use a socket proxy whose socket its group may write.
 
 Recommended: put a **socket proxy** between Huntarr and Docker that allows only those method/path pairs (ideally only for the container names Huntarr manages: `BEETS_CONTAINER` and the services you monitor) and denies everything else, notably `POST /containers/create`. Huntarr's Docker client connects only to a **Unix socket** at `DOCKER_SOCK`, so the proxy must expose a Unix socket (one that listens only on TCP cannot be used); mount that socket into Huntarr and point `DOCKER_SOCK` at it. Even behind a proxy, `exec` lets Huntarr run commands inside the allowed containers, so restrict container names wherever your proxy supports it.
 
