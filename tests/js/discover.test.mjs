@@ -53,6 +53,28 @@ test("R1-F3: a page that filters down to no rows still offers the next page", as
   await until(() => rows().length === 2, { what: "R1-F3: the next album page" });
 });
 
+test("R2-6: adding a want says a pass is queued only when the server queued one", async () => {
+  let queued = true;
+  b.route("/api/add", () => ({ added: true, pass_queued: queued }));
+  await b.navigate("#/discover?tab=manual&r26=1", () => b.$$("#view input").find((i) => i.placeholder === "Artist"));
+  const field = (ph) => b.$$("#view input").find((i) => i.placeholder === ph);
+  b.input(field("Artist"), "Air");
+  b.input(field("Album"), "Talkie Walkie");
+  const toasts = () => b.$$("#toasts .toast");
+  const add = async () => {
+    const n = toasts().length;
+    b.button("Add want", b.$("#view")).click();
+    return until(() => toasts().length > n && toasts().at(-1), { what: "the add toast" });
+  };
+  let t = await add();
+  assert.equal(t.textContent, "Want added — a pass is queued", "R2-6: the server queued a pass, so say so");
+  assert.ok(t.classList.contains("ok"));
+  queued = false;
+  t = await add();
+  assert.equal(t.textContent, "Saved, but no pass could be queued — see the logs", "R2-6: no pass was queued, so the toast must not promise one");
+  assert.ok(t.classList.contains("warn"));
+});
+
 test("UI-12: searching from the manual tab keeps the manual form's typed fields", async () => {
   await b.navigate("#/discover?tab=manual", () => b.$$("#view input").find((i) => i.placeholder === "Artist"));
   const field = (ph) => b.$$("#view input").find((i) => i.placeholder === ph);
