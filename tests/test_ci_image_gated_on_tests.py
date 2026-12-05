@@ -1,0 +1,61 @@
+"""CI-1: an image is only built (and published) by a workflow run whose test job passed;
+pull requests build the image without pushing it."""
+from __future__ import annotations
+
+import re
+import unittest
+
+from tests.support.repo_files import top_level_block, workflow_jobs, workflow_texts
+
+_BUILD_ACTION = "docker/build-push-action@"
+
+
+def _needs(job_block: str) -> set[str]:
+    m = re.search(r"^    needs:[ \t]*(.*)\n((?:      - .*\n)*)", job_block, re.M)
+    if not m:
+        return set()
+    inline = m.group(1).strip().strip("[]")
+    listed = re.findall(r"^      - (.+)$", m.group(2), re.M)
+    return {n.strip().strip("'\"") for n in inline.split(",") + listed if n.strip()}
+
+
+def _image_workflows() -> list[tuple[str, str, dict[str, str]]]:
+    out = []
+    for name, text in workflow_texts().items():
+        jobs = workflow_jobs(text)
+        if any(_BUILD_ACTION in body for body in jobs.values()):
+            out.append((name, text, jobs))
+    return out
+
+
+class ImageGatedOnTestsTests(unittest.TestCase):
+    def test_some_workflow_builds_the_image(self) -> None:
+        self.assertTrue(_image_workflows(), "no workflow uses docker/build-push-action")
+
+    def test_every_image_job_needs_a_passing_test_job(self) -> None:
+        for name, _text, jobs in _image_workflows():
+            test_jobs = {jid for jid, body in jobs.items() if "unittest discover" in body}
+            for jid, body in jobs.items():
+                if _BUILD_ACTION not in body:
+                    continue
+                with self.subTest(workflow=name, job=jid):
+                    self.assertTrue(
+                        _needs(body) & test_jobs,
+                        f"CI-1: {name}:{jid} builds/publishes the image without `needs:` "
+                        f"on a test job (test jobs here: {sorted(test_jobs) or 'none'})",
+                    )
+
+    def test_release_triggers_survive_and_pull_requests_never_push(self) -> None:
+        for name, text, jobs in _image_workflows():
+            with self.subTest(workflow=name):
+                triggers = top_level_block(text, "on") or ""
+                self.assertRegex(triggers, r"tags:\s*\[\s*[\"']v\*[\"']\s*\]", "version tags must still publish")
+                self.assertIn("workflow_dispatch", triggers)
+                self.assertRegex(triggers, r"(?m)^  pull_request:", "PRs must build the image")
+                image = "".join(body for body in jobs.values() if _BUILD_ACTION in body)
+                self.assertIn("push: ${{ github.event_name != 'pull_request' }}", image)
+                self.assertIn("if: github.event_name != 'pull_request'", image, "no registry login on PRs")
+
+
+if __name__ == "__main__":
+    unittest.main()
