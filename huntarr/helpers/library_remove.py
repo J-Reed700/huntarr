@@ -533,7 +533,12 @@ def _move_exact(src: Path, dst: Path) -> None:
             with contextlib.suppress(OSError):
                 os.unlink(dst)
         raise
-    _fsync_dir(src.parent)
+    try:
+        _fsync_dir(src.parent)
+    except OSError as exc:
+        # The move is done: a power loss can at worst bring src's name back
+        # beside dst, a duplicate, which is the safe direction.
+        print(f"WARNING: {src.parent}: not synced after a move out of it: {exc}", file=sys.stderr, flush=True)
 
 
 def _place(src: Path, dst: Path) -> bool:

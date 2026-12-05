@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import contextlib
 import errno
+import io
 import os
 import shutil
 import stat
@@ -415,6 +416,27 @@ class DurableRunTests(unittest.TestCase):
         self.assertEqual(rows_after_removal, [], "SR3: beets kept the rows of files that left")
         self.assertTrue(undone["ok"], f"SR3: {undone}")
         self.assertEqual([p.read_bytes() for _, p in self.tracks], [b"audio", b"audio"])
+
+    def test_a_source_folder_that_fails_to_sync_does_not_fail_the_removal(self) -> None:
+        """R3-n1: once a file's source is unlinked its move is done; a failed
+        sync of the source's folder only risks the source coming back after
+        power loss as a duplicate, the safe direction. It is a warning."""
+        real_fsync, album_dir = os.fsync, self.tracks[0][1].parent
+        album_dir_inode = _inode(album_dir)
+
+        def failing_album_dir_fsync(fd: int) -> None:
+            st = os.fstat(fd)
+            if (st.st_dev, st.st_ino) == album_dir_inode:
+                raise OSError(errno.EIO, os.strerror(errno.EIO))
+            real_fsync(fd)
+
+        err = io.StringIO()
+        with mock.patch("os.fsync", failing_album_dir_fsync), contextlib.redirect_stderr(err):
+            _, res = self.lib.run("--artist=A", "--apply")
+
+        self.assertEqual((res["ok"], res["moved"]), (True, 2), f"R3-n1: a finished move was failed: {res}")
+        self.assertEqual(self._item_ids(), [], "R3-n1: beets kept the rows of files that left")
+        self.assertIn(f"WARNING: {album_dir}", err.getvalue())
 
     def test_an_undo_killed_between_link_and_unlink_can_be_rerun(self) -> None:
         """n2: a move on one filesystem links the destination before it drops
