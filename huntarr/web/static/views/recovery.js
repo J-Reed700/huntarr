@@ -3,7 +3,7 @@
    handful, or take everything that matches the filter. A re-request is
    album-shaped because that is what Soulseek serves, but selection stays
    per-track so you can see exactly what was lost. */
-import { api, h, mount, fmt, toast, action, confirm, busy, sel, setQuery, qs, can } from "../app.js";
+import { api, h, mount, fmt, toast, action, confirm, busy, sel, setQuery, qs, can, passToast } from "../app.js";
 import { openAlbum, openTrack, debouncedInput } from "./_shared.js";
 
 const SORTS = [["artist", "Artist · album · track"], ["album", "Album"], ["title", "Title"],
@@ -35,7 +35,7 @@ export default {
     const requeue = async (payload) => {
       const r2 = await api("/api/recovery/requeue", payload);
       if (r2.returned) toast(`${fmt.num(r2.returned)} of those files are back on disk — skipped`, "warn", 5000);
-      if (r2.queued) toast(`Queued ${fmt.num(r2.queued)} album${r2.queued === 1 ? "" : "s"} covering ${fmt.num(r2.tracks || 0)} track${r2.tracks === 1 ? "" : "s"}`, "ok", 5000);
+      if (r2.queued) passToast(`Queued ${fmt.num(r2.queued)} album${r2.queued === 1 ? "" : "s"} covering ${fmt.num(r2.tracks || 0)} track${r2.tracks === 1 ? "" : "s"}`, r2);
       else if (!r2.returned) toast(r2.note || "Nothing queued — already wanted or blocked", "warn", 5000);
       sel.clear();
       await load();

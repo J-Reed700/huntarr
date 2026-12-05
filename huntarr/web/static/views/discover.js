@@ -1,5 +1,5 @@
-import { api, h, mount, toast, action, busy, sel, setQuery, cover, artUrl, qs, refreshStatusSoon, store, can } from "../app.js";
-import { requestBtn, ownedOrWant, openMbArtist, candidateRow, field, passToast } from "./_shared.js";
+import { api, h, mount, toast, action, busy, sel, setQuery, cover, artUrl, qs, refreshStatusSoon, store, can, passToast } from "../app.js";
+import { requestBtn, ownedOrWant, openMbArtist, candidateRow, field } from "./_shared.js";
 
 export default {
   async render(root, r, scope) {
@@ -31,7 +31,7 @@ export default {
     paintSegs();
     input.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(() => { q = input.value.trim(); setQuery({ q }); go(); }, 420); });
     input.addEventListener("keydown", (e) => { if (e.key === "Enter") { clearTimeout(timer); q = input.value.trim(); setQuery({ q }); go(); } });
-    sel.configure("selected", [{ label: "Request selected", role: "operator", onClick: async (items) => { const r = await api("/api/request_bulk", { items }); toast(`${r.added} queued · ${r.skipped_owned} already owned`, "ok"); sel.clear(); refreshStatusSoon(); } }]);
+    sel.configure("selected", [{ label: "Request selected", role: "operator", onClick: async (items) => { const r = await api("/api/request_bulk", { items }); passToast(`${r.added} queued · ${r.skipped_owned} already owned`, r); sel.clear(); refreshStatusSoon(); } }]);
 
     const skel = () => mount(out, h("div", { class: "skel" }, h("div"), h("div"), h("div"), h("div")));
     async function go(more = false) {
@@ -93,6 +93,7 @@ export default {
       skel();
       try {
         const r = await api("/api/resolve_url", { url });
+        passToast("", r);   // a want it queued stays queued even if this search is stale
         if (myGen !== searchGen || !scope.alive()) return;
         if (r.kind === "album") { results = [r.album]; lastHasMore = false; kind = "album"; paintSegs(); paintResults(false); }
         else if (r.kind === "artist") { openMbArtist(r.artist.id, r.artist.name); mount(out, h("div", { class: "empty" }, "Opened ", h("b", {}, r.artist.name))); }

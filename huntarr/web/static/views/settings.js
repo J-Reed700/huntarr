@@ -1,4 +1,4 @@
-import { api, h, mount, fmt, toast, action, confirm, refreshStatusSoon, session, can, isAdmin, logout, modal, uid, isSafeHref } from "../app.js";
+import { api, h, mount, fmt, toast, action, confirm, refreshStatusSoon, session, can, isAdmin, logout, modal, uid, isSafeHref, passToast } from "../app.js";
 import { field, blockButton, createTabs, debouncedInput } from "./_shared.js";
 
 // Spotify sync runs only on the sp_dc cookie (sync_ready); a developer app's
@@ -68,12 +68,12 @@ export default {
       mount(out, status,
         h("div", { class: "grid c2" },
           h("div", { class: "card accent" }, h("h3", {}, "Browser cookie (recommended)"), h("div", { class: "hint mb" }, "No dev app, no Premium gate. On a computer logged into ", h("b", {}, "open.spotify.com"), ": DevTools (F12) → Application → Cookies → https://open.spotify.com → copy ", h("b", {}, "sp_dc"), ". Lasts about a year. ", sp.proxy ? "Spotify traffic egresses through the VPN proxy." : ""),
-            h("div", { class: "row nowrap" }, spdc, reveal, h("button", { class: "btn primary", onClick: action(null, async () => { const r = await api("/api/spotify/spdc", { sp_dc: spdc.value.trim() }); toast(`Connected as ${r.user} — syncing`, "ok"); reload(); refreshStatusSoon(); }) }, "Connect"))),
+            h("div", { class: "row nowrap" }, spdc, reveal, h("button", { class: "btn primary", onClick: action(null, async () => { const r = await api("/api/spotify/spdc", { sp_dc: spdc.value.trim() }); passToast(`Connected as ${r.user}`, r); reload(); refreshStatusSoon(); }) }, "Connect"))),
           h("div", { class: "card" }, h("h3", {}, "Developer app"), h("div", { class: "hint mb" }, "Create an app at developer.spotify.com/dashboard with redirect URI exactly ", h("code", { class: "mono" }, "http://127.0.0.1:8888/callback"), " (Spotify rejects localhost / https / trailing slash)."),
             h("div", { class: "stack" }, h("div", { class: "row nowrap" }, cid, csec, h("button", { class: "btn", onClick: action(null, async () => { await api("/api/spotify/creds", { client_id: cid.value.trim(), client_secret: csec.value.trim() }); toast("Saved", "ok"); reload(); }) }, "Save")),
               sp.creds_saved ? h("button", { class: "btn sm ghost danger", onClick: action(null, async () => { if (await confirm({ title: "Clear saved app credentials?", body: "Forgets the Client ID and Secret saved here. A pair set in the environment still applies.", ok: "Clear", danger: true })) { await api("/api/spotify/creds/clear", {}); toast("App credentials cleared", "ok"); reload(); } }) }, "Clear saved app credentials") : null,
               h("button", { class: "btn ghost", onClick: action(null, async () => { const r = await api("/api/spotify/auth_url"); if (!isSafeHref(r.url)) throw new Error("Spotify sent an approval URL that is not http(s)"); window.open(r.url, "_blank", "noopener,noreferrer"); toast(h("span", {}, "Opened Spotify approval — ", h("a", { href: r.url, target: "_blank", rel: "noopener noreferrer", class: "acc" }, "open link if blocked")), "ok", 10000); }) }, "Open Spotify approval…"),
-              h("div", { class: "row nowrap" }, paste, h("button", { class: "btn", onClick: action(null, async () => { const r = await api("/api/spotify/exchange", { url: paste.value.trim() }); toast(r.sync_ready ? "Connected" : APP_ONLY, "ok"); reload(); }) }, "Connect"))))),
+              h("div", { class: "row nowrap" }, paste, h("button", { class: "btn", onClick: action(null, async () => { const r = await api("/api/spotify/exchange", { url: paste.value.trim() }); passToast(r.sync_ready ? "Connected" : APP_ONLY, r); reload(); }) }, "Connect"))))),
         sp.api_ready || sp.sync_ready ? h("div", { class: "row mt" }, h("button", { class: "btn sm danger", onClick: action(null, async () => { if (await confirm({ title: "Disconnect Spotify?", body: "Removes the stored token/cookie. The cache stays.", ok: "Disconnect", danger: true })) { await api("/api/spotify/disconnect", {}); reload(); } }) }, "Disconnect")) : null);
     }
 

@@ -11,7 +11,7 @@ let b, settingsDown = false, spotify = NOT_CONNECTED;
 before(async () => {
   b = await bootApp({ hash: "#/settings?tab=spotify", routes: {
     "/api/settings": () => (settingsDown ? reply(500, { error: "settings unavailable" }) : { ...SYSTEM, spotify }),
-    "/api/spotify/spdc": () => ({ sync_ready: true, api_ready: true, user: "listener" }),
+    "/api/spotify/spdc": () => ({ sync_ready: true, api_ready: true, user: "listener", pass_request: "queued" }),
     "/api/backups": () => ({ state_db_size: 0, beets_db_size: 0, huntarr: [], beets: [] }),
   } });
 });
@@ -102,7 +102,7 @@ test("X7: saved app credentials can be cleared, after a confirm, and the tab rel
   assert.equal(b.button("Clear saved app credentials", view()), null, "X7: nothing saved, nothing to clear");
   await spotifyNotice({ creds_saved: true });
   const cleared = [];
-  b.route("/api/spotify/creds/clear", (_url, body) => { cleared.push(body); return { cleared: true }; });
+  b.route("/api/spotify/creds/clear", (_url, body) => { cleared.push(body); return { sync_ready: false, api_ready: false }; });
   const clear = b.button("Clear saved app credentials", view());
   assert.ok(clear, "X7: saved app credentials need a way to clear them");
   clear.click();
@@ -115,7 +115,7 @@ test("X7: saved app credentials can be cleared, after a confirm, and the tab rel
 
 test("X7: linking the developer app says sync still needs the cookie", async () => {
   await spotifyNotice({});
-  b.route("/api/spotify/exchange", () => ({ sync_ready: false, api_ready: true }));
+  b.route("/api/spotify/exchange", () => ({ sync_ready: false, api_ready: true, pass_request: "not_needed" }));
   const paste = b.$$("#view input").find((i) => i.placeholder.startsWith("Paste the 127.0.0.1/callback"));
   b.input(paste, "http://127.0.0.1:8888/callback?code=abc");
   const toasts = () => b.$$("#toasts .toast"), n = toasts().length;

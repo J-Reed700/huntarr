@@ -172,6 +172,18 @@ export function toast(msg, kind = "", ms = 3200) {
 }
 export function errToast(e) { toast(e?.message || String(e), "bad", 5000); }
 
+// Every route that can ask the hunt loop for a pass answers pass_request:
+// "queued", "failed" (the request could not be recorded) or "not_needed".
+// `done` says what the action did ("" when the pass is all it asked for) and
+// shows in `kind`; `r` is the response, or the responses of a batch sent one
+// request at a time, whose worst answer stands for the batch.
+export function passToast(done, r, kind = "ok") {
+  const pass = [r].flat().map((x) => x?.pass_request);
+  if (pass.includes("failed")) toast("Saved, but no pass could be queued — see the logs", "warn", 6000);
+  else if (pass.includes("queued")) toast([done, "A pass is queued"].filter(Boolean).join(". "), kind);
+  else if (done) toast(done, kind);
+}
+
 // busy button helper
 export async function busy(btn, promise) {
   if (btn) btn.classList.add("busy");
@@ -537,7 +549,7 @@ async function refreshStatus() {
     h("div", { class: "row" }, h("span", {}, "Open wants"), h("span", { class: "mono" }, fmt.num(open))),
     h("div", { class: "row" }, h("span", {}, "Console"), h("span", { class: "dot " + (s.console ? "ok" : "bad"), title: s.console ? "docker socket mounted" : "docker socket missing" })),
     h("div", { class: "row" }, h("span", {}, "Storage"), h("span", { class: "dot " + (!s.storage ? "warn" : s.storage.ok ? "ok" : "bad"), title: !s.storage ? "unknown" : s.storage.ok ? `${s.storage.merged?.path || "storage"} is live` : s.storage.error })),
-    h("div", { class: "row" }, can("operator") ? h("button", { class: "btn xs ghost", onClick: action(null, async () => { const r = await api("/api/pass", {}); toast(r.detail); }) }, "Run pass") : null,
+    h("div", { class: "row" }, can("operator") ? h("button", { class: "btn xs ghost", onClick: action(null, async () => { passToast("", await api("/api/pass", {})); }) }, "Run pass") : null,
       h("button", { class: "btn xs ghost", onClick: () => navigate("#/settings") }, "Settings")));
   store.emit();
 }
