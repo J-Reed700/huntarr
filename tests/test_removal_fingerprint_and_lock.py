@@ -1,0 +1,145 @@
+"""DATA-5: a removal job acts only on what its preview showed, and every job
+that writes the beets library shares one exclusivity key."""
+from __future__ import annotations
+
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from huntarr import beets_scripts, libops
+from huntarr.auth import Principal
+from huntarr.web.context import Ctx
+from huntarr.web.routes import beets as beets_routes
+from huntarr.web.routes import library as library_routes
+from library_fixture import BeetsLibrary, FakeJobs
+
+LOCK = "library:mutate"
+
+
+class RemovalFingerprintTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.lib = BeetsLibrary(Path(self._td.name))
+        self.album_id = self.lib.add_album("A", "Alb")
+        for t in ("01", "02"):
+            self.lib.add_item(self.album_id, "A", "Alb", t)
+        self.cfg = self.lib.cfg(beets_python=sys.executable)
+
+    def tearDown(self) -> None:
+        self._td.cleanup()
+
+    def test_job_refuses_when_the_library_changed_since_the_preview(self) -> None:
+        """DATA-5: a track that appears after the preview is never removed."""
+        plan = libops.removal_plan(self.cfg, ["A"], [], [])
+        late_id, late_path = self.lib.add_item(self.album_id, "A", "Alb", "03-late")
+        jobs = FakeJobs(self.cfg)
+        libops.start_removal(self.cfg, jobs, plan, block=False, reason="", requested_by="t",
+                             drop_wants=False, unfollow=False)
+        argv = jobs.started[0]["argv"]
+        self.assertEqual(argv[1], "-c")
+
+        _, res = self.lib.run(*argv[3:])
+
+        self.assertTrue(late_path.is_file(), "DATA-5: removal moved a track the preview never showed")
+        self.assertEqual(self.lib.sql("SELECT id FROM items WHERE id=?", (late_id,)), [(late_id,)],
+                         "DATA-5: removal deleted a row the preview never showed")
+        self.assertFalse(res["ok"], res)
+
+    def test_unchanged_library_matches_the_preview(self) -> None:
+        """DATA-5: the helper resolves exactly what the plan fingerprinted."""
+        plan = libops.removal_plan(self.cfg, ["A"], [], [])
+        jobs = FakeJobs(self.cfg)
+        libops.start_removal(self.cfg, jobs, plan, block=False, reason="", requested_by="t",
+                             drop_wants=False, unfollow=False)
+
+        _, res = self.lib.run(*jobs.started[0]["argv"][3:])
+
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(res["moved"], 2)
+
+
+class LibraryMutateLockTests(unittest.TestCase):
+    """DATA-5: removal, undo, apply-mode beet commands and imports all take
+    the single "library:mutate" key, so Jobs runs them one at a time."""
+
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.lib = BeetsLibrary(Path(self._td.name))
+        album_id = self.lib.add_album("A", "Alb")
+        self.item_id, _ = self.lib.add_item(album_id, "A", "Alb", "01")
+        sock = self.lib.root / "docker.sock"
+        sock.write_bytes(b"")
+        self.cfg = self.lib.cfg(docker_sock=str(sock))
+        self.jobs = FakeJobs(self.cfg)
+        for p in (
+            mock.patch("huntarr.web.common.jobs", return_value=self.jobs),
+            mock.patch("huntarr.beetsops.guard_mutation", return_value=None),
+            mock.patch.object(library_routes, "DockerClient"),
+            mock.patch.object(beets_routes, "DockerClient"),
+        ):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def tearDown(self) -> None:
+        self._td.cleanup()
+
+    def _ctx(self, path: str, body: dict) -> Ctx:
+        user = Principal(id=1, username="op", display="op", role="admin")
+        return Ctx(handler=None, cfg=self.cfg, method="POST", path=path, query={}, body=body, user=user)
+
+    def _lock(self) -> str | None:
+        self.assertEqual(len(self.jobs.started), 1)
+        return self.jobs.started[0].get("exclusive")
+
+    def test_removal_takes_library_mutate(self) -> None:
+        plan = libops.removal_plan(self.cfg, ["A"], [], [])
+        libops.start_removal(self.cfg, self.jobs, plan, block=False, reason="", requested_by="t",
+                             drop_wants=False, unfollow=False)
+        self.assertEqual(self._lock(), LOCK, "DATA-5: removal not serialized with other library writes")
+
+    def test_undo_takes_library_mutate(self) -> None:
+        self.lib.run("--artist=A", "--apply")
+        libops.start_undo(self.cfg, self.jobs, self.lib.manifest().parent.name, "t")
+        self.assertEqual(self._lock(), LOCK, "DATA-5: undo not serialized with other library writes")
+
+    def test_library_beet_action_takes_library_mutate(self) -> None:
+        res = library_routes.beet_action(self._ctx("/api/library/beet", {"action": "move", "item_id": self.item_id}))
+        self.assertEqual(res.code, 200, res.body)
+        self.assertEqual(self._lock(), LOCK, "DATA-5: library beet action not serialized")
+
+    def test_library_modify_apply_takes_library_mutate(self) -> None:
+        res = library_routes.modify(self._ctx("/api/library/modify", {
+            "item_ids": [self.item_id], "mods": {"title": "X"}, "apply": True}))
+        self.assertEqual(res.code, 200, res.body)
+        self.assertEqual(self._lock(), LOCK, "DATA-5: library modify not serialized")
+
+    def test_console_mutate_apply_takes_library_mutate(self) -> None:
+        res = beets_routes.run(self._ctx("/api/beets/run", {
+            "command": "move", "query": f"id:{self.item_id}", "apply": True}))
+        self.assertEqual(res.code, 200, res.body)
+        self.assertEqual(self._lock(), LOCK, "DATA-5: console beet command not serialized")
+
+    def test_import_takes_library_mutate(self) -> None:
+        src = ({"mode": "album", "name": "downloads"}, "/downloads/Album")
+        with mock.patch.object(beets_scripts, "resolve_source_dir", return_value=src):
+            beets_scripts.import_dir(self.cfg, mock.Mock(), self.jobs, "downloads", "Album")
+        self.assertEqual(self._lock(), LOCK, "DATA-5: import not serialized with other library writes")
+
+    def test_smart_merge_apply_takes_library_mutate(self) -> None:
+        beets_scripts.smart_merge(self.jobs, "/downloads/Album", True, self.cfg)
+        self.assertEqual(self._lock(), LOCK, "DATA-5: smart-merge not serialized with other library writes")
+
+    def test_apply_mode_library_script_takes_library_mutate(self) -> None:
+        beets_scripts.start_script(self.jobs, "prune_orphan_rows", apply=True, cfg=self.cfg)
+        self.assertEqual(self._lock(), LOCK, "DATA-5: apply-mode library script not serialized")
+
+    def test_dry_runs_do_not_take_library_mutate(self) -> None:
+        beets_scripts.start_script(self.jobs, "prune_orphan_rows", apply=False, cfg=self.cfg)
+        beets_scripts.smart_merge(self.jobs, "/downloads/Album", False, self.cfg)
+        self.assertNotIn(LOCK, [s.get("exclusive") for s in self.jobs.started])
+
+
+if __name__ == "__main__":
+    unittest.main()

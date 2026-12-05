@@ -797,8 +797,8 @@ class BundledStandaloneHelpersRegressions(unittest.TestCase):
             )
 
             def run_bundled(extra_args: list[str]) -> tuple[int, dict]:
-                argv, env, is_bundled = libops._removal_exec_spec(cfg, ["--db", str(db_path), *extra_args])
-                self.assertTrue(is_bundled)
+                argv, env = libops._removal_exec_spec(cfg, ["--db", str(db_path), *extra_args])
+                self.assertIn("_HUNTARR_HELPER_B64", env)
                 proc = subprocess.run(
                     argv,
                     env={**os.environ, **(env or {})},

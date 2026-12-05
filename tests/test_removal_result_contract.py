@@ -1,0 +1,65 @@
+"""OPS-7: libops reads the removal helper's RESULT through the helper's own
+keys, and the helper takes no flag it ignores."""
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+from huntarr import libops
+from huntarr.state import HuntarrState
+from library_fixture import BeetsLibrary, FakeJobs
+
+
+class RemovalResultContractTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.lib = BeetsLibrary(Path(self._td.name))
+        album_id = self.lib.add_album("A", "Alb")
+        for t in ("01", "02"):
+            self.lib.add_item(album_id, "A", "Alb", t)
+        self.cfg = self.lib.cfg()
+
+    def tearDown(self) -> None:
+        self._td.cleanup()
+
+    def test_helper_rejects_the_block_flag(self) -> None:
+        """OPS-7: --block was parsed and silently ignored; blocking belongs to libops."""
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(
+                SystemExit, msg="OPS-7: helper still accepts the unused --block flag"):
+            self.lib.run("--preflight", "--block")
+
+    def test_start_removal_does_not_send_block_to_the_helper(self) -> None:
+        plan = libops.removal_plan(self.cfg, ["A"], [], [])
+        jobs = FakeJobs(self.cfg)
+        libops.start_removal(self.cfg, jobs, plan, block=True, reason="", requested_by="t",
+                             drop_wants=False, unfollow=False)
+        self.assertNotIn("--block", jobs.started[0]["argv"], "OPS-7: libops passes an ignored --block")
+
+    def test_restored_event_reports_the_helpers_counts(self) -> None:
+        """OPS-7: _finish_undo read "rows"/"unblocked", keys the helper never emits."""
+        self.lib.run("--artist=A", "--apply")
+        run_id = self.lib.manifest().parent.name
+        _, res = self.lib.undo()
+        self.assertTrue(res["ok"], res)
+        log = self.lib.root / "undo.log"
+        log.write_text(f"# job\nRESULT {json.dumps(res)}\nexit=0\n")
+        job = {"id": "library_undo", "kind": "library", "title": "Undo", "status": "ok",
+               "exit_code": 0, "log": str(log), "started_ts": int(time.time()),
+               "meta": {"op": "undo", "removal": run_id, "requested_by": "t"}}
+
+        libops.on_library_job(SimpleNamespace(cfg=self.cfg), job)
+
+        with HuntarrState(self.cfg.state_db) as st:
+            (restored,) = [r["detail"] for r in st.events(20) if r["kind"] == "restored"]
+        self.assertNotIn("?", restored, f"OPS-7: restored event lost the helper's counts: {restored}")
+        self.assertIn("2 tracks", restored)
+
+
+if __name__ == "__main__":
+    unittest.main()
