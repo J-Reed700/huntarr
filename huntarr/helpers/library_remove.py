@@ -155,6 +155,38 @@ class Targets(NamedTuple):
     counts: dict[int, int]              # album touched by tracks only -> its tracks in beets
 
 
+class Request(NamedTuple):
+    """What a removal is asked to remove (Targets is what that resolves to).
+    A run's manifest keeps its record under Manifest.TARGETS; a libops plan
+    keeps it too."""
+    artists: list[str]
+    album_ids: list[int]
+    item_ids: list[int]
+
+    def to_record(self) -> dict:
+        return self._asdict()
+
+    @classmethod
+    def from_record(cls, record: dict | None) -> Request:
+        """The request *record* holds; a part it lacks is empty."""
+        return cls._make((record or {}).get(f) or [] for f in cls._fields)
+
+
+class RunPlan(NamedTuple):
+    """What a run expected as it started: whose music it removes, and the
+    bytes of its files. A run's manifest keeps its record under Manifest.PLAN."""
+    artists: list[str]
+    bytes: int | None
+
+    def to_record(self) -> dict:
+        return self._asdict()
+
+    @classmethod
+    def from_record(cls, record: dict | None) -> RunPlan:
+        """The plan *record* holds; a part it lacks is None."""
+        return cls._make((record or {}).get(f) for f in cls._fields)
+
+
 def _chunks(values: list) -> Iterator[tuple[list, str]]:
     """*values* in slices that stay under SQLite's bound-parameter limit, each
     with its ``?,?,...`` placeholders."""
@@ -632,8 +664,8 @@ def _run_remove(
 
         manifest_path, manifest = _open_run(quarantine_root, targets, {
             Manifest.JOB_ID: job_id, Manifest.REQUESTED_BY: requested_by, Manifest.REASON: reason,
-            Manifest.TARGETS: {"artists": artists, "album_ids": album_ids, "item_ids": item_ids},
-            Manifest.PLAN: {"artists": _artists_of(targets), "bytes": est_bytes},
+            Manifest.TARGETS: Request(artists, album_ids, item_ids).to_record(),
+            Manifest.PLAN: RunPlan(_artists_of(targets), est_bytes).to_record(),
         })
         journal = _Journal(manifest_path.parent / JOURNAL_NAME)
         try:
@@ -683,7 +715,7 @@ def _open_run(quarantine_root: Path, targets: Targets, record: dict) -> tuple[Pa
     *record*; returns the manifest's path and the manifest."""
     # where an undo killed mid-copy left the partial of a file it restored
     _drop_partials({Path(_dec(r["path"])).parent for r in targets.items.values()})
-    artists = record[Manifest.TARGETS]["artists"]
+    artists = Request.from_record(record[Manifest.TARGETS]).artists
     label_seed = artists[0] if artists else next(
         (_dec(a["albumartist"]) for a in _full_albums(targets).values() if a["albumartist"]), "selection")
     run_id = f"{_dt.datetime.now():%Y%m%d_%H%M%S}_{secrets.token_hex(2)}_{_slug(label_seed)}"

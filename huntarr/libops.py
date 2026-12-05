@@ -33,8 +33,8 @@ from huntarr import beetcmd, blocklist, config as huntarr_config, domain, libque
 from huntarr.config import HuntarrConfig
 from huntarr.dockerctl import DockerClient, DockerError
 from huntarr.helpers.library_remove import (
-    HUGE, MANIFEST_NAME, PRUNE_SUBDIR, RUN_ID_RE, Entry, Manifest, Result, fingerprint, load_run,
-    space_needed,
+    HUGE, MANIFEST_NAME, PRUNE_SUBDIR, RUN_ID_RE, Entry, Manifest, Request, Result, RunPlan, fingerprint,
+    load_run, space_needed,
 )
 
 if TYPE_CHECKING:
@@ -149,7 +149,7 @@ def removal_plan(cfg: HuntarrConfig, artists: list[str], album_ids: list[int],
         {str(albums[aid]["rgid"]) for aid in full if albums.get(aid, {}).get("rgid")}
     )
     plan = {
-        "targets": {"artists": artists, "album_ids": album_ids, "item_ids": item_ids},
+        "targets": Request(artists, album_ids, item_ids).to_record(),
         "artists": artist_names,
         "tracks": len(items), "album_rows": len(full), "partial_albums": len(partial),
         "lossless": lossless, "est_bytes": int(est_bytes),
@@ -213,14 +213,14 @@ def start_removal(cfg: HuntarrConfig, jobs: Jobs, plan: dict, *, block: bool,
     The reserve step exists so no pass can re-download the artist in the
     window between "job started" and "files moved". on_library_job (the
     kind="library" finalizer) does the confirm/compensate half."""
-    t = plan["targets"]
+    t = Request.from_record(plan["targets"])
     job_id = jobs.new_id("library")
     extra_args: list[str] = []
-    for a in t["artists"]:
+    for a in t.artists:
         extra_args.append(f"--artist={a}")
-    for aid in t["album_ids"]:
+    for aid in t.album_ids:
         extra_args += ["--album-id", str(aid)]
-    for iid in t["item_ids"]:
+    for iid in t.item_ids:
         extra_args += ["--item-id", str(iid)]
     # the job refuses, before touching anything, if the targets no longer
     # resolve to exactly what this plan showed
@@ -236,7 +236,7 @@ def start_removal(cfg: HuntarrConfig, jobs: Jobs, plan: dict, *, block: bool,
     # removal must not park the artist's other wants
     park_keys = plan_park_keys(plan)
     side_plan = {"drop_wants": bool(drop_wants), "unfollow": bool(unfollow),
-                 "artists": t["artists"], "park_keys": park_keys,
+                 "artists": t.artists, "park_keys": park_keys,
                  "label": label, "tracks": plan["tracks"],
                  "album_rows": plan["album_rows"], "block": bool(block),
                  "reason": reason, "requested_by": requested_by or "ui"}
@@ -245,14 +245,14 @@ def start_removal(cfg: HuntarrConfig, jobs: Jobs, plan: dict, *, block: bool,
     parked = 0
     if drop_wants:
         with HuntarrState(cfg.state_db) as st:
-            parked = st.park_wants(t["artists"], park_keys, _park_note(job_id))
+            parked = st.park_wants(t.artists, park_keys, _park_note(job_id))
 
     try:
         res = jobs.start_beets(
             kind="library", title=f"Remove {label}", argv=argv, mode="apply",
             env=env,
-            meta={"op": "remove", "artists": t["artists"], "album_ids": t["album_ids"][:50],
-                  "item_ids": t["item_ids"][:50], "tracks": plan["tracks"],
+            meta={"op": "remove", "artists": t.artists, "album_ids": t.album_ids[:50],
+                  "item_ids": t.item_ids[:50], "tracks": plan["tracks"],
                   "album_rows": plan["album_rows"], "block": block, "reason": reason,
                   "requested_by": requested_by, "fingerprint": plan["fingerprint"],
                   "side": side_plan},
@@ -295,7 +295,7 @@ def _run_for_job(cfg: HuntarrConfig, job: dict, side: dict) -> dict | None:
             continue
         if not s.get("moved_count"):
             continue
-        got = set(((s.get("targets") or {}).get("artists")) or [])
+        got = set(Request.from_record(s.get("targets")).artists)
         if want and got == want:
             return s
         if not want and s.get("requested_by") == side.get("requested_by"):
@@ -503,9 +503,8 @@ def removal_preflight(cfg: HuntarrConfig, *, max_age: float = 30.0,
 
 
 def _label(plan: dict) -> str:
-    t = plan["targets"]
-    if t["artists"]:
-        names = t["artists"]
+    names = Request.from_record(plan["targets"]).artists
+    if names:
         return names[0] if len(names) == 1 else f"{names[0]} +{len(names) - 1} artists"
     if plan["albums"]:
         a = plan["albums"][0]
@@ -545,19 +544,19 @@ def removals(cfg: HuntarrConfig, limit: int = 60) -> list[dict]:
 
 def _summary(m: dict) -> dict:
     res = m.get(Manifest.RESULT) or {}
-    plan = m.get(Manifest.PLAN) or {}
+    plan = RunPlan.from_record(m.get(Manifest.PLAN))
     moved_count = res.get(Result.MOVED)
     if moved_count is None:
         moved_count = sum(1 for e in m.get(Entry.ITEMS, []) if e.get(Entry.DONE))
     return {
         "id": m.get(Manifest.ID), "job_id": m.get(Manifest.JOB_ID) or "",
         "ts": m.get(Manifest.TS), "requested_by": m.get(Manifest.REQUESTED_BY),
-        "reason": m.get(Manifest.REASON), "artists": plan.get("artists", []),
+        "reason": m.get(Manifest.REASON), "artists": plan.artists or [],
         "tracks": res.get(Result.MOVED, len(m.get(Entry.ITEMS, []))),
         "moved_count": moved_count,
         "albums": res.get(Result.ALBUMS_REMOVED,
                           sum(1 for a in m.get(Entry.ALBUMS, []) if a.get(Entry.DONE))),
-        "bytes": res.get(Result.BYTES, plan.get("bytes")), "errors": len(m.get(Entry.ERRORS, [])),
+        "bytes": res.get(Result.BYTES, plan.bytes), "errors": len(m.get(Entry.ERRORS, [])),
         "undone_ts": m.get(Manifest.UNDONE_TS),
         "complete": bool(res), "targets": m.get(Manifest.TARGETS),
     }

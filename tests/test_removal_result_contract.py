@@ -82,19 +82,25 @@ class RemovalResultContractTests(unittest.TestCase):
         self.assertEqual(list(written), self.MANIFEST_KEYS)
         self.assertEqual({v for k, v in vars(library_remove.Manifest).items() if k.isupper()},
                          set(self.MANIFEST_KEYS))
+        self.assertEqual(list(written["targets"]), ["artists", "album_ids", "item_ids"])
+        self.assertEqual(list(written["plan"]), ["artists", "bytes"])
 
     def test_a_manifest_written_with_the_literal_keys_reads_the_same(self) -> None:
-        """B2-1: manifests already on disk carry these literal keys: libops
-        reads one, and the helper's undo honours its undone_ts, by them."""
+        """B2-1, B2-4: manifests already on disk carry these literal keys, its
+        targets and plan records included: libops reads one, and the helper's
+        undo honours its undone_ts, by them."""
         run_id = "20260102_030405_abcd_a"
         run_dir = libops.prune_root(self.cfg) / run_id
         run_dir.mkdir(parents=True)
-        targets = {"artists": ["A"], "album_ids": [], "item_ids": []}
+        targets, plan = {"artists": ["A"], "album_ids": [7], "item_ids": [5]}, {"artists": ["A"], "bytes": 6000}
         (run_dir / "manifest.json").write_text(json.dumps({
             "id": run_id, "ts": 1767323045, "job_id": "job_1", "requested_by": "t", "reason": "why",
-            "targets": targets, "plan": {"artists": ["A"], "bytes": 6000}, "undone_ts": 1767323999,
+            "targets": targets, "plan": plan, "undone_ts": 1767323999,
             "result": {"ok": True, "moved": 2, "albums_removed": 1, "bytes": 6000, "errors": 0},
         }, indent=1))
+
+        self.assertEqual(library_remove.Request.from_record(targets), library_remove.Request(["A"], [7], [5]))
+        self.assertEqual(library_remove.RunPlan.from_record(plan), library_remove.RunPlan(["A"], 6000))
 
         summary = libops.removal(self.cfg, run_id)
         _, undo = self.lib.run("--undo", str(run_dir / "manifest.json"), "--apply")
