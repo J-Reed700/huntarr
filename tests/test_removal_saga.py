@@ -16,8 +16,8 @@ from huntarr.state import HuntarrState
 def _want(st, key, artist, album, status="wanted"):
     now = int(time.time())
     st._conn.execute(
-        "INSERT INTO wants (spotify_album_id, artist, album, source, status, created_ts, updated_ts)"
-        " VALUES (?,?,?,?,?,?,?)", (key, artist, album, "gapfill", status, now, now))
+        "INSERT INTO wants (spotify_album_id, artist, album, status, created_ts, updated_ts)"
+        " VALUES (?,?,?,?,?,?)", (key, artist, album, status, now, now))
     st._conn.commit()
 
 

@@ -11,6 +11,7 @@ import re
 import secrets
 import unicodedata
 from collections.abc import Iterable, Iterator
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TypeVar
 
@@ -297,6 +298,11 @@ def extract_year(date_str: str | None) -> int:
     return int(s[:4]) if len(s) >= 4 and s[:4].isdigit() else 0
 
 
+# Keys of wants bound to one beets album or one browse download: never merged with
+# another want for the same album.
+_BOUND_KEY_PREFIXES = ("upgrade:", "gapfill:", "recovery:", "browse:")
+
+
 def extract_rgid_from_key(key: str | None) -> str | None:
     """Extract a MusicBrainz release-group ID from a want key, if present."""
     if not key:
@@ -307,6 +313,35 @@ def extract_rgid_from_key(key: str | None) -> str | None:
             val = s[len(prefix):].strip()
             return val or None
     return None
+
+
+def split_source_label(label: str) -> tuple[str, str]:
+    """A want source label is ``kind`` or ``kind:name``: ``'playlist:Road Trip'`` →
+    ``('playlist', 'Road Trip')``, ``'drop'`` → ``('drop', '')``."""
+    kind, _, name = label.partition(":")
+    return kind, name
+
+
+@dataclass(frozen=True)
+class AlbumIdentity:
+    """Canonical identity of a wanted album across its want keys: the MusicBrainz
+    release group when known (``rgid``), else normalized artist + album (``names``).
+    Empty fields are unknown; a bound key's identity is all unknown and matches nothing."""
+
+    rgid: str
+    names: str
+
+    @classmethod
+    def of(cls, key: str, artist: str, album: str) -> AlbumIdentity:
+        if key.startswith(_BOUND_KEY_PREFIXES):
+            return cls("", "")
+        a, b = norm_artist(artist), norm_album(album)
+        return cls(extract_rgid_from_key(key) or "", f"{a}|{b}" if a and b else "")
+
+    def matches(self, other: AlbumIdentity) -> bool:
+        if self.rgid and other.rgid:
+            return self.rgid == other.rgid
+        return bool(self.names) and self.names == other.names
 
 
 def grab_provider(username: str | None) -> str:
@@ -443,6 +478,7 @@ def atomic_write_json(
 
 __all__ = [
     "AUDIO_EXTENSIONS",
+    "AlbumIdentity",
     "LOSSLESS_EXTENSIONS",
     "LOSSLESS_FORMATS",
     "LOSSLESS_SQL",
@@ -472,6 +508,7 @@ __all__ = [
     "norm_artist",
     "normalize",
     "resolve_under",
+    "split_source_label",
     "tail_file",
     "tokens_match_path",
 ]

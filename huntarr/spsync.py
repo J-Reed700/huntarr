@@ -392,6 +392,7 @@ def ingest_playlist_wants(
                 r["year"],
                 r["album_total"] or None,
                 f"playlist:{name}",
+                source_ref=playlist_id,
                 cfg=cfg,
             )
     if skipped:

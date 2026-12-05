@@ -1,6 +1,6 @@
 """Centralized SQLite connection, schema initialization, RO handles, and backups.
 
-Layer 1 — imports stdlib only.
+Layer 1 — imports stdlib and ``huntarr.domain`` only.
 """
 from __future__ import annotations
 
@@ -10,6 +10,8 @@ import sqlite3
 import threading
 import time
 from pathlib import Path
+
+from huntarr import domain
 
 _SCHEMA_LOCK = threading.Lock()
 _INITIALIZED: dict[str, tuple[int, int]] = {}
@@ -22,7 +24,6 @@ CREATE TABLE IF NOT EXISTS wants (
     album TEXT NOT NULL,
     year INTEGER NOT NULL DEFAULT 0,
     track_count INTEGER,
-    source TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'wanted',
     attempts INTEGER NOT NULL DEFAULT 0,
     search_misses INTEGER NOT NULL DEFAULT 0,
@@ -34,10 +35,31 @@ CREATE TABLE IF NOT EXISTS wants (
     priority INTEGER NOT NULL DEFAULT 0,
     drop_window_until INTEGER NOT NULL DEFAULT 0,
     parked_prev_status TEXT NOT NULL DEFAULT '',
+    ident_rgid TEXT NOT NULL DEFAULT '',
+    ident_names TEXT NOT NULL DEFAULT '',
     created_ts INTEGER NOT NULL,
     updated_ts INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_wants_status ON wants(status);
+
+-- Every source that wants an album: its kind ('playlist', 'release', 'drop',
+-- 'saved_albums', 'request', ...), its stable id when it has one (Spotify playlist id,
+-- artist MBID) and its display name. A want's first link is its origin.
+CREATE TABLE IF NOT EXISTS want_sources (
+    want_id INTEGER NOT NULL REFERENCES wants(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    ref TEXT NOT NULL DEFAULT '',
+    name TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (want_id, kind, ref)
+);
+CREATE INDEX IF NOT EXISTS idx_want_sources_ref ON want_sources(kind, ref);
+
+-- Further keys under which an already wanted album was asked for again.
+CREATE TABLE IF NOT EXISTS want_aliases (
+    key TEXT PRIMARY KEY,
+    want_id INTEGER NOT NULL REFERENCES wants(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_want_aliases_want ON want_aliases(want_id);
 
 CREATE TABLE IF NOT EXISTS attempts (
     id INTEGER PRIMARY KEY,
@@ -235,12 +257,20 @@ CREATE TABLE IF NOT EXISTS jobs (
 CREATE INDEX IF NOT EXISTS idx_jobs_started ON jobs(started_ts DESC);
 """
 
+# Created after the column migrations, which add the identity columns to legacy wants.
+_WANTS_IDENT_INDEXES = (
+    "CREATE INDEX IF NOT EXISTS idx_wants_ident_rgid ON wants(ident_rgid)",
+    "CREATE INDEX IF NOT EXISTS idx_wants_ident_names ON wants(ident_names)",
+)
+
 # Per-column idempotent migrations for existing huntarr.db instances.
 _COLUMN_MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("wants", "search_misses", "INTEGER NOT NULL DEFAULT 0"),
     ("wants", "priority", "INTEGER NOT NULL DEFAULT 0"),
     ("wants", "drop_window_until", "INTEGER NOT NULL DEFAULT 0"),
     ("wants", "parked_prev_status", "TEXT NOT NULL DEFAULT ''"),
+    ("wants", "ident_rgid", "TEXT NOT NULL DEFAULT ''"),
+    ("wants", "ident_names", "TEXT NOT NULL DEFAULT ''"),
     ("artists", "monitored", "INTEGER NOT NULL DEFAULT 1"),
     ("artists", "want_types", "TEXT NOT NULL DEFAULT 'album,ep'"),
     ("playlists", "tracks_state", "TEXT NOT NULL DEFAULT 'pending'"),
@@ -265,6 +295,64 @@ def _migrate_columns(conn: sqlite3.Connection) -> None:
                 if "duplicate column name" not in str(exc).lower():
                     raise
             cols_by_table[table].add(col)
+
+
+def _legacy_source_refs(
+    conn: sqlite3.Connection, want: sqlite3.Row, kind: str, name: str
+) -> list[tuple[str, str]]:
+    """Resolve a legacy name-keyed source label to stable ``(ref, name)`` links."""
+    if kind == "playlist":
+        rows = conn.execute(
+            "SELECT spotify_id, name, EXISTS ("
+            "  SELECT 1 FROM sp_playlist_tracks pt JOIN sp_tracks t ON t.track_id = pt.track_id"
+            "  WHERE pt.playlist_id = playlists.spotify_id AND t.album_id = ?) AS holds"
+            " FROM playlists WHERE name = ? ORDER BY rowid",
+            (want["spotify_album_id"], name),
+        ).fetchall()
+        holding = [r for r in rows if r["holds"]] or rows
+        return [(r["spotify_id"], r["name"]) for r in holding]
+    if kind in ("release", "drop"):
+        artist = name if kind == "release" else want["artist"]
+        rows = conn.execute(
+            "SELECT mbid FROM artists WHERE name = ? ORDER BY rowid", (artist,)
+        ).fetchall()
+        return [(r["mbid"], name) for r in rows]
+    return []
+
+
+def _migrate_want_sources(conn: sqlite3.Connection) -> None:
+    """Replace the legacy ``wants.source`` label (first writer wins, keyed by display
+    name) with ``want_sources`` links and backfill each want's album identity
+    (``ident_rgid``, ``ident_names``). Idempotent: it runs while the column exists and
+    drops it, under the write lock, so concurrent openers wait and then find nothing to
+    do. The caller commits."""
+    conn.execute("BEGIN IMMEDIATE")
+    if "source" not in {r[1] for r in conn.execute("PRAGMA table_info(wants)")}:
+        return
+    for want in conn.execute(
+        "SELECT id, spotify_album_id, artist, album, source FROM wants ORDER BY id"
+    ).fetchall():
+        kind, name = domain.split_source_label(want["source"])
+        for ref, ref_name in _legacy_source_refs(conn, want, kind, name) or [("", name)]:
+            conn.execute(
+                "INSERT OR IGNORE INTO want_sources (want_id, kind, ref, name) VALUES (?,?,?,?)",
+                (want["id"], kind, ref, ref_name),
+            )
+        ident = domain.AlbumIdentity.of(want["spotify_album_id"], want["artist"], want["album"])
+        conn.execute(
+            "UPDATE wants SET ident_rgid = ?, ident_names = ? WHERE id = ?",
+            (ident.rgid, ident.names, want["id"]),
+        )
+    # The label kept only the first playlist; every hunted playlist holding the album wants it.
+    conn.execute(
+        "INSERT OR IGNORE INTO want_sources (want_id, kind, ref, name)"
+        " SELECT DISTINCT w.id, 'playlist', p.spotify_id, p.name FROM wants w"
+        " JOIN sp_tracks t ON t.album_id = w.spotify_album_id"
+        " JOIN sp_playlist_tracks pt ON pt.track_id = t.track_id"
+        " JOIN playlists p ON p.spotify_id = pt.playlist_id AND p.hunt = 1"
+        " ORDER BY w.id"
+    )
+    conn.execute("ALTER TABLE wants DROP COLUMN source")
 
 
 def _connect_rw(path: Path, timeout: float) -> sqlite3.Connection:
@@ -303,6 +391,9 @@ def open_huntarr_db(path: Path, timeout: float = 30.0) -> sqlite3.Connection:
                 conn.execute("PRAGMA journal_mode = WAL")
                 conn.executescript(_SCHEMA)
                 _migrate_columns(conn)
+                _migrate_want_sources(conn)
+                for ddl in _WANTS_IDENT_INDEXES:
+                    conn.execute(ddl)
                 conn.commit()
             except Exception:
                 conn.close()

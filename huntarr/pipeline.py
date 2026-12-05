@@ -174,6 +174,7 @@ def watch_artists(
                 rg["year"],
                 tcount,
                 src,
+                source_ref=artist["mbid"],
                 cfg=cfg,
             )
             if new:
