@@ -42,7 +42,9 @@ export default {
         const jobsCard = h("div", { class: "card" }, h("h3", {}, "Recent jobs", h("a", { class: "right", href: "#/jobs" }, "all →")), p.jobs.length ? h("div", { class: "list" }, ...p.jobs.map(j => h("div", { class: "item click", onClick: () => openJob(j.id) }, h("div", { class: "main" }, h("div", { class: "t small" }, j.title), h("div", { class: "s" }, fmt.ago(j.started_ts), " · ", fmt.dur(j.duration))), h("div", { class: "end" }, modeBadge(j.mode), statusBadge(j.status))))) : h("div", { class: "hint" }, "none yet"));
         mount(box, h("div", { class: "spread" }, h("div", { class: "stack", style: { gap: "12px" } }, watcherCard, srcCard), h("div", { class: "stack", style: { gap: "12px" } }, maintCard, qCard, jobsCard)));
       };
-      scope.poll(paint, 15000);
+      // a failed first load is the tab's error, with a Retry; later polls report to the banner
+      await paint();
+      scope.poll(paint, 15000, { immediate: false });
     }
     async function showConfig() {
       const c = await api("/api/beets/config").catch(errToast); if (!c) return;

@@ -147,7 +147,8 @@ export function waitForJob(scope, id, { every = 2000, maxMs = 3_600_000 } = {}) 
   let stopped = false, timer = null, errs = 0;
   return new Promise((resolve) => {
     const cancel = () => { stopped = true; clearTimeout(timer); resolve(null); };
-    scope.onCleanup(cancel);
+    const unregister = scope.onCleanup(cancel);
+    const finish = (res) => { stopped = true; unregister(); resolve(res); };
     const tick = async () => {
       if (stopped) return;
       let r = null;
@@ -156,12 +157,12 @@ export function waitForJob(scope, id, { every = 2000, maxMs = 3_600_000 } = {}) 
         errs = 0;
       } catch (e) {
         if (e.status === 401 || e.status === 403 || e.status === 404 || ++errs >= 3) {
-          return resolve({ job: {}, result: null });
+          return finish({ job: {}, result: null });
         }
       }
       if (stopped) return;
-      if (r && r.job && r.job.status !== "running") return resolve(r);
-      if (Date.now() - t0 > maxMs) return resolve(r || { job: {}, result: null });
+      if (r && r.job && r.job.status !== "running") return finish(r);
+      if (Date.now() - t0 > maxMs) return finish(r || { job: {}, result: null });
       timer = setTimeout(tick, document.hidden ? every * 3 : every);
     };
     tick();
