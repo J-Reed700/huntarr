@@ -1,0 +1,107 @@
+/* App core (huntarr/web/static/app.js) booted in the fake browser. */
+import { test, before, afterEach } from "node:test";
+import assert from "node:assert/strict";
+import { bootApp, until, sameNode } from "./support/browser.mjs";
+
+let b;
+before(async () => {
+  b = await bootApp({ hash: "#/jobs", storage: { huntarr_token: "stale-token" }, routes: { "/api/jobs": () => ({ jobs: [] }) } });
+});
+afterEach(() => b.app.closeDrawers());   // a failed test must not leak its overlay
+
+test("SEC-11: a stale huntarr_token is never sent as X-Huntarr-Token and is removed at boot", () => {
+  assert.ok(b.requests.length >= 2, "boot made no requests");
+  for (const r of b.requests) assert.equal(r.headers["X-Huntarr-Token"], undefined, `SEC-11: ${r.path} sent X-Huntarr-Token`);
+  assert.equal(b.localStorage.getItem("huntarr_token"), null, "SEC-11: the stale huntarr_token key must be removed at boot");
+  assert.equal(b.app.token, undefined, "SEC-11: token() must be gone");
+  assert.equal(b.app.setToken, undefined, "SEC-11: setToken() must be gone");
+});
+
+test("UI-1: Enter and Space activate span chips and checks", () => {
+  const view = b.$("#view");
+  let clicks = 0;
+  const chip = b.app.h("span", { class: "chip", onClick: () => clicks++ }, "Lossless");
+  const check = b.app.h("span", { class: "check", onClick: () => clicks++ }, "✓");
+  const label = b.app.h("label", { class: "chip", onClick: () => clicks++ }, "x");
+  view.append(chip, check, label);
+  const evs = [b.key(chip, "Enter"), b.key(check, " "), b.key(label, "Enter")];
+  chip.remove(); check.remove(); label.remove();
+  assert.equal(clicks, 3, "UI-1: span.chip / span.check / label.chip must be keyboard-operable");
+  assert.ok(evs.every((e) => e.defaultPrevented), "UI-1: the handled key must not also scroll the page");
+});
+
+test("UI-1: native controls keep their own Enter/Space behaviour", () => {
+  const view = b.$("#view");
+  let clicks = 0;
+  const controls = ["button", "a", "input", "select", "textarea"].map((t) => b.app.h(t, { class: "chip", onClick: () => clicks++ }));
+  view.append(...controls);
+  const evs = controls.map((c) => b.key(c, "Enter"));
+  controls.forEach((c) => c.remove());
+  assert.equal(clicks, 0);
+  assert.ok(evs.every((e) => !e.defaultPrevented));
+});
+
+test("UI-13: h() keeps http(s) and relative hrefs and drops every other scheme", () => {
+  for (const bad of ["javascript:alert(1)", " JavaScript:alert(1)", "java\tscript:alert(1)", "\u0001javascript:alert(1)", "data:text/html,<b>x</b>", "vbscript:msgbox(1)", "file:///etc/passwd"]) {
+    const a = b.app.h("a", { href: bad }, "x");
+    assert.equal(a.getAttribute("href"), null, `UI-13: ${JSON.stringify(bad)} must not become an href`);
+  }
+  for (const ok of ["https://open.spotify.com/playlist/1", "http://127.0.0.1:8888/callback", "#/library?tab=albums", "/api/dl/track?id=1", "?q=1", "//cdn.example/x"]) {
+    assert.equal(b.app.h("a", { href: ok }).getAttribute("href"), ok, `UI-13: ${ok} must be kept`);
+  }
+});
+
+test("UI-6: modal() takes focus, is labelled by its title, traps Tab and restores focus on close", async () => {
+  const opener = b.app.h("button", {}, "open");
+  b.$("#view").append(opener);
+  opener.focus();
+  const field = b.app.h("input", { class: "input" });
+  const m = b.app.modal({ title: "Rename", body: field, actions: [{ label: "Save", onClick: () => {} }] });
+  const box = m.box;
+  const labelId = box.getAttribute("aria-labelledby");
+  assert.ok(labelId, "UI-6: the modal must be aria-labelledby its title");
+  assert.equal(b.document.getElementById(labelId)?.textContent, "Rename");
+  sameNode(b.document.activeElement, field, "UI-6: focus must move to the first control in the modal");
+  const focusables = box.querySelectorAll("button, input");
+  const first = focusables[0], last = focusables[focusables.length - 1];
+  last.focus();
+  const ev = b.key(last, "Tab");
+  sameNode(b.document.activeElement, first, "UI-6: Tab on the last control must wrap to the first");
+  assert.ok(ev.defaultPrevented);
+  b.key(first, "Tab", { shiftKey: true });
+  sameNode(b.document.activeElement, last, "UI-6: Shift+Tab on the first control must wrap to the last");
+  m.close();
+  await until(() => !box.isConnected, { what: "modal teardown" });
+  sameNode(b.document.activeElement, opener, "UI-6: closing the modal must return focus to the opener");
+  opener.remove();
+});
+
+test("UI-6: promptText() focuses its input without a timer", () => {
+  b.app.promptText({ title: "Playlist name", value: "picks" });
+  const inp = b.$("#modal-host input");
+  sameNode(b.document.activeElement, inp, "UI-6: the prompt input must be focused synchronously");
+});
+
+test("UI-6: drawer() is labelled by its title, takes focus, traps Tab and restores focus", async () => {
+  const opener = b.app.h("button", {}, "open");
+  b.$("#view").append(opener);
+  opener.focus();
+  const inner = b.app.h("button", {}, "inner");
+  const d = b.app.drawer({ title: "Album", body: inner });
+  const box = b.$("#drawer-host .drawer");
+  const labelId = box.getAttribute("aria-labelledby");
+  assert.ok(labelId, "UI-6: the drawer must be aria-labelledby its title");
+  assert.equal(b.document.getElementById(labelId)?.textContent, "Album");
+  d.setTitle("Air — Moon Safari");
+  assert.equal(b.document.getElementById(labelId)?.textContent, "Air — Moon Safari");
+  assert.ok(box.contains(b.document.activeElement), "UI-6: focus must move into the drawer");
+  const focusables = box.querySelectorAll("button");
+  const first = focusables[0], last = focusables[focusables.length - 1];
+  last.focus();
+  b.key(last, "Tab");
+  sameNode(b.document.activeElement, first, "UI-6: Tab on the last control must wrap to the first");
+  d.close();
+  await until(() => !box.isConnected, { what: "drawer teardown" });
+  sameNode(b.document.activeElement, opener, "UI-6: closing the drawer must return focus to the opener");
+  opener.remove();
+});
