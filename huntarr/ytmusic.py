@@ -28,12 +28,11 @@ import shutil
 import signal
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 import urllib.parse
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -79,8 +78,11 @@ _STAGING_PREFIX = ".huntarr_yt_"
 # Private cookie-jar copies live in this folder beside the canonical jar.
 _COOKIE_COPY_DIR = "yt_cookie_copies"
 _COOKIE_COPY_PREFIX = "huntarr_ytcookies_"
-# Far beyond the longest possible yt-dlp run (900 s), so only staging folders
-# and cookie copies orphaned by a killed process are swept.
+# A run's private folder (staging, cookie copy) holds this lock file while
+# the run lasts; the orphan sweep removes only folders whose lock it can take.
+_RUN_LOCK = ".lock"
+# A second guard: a folder younger than this is kept even when unlocked, as
+# its run may not hold the lock yet. Far beyond the longest yt-dlp run (900 s).
 _ORPHAN_AGE_S = 3600.0
 # yt-dlp reads its proxy from the environment, which (unlike argv) other
 # processes cannot see. An inherited bypass list would let traffic skip it.
@@ -288,7 +290,10 @@ def delete_cookies(cookies_path: Path | None, probe_cache: Path | None = None) -
             with _COOKIES_LOCK, lock.hold(lock_path, blocking=True):
                 for path in (cp, *_cookie_copy_dir(cp).glob(f"{_COOKIE_COPY_PREFIX}*")):
                     try:
-                        path.unlink(missing_ok=True)
+                        if path.is_dir() and not path.is_symlink():
+                            shutil.rmtree(path)
+                        else:
+                            path.unlink(missing_ok=True)
                     except OSError:
                         pass
                 if probe_cache is not None:
@@ -341,19 +346,37 @@ def _base_ytdlp_cmd() -> list[str]:
 
 def _sweep_orphans(parent: Path, pattern: str) -> None:
     """Remove *pattern* entries of *parent* left behind by a process killed
-    mid-run; anything younger than ``_ORPHAN_AGE_S`` may still be in use."""
+    mid-run. A live run holds its folder's ``_RUN_LOCK``, so a folder goes
+    only once that lock can be taken: age alone is no proof, as the wall
+    clock can jump. Anything younger than ``_ORPHAN_AGE_S`` stays too, as
+    its run may not hold the lock yet. Plain files predate the run locks."""
     cutoff = time.time() - _ORPHAN_AGE_S
     for path in parent.glob(pattern):
         try:
             if path.lstat().st_mtime >= cutoff:
                 continue
-            if path.is_dir():
-                shutil.rmtree(path)
+            if path.is_dir() and not path.is_symlink():
+                with lock.hold(path / _RUN_LOCK):
+                    shutil.rmtree(path)
             else:
                 path.unlink()
-        except OSError:
+        except (OSError, lock.LockBusy):
             continue
         log.info("removed orphaned yt-dlp leftover %s", path)
+
+
+@contextmanager
+def _run_folder(parent: Path, prefix: str, *, mode: int) -> Iterator[Path]:
+    """A new folder *prefix*<random> in *parent* for one run, holding its
+    ``_RUN_LOCK`` until the run ends so no sweep takes it for an orphan,
+    and removed then unless the run has moved it away."""
+    path = parent / f"{prefix}{secrets.token_hex(6)}"
+    path.mkdir(mode=mode)
+    try:
+        with lock.hold(path / _RUN_LOCK):
+            yield path
+    finally:
+        shutil.rmtree(path, ignore_errors=True)
 
 
 def _cookie_copy_dir(cookies_path: Path) -> Path:
@@ -363,30 +386,30 @@ def _cookie_copy_dir(cookies_path: Path) -> Path:
 @contextmanager
 def _private_cookie_jar(cookies_path: Path | None) -> Iterator[Path | None]:
     """yt-dlp rewrites its ``--cookies`` jar on exit, so each run gets a
-    private 0600 copy in a 0700 folder beside the canonical jar, deleted
-    afterwards (or swept by a later run if this process is killed first).
-    ``save_cookies`` replaces the canonical file atomically, so a plain read
-    is consistent."""
-    data: bytes | None = None
-    if cookies_path is not None:
-        try:
-            data = cookies_path.read_bytes()
-        except (FileNotFoundError, IsADirectoryError):
-            pass
-    if cookies_path is None or data is None:
+    private 0600 copy in its own run folder, inside a 0700 folder beside the
+    canonical jar, deleted afterwards (or swept by a later run, jar or not,
+    if this process is killed first). ``save_cookies`` replaces the
+    canonical file atomically, so a plain read is consistent."""
+    if cookies_path is None:
         yield None
         return
     copies = _cookie_copy_dir(cookies_path)
-    copies.mkdir(mode=0o700, exist_ok=True)
-    _sweep_orphans(copies, f"{_COOKIE_COPY_PREFIX}*")
-    fd, name = tempfile.mkstemp(prefix=_COOKIE_COPY_PREFIX, suffix=".txt", dir=copies)
-    copy = Path(name)
+    if copies.is_dir():
+        _sweep_orphans(copies, f"{_COOKIE_COPY_PREFIX}*")
+    data: bytes | None = None
     try:
-        with os.fdopen(fd, "wb") as fh:
+        data = cookies_path.read_bytes()
+    except (FileNotFoundError, IsADirectoryError):
+        pass
+    if data is None:
+        yield None
+        return
+    copies.mkdir(mode=0o700, exist_ok=True)
+    with _run_folder(copies, _COOKIE_COPY_PREFIX, mode=0o700) as run:
+        copy = run / "cookies.txt"
+        with os.fdopen(os.open(copy, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as fh:
             fh.write(data)
         yield copy
-    finally:
-        copy.unlink(missing_ok=True)
 
 
 def _redact_proxy(cfg: HuntarrConfig, text: str) -> str:
@@ -904,10 +927,10 @@ def download_album(
             timeout_s, capped = budget, True
 
     _sweep_orphans(drop, f"{_STAGING_PREFIX}*")
-    staging = drop / f"{_STAGING_PREFIX}{secrets.token_hex(6)}"
+    staging_folder = ExitStack()
     try:
-        staging.mkdir(parents=True, exist_ok=False)
-    except OSError as exc:
+        staging = staging_folder.enter_context(_run_folder(drop, _STAGING_PREFIX, mode=0o777))
+    except (OSError, lock.LockBusy) as exc:
         raise YtMusicDeferred(f"could not create a staging folder in {drop}: {exc}") from exc
 
     sleep_s = max(0.0, float(cfg.ytmusic_sleep_seconds))
@@ -977,6 +1000,8 @@ def download_album(
 
         # Atomically expose the finished album folder to beets' watcher
         os.replace(str(staging), str(final_dir))
+        with suppress(OSError):
+            (final_dir / _RUN_LOCK).unlink()
         return YtGrabResult(
             playlist_id=candidate.playlist_id,
             artist=eff_artist,
@@ -988,8 +1013,6 @@ def download_album(
             format_note=fmt_note,
         )
     except OSError as exc:
-        shutil.rmtree(staging, ignore_errors=True)
         raise YtMusicError(f"could not finish the downloaded album locally: {exc}") from exc
-    except BaseException:
-        shutil.rmtree(staging, ignore_errors=True)
-        raise
+    finally:
+        staging_folder.close()
