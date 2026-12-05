@@ -294,14 +294,14 @@ def run_pass(ctx: Ctx):
     if limit:
         flags += ["--limit", str(max(1, min(limit, 50)))]
     if ctx.bb("track") or flags:
-        from huntarr.jobs import huntarr_argv
+        from huntarr.jobs import PASS_EXCLUSIVE, huntarr_argv
 
         res = common.jobs(ctx.cfg).start_local(
             kind="huntarr",
             title="huntarr pass " + " ".join(flags),
             argv=huntarr_argv("pass", *flags),
             mode="run",
-            exclusive="huntarr-pass",
+            exclusive=PASS_EXCLUSIVE,
         )
         if not res["ok"]:
             return ctx.json(409, {"error": res["error"], "detail": res["error"]})

@@ -62,6 +62,9 @@ log = logging.getLogger("huntarr.jobs")
 BEETS_JOB_LOG_DIR = "/config/automation/logs/jobs"
 BEETS_JOB_PID_DIR = "/config/automation/state/jobs"
 
+# exclusive key of a UI-started `huntarr pass` job: it holds the pass lock
+PASS_EXCLUSIVE = "huntarr-pass"
+
 _KEEP_ROWS = 400
 _LOG_KEEP_DAYS = 14
 _MAX_CONCURRENT = {"beets": 3, "local": 2}
@@ -217,6 +220,16 @@ class Jobs:
 
     def running_count(self) -> int:
         return len(self.running())
+
+    def exclusive_running(self, key: str) -> bool:
+        """Whether a job holding the exclusive *key* is still running, by the
+        reconciler's own read-only probe. Settles nothing."""
+        c = _conn(self.db)
+        try:
+            rows = c.execute("SELECT * FROM jobs WHERE status='running'").fetchall()
+        finally:
+            c.close()
+        return any(_exclusive_key(r) == key and not self._probe(r)[0] for r in rows)
 
     def tail(self, job_id: str, lines: int = 200) -> dict | None:
         job = self.get(job_id)
