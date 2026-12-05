@@ -50,8 +50,13 @@ JOURNAL_NAME = "journal.jsonl"
 # A copy in progress sits beside its destination under this suffix, so a
 # copy cut short never sits at the destination and the next run can find it.
 PARTIAL_SUFFIX = ".huntarr-partial"
-# What identifies an album across a removal and its undo: beets reuses ids.
-_ALBUM_KEY = ("albumartist", "album", "added")
+# What finds an album again after a removal: beets reuses ids and lets tags
+# be edited, but keeps when it added an album, and which release it is. An
+# album with no added time falls back to its names.
+_ALBUM_IDENTITY = ("added", "mb_albumid")
+_ALBUM_NAMES = ("albumartist", "album", "added")
+# What an item's journal entry keeps of its album: enough for either key.
+_ALBUM_RECORD = ("albumartist", "album", "added", "mb_albumid")
 # Equal to huntarr.domain.AUDIO_EXTENSIONS (a test pins it): this helper runs
 # standalone inside the beets container, so it keeps its own copy.
 AUDIO_EXTS = frozenset({
@@ -604,6 +609,7 @@ def _remove_journaled(
     moved_bytes = 0
     touched_dirs: set[Path] = set()
 
+    album_cols = ", ".join(c for c in _ALBUM_RECORD if c in _columns(conn, "albums"))
     for idx, (iid, row) in enumerate(sorted(target_items.items()), 1):
         src_str = _dec(row["path"])
         src = Path(src_str)
@@ -618,9 +624,7 @@ def _remove_journaled(
                 _enc_row(a)
                 for a in conn.execute("SELECT key, value FROM item_attributes WHERE entity_id=?", (iid,))
             ]
-            album = conn.execute(
-                f"SELECT {', '.join(_ALBUM_KEY)} FROM albums WHERE id=?", (row["album_id"],)
-            ).fetchone()
+            album = conn.execute(f"SELECT {album_cols} FROM albums WHERE id=?", (row["album_id"],)).fetchone()
             journal.write({"op": "item", "item_id": iid, "src": src_str, "dst": str(dst),
                            "row": _enc_row(row), "attrs": attrs,
                            "album": _enc_row(album) if album else None})
@@ -701,11 +705,14 @@ def _remove_journaled(
     }
 
 
+def _columns(conn: sqlite3.Connection, table: str) -> list[str]:
+    return [r[1] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()]
+
+
 def _insert_row(conn: sqlite3.Connection, table: str, row_dict: dict) -> int:
     """Insert a removed row under its old id, or under a fresh one when a newer
     row has taken that id since. Never replaces a row. Returns the id used."""
-    cols = [r[1] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()]
-    vals = {c: row_dict[c] for c in cols if c in row_dict}
+    vals = {c: row_dict[c] for c in _columns(conn, table) if c in row_dict}
     if conn.execute(f"SELECT 1 FROM {table} WHERE id=?", (vals.get("id"),)).fetchone():
         del vals["id"]
     col_sql = ",".join(f'"{c}"' for c in vals)
@@ -725,6 +732,13 @@ def _holds_copy(path: Path, quarantined: Path) -> bool:
     return os.path.samefile(path, quarantined) or filecmp.cmp(path, quarantined, shallow=False)
 
 
+def _album_key(album: dict) -> tuple[str, ...]:
+    """The columns that find *album* (a row, or an item's record of one) again."""
+    if album.get("added"):
+        return tuple(c for c in _ALBUM_IDENTITY if c in album)
+    return _ALBUM_NAMES
+
+
 class _Refused(Exception):
     """An entry undo leaves where it is; ``kind`` is the Result counter it bumps."""
 
@@ -741,24 +755,28 @@ class _Undo:
         self._conn = conn
         self._item_paths = {_dec(p) for (p,) in conn.execute("SELECT path FROM items")}
         self._album_ids: dict[int, int] = {}     # removed album id -> id it is back under
+        self._waiting: dict[int, dict] = {}      # removed album id -> its entry, made with its first track back
         self.counts = {Result.FILES: 0, Result.ITEMS_RESTORED: 0, Result.ALBUMS_RESTORED: 0,
                        Result.CONFLICTS: 0, Result.MISSING: 0}
         self.problems: list[str] = []
 
     def replay(self, entries: dict) -> None:
+        with_tracks = {it["row"].get("album_id") for it in entries["items"]}
         for a in entries["albums"]:
-            self._attempt(f"album {a['album_id']}", self._album, a)
+            self._attempt(f"album {a['album_id']}", self._album, a, a["album_id"] in with_tracks)
         items = entries["items"]
         for idx, it in enumerate(items, 1):
             self._attempt(f"item {it['item_id']}", self._item, it)
             if idx % 20 == 0 or idx == len(items):
                 print(f"[{idx}/{len(items)}] restored {self.counts[Result.FILES]} files", flush=True)
+        for aid in self._waiting:
+            self.problems.append(f"album {aid}: not restored — none of its tracks came back")
         for ex in entries["extras"]:
             self._attempt(f"extra {ex['src']}", self._extra, ex)
 
-    def _attempt(self, label: str, step, entry: dict) -> None:
+    def _attempt(self, label: str, step, *args) -> None:
         try:
-            step(entry)
+            step(*args)
         except _Refused as exc:
             self.counts[exc.kind] += 1
             self.problems.append(f"{label}: {exc}")
@@ -788,41 +806,57 @@ class _Undo:
             self._conn.execute(f"INSERT INTO {table} (entity_id, key, value) VALUES (?, ?, ?)",
                                (entity_id, d["key"], d["value"]))
 
-    def _album(self, entry: dict) -> None:
-        row = _dec_row(entry["row"])
+    def _find_album(self, album: dict, removed_id: int) -> int | None:
+        """The id *album* (a row, or an item's record of one) has in beets now,
+        its old one first; None when it is not there."""
+        key = _album_key(album)
         found = self._conn.execute(
-            f"SELECT id FROM albums WHERE {' AND '.join(f'{c} IS ?' for c in _ALBUM_KEY)}"
+            f"SELECT id FROM albums WHERE {' AND '.join(f'{c} IS ?' for c in key)}"
             " ORDER BY id = ? DESC LIMIT 1",
-            (*(row.get(c) for c in _ALBUM_KEY), entry["album_id"]),
+            (*(album.get(c) for c in key), removed_id),
         ).fetchone()
-        if found:
-            aid = found[0]
+        return found[0] if found else None
+
+    def _album(self, entry: dict, has_tracks: bool) -> None:
+        aid = self._find_album(_dec_row(entry["row"]), entry["album_id"])
+        if aid is not None:
+            self._album_back(entry, aid)
+        elif has_tracks:        # made with the first of its tracks that comes back
+            self._waiting[entry["album_id"]] = entry
         else:
-            aid = _insert_row(self._conn, "albums", row)
-            self._insert_attrs("album_attributes", aid, entry.get("attrs"))
+            aid = self._insert_album(entry)
             self._conn.commit()
             self.counts[Result.ALBUMS_RESTORED] += 1
+            self._album_back(entry, aid)
+
+    def _insert_album(self, entry: dict) -> int:
+        aid = _insert_row(self._conn, "albums", _dec_row(entry["row"]))
+        self._insert_attrs("album_attributes", aid, entry.get("attrs"))
+        return aid
+
+    def _album_back(self, entry: dict, aid: int) -> None:
+        """*entry*'s album is in beets as *aid*: its tracks go there, its art back."""
         self._album_ids[entry["album_id"]] = aid
         if entry.get("art_src") and entry.get("art_dst"):
             self._restore_file(entry["art_src"], entry["art_dst"])
 
     def _album_for(self, entry: dict, row: dict) -> int | None:
         """The album id a restored item belongs under now: where its own album
-        came back, or the album it was taken from, if that is still the same."""
+        came back, or wherever the album it was taken from is now."""
         aid = row.get("album_id")
         if not aid or aid in self._album_ids:
             return self._album_ids.get(aid, aid)
-        now = self._conn.execute(
-            f"SELECT {', '.join(_ALBUM_KEY)} FROM albums WHERE id=?", (aid,)
-        ).fetchone()
-        if "album" in entry:        # journaled: the album as it was at removal (None: none)
-            then = entry["album"]
-            same = now == (tuple(_dec_row(then)[c] for c in _ALBUM_KEY) if then else None)
-        else:                       # recorded before the journal: only its id is known
-            same = now is not None
-        if not same:
-            raise _Refused(Result.CONFLICTS, f"its album {aid} is gone or is another album now")
-        return aid
+        if "album" not in entry:        # recorded before the journal: the id, and the track's own tags
+            now = self._conn.execute("SELECT albumartist, album FROM albums WHERE id=?", (aid,)).fetchone()
+            found = aid if now and tuple(now) == (row.get("albumartist"), row.get("album")) else None
+        elif entry["album"]:            # the album as it was at removal
+            found = self._find_album(_dec_row(entry["album"]), aid)
+        else:                           # it had no album row then: nor may another have its id now
+            found = None if self._conn.execute("SELECT 1 FROM albums WHERE id=?", (aid,)).fetchone() else aid
+        if found is None:
+            raise _Refused(Result.CONFLICTS, "its album is not in beets — undo the later removal that"
+                           f" took it first, or import it from {Path(entry['dst']).parent}")
+        return found
 
     def _item(self, entry: dict) -> None:
         # error: the run kept this row. Not moved (only in runs from before the
@@ -836,14 +870,22 @@ class _Undo:
                 self._restore_file(entry["src"], entry["dst"])
             return
         row = _dec_row(entry["row"])
-        row["album_id"] = self._album_for(entry, row)
+        album = self._waiting.get(row.get("album_id"))
+        if album is None:
+            row["album_id"] = self._album_for(entry, row)
         if entry["moved"]:
             self._restore_file(entry["src"], entry["dst"])
+        if album is not None:
+            row["album_id"] = self._insert_album(album)
         iid = _insert_row(self._conn, "items", row)
         self._insert_attrs("item_attributes", iid, entry.get("attrs"))
         self._conn.commit()
         self._item_paths.add(entry["src"])
         self.counts[Result.ITEMS_RESTORED] += 1
+        if album is not None:
+            del self._waiting[album["album_id"]]
+            self.counts[Result.ALBUMS_RESTORED] += 1
+            self._attempt(f"album {album['album_id']}", self._album_back, album, row["album_id"])
 
     def _extra(self, entry: dict) -> None:
         self._restore_file(entry["src"], entry["dst"])
