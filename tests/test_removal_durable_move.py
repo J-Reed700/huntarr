@@ -129,13 +129,15 @@ class DurableMoveTests(unittest.TestCase):
             return real(a, b, *args, **kw)
         return call
 
-    def _move(self, trace: _SyncTrace, *, cross_device: bool) -> None:
+    def _move(self, trace: _SyncTrace, *, cross_device: bool, hard_links: bool = True) -> None:
         with contextlib.ExitStack() as stack:
             for patch in trace.patches():
                 stack.enter_context(patch)
             if cross_device:
                 stack.enter_context(mock.patch("os.rename", self._across(os.rename)))
                 stack.enter_context(mock.patch("os.link", self._across(os.link)))
+            if not hard_links:
+                stack.enter_context(mock.patch("os.link", side_effect=OSError(errno.EPERM, "Operation not permitted")))
             library_remove._move_exact(self.src, self.dst)
 
     def _new_dirs(self) -> list[Path]:
@@ -157,8 +159,8 @@ class DurableMoveTests(unittest.TestCase):
         for d in self._new_dirs():
             self.assertLess(trace.index(("fsync", _inode(d))), gone,
                             f"B1: the source was unlinked before {d} was fsynced")
-        self.assertGreater(trace.index(("fsync", _inode(self.src.parent))), gone,
-                           "B1: the source's removal was never fsynced")
+        self.assertIn(("fsync", _inode(self.src.parent)), trace.calls[gone:],
+                      "B1: the source's removal was never fsynced")
 
     def test_a_same_filesystem_move_syncs_the_folders_it_created(self) -> None:
         """n1: a rename on one filesystem is on disk when the move returns,
@@ -169,6 +171,16 @@ class DurableMoveTests(unittest.TestCase):
         self.assertFalse(self.src.exists())
         for d in self._new_dirs():
             self.assertIn(("fsync", _inode(d)), trace.calls, f"n1: {d} was never fsynced")
+
+    def test_a_move_by_rename_syncs_both_folders(self) -> None:
+        """R3-n2, R3-m3 (D8): a rename takes the name out of the source's
+        folder and puts it in the destination's; both reach the disk."""
+        trace = _SyncTrace()
+        self._move(trace, cross_device=False, hard_links=False)
+
+        self.assertFalse(self.src.exists())
+        for d in [*self._new_dirs(), self.src.parent]:
+            self.assertIn(("fsync", _inode(d)), trace.calls, f"R3-m3: {d} was never fsynced after the rename")
 
     def test_a_move_never_replaces_a_file_that_appears_at_its_destination(self) -> None:
         """n2: a file created at the destination after any check the move made
@@ -416,6 +428,39 @@ class DurableRunTests(unittest.TestCase):
         self.assertEqual(rows_after_removal, [], "SR3: beets kept the rows of files that left")
         self.assertTrue(undone["ok"], f"SR3: {undone}")
         self.assertEqual([p.read_bytes() for _, p in self.tracks], [b"audio", b"audio"])
+
+    def test_the_journal_is_on_disk_before_its_first_record(self) -> None:
+        """R3-m3 (D9): a record synced into a journal whose own name is not
+        on disk yet can vanish with it; the run's folder is synced once the
+        journal exists, before any record is written."""
+        real_fsync, synced = os.fsync, []
+
+        def fsync(fd: int) -> None:
+            st = os.fstat(fd)
+            journal_made = any(self.lib.quarantine.glob(f"library_prune/*/{library_remove.JOURNAL_NAME}"))
+            synced.append(((st.st_dev, st.st_ino), journal_made))
+            real_fsync(fd)
+
+        with mock.patch("os.fsync", fsync):
+            _, res = self.lib.run("--artist=A", "--apply")
+
+        self.assertTrue(res["ok"], res)
+        journal = self.lib.manifest().parent / library_remove.JOURNAL_NAME
+        first_record = [inode for inode, _ in synced].index(_inode(journal))
+        self.assertIn((_inode(journal.parent), True), synced[:first_record],
+                      "R3-m3: the journal's first record was synced before the journal's name was")
+
+    def test_a_removal_drops_the_partial_a_killed_undo_left_in_its_folder(self) -> None:
+        """R3-m3 (P6): an undo killed mid-copy leaves a partial in the music
+        folder; the next removal from that folder drops it, rather than
+        sweeping it into quarantine with the album's leftovers."""
+        _, path = self.tracks[0]
+        library_remove._partial_of(path).write_bytes(b"aud")
+
+        _, res = self.lib.run("--artist=A", "--apply")
+
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(self._partials(), [], "R3-m3: a killed undo's partial outlived the next removal")
 
     def test_a_source_folder_that_fails_to_sync_does_not_fail_the_removal(self) -> None:
         """R3-n1: once a file's source is unlinked its move is done; a failed
