@@ -9,10 +9,9 @@ from __future__ import annotations
 
 import json
 import logging
-import re
 import time
 
-from huntarr import library, spgql
+from huntarr import domain, library, spgql
 from huntarr.config import HuntarrConfig
 from huntarr.lock import LockBusy, hold, is_locked
 from huntarr.spotify import (
@@ -226,17 +225,6 @@ def cooldown_remaining(state: HuntarrState) -> int:
 # --- stage runners -----------------------------------------------------------
 
 
-def compile_playlist_exclude(pattern: str) -> re.Pattern[str] | None:
-    """Compile HUNTARR_PLAYLIST_EXCLUDE; an invalid regex is logged and ignored."""
-    if not pattern:
-        return None
-    try:
-        return re.compile(pattern, re.IGNORECASE)
-    except re.error as exc:
-        log.warning("ignoring invalid HUNTARR_PLAYLIST_EXCLUDE regex %r: %s", pattern, exc)
-        return None
-
-
 def _run_paged_stage(
     ctx: _Ctx,
     *,
@@ -268,7 +256,7 @@ def _run_paged_stage(
 def _stage_playlists(ctx: _Ctx) -> None:
     job, state, cfg = ctx.job, ctx.state, ctx.cfg
     gen = job["gen"]
-    exclude = compile_playlist_exclude(cfg.playlist_exclude)
+    exclude = domain.compile_playlist_exclude(cfg.playlist_exclude)
     known = {r["spotify_id"]: r["track_count"] for r in state.playlists()}
 
     def _apply(items: list) -> None:

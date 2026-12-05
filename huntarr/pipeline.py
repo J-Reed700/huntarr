@@ -55,14 +55,6 @@ def _date_minus_days(days: int) -> str:
     return time.strftime("%Y-%m-%d", time.localtime(time.time() - days * 86_400))
 
 
-def _period_end(mb_date: str) -> str:
-    """Last day a year- or month-precision MusicBrainz date can mean
-    ("2026" -> "2026-12-31", "2026-09" -> "2026-09-31"), comparable as a
-    string with full dates."""
-    d = mb_date[:10]
-    return d + "0000-12-31"[len(d):]
-
-
 def _mb_release_after_follow(
     release_date: str,
     followed_date: str,
@@ -133,7 +125,7 @@ def watch_artists(
             if (
                 rtype in _CALENDAR_TYPES
                 and not secondary
-                and _period_end(rg["date"]) >= _date_minus_days(90)
+                and domain.period_end(rg["date"]) >= _date_minus_days(90)
             ):
                 state.upsert_calendar(
                     rg["rgid"],

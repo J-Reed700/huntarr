@@ -15,10 +15,9 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from huntarr.config import HuntarrConfig
-from huntarr.domain import norm_artist, normalize
+from huntarr.domain import compile_playlist_exclude, norm_artist, normalize
 from huntarr.lock import hold
 from huntarr.spotify import SpAlbum, SpPlaylist, SpTrack
-from huntarr.spsync import compile_playlist_exclude
 from huntarr.state import HuntarrState
 from huntarr.subsonic import HTTP_TIMEOUT, SubsonicClient, SubsonicError
 
