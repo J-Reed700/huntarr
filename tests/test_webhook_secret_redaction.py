@@ -90,6 +90,14 @@ class WebhookRedactionTests(unittest.TestCase):
             http.post("ntfy.sh/my-private-topic-77", data=b"x")
         self.assertNotIn("my-private-topic-77", str(caught.exception))
 
+    def test_schemeless_url_with_whitespace_is_redacted(self) -> None:
+        """SEC-6: requests strips the URL before echoing it; redaction must match."""
+        with HttpSession() as http, self.assertRaises(HttpError) as caught:
+            http.post("  ntfy.sh/my-private-topic-77\n", data=b"x")
+        self.assertNotIn(
+            "my-private-topic-77", str(caught.exception), "SEC-6: padded scheme-less URL echoed"
+        )
+
     def test_subsonic_errors_rely_on_shared_redaction(self) -> None:
         """SEC-6: subsonic auth params stay out of errors via the shared redaction."""
         with (

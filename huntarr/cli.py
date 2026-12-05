@@ -249,7 +249,7 @@ def cmd_user(cfg: HuntarrConfig, args: argparse.Namespace) -> int:
     def read_pw() -> str:
         # Never from argv: the command line is visible to every local user.
         if args.password_stdin:
-            return sys.stdin.readline().rstrip("\n")
+            return sys.stdin.readline().rstrip("\r\n")
         if sys.stdin.isatty():
             a = getpass.getpass("password: ")
             b = getpass.getpass("again: ")

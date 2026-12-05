@@ -103,6 +103,15 @@ class CliPasswordInputTests(unittest.TestCase):
         self.assertEqual((rc_add, rc_pw), (0, 0), "SEC-12: --password-stdin unsupported")
         self.assertTrue(self._pw_ok("alice", "Passw0rd-two"))
 
+    def test_password_stdin_strips_a_crlf_line_ending(self) -> None:
+        """SEC-12: a CRLF-terminated line (Windows pipe) is read without its \\r."""
+        rc = self._run(
+            ["user", "add", "alice", "--role", "admin", "--password-stdin"],
+            _Stdin("Passw0rd-crlf\r\n", tty=False),
+        )
+        self.assertEqual(rc, 0, "SEC-12: CRLF-terminated --password-stdin line refused")
+        self.assertTrue(self._pw_ok("alice", "Passw0rd-crlf"))
+
     def test_tty_prompts_with_getpass_twice(self) -> None:
         """SEC-12: on a terminal the password comes from getpass (typed twice)."""
         with mock.patch("huntarr.cli.getpass.getpass", side_effect=["Passw0rd-tty", "Passw0rd-tty"]) as gp:
