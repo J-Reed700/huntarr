@@ -51,7 +51,7 @@ def _candidate() -> ytmusic.YtAlbumCandidate:
         browse_id="MPREb_t",
         playlist_id=PLAYLIST_ID,
         title="Album",
-        artist="Artist",
+        credits=("Artist",),
         year=2024,
         track_count=2,
         kind="album",
@@ -238,7 +238,7 @@ class YtMusicTimeoutBackoffTests(unittest.TestCase):
             browse_id="MPREb_t",
             playlist_id=PLAYLIST_ID,
             title="Ю" * 120,
-            artist="Ж" * 120,
+            credits=("Ж" * 120,),
             year=2024,
             track_count=1,
             kind="album",
@@ -345,7 +345,7 @@ class YtMusicTimeoutBackoffTests(unittest.TestCase):
             from huntarr import ytmusic
             from huntarr.config import HuntarrConfig
             ytmusic.download_album(HuntarrConfig.from_env(), ytmusic.YtAlbumCandidate(
-                browse_id="MPREb_t", playlist_id={PLAYLIST_ID!r}, title="Album", artist="Artist",
+                browse_id="MPREb_t", playlist_id={PLAYLIST_ID!r}, title="Album", credits=("Artist",),
                 year=2024, track_count=2, kind="album",
                 url="https://music.youtube.com/playlist?list={PLAYLIST_ID}", score=95.0))
             """

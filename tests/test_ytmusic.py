@@ -80,7 +80,7 @@ class YtMusicTests(unittest.TestCase):
         exact = ytmusic.score_album_match(
             "LustSickPuppy",
             "SHAKER",
-            "LustSickPuppy",
+            ("LustSickPuppy",),
             "SHAKER",
             want_year=2025,
             cand_year=2025,
@@ -91,15 +91,15 @@ class YtMusicTests(unittest.TestCase):
 
         # Rejects karaoke / slowed+reverb / wrong artist / bad track ratio
         self.assertEqual(
-            ytmusic.score_album_match("Ashnikko", "DEMIDEVIL", "Ashnikko", "DEMIDEVIL (Slowed + Reverb)"),
+            ytmusic.score_album_match("Ashnikko", "DEMIDEVIL", ("Ashnikko",), "DEMIDEVIL (Slowed + Reverb)"),
             0.0,
         )
         self.assertEqual(
-            ytmusic.score_album_match("Ashnikko", "DEMIDEVIL", "Karaoke Stars", "DEMIDEVIL"),
+            ytmusic.score_album_match("Ashnikko", "DEMIDEVIL", ("Karaoke Stars",), "DEMIDEVIL"),
             0.0,
         )
         self.assertEqual(
-            ytmusic.score_album_match("Eidola", "Eviscerate", "Eidola", "Eviscerate", expected_tracks=13, cand_tracks=1),
+            ytmusic.score_album_match("Eidola", "Eviscerate", ("Eidola",), "Eviscerate", expected_tracks=13, cand_tracks=1),
             0.0,
         )
 
@@ -208,7 +208,7 @@ class YtMusicTests(unittest.TestCase):
                 browse_id="MPREb_1",
                 playlist_id="OLAK5uy_abc12345",
                 title="SHAKER",
-                artist="LustSickPuppy",
+                credits=("LustSickPuppy",),
                 year=2025,
                 track_count=1,
                 kind="single",
@@ -266,7 +266,7 @@ class YtMusicTests(unittest.TestCase):
                     browse_id="MPREb_1",
                     playlist_id="OLAK5uy_eidola01",
                     title="Damballah",
-                    artist="Eidola",
+                    credits=("Eidola",),
                     year=2025,
                     track_count=2,
                     kind="single",
