@@ -243,6 +243,23 @@ class DurableMoveTests(unittest.TestCase):
         self.assertEqual(self.dst.read_bytes(), b"audio" * 1000)
         self.assertFalse(self.src.exists())
 
+    def test_a_folder_that_fails_to_sync_keeps_the_source(self) -> None:
+        """SR3: only a filesystem that cannot fsync a directory at all is let
+        off; a folder whose sync fails (EIO) fails the move, source kept."""
+        real_fsync = os.fsync
+
+        def failing_dir_fsync(fd: int) -> None:
+            if stat.S_ISDIR(os.fstat(fd).st_mode):
+                raise OSError(errno.EIO, os.strerror(errno.EIO))
+            real_fsync(fd)
+
+        with mock.patch("os.fsync", failing_dir_fsync), \
+                self.assertRaises(OSError, msg="SR3: a folder that failed to sync was taken as synced"):
+            library_remove._move_exact(self.src, self.dst)
+
+        self.assertEqual(self.src.read_bytes(), b"audio" * 1000, "SR3: the source went with its copy unsynced")
+        self.assertFalse(self.dst.exists())
+
 
 class DurableRunTests(unittest.TestCase):
     def setUp(self) -> None:

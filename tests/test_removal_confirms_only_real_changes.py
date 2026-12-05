@@ -97,9 +97,17 @@ class ConfirmsOnlyRealChangesTests(_RemovalOfA):
 
 
 class KilledRunTests(_RemovalOfA):
-    def _killed_at_first_move(self, plan: dict, started: dict, *target: str) -> None:
-        with mock.patch.object(library_remove, "_move_exact", side_effect=KeyboardInterrupt), \
-                self.assertRaises(KeyboardInterrupt):
+    def _killed_at_move(self, n: int, plan: dict, started: dict, *target: str) -> None:
+        """Run the removal of *target*, killed as its *n*-th move starts."""
+        real_move, moves = library_remove._move_exact, []
+
+        def move(src: Path, dst: Path) -> None:
+            moves.append(src)
+            if len(moves) == n:
+                raise KeyboardInterrupt
+            real_move(src, dst)
+
+        with mock.patch.object(library_remove, "_move_exact", move), self.assertRaises(KeyboardInterrupt):
             self.lib.run(*target, "--apply", "--job-id", started["job_id"],
                          "--expect-fingerprint", plan["fingerprint"])
 
@@ -108,7 +116,7 @@ class KilledRunTests(_RemovalOfA):
         run killed between the two left a record of a track beets still has;
         only a track whose row the run dropped counts as removed."""
         plan, started = self._start()
-        self._killed_at_first_move(plan, started, "--artist=A")
+        self._killed_at_move(1, plan, started, "--artist=A")
         self.assertEqual(len(self.lib.sql("SELECT id FROM items")), 2, "the run changed beets")
 
         self._finalize(started, "killed", -9, None)
@@ -120,12 +128,33 @@ class KilledRunTests(_RemovalOfA):
         art moves: a killed run's album counts only once its row is gone."""
         empty = self.lib.add_album("A", "Empty", art=b"jpeg")
         plan, started = self._start(album_ids=[empty])
-        self._killed_at_first_move(plan, started, f"--album-id={empty}")
+        self._killed_at_move(1, plan, started, f"--album-id={empty}")
         self.assertEqual(self.lib.sql("SELECT id FROM albums WHERE id=?", (empty,)), [(empty,)])
 
         self._finalize(started, "killed", -9, None)
 
         self._assert_compensated()
+
+    def test_a_run_killed_after_a_track_left_beets_is_confirmed_incomplete(self) -> None:
+        """m4 (SR1): the other side: a run killed after it dropped a track's
+        row did remove it, RESULT or not; its effects land, marked incomplete."""
+        plan, started = self._start()
+        self._killed_at_move(2, plan, started, "--artist=A")
+        self.assertEqual(len(self.lib.sql("SELECT id FROM items")), 1, "the first track did not leave beets")
+
+        self._finalize(started, "killed", -9, None)
+
+        with HuntarrState(self.cfg.state_db) as st:
+            kinds = {e["kind"] for e in st.events(20)}
+            followed = [r["name"] for r in st.followed_artists()]
+            want = st._conn.execute("SELECT status FROM wants WHERE spotify_album_id='k1'").fetchone()[0]
+        self.assertLessEqual({"removed", "removal_incomplete"}, kinds,
+                             f"SR1: a killed run that removed a track was not confirmed: {kinds}")
+        self.assertNotIn("removal_failed", kinds)
+        self.assertEqual(followed, [], "SR1: a killed run that removed a track left the artist followed")
+        self.assertNotEqual(want, "wanted", "SR1: a killed run that removed a track put its wants back")
+        self.assertTrue(blocklist.blocked_set(["A"], self.cfg), "SR1: a killed run that removed a track"
+                        " left the artist off the blocklist")
 
 
 if __name__ == "__main__":
