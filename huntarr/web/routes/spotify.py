@@ -438,53 +438,6 @@ def playlist_forget(ctx: Ctx):
 
 # ---- auth ----------------------------------------------------------------
 
-@get("/api/settings", role="operator")
-def settings(ctx: Ctx):
-    cfg = ctx.cfg
-    last_sync = None
-    try:
-        hb = json.loads((cfg.state_dir / "heartbeat.json").read_text(encoding="utf-8"))
-        if isinstance(hb, dict):
-            last_sync = hb.get("sync")
-    except (OSError, ValueError):
-        pass
-    has_spdc = False
-    try:
-        tok = json.loads(cfg.token_file.read_text(encoding="utf-8"))
-        if isinstance(tok, dict):
-            has_spdc = bool(tok.get("sp_dc"))
-    except (OSError, ValueError):
-        pass
-    return ctx.json(
-        200,
-        {
-            "spotify": {
-                "creds_set": bool(cfg.spotify_client_id and cfg.spotify_client_secret),
-                "connected": cfg.spotify_configured,
-                "cookie_auth": has_spdc,
-                "last_sync": last_sync,
-                "proxy": bool(cfg.spotify_proxy),
-            },
-            "navidrome": {
-                "configured": bool(cfg.navidrome_user),
-                "url": cfg.navidrome_url,
-            },
-            "slskd": {"configured": cfg.slskd_configured, "url": cfg.slskd_url},
-            "prowlarr": {"configured": cfg.prowlarr_configured},
-            "audiomuse": {"configured": bool(cfg.audiomuse_token)},
-            "webhook": bool(cfg.webhook_url),
-            "ui_token": bool(cfg.ui_token),
-            "console": cfg.beets_console_available,
-            "paths": {
-                "state": str(cfg.state_dir),
-                "beets_db": str(cfg.beets_db),
-                "automation": str(cfg.beets_automation_dir),
-                "music_root": str(cfg.music_root),
-                "quarantine": str(cfg.quarantine_dir),
-            },
-        },
-    )
-
 
 @post("/api/spotify/spdc", audit=False)
 def spdc(ctx: Ctx):

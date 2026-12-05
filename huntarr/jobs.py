@@ -47,7 +47,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Callable
 
-from huntarr import config as huntarr_config, db as huntarr_db
+from huntarr import config as huntarr_config, db as huntarr_db, proc_registry
 from huntarr.config import HuntarrConfig
 from huntarr.dockerctl import DockerClient, DockerError
 from huntarr.domain import tail_file
@@ -591,6 +591,7 @@ class Jobs:
                                         stdin=subprocess.DEVNULL,
                                         start_new_session=True)
                 _local_procs[job_id] = proc
+            proc_registry.register(proc, tag=("local_job", job_id))
             job = self._activate_reservation(job_id, pid=proc.pid)
         except OSError as exc:
             if fh is not None:
@@ -600,6 +601,8 @@ class Jobs:
                     pass
             with _lock:
                 _local_procs.pop(job_id, None)
+            if proc is not None:
+                proc_registry.unregister(proc)
             self._release_reservation(job_id)
             return {"ok": False, "error": f"spawn failed: {exc}"}
         except BaseException:
@@ -610,12 +613,14 @@ class Jobs:
                     pass
                 try:
                     proc.wait(timeout=2)
-                except Exception:
+                except (OSError, subprocess.SubprocessError) as exc:
+                    log.debug("local job %s terminate wait failed: %s", job_id, exc)
                     try:
                         proc.kill()
                         proc.wait(timeout=1)
-                    except Exception:
-                        pass
+                    except (OSError, subprocess.SubprocessError) as kexc:
+                        log.debug("local job %s kill wait failed: %s", job_id, kexc)
+                proc_registry.unregister(proc)
             if fh is not None:
                 try:
                     fh.close()
@@ -643,12 +648,13 @@ class Jobs:
             c = _conn(self.db)
             try:
                 settled = self._settle(c, job_id, self._status_for(rc), rc)
-            except Exception:
+            except sqlite3.Error:
                 log.exception("failed settling local job %s", job_id)
             finally:
                 c.close()
             with _lock:
                 _local_procs.pop(job_id, None)
+            proc_registry.unregister(proc)
             if settled:
                 done_job = self._fetch(job_id)
                 if done_job:

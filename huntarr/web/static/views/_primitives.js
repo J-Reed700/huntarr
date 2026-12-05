@@ -1,0 +1,156 @@
+/* Shared UI primitives, badges, tabs, inputs, and job-waiter helper. */
+import { api, h, clear, fmt, toast, confirm, artUrl, libArtUrl, sel, setQuery, onCleanup } from "../app.js";
+
+export const quoteArg = (a) => (a === "" || /[\s"'\\]/.test(a)) ? JSON.stringify(a) : a;
+export const coverArtUrl = (a) => (a.has_art && (a.id || a.album_id)) ? libArtUrl(a.id || a.album_id) : (a.rgid ? artUrl(a.rgid) : "");
+
+export function statCard(k, v, d, hrefOrClick, cls = "") {
+  const attrs = typeof hrefOrClick === "function" ? { class: "stat " + cls, onClick: hrefOrClick } : { class: "stat " + cls, href: hrefOrClick };
+  return h(typeof hrefOrClick === "function" ? "div" : "a", attrs, h("div", { class: "k" }, k), h("div", { class: "v" }, v), d ? h("div", { class: "d" }, d) : null);
+}
+
+export function debouncedInput({ placeholder = "", value = "", delay = 300, cls = "input", type = "search", onInput, style, ...rest } = {}) {
+  let timer = null;
+  onCleanup(() => clearTimeout(timer));
+  const inp = h("input", { class: cls, type, placeholder, value, enterkeyhint: "search", style, ...rest });
+  inp.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(() => onInput(inp.value.trim()), delay); });
+  return inp;
+}
+
+export function createTabs(defs, initialTab, onSwitch, { switchQuery = {} } = {}) {
+  let tab = defs.some(([k]) => k === initialTab) ? initialTab : defs[0][0];
+  let tabGen = 0, stopSubPoll = null, lastCounts = null;
+  const el = h("div", { class: "tabs" });
+  const out = h("div", {});
+  const clearPoll = () => { if (stopSubPoll) { stopSubPoll(); stopSubPoll = null; } };
+  onCleanup(clearPoll);
+  const buttons = new Map();
+  const badges = new Map();
+  for (const [k, l] of defs) {
+    const badge = h("span", { class: "n" });
+    badge.hidden = true;
+    const btn = h("button", { class: k === tab ? "active" : "", onClick: () => switchTo(k) }, l, badge);
+    buttons.set(k, btn);
+    badges.set(k, badge);
+    el.appendChild(btn);
+  }
+  const paint = (counts) => {
+    if (counts !== undefined) lastCounts = counts;
+    for (const [k] of defs) {
+      buttons.get(k).classList.toggle("active", k === tab);
+      const n = lastCounts && lastCounts[k] !== undefined && lastCounts[k] !== null ? lastCounts[k] : null;
+      const badge = badges.get(k);
+      if (n !== null) { badge.textContent = fmt.num(n); badge.hidden = false; }
+      else { badge.textContent = ""; badge.hidden = true; }
+    }
+  };
+  const go = () => {
+    clearPoll();
+    sel.clear();
+    const myGen = ++tabGen;
+    const alive = () => myGen === tabGen && out.isConnected;
+    return onSwitch(tab, { alive, out, setPoll: (fn) => { clearPoll(); stopSubPoll = fn; } });
+  };
+  const switchTo = (k, extraQuery = {}) => {
+    if (!defs.some(([id]) => id === k)) return;
+    tab = k;
+    setQuery({ ...switchQuery, tab, ...extraQuery });
+    paint();
+    go();
+  };
+  paint();
+  return { el, out, get tab() { return tab; }, paint, go, switchTo };
+}
+
+export async function confirmBeetsRun(body, label = "Run") {
+  let res;
+  try {
+    res = await api("/api/beets/run", body);
+  } catch (e) {
+    if (e.status === 409 && e.data?.needs_confirm) {
+      const n = e.data.count;
+      if (!(await confirm({ title: `${label}: ${fmt.num(n)} rows?`, body: `This will touch ${fmt.num(n)} rows in beets. Confirm to run.`, ok: "Run", danger: true, typed: n > 50 ? String(n) : "" }))) return null;
+      res = await api("/api/beets/run", { ...body, confirm_count: n });
+    } else throw e;
+  }
+  return res;
+}
+
+export async function queueDownload({ title, item_ids = [], album_ids = [], artists = [] }) {
+  const est = await api("/api/downloads/estimate", { item_ids, album_ids, artists });
+  if (!est.count) { toast("Nothing on disk to download", "warn"); return null; }
+  if (est.bytes > est.max_bundle_bytes) { toast(`${fmt.bytes(est.bytes)} exceeds the ${fmt.bytes(est.max_bundle_bytes)} bundle cap — split the selection`, "bad", 6000); return null; }
+  const r = await api("/api/downloads", { title, item_ids, album_ids, artists });
+  if (!r.ok) { toast(r.error, "bad"); return null; }
+  toast(h("span", {}, `Bundling ${fmt.num(est.count)} files · ${fmt.bytes(est.bytes)} — `, h("a", { href: "#/downloads", class: "acc" }, "open Downloads")), "ok", 6000);
+  return r.bundle;
+}
+
+export const statusBadge = (s) => h("span", { class: "badge " + s }, s);
+export const modeBadge = (m) => h("span", { class: "badge " + (m === "apply" ? "warn" : m === "dry-run" ? "info" : "dim") }, m);
+
+export function covBar(have, expected, { cls = "" } = {}) {
+  if (!expected) return h("span", { class: "cov muted" }, `${have} tracks`);
+  const p = Math.min(1, have / expected);
+  return h("span", { class: "cov " + cls }, h("span", { class: "progress " + (p >= 1 ? "good" : p >= .5 ? "warn" : "bad") }, h("div", { style: { width: (p * 100) + "%" } })), `${have}/${expected}`);
+}
+
+export function qualityBadge(a) {
+  const share = a.lossless_share ?? (a.tracks ? (a.lossless || 0) / a.tracks : 0);
+  const cls = share >= 1 ? "ok" : share > 0 ? "warn" : "dim";
+  const label = share >= 1 ? "lossless" : share > 0 ? `${Math.round(share * 100)}% lossless` : (a.formats || "lossy").toLowerCase();
+  const extra = a.max_bitdepth && a.max_bitdepth > 16 ? ` · ${a.max_bitdepth}-bit` : "";
+  return h("span", { class: "badge " + cls }, label + extra);
+}
+
+export function ownedBadge(x) {
+  if (x.owned) return h("span", { class: "badge ok", title: "in your beets library" }, "Owned", x.have ? ` · ${x.have}` : "");
+  if (x.have) return h("span", { class: "badge warn", title: "partial — request completes the gap" }, `${x.have}/${x.expected || "?"}`);
+  return null;
+}
+
+export const field = (label, input, hint) => h("div", { class: "field" }, h("label", {}, label), input, hint ? h("div", { class: "hint" }, hint) : null);
+
+export function logView(text, { tall = false } = {}) {
+  const el = h("pre", { class: "log" + (tall ? " tall" : "") });
+  setLog(el, text);
+  return el;
+}
+
+export function setLog(el, text) {
+  clear(el);
+  for (const line of (text || "").split("\n")) {
+    let cls = "";
+    if (/\b(ERROR|CRITICAL|Traceback|exit=[1-9])/.test(line)) cls = "err";
+    else if (/\bWARN/i.test(line)) cls = "warn";
+    else if (/\b(imported successfully|exit=0|done|✓)/.test(line)) cls = "ok";
+    else if (line.startsWith("#")) cls = "meta";
+    el.appendChild(h("div", { class: cls }, line));
+  }
+}
+
+export function waitForJob(id, { every = 2000, maxMs = 3_600_000 } = {}) {
+  const t0 = Date.now();
+  let stopped = false, timer = null, errs = 0;
+  return new Promise((resolve) => {
+    const cancel = () => { stopped = true; clearTimeout(timer); resolve(null); };
+    onCleanup(cancel);
+    const tick = async () => {
+      if (stopped) return;
+      let r = null;
+      try {
+        r = await api(`/api/library/job_result?id=${encodeURIComponent(id)}`);
+        errs = 0;
+      } catch (e) {
+        if (e.status === 401 || e.status === 403 || e.status === 404 || ++errs >= 3) {
+          return resolve({ job: {}, result: null });
+        }
+      }
+      if (stopped) return;
+      if (r && r.job && r.job.status !== "running") return resolve(r);
+      if (Date.now() - t0 > maxMs) return resolve(r || { job: {}, result: null });
+      timer = setTimeout(tick, document.hidden ? every * 3 : every);
+    };
+    tick();
+  });
+}

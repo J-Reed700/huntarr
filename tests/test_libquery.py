@@ -162,6 +162,57 @@ class LibqueryTests(unittest.TestCase):
         assert tr is not None
         self.assertFalse(tr["exists"])
 
+    def test_schema_safe_without_disctotal_column(self):
+        legacy_db = Path(self.tmp.name) / "legacy_beets.db"
+        conn = sqlite3.connect(legacy_db)
+        conn.executescript("""
+            CREATE TABLE albums (
+                id INTEGER PRIMARY KEY, albumartist TEXT, albumartist_sort TEXT,
+                album TEXT, year INTEGER, original_year INTEGER, genre TEXT,
+                albumtype TEXT, albumstatus TEXT, albumdisambig TEXT, catalognum TEXT,
+                mb_releasegroupid TEXT, mb_albumid TEXT, mb_albumartistid TEXT,
+                comp INTEGER, label TEXT, country TEXT, artpath BLOB, added REAL
+            );
+            CREATE TABLE items (
+                id INTEGER PRIMARY KEY, album_id INTEGER, artist TEXT, albumartist TEXT,
+                title TEXT, disc INTEGER, track INTEGER, tracktotal INTEGER,
+                length REAL, bitrate INTEGER, format TEXT, samplerate INTEGER,
+                bitdepth INTEGER, channels INTEGER, genre TEXT, bpm INTEGER,
+                initial_key TEXT, mb_trackid TEXT, mb_albumid TEXT,
+                acoustid_id TEXT, acoustid_fingerprint TEXT,
+                path BLOB, added REAL, comments TEXT, lyrics TEXT, mtime REAL
+            );
+        """)
+        conn.execute(
+            "INSERT INTO albums VALUES (1, 'Legacy Artist', 'Legacy Artist', 'Old Album', 2015, 2015,"
+            " 'Rock', 'album', '', '', '', 'rg-leg', 'mb-leg', 'aa-leg', 0, '', '', X'', 1000.0)"
+        )
+        conn.execute(
+            "INSERT INTO items VALUES (1, 1, 'Legacy Artist', 'Legacy Artist', 'Track 1', 1, 1, 5,"
+            " 200.0, 900000, 'FLAC', 44100, 16, 2, 'Rock', 120, 'C', 'mb1', 'mb-leg', '', '', ?, 1000.0, '', '', 1000.0)",
+            (b"/merged/Artist/01.flac",),
+        )
+        conn.commit()
+        conn.close()
+
+        leg_cfg = SimpleNamespace(
+            beets_db=legacy_db,
+            music_root=self.root,
+            quarantine_dir=self.q,
+            owned_coverage=0.8,
+        )
+        self.assertEqual(libquery.overview(leg_cfg)["incomplete_albums"], 1)
+        self.assertEqual(libquery.albums(leg_cfg, filt="incomplete")["total"], 1)
+        self.assertEqual(libquery.albums(leg_cfg, filt="multidisc")["total"], 0)
+        self.assertEqual(libquery.artists(leg_cfg, filt="incomplete")["total"], 1)
+        self.assertIsNotNone(libquery.album(leg_cfg, 1))
+        self.assertIsNotNone(libquery.artist(leg_cfg, "Legacy Artist"))
+        self.assertEqual(libquery.junk(leg_cfg)["albums"]["incomplete"], 1)
+        self.assertEqual(len(libquery.gap_rows(leg_cfg)), 1)
+        rows = libquery.download_selection_rows(leg_cfg, album_ids=[1])
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["disctotal"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()
