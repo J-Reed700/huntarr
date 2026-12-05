@@ -19,6 +19,7 @@ from huntarr.state import HuntarrState
 WRONG_ARTIST = [
     ("Red Hot Chili Peppers", "Simply Red"),
     ("Air", "Fairground Attraction"),
+    ("The The", "The Beatles"),
 ]
 SAME_ARTIST = [
     ("The Beatles", "Beatles"),
@@ -26,6 +27,7 @@ SAME_ARTIST = [
     ("Calvin Harris feat. Rihanna", "Calvin Harris"),
     ("Calvin Harris", "Calvin Harris feat. Rihanna"),
     ("R.E.M.", "REM"),
+    ("The The", "The The"),
 ]
 
 
