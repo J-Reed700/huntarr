@@ -48,8 +48,9 @@ _DEFAULT_TRUSTED_PROXIES = (
     "192.168.0.0/16",
 )
 _DEFAULT_BACKOFF = (86_400, 259_200, 604_800)
-_TRUE_WORDS = frozenset({"1", "true", "yes", "on"})
-_FALSE_WORDS = frozenset({"0", "false", "no", "off"})
+# Yes/no words for boolean settings, matched case-insensitively; env vars and web forms share them.
+TRUE_WORDS = frozenset({"1", "true", "yes", "on", "y", "enable", "enabled"})
+FALSE_WORDS = frozenset({"0", "false", "no", "off", "n", "disable", "disabled"})
 _CONVENTIONAL_QUARANTINE = Path("/quarantine")
 
 _WRITE_LOCK = threading.Lock()
@@ -68,7 +69,7 @@ def _env_str(name: str, default: str) -> str:
 
 
 def _rejected(name: str, raw: str, problem: str, default: Any) -> None:
-    log.warning("%s=%r ignored (%s); using the default %r", name, raw, problem, default)
+    log.warning("%s=%r ignored (%s); using the built-in default %r", name, raw, problem, default)
 
 
 def _env_int(name: str, default: int, minimum: int, maximum: int) -> int:
@@ -106,9 +107,9 @@ def _env_bool(name: str, default: bool) -> bool:
     if not raw:
         return default
     word = raw.lower()
-    if word in _TRUE_WORDS or word in _FALSE_WORDS:
-        return word in _TRUE_WORDS
-    _rejected(name, raw, "not one of 1/0, true/false, yes/no, on/off", default)
+    if word in TRUE_WORDS or word in FALSE_WORDS:
+        return word in TRUE_WORDS
+    _rejected(name, raw, "not a yes/no word", default)
     return default
 
 
@@ -792,7 +793,9 @@ class HuntarrConfig:
 
 
 __all__ = [
+    "FALSE_WORDS",
     "HuntarrConfig",
+    "TRUE_WORDS",
     "beets_automation_dir_str",
     "beets_exec_user_str",
     "beets_job_script",
