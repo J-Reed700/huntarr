@@ -9,10 +9,12 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 import unittest
+from pathlib import Path
 from unittest import mock
 
-from huntarr import mb
+from huntarr import http_client, mb
 from huntarr.config import clear_config_cache
 
 # One MB request in a fresh process; prints the seconds it was told to wait.
@@ -76,6 +78,17 @@ class MusicBrainzCrossProcessLimiterTests(unittest.TestCase):
         mb._client.limiter.push_back(20.0)
         waited = self._child_wait()
         self.assertGreaterEqual(waited, 19.0, "OPS-9: another process ignored MusicBrainz's Retry-After")
+
+    def test_slot_far_beyond_any_retry_after_is_stale(self) -> None:
+        """Review D-14: MusicBrainz's Retry-After is capped at 30 s, so a slot
+        more than a minute ahead was written before a reboot restarted the
+        monotonic clock; it is dropped rather than stalling every request."""
+        slot = Path(self._td.name) / "mb_rate.slot"
+        slot.write_text(repr(time.monotonic() + 120.0), encoding="ascii")
+        slept: list[float] = []
+        with mock.patch("huntarr.http_client.time.sleep", side_effect=slept.append):
+            http_client.SharedRateLimiter(mb._MIN_INTERVAL, lambda: slot).acquire()
+        self.assertLess(sum(slept), 2.0, "D-14: a stale slot two minutes ahead stalled MusicBrainz")
 
 
 if __name__ == "__main__":

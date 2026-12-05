@@ -143,8 +143,9 @@ class RateLimiter:
 
 
 # A shared slot further ahead than this was written before a reboot
-# restarted the monotonic clock; it is discarded.
-_SHARED_SLOT_MAX_AHEAD_S = 300.0
+# restarted the monotonic clock; it is discarded. A live slot is at most a
+# Retry-After (capped at 30 s) plus a few queued requests ahead.
+_SHARED_SLOT_MAX_AHEAD_S = 60.0
 
 
 class SharedRateLimiter(RateLimiter):
