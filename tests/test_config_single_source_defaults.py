@@ -1,6 +1,7 @@
 """CI-3: HuntarrConfig's own defaults are exactly what from_env() builds from an empty environment."""
 from __future__ import annotations
 
+import dataclasses
 import os
 import tempfile
 import unittest
@@ -8,6 +9,7 @@ from dataclasses import MISSING, fields
 from pathlib import Path
 from unittest import mock
 
+from huntarr import libops
 from huntarr.config import HuntarrConfig, clear_config_cache
 
 # Intentional differences, each with the reason it cannot be a static default.
@@ -65,9 +67,24 @@ class SingleSourceDefaultsTests(unittest.TestCase):
             }
         )
         self.assertEqual(
-            (cfg.beets_music_root, cfg.beets_quarantine_root),
+            (cfg.effective_beets_music_root, cfg.effective_beets_quarantine_root),
             ("/data/music", "/data/quarantine"),
             "CI-3: unset beets roots must default to Huntarr's own music/quarantine paths",
+        )
+        self.assertEqual((cfg.beets_music_root, cfg.beets_quarantine_root), ("", ""))
+
+    def test_replaced_mounts_carry_the_derived_beets_roots(self) -> None:
+        """G-10: dataclasses.replace() of Huntarr's mounts must not leave stale beets roots behind."""
+        moved = dataclasses.replace(
+            self._from_empty_env(),
+            music_root=Path("/data/music"),
+            quarantine_dir=Path("/data/quarantine"),
+        )
+        argv, _env, _bundled = libops._removal_exec_spec(moved, ["--preflight"])
+        self.assertEqual(
+            (argv[argv.index("--music-root") + 1], argv[argv.index("--quarantine-root") + 1]),
+            ("/data/music", "/data/quarantine"),
+            "G-10: the removal helper must be given the beets roots of the replaced mounts",
         )
 
     def test_ytmusic_cookies_live_in_the_state_dir(self) -> None:

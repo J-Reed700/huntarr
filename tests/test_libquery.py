@@ -112,6 +112,8 @@ class LibqueryTests(unittest.TestCase):
             beets_db=self.db_path,
             music_root=self.root,
             quarantine_dir=self.q,
+            effective_beets_music_root="/merged",
+            effective_beets_quarantine_root="/quarantine",
         )
 
     def tearDown(self):
@@ -200,6 +202,8 @@ class LibqueryTests(unittest.TestCase):
             music_root=self.root,
             quarantine_dir=self.q,
             owned_coverage=0.8,
+            effective_beets_music_root="/merged",
+            effective_beets_quarantine_root="/quarantine",
         )
         self.assertEqual(libquery.overview(leg_cfg)["incomplete_albums"], 1)
         self.assertEqual(libquery.albums(leg_cfg, filt="incomplete")["total"], 1)

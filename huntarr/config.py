@@ -319,29 +319,26 @@ def delete_spotify_token(target: "Path | HuntarrConfig") -> None:
 
 
 # --- Normalized beets-container accessors (also accept SimpleNamespace) ---
+# A blank or missing value falls back to the HuntarrConfig field default.
 
-def beets_python_bin(cfg: Any = None) -> str:
-    val = getattr(cfg, "beets_python", None) if cfg is not None else None
-    return val.strip() if isinstance(val, str) and val.strip() else "python3"
-
-
-def beets_automation_dir_str(cfg: Any = None) -> str:
-    val = getattr(cfg, "beets_automation_container_dir", None) if cfg is not None else None
-    if isinstance(val, str) and val.strip():
-        return val.strip().rstrip("/") or "/config/automation"
-    return "/config/automation"
-
-
-def beets_quarantine_root_str(cfg: Any = None) -> str:
-    val = getattr(cfg, "beets_quarantine_root", None) if cfg is not None else None
-    if isinstance(val, str) and val.strip():
-        return val.strip().rstrip("/") or "/quarantine"
-    return "/quarantine"
-
-
-def beets_exec_user_str(cfg: Any = None) -> str:
-    val = getattr(cfg, "beets_exec_user", "") if cfg is not None else ""
+def _stripped(cfg: Any, name: str) -> str:
+    val = getattr(cfg, name, None)
     return val.strip() if isinstance(val, str) else ""
+
+
+def beets_python_bin(cfg: Any) -> str:
+    return _stripped(cfg, "beets_python") or HuntarrConfig.beets_python
+
+
+def beets_automation_dir_str(cfg: Any) -> str:
+    return (
+        _stripped(cfg, "beets_automation_container_dir").rstrip("/")
+        or HuntarrConfig.beets_automation_container_dir
+    )
+
+
+def beets_exec_user_str(cfg: Any) -> str:
+    return _stripped(cfg, "beets_exec_user")
 
 
 def beets_job_script(cfg: Any, name: str) -> str:
@@ -437,8 +434,8 @@ class HuntarrConfig:
     dl_ttl_seconds: int = 24 * 3600
     dl_max_files: int = 20_000
     quarantine_enabled: bool = True      # False: none configured and /quarantine not mounted
-    beets_music_root: str = ""           # "" = same path as music_root
-    beets_quarantine_root: str = ""      # "" = same path as quarantine_dir
+    beets_music_root: str = ""           # beets' path for music_root; "" = the same path
+    beets_quarantine_root: str = ""      # beets' path for quarantine_dir; "" = the same path
     beets_python: str = "python3"
     beets_cli: tuple[str, ...] = ("beet",)
     beets_automation_container_dir: str = "/config/automation"
@@ -471,14 +468,6 @@ class HuntarrConfig:
     }
 
     parse_tunable = staticmethod(parse_tunable)
-
-    def __post_init__(self) -> None:
-        for name, huntarr_side in (
-            ("beets_music_root", self.music_root),
-            ("beets_quarantine_root", self.quarantine_dir),
-        ):
-            root = getattr(self, name).strip() or str(huntarr_side)
-            object.__setattr__(self, name, root.rstrip("/") or "/")
 
     @classmethod
     def from_env(cls) -> "HuntarrConfig":
@@ -755,6 +744,16 @@ class HuntarrConfig:
         )
 
     @property
+    def effective_beets_music_root(self) -> str:
+        """Where the beets container sees ``music_root`` (beets' library paths start here)."""
+        return _beets_side(self.beets_music_root, self.music_root)
+
+    @property
+    def effective_beets_quarantine_root(self) -> str:
+        """Where the beets container sees ``quarantine_dir``."""
+        return _beets_side(self.beets_quarantine_root, self.quarantine_dir)
+
+    @property
     def ytmusic_cookies_file(self) -> Path:
         return self.state_dir / "yt_cookies.txt"
 
@@ -792,6 +791,10 @@ class HuntarrConfig:
         return self.ytmusic_drop_dir is not None and self.ytmusic_drop_dir.is_dir()
 
 
+def _beets_side(beets_root: str, huntarr_side: Path) -> str:
+    return (beets_root.strip() or str(huntarr_side)).rstrip("/") or "/"
+
+
 __all__ = [
     "FALSE_WORDS",
     "HuntarrConfig",
@@ -800,7 +803,6 @@ __all__ = [
     "beets_exec_user_str",
     "beets_job_script",
     "beets_python_bin",
-    "beets_quarantine_root_str",
     "clear_config_cache",
     "delete_spotify_token",
     "parse_tunable",

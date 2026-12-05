@@ -28,6 +28,8 @@ class RecoveryTests(unittest.TestCase):
             beets_db=self.beets_db,
             storage_fstype=None,
             mountinfo=fake_mountinfo(root),
+            effective_beets_music_root="/merged",
+            effective_beets_quarantine_root="/quarantine",
         )
         recovery._CACHE.clear()
 
@@ -104,6 +106,8 @@ class RecoveryTests(unittest.TestCase):
             beets_db=Path(self.tmp.name) / "missing_beets.db",
             storage_fstype=None,
             mountinfo=self.cfg.mountinfo,
+            effective_beets_music_root="/merged",
+            effective_beets_quarantine_root="/quarantine",
         )
         res = recovery.scan(bad_cfg, refresh=True)
         self.assertFalse(res["trusted"])

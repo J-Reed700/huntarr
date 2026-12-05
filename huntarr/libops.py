@@ -74,8 +74,8 @@ def _removal_exec_spec(
         return [py, huntarr_config.beets_job_script(cfg, "library_remove.py"), *extra_args], None, False
     argv = [
         py, "-c", _HELPER_BOOTSTRAP,
-        "--music-root", str(getattr(cfg, "beets_music_root", None) or cfg.music_root),
-        "--quarantine-root", huntarr_config.beets_quarantine_root_str(cfg),
+        "--music-root", cfg.effective_beets_music_root,
+        "--quarantine-root", cfg.effective_beets_quarantine_root,
     ]
     fstype = (getattr(cfg, "storage_fstype", "") or "").strip()
     if fstype:
@@ -419,7 +419,7 @@ def removal_preflight(cfg: HuntarrConfig, *, max_age: float = 30.0,
     live mounts of the union, the quarantine is writable and has room."""
     cache_key = (
         str(getattr(cfg, "beets_container", "beets")),
-        huntarr_config.beets_quarantine_root_str(cfg),
+        cfg.effective_beets_quarantine_root,
     )
     with _PREFLIGHT_LOCK:
         now_mono = time.monotonic()
@@ -550,7 +550,7 @@ def removal(cfg: HuntarrConfig, run_id: str) -> dict | None:
                         "art": bool(a.get("art_dst"))} for a in m.get("albums", [])]
     s["extras"] = len(m.get("extras", []))
     s["errors_detail"] = m.get("errors", [])[:50]
-    q_root = huntarr_config.beets_quarantine_root_str(cfg)
+    q_root = cfg.effective_beets_quarantine_root
     s["manifest"] = f"{q_root}/{PRUNE_SUBDIR}/{run_id}/manifest.json"
     s["run_dir"] = f"{q_root}/{PRUNE_SUBDIR}/{run_id}"
     return s

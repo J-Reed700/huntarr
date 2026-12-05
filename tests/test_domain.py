@@ -104,7 +104,12 @@ class PathAndSqlTests(unittest.TestCase):
             qfile = q / "bad.mp3"
             qfile.write_bytes(b"mp3")
 
-            cfg = SimpleNamespace(music_root=root, quarantine_dir=q)
+            cfg = SimpleNamespace(
+                music_root=root,
+                quarantine_dir=q,
+                effective_beets_music_root="/merged",
+                effective_beets_quarantine_root="/quarantine",
+            )
             self.assertEqual(domain.container_to_host_path(cfg, "/merged/Artist/01.flac"), track.resolve())
             self.assertEqual(domain.container_to_host_path(cfg, b"/merged/Artist/01.flac"), track.resolve())
             self.assertIsNone(domain.container_to_host_path(cfg, "/merged/../../etc/passwd"))
@@ -121,8 +126,8 @@ class PathAndSqlTests(unittest.TestCase):
             cfg_custom = SimpleNamespace(
                 music_root=root,
                 quarantine_dir=q,
-                beets_music_root="/library/music",
-                beets_quarantine_root="/library/quarantine",
+                effective_beets_music_root="/library/music",
+                effective_beets_quarantine_root="/library/quarantine",
             )
             self.assertEqual(
                 domain.container_to_host_path(cfg_custom, "/library/music/Artist/01.flac"),

@@ -225,15 +225,8 @@ def _match_prefix(s: str, prefix: str) -> str | None:
     return None
 
 
-def _resolve_mapped_root(
-    raw: str,
-    base: Path,
-    configured_root: Any,
-    fallback_prefix: str,
-) -> Path | None:
-    cfg_s = configured_root.strip() if isinstance(configured_root, str) else ""
-    prefixes = (cfg_s, str(base)) if cfg_s else (str(base), fallback_prefix)
-    for prefix in dict.fromkeys(p for p in prefixes if p):
+def _resolve_mapped_root(raw: str, base: Path, beets_root: str) -> Path | None:
+    for prefix in dict.fromkeys((beets_root, str(base))):
         rel = _match_prefix(raw, prefix)
         if rel is not None:
             cand = base / rel if rel else base
@@ -246,8 +239,8 @@ def container_to_host_path(
     raw_path: str | bytes | None,
     allow_quarantine: bool = False,
 ) -> Path | None:
-    """Map a beets-container path (e.g. under ``cfg.beets_music_root``, or
-    ``cfg.beets_quarantine_root`` when *allow_quarantine* is True) onto
+    """Map a beets-container path (under ``cfg.effective_beets_music_root``, or
+    ``cfg.effective_beets_quarantine_root`` when *allow_quarantine* is True) onto
     huntarr's host mount, strictly confined beneath ``cfg.music_root`` /
     ``cfg.quarantine_dir``.
 
@@ -259,18 +252,13 @@ def container_to_host_path(
     if not s or "\x00" in s:
         return None
 
-    hit = _resolve_mapped_root(
-        s, Path(cfg.music_root), getattr(cfg, "beets_music_root", ""), "/merged"
-    )
+    hit = _resolve_mapped_root(s, Path(cfg.music_root), cfg.effective_beets_music_root)
     if hit is not None:
         return hit
 
     if allow_quarantine:
         return _resolve_mapped_root(
-            s,
-            Path(cfg.quarantine_dir),
-            getattr(cfg, "beets_quarantine_root", ""),
-            "/quarantine",
+            s, Path(cfg.quarantine_dir), cfg.effective_beets_quarantine_root
         )
 
     return None
