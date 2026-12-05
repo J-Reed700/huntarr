@@ -127,7 +127,7 @@ export default {
       const btn = h("button", { class: "btn primary", onClick: action(null, async () => {
         if (!artist.value.trim() || !album.value.trim()) return toast("artist + album required", "warn");
         const r = await api("/api/add", { artist: artist.value.trim(), album: album.value.trim(), year: +year.value || 0, tracks: +tracks.value || 0, force });
-        if (r.added) { toast("Want queued — pass spawned", "ok"); force = false; btn.textContent = "Add want"; refreshStatusSoon(); }
+        if (r.added) { toast("Want queued — a pass will start shortly", "ok"); force = false; btn.textContent = "Add want"; refreshStatusSoon(); }
         else if (r.owned) { toast(`Already owned (${r.have}/${r.expected}) — click again to force`, "warn"); force = true; btn.textContent = "Force add"; }
         else toast("Already in the queue");
       }) }, "Add want");
