@@ -255,10 +255,27 @@ export default {
       try { [st, b, svc, db, me] = await Promise.all([api("/api/settings"), api("/api/backups"), api("/api/services").catch(() => null), api("/api/beets/db_stats").catch(() => ({})), api("/api/auth/me").catch(() => ({}))]); } catch (e) { if (alive()) mount(out, h("div", { class: "notice bad" }, e.message)); return; }
       if (!alive()) return;
       const conn = (name, ok, detail) => h("div", { class: "svc" }, h("span", { class: "dot " + (ok ? "ok" : "bad") }), h("span", { class: "nm" }, name), h("span", { class: "st" }, detail || (ok ? "configured" : "not configured")));
+      const yt = st.ytmusic || {};
+      const ytDetail = !yt.configured
+        ? "not configured"
+        : !yt.ytdlp_available
+          ? "yt-dlp missing"
+          : yt.premium
+            ? "Premium 256k AAC"
+            : yt.connected
+              ? "signed in"
+              : "free tier (drop dir ready)";
       mount(out, h("div", { class: "grid c2" },
         h("div", { class: "card" }, h("h3", {}, "Connections"),
-          conn("Spotify", st.spotify.connected, st.spotify.connected ? (st.spotify.cookie_auth ? "sp_dc cookie" : "dev app") : ""), conn("slskd", st.slskd.configured, st.slskd.url), conn("Navidrome", st.navidrome.configured, st.navidrome.url), conn("Prowlarr", st.prowlarr.configured), conn("AudioMuse", st.audiomuse.configured), conn("Webhook", st.webhook), conn("beets console", st.console, st.console ? "docker socket mounted" : "socket missing"),
-          h("div", { class: "section-title" }, "Paths"), h("dl", { class: "kv small" }, ...Object.entries(st.paths).flatMap(([k, v]) => [h("dt", {}, k), h("dd", { class: "mono" }, v)])),
+          conn("Spotify", st.spotify.connected, st.spotify.connected ? (st.spotify.cookie_auth ? "sp_dc cookie" : "dev app") : ""),
+          conn("YouTube Music", Boolean(yt.configured && yt.ytdlp_available), ytDetail),
+          conn("slskd", st.slskd.configured, st.slskd.url),
+          conn("Navidrome", st.navidrome.configured, st.navidrome.url),
+          conn("Prowlarr", st.prowlarr.configured),
+          conn("AudioMuse", st.audiomuse.configured),
+          conn("Webhook", st.webhook),
+          conn("beets console", st.console, st.console ? "docker socket mounted" : "socket missing"),
+          h("div", { class: "section-title" }, "Paths"), h("dl", { class: "kv small" }, ...Object.entries(st.paths).flatMap(([k, v]) => [h("dt", {}, k), h("dd", { class: "mono" }, v || "not configured")])),
           h("div", { class: "section-title" }, "beets DB"), h("dl", { class: "kv small" }, h("dt", {}, "musiclibrary.db"), h("dd", { class: "mono" }, fmt.bytes(db.db)), h("dt", {}, "WAL"), h("dd", { class: "mono" }, fmt.bytes(db.wal)), h("dt", {}, "import.log"), h("dd", { class: "mono" }, fmt.bytes(db.import_log), db.import_log_mtime ? ` · ${fmt.ago(db.import_log_mtime)}` : ""))),
         h("div", { class: "stack", style: { gap: "12px" } },
           h("div", { class: "card" }, h("h3", {}, "Access"), h("div", { class: "hint" }, "Browser access is by account (Settings → Account / Users). Scripts and curl can use ", h("code", { class: "mono" }, "X-Huntarr-Token"), " with ", h("code", { class: "mono" }, "HUNTARR_UI_TOKEN"), " from .env — it acts as an admin named ", h("i", {}, "token"), ". ", me.token_configured ? h("span", { class: "badge ok" }, "token configured") : h("span", { class: "badge dim" }, "no API token set"))),

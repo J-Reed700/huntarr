@@ -323,6 +323,44 @@ class SlskdClient:
                 s["state"] = "unknown"
         return out
 
+    def raw_download_summaries(self, limit: int = 60) -> list[dict[str, Any]]:
+        """Summarize per-directory slskd downloads for UI inspection."""
+        raw_dl: list[dict[str, Any]] = []
+        for user in self.downloads()[:limit]:
+            if not isinstance(user, dict):
+                continue
+            username = user.get("username")
+            for d in user.get("directories") or []:
+                if not isinstance(d, dict):
+                    continue
+                files = [f for f in (d.get("files") or []) if isinstance(f, dict)]
+                raw_dl.append(
+                    {
+                        "username": username,
+                        "dir": d.get("directory"),
+                        "files": len(files),
+                        "done": sum(
+                            1 for f in files if "Succeeded" in (f.get("state") or "")
+                        ),
+                        "errored": sum(
+                            1
+                            for f in files
+                            if "Completed" in (f.get("state") or "")
+                            and "Succeeded" not in (f.get("state") or "")
+                        ),
+                        "bytes": sum(_safe_int(f.get("size")) for f in files),
+                        "transferred": sum(
+                            _safe_int(f.get("bytesTransferred")) for f in files
+                        ),
+                        "speed": sum(
+                            _safe_float(f.get("averageSpeed"))
+                            for f in files
+                            if "InProgress" in (f.get("state") or "")
+                        ),
+                    }
+                )
+        return raw_dl
+
 
 def rank_candidates(
     responses: list[dict],

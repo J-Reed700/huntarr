@@ -98,19 +98,10 @@ def _run_scan(cfg: HuntarrConfig) -> dict:
     mount_err = ""
 
     if ok:
-        conn: sqlite3.Connection | None = None
         try:
-            conn = libquery.connect(cfg)
-            cur = conn.execute(
-                "SELECT i.id, i.path, i.album_id, i.artist, i.albumartist, i.album,"
-                "       i.title, i.track, i.disc, i.year, i.format, i.bitrate,"
-                "       i.length, i.added, i.mb_albumid, i.mb_trackid"
-                "  FROM items i"
-            )
-            while True:
-                batch = cur.fetchmany(_BATCH_SIZE)
-                if not batch:
-                    break
+            for batch in libquery.iter_recovery_items(
+                cfg, batch_size=_BATCH_SIZE, connect_fn=libquery.connect
+            ):
                 for r in batch:
                     total += 1
                     aid = r[2] or 0
@@ -154,9 +145,6 @@ def _run_scan(cfg: HuntarrConfig) -> dict:
         except sqlite3.Error as exc:
             db_error = str(exc)
             log.warning("recovery: beets read failed: %s", exc)
-        finally:
-            if conn is not None:
-                conn.close()
 
     mappable = total - unmapped
     if ok and not db_error and not mount_err and total > 0:
@@ -325,35 +313,13 @@ def verify(cfg: HuntarrConfig, item_ids: list[int]) -> list[dict]:
             _CACHE.pop(ck, None)
         return []
 
-    wanted = sorted({int(i) for i in item_ids})
-    rows: list = []
-    album_totals: dict[int, int] = {}
-    conn: sqlite3.Connection | None = None
     try:
-        conn = libquery.connect(cfg)
-        for chunk in domain.chunked(wanted, 400):
-            qmarks = ",".join("?" * len(chunk))
-            rows.extend(
-                conn.execute(
-                    "SELECT id, path, album_id, albumartist, artist, album, title, year, track"
-                    f"  FROM items WHERE id IN ({qmarks})",
-                    chunk,
-                ).fetchall()
-            )
-        aids = sorted({int(r[2]) for r in rows if r[2]})
-        for chunk in domain.chunked(aids, 400):
-            qmarks = ",".join("?" * len(chunk))
-            for ar in conn.execute(
-                f"SELECT album_id, COUNT(*) FROM items WHERE album_id IN ({qmarks}) GROUP BY album_id",
-                chunk,
-            ).fetchall():
-                album_totals[int(ar[0])] = int(ar[1])
+        rows, album_totals = libquery.recovery_items_by_ids(
+            cfg, item_ids, connect_fn=libquery.connect
+        )
     except sqlite3.Error as exc:
         log.warning("recovery verify DB read failed: %s", exc)
         return []
-    finally:
-        if conn is not None:
-            conn.close()
 
     out: list[dict] = []
     for r in rows:
