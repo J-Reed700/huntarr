@@ -1,5 +1,6 @@
 /* huntarr — app core: API client, DOM builder, hash router, view lifecycle,
    polling, overlays (drawer / modal / toast / palette), selection bar. */
+import { createScope } from "./core/scope.js";
 
 // ---------- API + session ----------
 const TOKEN_KEY = "huntarr_token";
@@ -39,8 +40,7 @@ export const libArtUrl = (id) => `/api/library/album_art?id=${encodeURIComponent
 // ---------- auth gate (setup / login / forced password change) ----------
 let gateEl = null;
 function stopBackgroundForGate() {
-  current.cleanups.forEach(f => { try { f(); } catch {} });
-  current.cleanups = [];
+  viewScope.dispose();
   closeDrawers();
   closePalette();
 }
@@ -343,7 +343,9 @@ const VIEWS = {
   settings: { title: "Settings", ico: "⚒", group: "System" },
 };
 const MOBILE_TABS = ["dashboard", "discover", "queue", "library"];   // + "More" → full menu sheet
-let current = { name: "", mod: null, cleanups: [] };
+let current = { name: "", mod: null };
+// one long-lived registry: render() disposes everything the previous view registered
+const viewScope = createScope({ paused: () => document.hidden || !!gateEl || !!session.me?.must_change_pw });
 let navGen = 0;
 let _readyResolve;
 export const store = {
@@ -372,22 +374,8 @@ export function setQuery(params, replace = true) {
   const hash = "#/" + [r.name, ...r.path.map(encodeURIComponent)].join("/") + qs(merged);
   if (replace) history.replaceState(history.state, "", hash); else location.hash = hash;
 }
-export function onCleanup(fn) { current.cleanups.push(fn); }
-export function poll(fn, ms, { immediate = true } = {}) {
-  let stopped = false, timer = null, running = false;
-  const tick = async () => {
-    if (stopped || document.hidden || gateEl || session.me?.must_change_pw) {
-      if (!stopped) timer = setTimeout(tick, ms);
-      return;
-    }
-    if (!running) { running = true; try { await fn(); } catch (e) { console.warn("poll", e); } running = false; }
-    if (!stopped) timer = setTimeout(tick, ms);
-  };
-  if (immediate) tick(); else timer = setTimeout(tick, ms);
-  const stop = () => { stopped = true; clearTimeout(timer); };
-  onCleanup(stop);
-  return stop;
-}
+export const onCleanup = viewScope.onCleanup;
+export const poll = viewScope.poll;
 export function setCrumbs(parts) { mount($("#crumbs"), parts.flatMap((p, i) => [i ? h("span", { class: "sep" }, "›") : null, typeof p === "string" ? h("span", { class: i === parts.length - 1 ? "cur" : "muted" }, p) : p])); }
 export function setTopActions(...els) { mount($("#top-actions"), els); }
 
@@ -396,8 +384,7 @@ async function render() {
   const r = route();
   const def = VIEWS[r.name] || VIEWS.dashboard;
   const name = VIEWS[r.name] ? r.name : "dashboard";
-  current.cleanups.forEach(f => { try { f(); } catch {} });
-  current.cleanups = [];
+  viewScope.dispose();
   sel.clear();
   closeDrawers();
   setTopActions();
