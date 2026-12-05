@@ -347,7 +347,8 @@ def want(ctx: Ctx):
     total = a.get("tracktotal") or ctx.bi("expected") or None
     if kind == "gapfill" and total and a["tracks"] >= total:
         return ctx.json(
-            200, {"added": False, "detail": "album is already complete"}
+            200, {"added": False, "pass_queued": False,
+                  "detail": "album is already complete"}
         )
     key = f"{kind}:beets:{album_id}"
     with common.state(cfg) as st:
@@ -366,9 +367,8 @@ def want(ctx: Ctx):
             st.log_event(
                 "request", a["artist"], a["album"], f"{kind} from library via ui"
             )
-    if added:
-        common.request_pass(ctx.cfg)
-    return ctx.json(200, {"added": bool(added)})
+    pass_queued = common.request_pass(ctx.cfg) if added else False
+    return ctx.json(200, {"added": bool(added), "pass_queued": pass_queued})
 
 
 @post("/api/library/beet")

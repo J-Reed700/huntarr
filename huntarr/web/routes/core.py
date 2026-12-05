@@ -308,7 +308,8 @@ def run_pass(ctx: Ctx):
         return ctx.json(200, {"detail": "pass started", "job": res["job"]})
     if not common.request_pass(ctx.cfg):
         return ctx.error(503, "pass request could not be recorded")
-    return ctx.json(200, {"detail": "pass requested (runs now or right after the current pass)"})
+    return ctx.json(200, {"detail": "pass requested (runs now or right after the current pass)",
+                          "pass_queued": True})
 
 
 @post("/api/apply")

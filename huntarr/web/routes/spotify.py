@@ -345,8 +345,7 @@ def request(ctx: Ctx):
             if st.upsert_want(key, artist, album, year, total, source, resurrect=True, cfg=cfg):
                 added += 1
                 st.log_event("request", artist, album, "spotify pick via ui")
-    if added:
-        common.request_pass(ctx.cfg)
+    pass_queued = common.request_pass(ctx.cfg) if added else False
     log.info(
         "spotify pick: %d/%d album(s) requested, %d already owned",
         added,
@@ -360,6 +359,7 @@ def request(ctx: Ctx):
             "skipped_owned": len(skipped_rows),
             "skipped_blocked": blocked,
             "skipped": skipped_rows[:20],
+            "pass_queued": pass_queued,
         },
     )
 
@@ -391,6 +391,7 @@ def playlist_toggle(ctx: Ctx):
         if name is None:
             return ctx.error(404, "unknown playlist")
         moved = added = 0
+        pass_queued = False
         if field == "hunt":
             src = f"playlist:{name}"
             if value:
@@ -405,7 +406,7 @@ def playlist_toggle(ctx: Ctx):
                         f" {moved} resurrected"
                     ),
                 )
-                common.request_pass(ctx.cfg)
+                pass_queued = common.request_pass(ctx.cfg)
             else:
                 moved = st.set_source_status(src, "wanted", "skipped")
     log.info(
@@ -416,7 +417,8 @@ def playlist_toggle(ctx: Ctx):
         moved,
         added,
     )
-    return ctx.json(200, {"name": name, "moved": moved, "added": added})
+    return ctx.json(200, {"name": name, "moved": moved, "added": added,
+                          "pass_queued": pass_queued})
 
 
 @post("/api/spotify/playlist_forget")
@@ -467,8 +469,8 @@ def spdc(ctx: Ctx):
         with ctx.auth() as a:
             a.audit(ctx.user, "POST /api/spotify/spdc", f"user={name}", "", ctx.ip)
     log.info("spotify connected via sp_dc cookie (user %s)", name)
-    common.request_pass(ctx.cfg)
-    return ctx.json(200, {"connected": True, "user": name})
+    pass_queued = common.request_pass(ctx.cfg)
+    return ctx.json(200, {"connected": True, "user": name, "pass_queued": pass_queued})
 
 
 @post("/api/spotify/creds")
@@ -515,8 +517,8 @@ def exchange(ctx: Ctx):
     if ctx.user:
         with ctx.auth() as a:
             a.audit(ctx.user, "POST /api/spotify/exchange", "oauth", "", ctx.ip)
-    common.request_pass(ctx.cfg)
-    return ctx.json(200, {"connected": True})
+    pass_queued = common.request_pass(ctx.cfg)
+    return ctx.json(200, {"connected": True, "pass_queued": pass_queued})
 
 
 @post("/api/spotify/disconnect")

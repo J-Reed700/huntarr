@@ -116,9 +116,8 @@ def artist_check(ctx: Ctx):
     mbid = ctx.b("mbid")
     with common.state(ctx.cfg) as st:
         ok = st.reset_artist_check(mbid)
-    if ok:
-        common.request_pass(ctx.cfg)
-    return ctx.json(200 if ok else 404, {"queued": ok})
+    pass_queued = common.request_pass(ctx.cfg) if ok else False
+    return ctx.json(200 if ok else 404, {"queued": ok, "pass_queued": pass_queued})
 
 
 @get("/api/canon")
