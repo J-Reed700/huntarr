@@ -13,7 +13,7 @@ from unittest import mock
 
 from huntarr import config, hunting, reconcile, scheduler, ytmusic
 from huntarr.db import reset_schema_cache
-from huntarr.slskd_client import SlskdClient, norm_dir
+from huntarr.slskd_client import SlskdClient, SlskdError, norm_dir
 from huntarr.state import HuntarrState
 
 _RESPONSE = [
@@ -145,6 +145,18 @@ class UnsentClaimsTest(unittest.TestCase):
         reconcile.reconcile(cfg, self.st, self.lib, self.slskd, now=claimed_ts + reconcile.unsent_claim_seconds(cfg) + 1)
         self._assert_released("R1-E7: an unsent claim stranded the want")
         self.assertEqual(self._peer_outcomes(), [], "R1-E7: an unsent claim charged the peer")
+
+    def test_stale_claim_never_sent_charges_no_peer(self) -> None:
+        """DATA-8 (R1-E7): a claim gone stale with nothing recorded under it goes back to
+        the queue without a peer outcome or backoff, even when slskd cannot be asked."""
+        cfg = dataclasses.replace(self.cfg, grab_stale_seconds=3600)
+        self.assertTrue(self.st.claim_grab(self.wid, "p1", "U2/War"))
+        self.slskd.download_states.side_effect = SlskdError("slskd restarting")
+        stale_ts = self.st.get_want(self.wid).grabbed_ts + reconcile.unsent_claim_seconds(cfg) + 1
+        reconcile.reconcile(cfg, self.st, self.lib, self.slskd, now=stale_ts)
+        self._assert_released("R1-E7: a stale unsent claim was not released")
+        self.assertEqual(self._peer_outcomes(), [], "R1-E7: a stale claim never sent charged the peer")
+        self.assertLessEqual(self.st.get_want(self.wid).next_attempt_ts, stale_ts, "R1-E7: a claim never sent was backed off")
 
     def test_reconcile_keeps_a_claim_slskd_is_downloading(self) -> None:
         """DATA-8 (R1-E7): a claim whose transfer slskd shows is not taken for unsent."""

@@ -425,6 +425,18 @@ def _parked_by_its_source(want: sqlite3.Row) -> bool:
     )
 
 
+# Marks the old code left on a want the user asked for: a Retry, a re-request, or the
+# operator priority of a library request.
+_LEGACY_REQUEST_NOTES = ("retry forced via ui", "re-requested")
+
+
+def _asked_for_by_user(want: sqlite3.Row) -> bool:
+    return (
+        want["note"] in _LEGACY_REQUEST_NOTES
+        or want["priority"] <= domain.PRIORITY_OPERATOR
+    )
+
+
 def _migrate_want_sources(conn: sqlite3.Connection) -> None:
     """Replace the legacy ``wants.source`` label (first writer wins, keyed by display
     name) with ``want_sources`` links and backfill each want's album identity
@@ -432,10 +444,11 @@ def _migrate_want_sources(conn: sqlite3.Connection) -> None:
 
     - A program whose last action was Pause is paused, and the wants that Pause parked
       return to ``wanted``, idle; so do the parks of a hunt-off or forgotten playlist.
-    - The old code hunted every wanted want. One no source would hunt now (a pick from a
-      playlist that does not hunt, a want of a paused program) keeps hunting as the
-      user's own (``manual``); a release of an artist no longer followed does not
-      (ACQ-10).
+    - The old code hunted every wanted want. One no source would hunt now keeps hunting
+      as the user's own (``manual``) where the user asked for it: a pick from a playlist
+      that does not hunt (picks carried the playlist's label), or a paused program's want
+      the user requested or retried. A reseed or failed grab of a paused program waits
+      for resume; a release of an artist no longer followed is not hunted (ACQ-10).
 
     One-way (``_back_up_legacy`` copied the DB first). Idempotent: it runs while the
     column exists and drops it, under the write lock, so concurrent openers wait and then
@@ -452,7 +465,7 @@ def _migrate_want_sources(conn: sqlite3.Connection) -> None:
     )
     wants = conn.execute(
         "SELECT id, spotify_album_id, artist, album, year, source, status, note,"
-        " parked_prev_status FROM wants ORDER BY id"
+        " parked_prev_status, priority FROM wants ORDER BY id"
     ).fetchall()
     revive: list[int] = []
     keep_hunting: list[int] = []
@@ -471,13 +484,14 @@ def _migrate_want_sources(conn: sqlite3.Connection) -> None:
             (ident.rgid, ident.names, want["id"]),
         )
         if kind in domain.PROGRAM_KINDS:
-            idle = revivable = kind in legacy.paused_programs
+            revivable = kind in legacy.paused_programs
+            keep = revivable and _asked_for_by_user(want)
         elif kind == "playlist":
-            idle = not any(ref in legacy.hunted for _, ref, _ in links)
+            keep = not any(ref in legacy.hunted for _, ref, _ in links)
             revivable = not legacy.hunts_playlist_named(name)
         else:
             continue
-        if idle and want["status"] == "wanted":
+        if keep and want["status"] == "wanted":
             keep_hunting.append(want["id"])
         elif revivable and _parked_by_its_source(want):
             revive.append(want["id"])
