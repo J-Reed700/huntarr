@@ -92,3 +92,37 @@ test("UI-10: finishing a removal of 'Air' does not navigate away from the 'Airie
   await tick(30);
   assert.equal(decodeURIComponent(b.location.hash), "#/library/artist/Airiel", "UI-10: removing 'Air' navigated away from the 'Airiel' shelf");
 });
+
+// An old run summary still carries the blocked field that undo never acted on.
+const REMOVAL = { id: "r1", ts: 1, artists: ["Air"], tracks: 4, albums: 1, bytes: 1, extras: 0, complete: true, errors: 0, blocked: ["Air"], run_dir: "/q/r1", requested_by: "me", jobs: [], album_rows: [], items: [] };
+
+async function undoConfirmText(undo) {
+  undo.click();
+  const dlg = await until(() => b.$("#modal-host .modal"), { what: "the undo confirm" });
+  const text = dlg.textContent;
+  b.button("Close", dlg).click();
+  await until(() => !b.$("#modal-host .modal"), { what: "the confirm to close" });
+  return text;
+}
+
+test("X2: the removals list and its undo confirm say undo leaves the blocklist alone", async () => {
+  b.route("/api/library/removals", () => ({ removals: [REMOVAL] }));
+  await b.navigate("#/library?tab=removed", () => b.button("Undo", b.$("#view")));
+  assert.doesNotMatch(b.$("#view tbody tr").textContent, /blocked/, "X2: the list flags the run as blocked from a field undo never acts on");
+  const text = await undoConfirmText(b.button("Undo", b.$("#view")));
+  assert.doesNotMatch(text, /unblock(s|ed)? Air/, "X2: the undo confirm promises an unblock that undo never does");
+  assert.match(text, /blocklist is not changed/i, "X2: the undo confirm must say the blocklist is left as it is");
+  assert.match(text, /Blocklist page/, "X2: the undo confirm must point at the Blocklist page");
+});
+
+test("X2: the removal drawer shows no blocked badge and its undo confirm leaves the blocklist alone", async () => {
+  b.route("/api/library/removal", () => REMOVAL);
+  const { openRemoval } = await b.import("_library_drawers.js");
+  openRemoval("r1");
+  const undo = await until(() => b.button("Undo removal"), { what: "the removal drawer" });
+  assert.doesNotMatch(b.$(".drawer .drawer-body, .drawer").textContent, /blocked:/, "X2: the drawer shows a blocked badge from a field undo never acts on");
+  const text = await undoConfirmText(undo);
+  assert.doesNotMatch(text, /unblock(s|ed)? Air/, "X2: the undo confirm promises an unblock that undo never does");
+  assert.match(text, /blocklist is not changed/i, "X2: the undo confirm must say the blocklist is left as it is");
+  b.overlay.closeAllOverlays();
+});
