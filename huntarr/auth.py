@@ -90,20 +90,54 @@ class Principal:
 
 _SCRYPT_N, _SCRYPT_R, _SCRYPT_P = 2 ** 15, 8, 1
 
+# Every scrypt run pins ~32 MiB (N=2^15, r=8), and unauthenticated logins can
+# trigger one each. The cap must be process-wide because the memory is: each
+# request opens its own Auth (web.context.Ctx.auth) and the CLI hashes too, so
+# no single owner could hold an injected limiter.
+HASH_CONCURRENCY = 2
+HASH_WAIT_S = 5.0
+_HASH_SLOTS = threading.BoundedSemaphore(HASH_CONCURRENCY)
+
+
+def _scrypt(password: str, salt: bytes, n: int, r: int, p: int) -> bytes:
+    """scrypt within the process-wide cap; 503 if no slot frees up in time."""
+    if not _HASH_SLOTS.acquire(timeout=HASH_WAIT_S):
+        raise AuthError("server busy — try again shortly", 503)
+    try:
+        return hashlib.scrypt(
+            password.encode(),
+            salt=salt,
+            n=n,
+            r=r,
+            p=p,
+            maxmem=64 * 1024 * 1024,
+            dklen=32,
+        )
+    finally:
+        _HASH_SLOTS.release()
+
 
 def hash_password(password: str) -> str:
     salt = os.urandom(16)
-    digest = hashlib.scrypt(
-        password.encode(),
-        salt=salt,
-        n=_SCRYPT_N,
-        r=_SCRYPT_R,
-        p=_SCRYPT_P,
-        maxmem=64 * 1024 * 1024,
-        dklen=32,
-    )
+    digest = _scrypt(password, salt, _SCRYPT_N, _SCRYPT_R, _SCRYPT_P)
     b64 = lambda b: base64.b64encode(b).decode()  # noqa: E731
     return f"scrypt${_SCRYPT_N}${_SCRYPT_R}${_SCRYPT_P}${b64(salt)}${b64(digest)}"
+
+
+def needs_rehash(stored: str) -> bool:
+    """True when *stored* was not produced with the current scrypt parameters."""
+    return not stored.startswith(f"scrypt${_SCRYPT_N}${_SCRYPT_R}${_SCRYPT_P}$")
+
+
+def _rehashed(stored: str, password: str) -> str | None:
+    """A current-parameter hash for a just-verified *password* whose *stored*
+    hash is outdated; None if up to date or hashing is busy (next login)."""
+    if not needs_rehash(stored):
+        return None
+    try:
+        return hash_password(password)
+    except AuthError:
+        return None
 
 
 def verify_password(password: str, stored: str) -> bool:
@@ -111,15 +145,7 @@ def verify_password(password: str, stored: str) -> bool:
         algo, n, r, p, salt, digest = stored.split("$")
         if algo != "scrypt":
             return False
-        got = hashlib.scrypt(
-            password.encode(),
-            salt=base64.b64decode(salt),
-            n=int(n),
-            r=int(r),
-            p=int(p),
-            maxmem=64 * 1024 * 1024,
-            dklen=32,
-        )
+        got = _scrypt(password, base64.b64decode(salt), int(n), int(r), int(p))
         return hmac.compare_digest(got, base64.b64decode(digest))
     except (ValueError, TypeError):
         return False
@@ -161,8 +187,14 @@ def check_username(username: str) -> str:
 # bounded LRU brute-force throttle (evicts expired/oldest; never clears all)
 # --------------------------------------------------------------------------
 
+# A record is (failures, locked_until); a bucket is locked while locked_until
+# lies in the future. Password checks charge two buckets: (ip, subject) and,
+# keyed by the bare address (never contains "|"), the ip across all subjects.
+IP_LOCKOUT_AFTER = 30
+
 _fails: OrderedDict[str, tuple[int, float]] = OrderedDict()
 _fails_lock = threading.Lock()
+_TOKEN_SUBJECT = "__ui_token__"
 
 
 def _throttle_key(ip: str, subject: str) -> str:
@@ -174,12 +206,12 @@ def _evict_if_full(now: float) -> None:
         return
     # Reclaim headroom in batches (10%) to avoid O(N) thrashing on every request.
     target_size = max(1, int(_MAX_THROTTLE_ENTRIES * 0.9))
-    expired = [k for k, (n, until) in _fails.items() if n >= LOCKOUT_AFTER and until <= now]
+    expired = [k for k, (_n, until) in _fails.items() if 0 < until <= now]
     for k in expired:
         _fails.pop(k, None)
     if len(_fails) <= target_size:
         return
-    non_locked = [k for k, (n, until) in _fails.items() if n < LOCKOUT_AFTER or until <= now]
+    non_locked = [k for k, (_n, until) in _fails.items() if until <= now]
     for k in non_locked:
         _fails.pop(k, None)
         if len(_fails) <= target_size:
@@ -188,53 +220,98 @@ def _evict_if_full(now: float) -> None:
         _fails.popitem(last=False)
 
 
-def locked_for(ip: str, username: str) -> int:
-    key = _throttle_key(ip, username)
-    now = time.monotonic()
-    with _fails_lock:
-        rec = _fails.get(key)
-        if not rec:
-            return 0
-        n, until = rec
-        if n >= LOCKOUT_AFTER:
-            if until > now:
-                _fails.move_to_end(key)
-                return max(1, int(until - now))
-            _fails.pop(key, None)
+def _locked_remaining(key: str, now: float) -> int:
+    """Seconds left on *key*'s lock (0 = open). Caller holds ``_fails_lock``."""
+    rec = _fails.get(key)
+    if rec is None or rec[1] <= now:
         return 0
+    _fails.move_to_end(key)
+    return max(1, int(rec[1] - now))
 
 
-def _note_failure(ip: str, username: str) -> None:
-    key = _throttle_key(ip, username)
+def _charge(key: str, limit: int, now: float) -> None:
+    """Count one failure; the *limit*-th locks the bucket. Caller holds the lock."""
+    rec = _fails.get(key)
+    if rec is None:
+        _evict_if_full(now)
+        n = 1
+    else:
+        n = 1 if 0 < rec[1] <= now else rec[0] + 1  # an expired lock starts afresh
+    _fails[key] = (n, now + LOCKOUT_SECONDS if n >= limit else 0.0)
+    _fails.move_to_end(key)
+
+
+def _refund(key: str, limit: int) -> None:
+    """Undo one ``_charge`` (unlocking below *limit*). Caller holds the lock."""
+    rec = _fails.get(key)
+    if rec is None:
+        return
+    n = rec[0] - 1
+    if n <= 0:
+        del _fails[key]
+    else:
+        _fails[key] = (n, rec[1] if n >= limit else 0.0)
+
+
+def _reserve_attempt(ip: str, subject: str) -> None:
+    """Charge a failure to both buckets *before* the password is verified.
+
+    Check and charge are one atomic step, so N concurrent wrong guesses can
+    never exceed the threshold. Raises 429, charging nothing, while locked.
+    """
+    key = _throttle_key(ip, subject)
     now = time.monotonic()
     with _fails_lock:
-        rec = _fails.get(key)
-        if rec is None:
-            _evict_if_full(now)
-            n = 1
-        else:
-            old_n, old_until = rec
-            n = 1 if (old_n >= LOCKOUT_AFTER and old_until <= now) else old_n + 1
-        until = now + LOCKOUT_SECONDS if n >= LOCKOUT_AFTER else 0.0
-        _fails[key] = (n, until)
-        _fails.move_to_end(key)
+        rem = max(_locked_remaining(key, now), _locked_remaining(ip, now))
+        if rem:
+            raise AuthError(f"too many attempts — try again in {rem} s", 429)
+        _charge(key, LOCKOUT_AFTER, now)
+        _charge(ip, IP_LOCKOUT_AFTER, now)
 
 
-def _clear_failures(ip: str, username: str) -> None:
+def _refund_attempt(ip: str, subject: str) -> None:
+    """The attempt reached no verdict (e.g. hashing busy): return its charge."""
     with _fails_lock:
-        _fails.pop(_throttle_key(ip, username), None)
+        _refund(_throttle_key(ip, subject), LOCKOUT_AFTER)
+        _refund(ip, IP_LOCKOUT_AFTER)
+
+
+def _attempt_succeeded(ip: str, subject: str) -> None:
+    """Correct password: forget the subject's failures, return the ip charge."""
+    with _fails_lock:
+        _fails.pop(_throttle_key(ip, subject), None)
+        _refund(ip, IP_LOCKOUT_AFTER)
+
+
+def _verify_attempt(ip: str, subject: str, password: str, stored: str | None) -> bool:
+    """Verify *password* (dummy hash if *stored* is None) under the throttle.
+
+    The reserved charge stands as the failure unless the caller settles a
+    success with ``_attempt_succeeded``; only an attempt that reaches no
+    verdict (hashing busy, 503) is refunded here.
+    """
+    _reserve_attempt(ip, subject)
+    try:
+        return verify_password(password, _dummy_hash() if stored is None else stored)
+    except AuthError:
+        _refund_attempt(ip, subject)
+        raise
 
 
 def check_token_lockout(ip: str) -> int:
-    return locked_for(ip, "__ui_token__")
+    with _fails_lock:
+        return _locked_remaining(_throttle_key(ip, _TOKEN_SUBJECT), time.monotonic())
 
 
 def record_token_failure(ip: str) -> None:
-    _note_failure(ip, "__ui_token__")
+    now = time.monotonic()
+    with _fails_lock:
+        _charge(_throttle_key(ip, _TOKEN_SUBJECT), LOCKOUT_AFTER, now)
 
 
 def clear_token_failure(ip: str) -> None:
-    _clear_failures(ip, "__ui_token__")
+    with _fails_lock:
+        _fails.pop(_throttle_key(ip, _TOKEN_SUBJECT), None)
 
 
 # --------------------------------------------------------------------------
@@ -270,6 +347,45 @@ def clear_cookie(*, secure: bool = False) -> str:
 
 def _tok_hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
+
+
+# --------------------------------------------------------------------------
+# first-run setup token
+# --------------------------------------------------------------------------
+
+
+class SetupToken:
+    """One-time secret required to create the first admin.
+
+    Defeats DNS rebinding during first run: a hostile page can reach the port
+    but can read neither the server log nor this 0600 file. The file is the
+    single source of truth for whoever issues or checks the token.
+    """
+
+    FILENAME = "setup-token"
+
+    def __init__(self, state_dir: Path):
+        self.path = Path(state_dir) / self.FILENAME
+
+    def issue(self) -> str:
+        token = secrets.token_urlsafe(32)
+        domain.atomic_write_text(self.path, token + "\n", mode=0o600)
+        return token
+
+    def matches(self, supplied: str) -> bool:
+        try:
+            expected = self.path.read_text(encoding="utf-8").strip()
+        except OSError:
+            return False
+        return bool(expected) and hmac.compare_digest(
+            supplied.encode("utf-8"), expected.encode("utf-8")
+        )
+
+    def discard(self) -> None:
+        try:
+            self.path.unlink(missing_ok=True)
+        except OSError as exc:
+            log.warning("could not remove %s: %s", self.path, exc)
 
 
 # --------------------------------------------------------------------------
@@ -347,6 +463,8 @@ class Auth:
         """Atomically create the initial admin user under BEGIN IMMEDIATE."""
         username = check_username(username)
         check_password_policy(password)
+        if not self.setup_required:  # cheap refusal before the costly hash
+            raise AuthError("setup already completed", 409)
         pw_hash = hash_password(password)
         now = int(time.time())
 
@@ -527,18 +645,14 @@ class Auth:
         ip: str = "",
     ) -> None:
         subject = f"__pw__:{user_id}"
-        rem = locked_for(ip, subject)
-        if rem:
-            raise AuthError(f"too many attempts — try again in {rem} s", 429)
         r = self._conn.execute(
             "SELECT pw FROM users WHERE id=?", (user_id,)
         ).fetchone()
-        pw_ok = verify_password(current or "", r["pw"] if r else _dummy_hash())
+        pw_ok = _verify_attempt(ip, subject, current or "", r["pw"] if r else None)
         if not r or not pw_ok:
-            _note_failure(ip, subject)
             time.sleep(FAIL_DELAY)
             raise AuthError("current password is wrong", 403)
-        _clear_failures(ip, subject)
+        _attempt_succeeded(ip, subject)
         if current == new:
             raise AuthError("new password must differ")
         self.set_password(user_id, new, keep_session=keep_session)
@@ -556,25 +670,27 @@ class Auth:
     ) -> tuple[Principal, str, int | None]:
         """Timing- and oracle-resistant login. Returns ``(principal, raw_token, max_age)``."""
         username = (username or "").strip()
-        rem = locked_for(ip, username)
-        if rem:
-            raise AuthError(f"too many attempts — try again in {rem} s", 429)
-
         r = self._conn.execute(
             "SELECT * FROM users WHERE username=?", (username,)
         ).fetchone()
-        pw_ok = verify_password(password or "", r["pw"] if r else _dummy_hash())
+        pw_ok = _verify_attempt(ip, username, password or "", r["pw"] if r else None)
         if not r or not pw_ok or r["disabled"]:
-            _note_failure(ip, username)
             time.sleep(FAIL_DELAY)
             raise AuthError("invalid credentials", 401)
 
-        _clear_failures(ip, username)
+        _attempt_succeeded(ip, username)
+        upgraded_pw = _rehashed(r["pw"], password)
         token = secrets.token_urlsafe(32)
         now = int(time.time())
         ttl = SESSION_TTL_REMEMBER if remember else SESSION_TTL
         sid = _tok_hash(token)
         try:
+            if upgraded_pw:
+                # Compare-and-set: a concurrent password change must win.
+                self._conn.execute(
+                    "UPDATE users SET pw=? WHERE id=? AND pw=?",
+                    (upgraded_pw, r["id"], r["pw"]),
+                )
             self._conn.execute(
                 "INSERT INTO sessions (id, user_id, created_ts, last_seen_ts, expires_ts,"
                 " remember, ua, ip) VALUES (?,?,?,?,?,?,?,?)",
@@ -601,24 +717,30 @@ class Auth:
         return p, token, (ttl if remember else None)
 
     def principal_for_token(
-        self, token: str, *, ip: str = ""
+        self, token: str, *, ip: str = "", lifetime: int
     ) -> Principal | None:
+        """Resolve a session cookie. Activity slides ``expires_ts``, but never
+        past ``created_ts + lifetime`` (the absolute session lifetime, s)."""
         if not token:
             return None
         sid = _tok_hash(token)
         now = int(time.time())
         r = self._conn.execute(
-            "SELECT s.id AS sid, s.last_seen_ts, s.expires_ts, s.remember, u.*"
+            "SELECT s.id AS sid, s.created_ts AS session_created_ts, s.last_seen_ts,"
+            " s.expires_ts, s.remember, u.*"
             " FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.id=?",
             (sid,),
         ).fetchone()
-        if not r or r["expires_ts"] <= now or r["disabled"]:
+        if not r:
+            return None
+        deadline = r["session_created_ts"] + lifetime
+        if min(r["expires_ts"], deadline) <= now or r["disabled"]:
             return None
         if now - r["last_seen_ts"] > SESSION_TOUCH_EVERY:
             ttl = SESSION_TTL_REMEMBER if r["remember"] else SESSION_TTL
             self._conn.execute(
                 "UPDATE sessions SET last_seen_ts=?, expires_ts=?, ip=? WHERE id=?",
-                (now, now + ttl, ip[:64], sid),
+                (now, min(now + ttl, deadline), ip[:64], sid),
             )
             self._conn.commit()
         return Principal(
@@ -835,6 +957,9 @@ __all__ = [
     "Auth",
     "AuthError",
     "FAIL_DELAY",
+    "HASH_CONCURRENCY",
+    "HASH_WAIT_S",
+    "IP_LOCKOUT_AFTER",
     "LOCKOUT_AFTER",
     "LOCKOUT_SECONDS",
     "MIN_PASSWORD",
@@ -844,13 +969,14 @@ __all__ = [
     "SESSION_COOKIE",
     "SESSION_TTL",
     "SESSION_TTL_REMEMBER",
+    "SetupToken",
     "check_password_policy",
     "check_token_lockout",
     "check_username",
     "clear_cookie",
     "clear_token_failure",
     "hash_password",
-    "locked_for",
+    "needs_rehash",
     "parse_cookies",
     "record_token_failure",
     "session_cookie",

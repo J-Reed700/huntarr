@@ -1,9 +1,12 @@
 """HTTP server + request context. stdlib only, threaded, bounded concurrency.
 
 Hardened for internet exposure behind a reverse proxy:
-  * 30s socket timeout + bounded concurrency semaphore (64) + queue size 32
-  * HTTP/1.1 keep-alive safety (close_connection on invalid/oversize body or
-    truncated stream)
+  * Short idle/header timeout, per-request concurrency cap, total and per-IP
+    connection caps (idle sockets cannot starve service) + queue size 32
+  * HTTP/1.1 keep-alive safety (close_connection on invalid/oversize body,
+    truncated stream, or a response sent with the body unread)
+  * Body read only after authentication + authorization (public routes aside)
+  * Optional Host allowlist (HUNTARR_ALLOWED_HOSTS), checked before routing
   * Trusted-proxy-aware right-to-left X-Forwarded-For + HTTPS / HSTS
   * Constant-time HUNTARR_UI_TOKEN with IP lockout and query-token log redaction
   * Strict CSRF validation (Sec-Fetch-Site, scheme+host Origin, JSON Content-Type,
@@ -21,6 +24,7 @@ import logging
 import mimetypes
 import os
 import re
+import sqlite3
 import ssl
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -41,8 +45,11 @@ _ETAGS: dict[str, tuple[int, str]] = {}
 _ETAGS_LOCK = threading.Lock()
 
 _MAX_BODY_BYTES = 1_048_576
-_SOCKET_TIMEOUT_S = 30.0
-_MAX_INFLIGHT = 64
+_IDLE_TIMEOUT_S = 10.0          # awaiting a request line / headers (keep-alive idle)
+_SOCKET_TIMEOUT_S = 30.0        # body + response, once a request is in flight
+_MAX_INFLIGHT = 64              # requests being handled at once
+_MAX_CONNECTIONS = 256          # open sockets, idle keep-alive included
+_MAX_CONNECTIONS_PER_IP = 32    # per TCP peer (a reverse proxy counts as one)
 _MUST_CHANGE_ALLOW = frozenset({
     "/api/auth/me",
     "/api/auth/password",
@@ -94,25 +101,33 @@ def _parse_ip(raw: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
     return ip
 
 
-def _parse_trusted_nets(
-    cidrs: tuple[str, ...],
-) -> list[ipaddress.IPv4Network | ipaddress.IPv6Network]:
-    nets: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = []
-    for raw in cidrs:
-        try:
-            nets.append(ipaddress.ip_network(raw.strip(), strict=False))
-        except ValueError:
-            continue
-    return nets
-
-
 def _ip_in_nets(
     ip: ipaddress.IPv4Address | ipaddress.IPv6Address | None,
-    nets: list[ipaddress.IPv4Network | ipaddress.IPv6Network],
+    nets: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...],
 ) -> bool:
     if ip is None:
         return False
     return any(ip in net for net in nets)
+
+
+def _split_host_port(raw: str) -> tuple[str, str]:
+    """``"Host:8080"`` → ``("host", "8080")``; IPv6 literals keep brackets."""
+    h = raw.strip().lower()
+    if h.startswith("["):
+        host, _, rest = h.partition("]")
+        return host + "]", rest[1:] if rest.startswith(":") else ""
+    host, sep, port = h.rpartition(":")
+    return (host, port) if sep and ":" not in host else (h, "")
+
+
+def _host_allowed(raw_host: str, allowed: tuple[str, ...]) -> bool:
+    """An entry without a port admits any port; with one, only that port."""
+    host, port = _split_host_port(raw_host)
+    for entry in allowed:
+        a_host, a_port = _split_host_port(entry)
+        if host == a_host and (not a_port or a_port == port):
+            return True
+    return False
 
 
 class _BodyError(Exception):
@@ -126,7 +141,25 @@ class _BodyError(Exception):
 class _Handler(BaseHTTPRequestHandler):
     server_version = "huntarr"
     protocol_version = "HTTP/1.1"
-    timeout = _SOCKET_TIMEOUT_S
+    _unread_body = 0  # declared Content-Length not yet consumed for this request
+
+    def handle_one_request(self) -> None:
+        # Waiting for a request line / headers gets the short idle timeout, so
+        # silent or slowloris sockets are dropped before a request counts.
+        self.connection.settimeout(_IDLE_TIMEOUT_S)
+        super().handle_one_request()
+
+    def _dispatch(self, method: str) -> None:
+        """Run one parsed request within the server's per-request cap."""
+        self.connection.settimeout(_SOCKET_TIMEOUT_S)
+        if not self.server.inflight.acquire(blocking=False):
+            self.close_connection = True
+            self._write(Ctx.error(503, "server overloaded"))
+            return
+        try:
+            self._handle(method)
+        finally:
+            self.server.inflight.release()
 
     def log_message(self, fmt: str, *args: Any) -> None:
         try:
@@ -140,8 +173,7 @@ class _Handler(BaseHTTPRequestHandler):
     def _peer_trusted(self, cfg: HuntarrConfig) -> tuple[str, bool]:
         peer_raw = (self.client_address[0] if self.client_address else "").strip()
         peer_ip = _parse_ip(peer_raw)
-        nets = _parse_trusted_nets(getattr(cfg, "trusted_proxies", ()))
-        return peer_raw, _ip_in_nets(peer_ip, nets)
+        return peer_raw, _ip_in_nets(peer_ip, cfg.trusted_proxies)
 
     def _client_ip(self, cfg: HuntarrConfig) -> str:
         peer_raw, trusted = self._peer_trusted(cfg)
@@ -150,11 +182,10 @@ class _Handler(BaseHTTPRequestHandler):
         fwd = self.headers.get("X-Forwarded-For", "")
         if not fwd:
             return peer_raw[:64]
-        nets = _parse_trusted_nets(getattr(cfg, "trusted_proxies", ()))
         hops = [h.strip() for h in fwd.split(",") if h.strip()]
         for hop in reversed(hops):
             parsed = _parse_ip(hop)
-            if parsed is not None and not _ip_in_nets(parsed, nets):
+            if parsed is not None and not _ip_in_nets(parsed, cfg.trusted_proxies):
                 return str(parsed)[:64]
         return peer_raw[:64]
 
@@ -166,6 +197,14 @@ class _Handler(BaseHTTPRequestHandler):
             return False
         xfp = (self.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
         return xfp == "https"
+
+    def _effective_host(self, trusted_peer: bool) -> str:
+        """The host the client addressed: a trusted proxy's X-Forwarded-Host, else Host."""
+        if trusted_peer:
+            xfh = (self.headers.get("X-Forwarded-Host") or "").split(",", 1)[0].strip()
+            if xfh:
+                return xfh
+        return (self.headers.get("Host") or "").strip()
 
     def _token_supplied(
         self, method: str, path: str, query: dict[str, list[str]]
@@ -205,7 +244,7 @@ class _Handler(BaseHTTPRequestHandler):
         cookies = authmod.parse_cookies(self.headers.get("Cookie", ""))
         raw = cookies.get(authmod.SESSION_COOKIE, "") or cookies.get("hunter_session", "")
         if raw:
-            return auth.principal_for_token(raw, ip=ip), False
+            return auth.principal_for_token(raw, ip=ip, lifetime=cfg.session_lifetime), False
         return None, False
 
     def _same_origin(
@@ -216,14 +255,7 @@ class _Handler(BaseHTTPRequestHandler):
         allow_absent_headers: bool = False,
     ) -> bool:
         expected_scheme = "https" if is_https else "http"
-        raw_host = ""
-        if trusted_peer:
-            xfh = (self.headers.get("X-Forwarded-Host") or "").split(",", 1)[0].strip()
-            if xfh:
-                raw_host = xfh
-        if not raw_host:
-            raw_host = (self.headers.get("Host") or "").strip()
-        host = _norm_host(raw_host, expected_scheme)
+        host = _norm_host(self._effective_host(trusted_peer), expected_scheme)
 
         sfs = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
         if sfs and sfs not in ("same-origin", "none"):
@@ -256,6 +288,9 @@ class _Handler(BaseHTTPRequestHandler):
     # ---- plumbing ----------------------------------------------------------
 
     def _write(self, resp: Response, *, is_https: bool = False) -> None:
+        if self._unread_body:
+            # The declared body is still on the wire; the stream can't be reused.
+            self.close_connection = True
         self.send_response(resp.code)
         self.send_header("Content-Type", resp.ctype)
         self.send_header(
@@ -325,7 +360,8 @@ class _Handler(BaseHTTPRequestHandler):
         return length
 
     def _read_body(self, method: str) -> dict[str, Any]:
-        length = self._validate_framing(method)
+        """Consume and parse the body ``_validate_framing`` admitted."""
+        length, self._unread_body = self._unread_body, 0
         if length == 0:
             return {}
 
@@ -353,7 +389,12 @@ class _Handler(BaseHTTPRequestHandler):
             _peer_raw, trusted_peer = self._peer_trusted(cfg)
             url = urlparse(self.path)
             path, query = url.path, parse_qs(url.query)
-            body = self._read_body(method)
+            # Headers only: the body is read once the caller is authorized.
+            self._unread_body = self._validate_framing(method)
+            if cfg.allowed_hosts and not _host_allowed(
+                self._effective_host(trusted_peer), cfg.allowed_hosts
+            ):
+                return self._write(Ctx.error(400, "unknown host"), is_https=is_https)
 
             is_static_path = (
                 path == "/healthz"
@@ -466,7 +507,7 @@ class _Handler(BaseHTTPRequestHandler):
                         auth.audit(
                             user,
                             f"{method} {path}",
-                            authmod.target_of(body),
+                            "",
                             f"needs {perm.role}",
                             ip,
                             ok=False,
@@ -491,6 +532,7 @@ class _Handler(BaseHTTPRequestHandler):
                             is_https=is_https,
                         )
 
+            body = self._read_body(method)
             ctx = Ctx(
                 self,
                 cfg,
@@ -508,15 +550,19 @@ class _Handler(BaseHTTPRequestHandler):
                     200, resp if resp is not None else {"ok": True}
                 )
             if perm.audit and 200 <= resp.code < 300 and user is not None:
-                with Auth(cfg.state_db) as auth:
-                    auth.audit(
-                        user,
-                        f"{method} {path}",
-                        authmod.target_of(body),
-                        authmod.summarize_body(body),
-                        ip,
-                        ok=True,
-                    )
+                try:
+                    with Auth(cfg.state_db) as auth:
+                        auth.audit(
+                            user,
+                            f"{method} {path}",
+                            authmod.target_of(body),
+                            authmod.summarize_body(body),
+                            ip,
+                            ok=True,
+                        )
+                except (sqlite3.Error, OSError):
+                    # The action already happened; a 500 would invite a retry.
+                    log.exception("audit write failed for %s %s", method, path)
             self._write(resp, is_https=is_https)
         except _BodyError as exc:
             if exc.close:
@@ -533,25 +579,25 @@ class _Handler(BaseHTTPRequestHandler):
                 self.close_connection = True
 
     def do_GET(self) -> None:
-        self._handle("GET")
+        self._dispatch("GET")
 
     def do_HEAD(self) -> None:
-        self._handle("GET")
+        self._dispatch("GET")
 
     def do_POST(self) -> None:
-        self._handle("POST")
+        self._dispatch("POST")
 
     def do_OPTIONS(self) -> None:
-        self._handle("OPTIONS")
+        self._dispatch("OPTIONS")
 
     def do_PUT(self) -> None:
-        self._handle("PUT")
+        self._dispatch("PUT")
 
     def do_DELETE(self) -> None:
-        self._handle("DELETE")
+        self._dispatch("DELETE")
 
     def do_PATCH(self) -> None:
-        self._handle("PATCH")
+        self._dispatch("PATCH")
 
     # ---- static -------------------------------------------------------------
 
@@ -582,7 +628,8 @@ class _Handler(BaseHTTPRequestHandler):
                 etag = (
                     '"'
                     + hashlib.md5(
-                        f"{st.st_mtime_ns}:{st.st_size}:{ver}".encode()
+                        f"{st.st_mtime_ns}:{st.st_size}:{ver}".encode(),
+                        usedforsecurity=False,
                     ).hexdigest()[:16]
                     + '"'
                 )
@@ -605,17 +652,52 @@ class _Handler(BaseHTTPRequestHandler):
         )
 
 
+class _ConnectionLimiter:
+    """Open-socket admission: a total cap and a per-peer cap.
+
+    A socket counts from accept to close, idle keep-alive included, so one
+    peer cannot hold every handler thread. Owned by a single ``_Server``.
+    """
+
+    def __init__(self, total: int, per_ip: int):
+        self._total = total
+        self._per_ip = per_ip
+        self._lock = threading.Lock()
+        self._open = 0
+        self._by_ip: dict[str, int] = {}
+
+    def admit(self, ip: str) -> bool:
+        with self._lock:
+            n = self._by_ip.get(ip, 0)
+            if self._open >= self._total or n >= self._per_ip:
+                return False
+            self._open += 1
+            self._by_ip[ip] = n + 1
+            return True
+
+    def release(self, ip: str) -> None:
+        with self._lock:
+            self._open -= 1
+            n = self._by_ip[ip] - 1
+            if n:
+                self._by_ip[ip] = n
+            else:
+                del self._by_ip[ip]
+
+
 class _Server(ThreadingHTTPServer):
     request_queue_size = 32
     daemon_threads = True
     allow_reuse_address = True
 
     def __init__(self, server_address: tuple[str, int], RequestHandlerClass):
-        self._sem = threading.BoundedSemaphore(_MAX_INFLIGHT)
+        self.inflight = threading.BoundedSemaphore(_MAX_INFLIGHT)
+        self.connections = _ConnectionLimiter(_MAX_CONNECTIONS, _MAX_CONNECTIONS_PER_IP)
         super().__init__(server_address, RequestHandlerClass)
 
     def process_request(self, request, client_address) -> None:
-        if not self._sem.acquire(blocking=False):
+        peer = client_address[0]
+        if not self.connections.admit(peer):
             try:
                 request.sendall(
                     b"HTTP/1.1 503 Service Unavailable\r\n"
@@ -631,14 +713,14 @@ class _Server(ThreadingHTTPServer):
         try:
             super().process_request(request, client_address)
         except Exception:
-            self._sem.release()
+            self.connections.release(peer)
             raise
 
     def process_request_thread(self, request, client_address) -> None:
         try:
             super().process_request_thread(request, client_address)
         finally:
-            self._sem.release()
+            self.connections.release(client_address[0])
 
 
 def start_ui(
@@ -671,12 +753,28 @@ def start_ui(
         n_users,
         "set" if cfg.ui_token else "not set",
     )
+    setup_token = authmod.SetupToken(cfg.state_dir)
     if n_users == 0:
-        log.warning(
-            "no users yet — the UI is in SETUP mode: the first visitor "
-            "on port %d creates the admin account",
-            actual_port,
-        )
+        try:
+            token = setup_token.issue()
+        except OSError as exc:
+            log.error(
+                "no users yet, and the setup token could not be written to %s"
+                " (%s) — first-run setup is unavailable until it can be",
+                setup_token.path,
+                exc,
+            )
+        else:
+            log.warning(
+                "no users yet — the UI is in SETUP mode. Open port %d and create"
+                " the admin account with this one-time setup token: %s"
+                " (also in %s; valid until setup completes)",
+                actual_port,
+                token,
+                setup_token.path,
+            )
+    elif n_users > 0:
+        setup_token.discard()
     return server
 
 
