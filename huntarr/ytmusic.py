@@ -31,6 +31,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.parse
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
@@ -389,8 +390,23 @@ def _private_cookie_jar(cookies_path: Path | None) -> Iterator[Path | None]:
 
 
 def _redact_proxy(cfg: HuntarrConfig, text: str) -> str:
-    """Hide the proxy URL (it may embed credentials) in yt-dlp output."""
-    return text.replace(cfg.ytmusic_proxy, "<proxy>") if cfg.ytmusic_proxy else text
+    """Hide the proxy URL (it may embed credentials) in yt-dlp output, and
+    its password on its own, plain or %-encoded."""
+    proxy = cfg.ytmusic_proxy
+    if not proxy:
+        return text
+    hidden = {proxy: "<proxy>"}
+    try:
+        password = urllib.parse.urlsplit(proxy).password
+    except ValueError:
+        password = None
+    if password:
+        plain = urllib.parse.unquote(password)
+        for form in (password, plain, urllib.parse.quote(plain), urllib.parse.quote(plain, safe="")):
+            hidden.setdefault(form, "<redacted>")
+    for secret in sorted(hidden, key=len, reverse=True):
+        text = text.replace(secret, hidden[secret])
+    return text
 
 
 def _log_ytdlp_warnings(stderr: str) -> None:

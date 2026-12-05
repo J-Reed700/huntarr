@@ -3,6 +3,7 @@ yt-dlp through its environment, never its argv, is never bypassed by an
 inherited NO_PROXY, and never surfaces in yt-dlp output huntarr keeps."""
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import tempfile
@@ -31,6 +32,15 @@ if "--dump-single-json" in sys.argv:
 FAIL_ECHOING_PROXY = """
 import os, sys
 print(f"ERROR: Unable to connect to proxy {os.environ['HTTPS_PROXY']}", file=sys.stderr)
+raise SystemExit(1)
+"""
+
+# Echoes the proxy password alone, as written and %-encoded, the way an
+# HTTP library's error message may.
+FAIL_ECHOING_PASSWORD = """
+import os, sys, urllib.parse
+_pw = urllib.parse.unquote(urllib.parse.urlsplit(os.environ["HTTPS_PROXY"]).password)
+print(f"ERROR: proxy refused user vpnuser password {_pw} (sent {urllib.parse.quote(_pw)})", file=sys.stderr)
 raise SystemExit(1)
 """
 
@@ -116,6 +126,25 @@ class YtDlpProxyEnvTests(unittest.TestCase):
             probe = ytmusic.probe_account(self.cfg)
         self.assertNotIn("s3cret-pw", str(ctx.exception), "SEC-12: proxy credentials in a download error")
         self.assertNotIn("s3cret-pw", json.dumps(probe), "SEC-12: proxy credentials in the probe result")
+
+
+    def test_proxy_password_echoed_alone_is_redacted(self) -> None:
+        """Review D-16: the proxy password is hidden even when yt-dlp echoes it
+        without the rest of the URL, in plain or %-encoded form."""
+        for proxy, plain, encoded in (
+            ("http://vpnuser:s3cr@t!@gluetun:8888", "s3cr@t!", "s3cr%40t%21"),
+            ("http://vpnuser:pa%3Ass%2Fw0rd@gluetun:8888", "pa:ss/w0rd", "pa%3Ass/w0rd"),
+        ):
+            with self.subTest(proxy=proxy):
+                cfg = dataclasses.replace(self.cfg, ytmusic_proxy=proxy)
+                with mock.patch.dict(os.environ, install_fake_ytdlp(self.tmp / "pw-bin", FAIL_ECHOING_PASSWORD)):
+                    with self.assertRaises(ytmusic.YtMusicError) as ctx:
+                        ytmusic.download_album(cfg, _candidate())
+                    probe = json.dumps(ytmusic.probe_account(cfg))
+                self.assertIn("refused user vpnuser", str(ctx.exception))
+                for leaked in (plain, encoded):
+                    self.assertNotIn(leaked, str(ctx.exception), "D-16: proxy password in a download error")
+                    self.assertNotIn(leaked, probe, "D-16: proxy password in the probe result")
 
 
 if __name__ == "__main__":
