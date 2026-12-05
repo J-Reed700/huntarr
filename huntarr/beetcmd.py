@@ -156,8 +156,7 @@ COMMANDS: dict[str, Cmd] = {c.name: c for c in (
     Cmd("lastgenre", "Fetch genres", "mutate", "Last.fm genres for matching albums/items.",
         flags=(_ALBUM, _FORCE, Flag("-s", "Source", arg="artist|album|track")), group="metadata"),
     Cmd("lyrics", "Fetch lyrics", "mutate", "Fetch lyrics for matching items (network; scope it).",
-        flags=(Flag("-p", "Print only", help="print, don't write"), _FORCE),
-        pretend=("-p",), group="metadata"),
+        flags=(Flag("-p", "Print", help="print them too — they are still stored"), _FORCE), group="metadata"),
     Cmd("replaygain", "ReplayGain", "mutate", "Analyze loudness and store gain tags.",
         flags=(_ALBUM, _FORCE, Flag("-w", "Write tags"), Flag("-W", "Don't write")), group="metadata"),
     Cmd("fingerprint", "Fingerprint", "mutate", "Compute AcoustID fingerprints for items missing one (fpcalc).", group="metadata"),
@@ -543,6 +542,6 @@ def needs_confirm(cmd: Cmd, query_tokens: list[str], count: int,
         return False
     flags = _present_flags(cmd, argv)
     if "-p" in flags and cmd.name in ("write", "update", "mbsync", "move",
-                                      "convert", "lyrics"):
+                                      "convert"):
         return False          # pretend modes change nothing
     return not query_tokens or count > SOFT_MAX
