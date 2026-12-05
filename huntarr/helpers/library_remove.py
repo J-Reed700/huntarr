@@ -55,8 +55,8 @@ PRUNE_SUBDIR = "library_prune"
 RUN_ID_RE = re.compile(r"^\d{8}_\d{6}_(?:[0-9a-f]{4}_)?[a-z0-9-]{1,40}$")
 MANIFEST_NAME = "manifest.json"
 JOURNAL_NAME = "journal.jsonl"
-# A copy in progress sits beside its destination under this suffix, so a
-# copy cut short never sits at the destination and the next run can find it.
+# A link or copy in progress sits beside its destination under this suffix,
+# so one cut short never sits at the destination and the next run can find it.
 PARTIAL_SUFFIX = ".huntarr-partial"
 # What finds an album again after a removal: beets reuses ids and lets tags
 # be edited, but keeps when it added an album, and which release it is. An
@@ -516,62 +516,90 @@ def _make_dirs(path: Path) -> list[Path]:
 def _move_exact(src: Path, dst: Path) -> None:
     """Move *src* to exactly *dst*: never over an existing file, never under
     another name, never leaving a copy, whole or partial, at *dst* when the
-    move fails, and never dropping *src* before *dst* is on disk."""
+    move fails, and never dropping *src* before *dst* is on disk (a rename,
+    which moves the one name, is turned back when *dst*'s folders fail to sync)."""
     synced = _make_dirs(dst.parent)
-    try:
-        _link_new(src, dst)
-    except FileExistsError:
-        raise
-    except OSError:     # across filesystems, or on one without hard links
-        _copy_new(src, dst)
+    renamed = _place(src, dst)
     try:
         for d in synced:
             _fsync_dir(d)
-        os.unlink(src)
+        if not renamed:
+            os.unlink(src)
     except BaseException:
-        if os.path.lexists(src):    # an unlink may fail after it removed src: dst is then the only copy
+        if renamed:
+            with contextlib.suppress(OSError):
+                _guarded_rename(dst, src)
+        elif os.path.lexists(src):    # an unlink may fail after it removed src: dst is then the only copy
             with contextlib.suppress(OSError):
                 os.unlink(dst)
         raise
     _fsync_dir(src.parent)
 
 
-def _link_new(src: Path, dst: Path) -> None:
-    """Give the file *src* the second name *dst*, atomically and never over an
-    existing file. A link that names anything else is undone and fails: with
-    link-exdev, mergerfs answers a link it cannot make with a symlink."""
-    os.link(src, dst, follow_symlinks=False)
-    if not os.path.samestat(os.lstat(src), os.lstat(dst)):
-        os.unlink(dst)
-        raise OSError(errno.EXDEV, "the link made no second name for the file", str(dst))
-
-
-def _partial_of(dst: Path) -> Path:
-    """Where a copy to *dst* is written first, beside it: under a short name,
-    so it fits wherever *dst*'s does, and always the same one for *dst*."""
-    digest = hashlib.sha256(os.fsencode(dst.name)).hexdigest()[:16]
-    return dst.with_name(f".{digest}{PARTIAL_SUFFIX}")
-
-
-def _copy_new(src: Path, dst: Path) -> None:
-    """Copy *src* to *dst*, which must not exist, by way of a synced partial
-    file beside it, so *dst* only ever appears whole."""
+def _place(src: Path, dst: Path) -> bool:
+    """Make *dst*, which must not exist, name the whole of the file *src*
+    names: by a hard link where the filesystem has them; by a rename on one
+    that has none, which takes *src*'s name away (returns True); by a copy
+    across filesystems. A hard link is the atomic no-replace primitive. A
+    rename replaces, so a check guards it: as safe while nothing else writes
+    there, and library:mutate makes this helper the only library job running."""
     part = _partial_of(dst)
-    # A killed run's partial may be a second name for a finished copy: drop
-    # the name, never truncate the file.
+    # A killed run's partial may be a second name for a finished file: drop
+    # the name, never write through it.
     with contextlib.suppress(FileNotFoundError):
         part.unlink()
     try:
-        with open(src, "rb") as fsrc, open(part, "xb") as fdst:
-            shutil.copyfileobj(fsrc, fdst)
-            fdst.flush()
-            os.fsync(fdst.fileno())
-        shutil.copystat(src, part)
+        try:
+            _link_new(src, part)    # a link killed half-way leaves only a partial
+        except OSError as exc:
+            if exc.errno != errno.EXDEV and _renamed(src, dst):
+                return True
+            _copy_new(src, part)
         _rename_new(part, dst)
     except BaseException:
         with contextlib.suppress(OSError):
             part.unlink()
         raise
+    return False
+
+
+def _link_new(src: Path, dst: Path) -> None:
+    """Give the file *src* the second name *dst*, atomically and never over an
+    existing file. A link that names anything else is undone and fails as
+    one this filesystem cannot make: with link-exdev, mergerfs answers a link
+    with a symlink, and with path-hash inodes gives it an inode of its own."""
+    os.link(src, dst, follow_symlinks=False)
+    if not os.path.samestat(os.lstat(src), os.lstat(dst)):
+        os.unlink(dst)
+        raise OSError(errno.EPERM, "the link made no second name for the file", str(dst))
+
+
+def _renamed(src: Path, dst: Path) -> bool:
+    """Rename *src* to *dst*, never over an existing file; False when the
+    filesystems refuse to (EXDEV, or EPERM from some FUSE ones)."""
+    try:
+        _guarded_rename(src, dst)
+    except FileExistsError:
+        raise
+    except OSError:
+        return False
+    return True
+
+
+def _partial_of(dst: Path) -> Path:
+    """Where a link or copy to *dst* is made first, beside it: under a short
+    name, so it fits wherever *dst*'s does, and always the same one for *dst*."""
+    digest = hashlib.sha256(os.fsencode(dst.name)).hexdigest()[:16]
+    return dst.with_name(f".{digest}{PARTIAL_SUFFIX}")
+
+
+def _copy_new(src: Path, new: Path) -> None:
+    """Copy the bytes and times of *src* into *new*, a file it creates, synced."""
+    with open(src, "rb") as fsrc, open(new, "xb") as fdst:
+        shutil.copyfileobj(fsrc, fdst)
+        fdst.flush()
+        os.fsync(fdst.fileno())
+    shutil.copystat(src, new)
 
 
 def _rename_new(path: Path, new: Path) -> None:
@@ -581,17 +609,23 @@ def _rename_new(path: Path, new: Path) -> None:
         _link_new(path, new)
     except FileExistsError:
         raise
-    except OSError:     # no hard links here: check, then rename
-        if os.path.lexists(new):
-            raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(new)) from None
-        os.rename(path, new)
+    except OSError:     # no hard links here
+        _guarded_rename(path, new)
     else:
         os.unlink(path)
 
 
+def _guarded_rename(path: Path, new: Path) -> None:
+    """Rename *path* to *new* unless *new* exists: a check, then the rename."""
+    if os.path.lexists(new):
+        raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(new)) from None
+    os.rename(path, new)
+
+
 def _drop_partials(dirs: set[Path]) -> None:
-    """Delete the partial copies runs killed mid-copy left in *dirs*: only
-    this helper makes them, and one run of it writes at a time."""
+    """Delete the partials runs killed mid-link or mid-copy left in *dirs*
+    (one that is a symlink goes, not what it names): only this helper makes
+    them, and one run of it writes at a time."""
     for d in dirs:
         for part in d.glob(f".*{PARTIAL_SUFFIX}"):
             with contextlib.suppress(OSError):
