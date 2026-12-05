@@ -9,8 +9,10 @@ from __future__ import annotations
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
+from huntarr.web import common
 from tests.http_harness import LiveServer
 from tests.scheduler_harness import make_cfg, run_scheduler
 
@@ -26,6 +28,13 @@ class WebRequestsPasses(unittest.TestCase):
                 self.assertEqual(status, 200)
             popen.assert_not_called()
             self.assertTrue((srv.state_dir / _MARKER).is_file(), "OPS-6: pass request not recorded")
+
+    def test_a_request_that_cannot_be_recorded_is_logged(self) -> None:
+        """R1 NIT-6: a lost request is reported, not silent."""
+        with tempfile.TemporaryDirectory() as d:
+            cfg = SimpleNamespace(state_dir=Path(d) / "missing")
+            with self.assertLogs("huntarr.pass_trigger", "WARNING"):
+                self.assertFalse(common.request_pass(cfg))
 
 
 class SchedulerConsumesRequests(unittest.TestCase):

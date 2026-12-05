@@ -13,7 +13,8 @@ Rules:
 * Never read the beets DB rw, never touch media. Paths come from
   ``libquery`` (ro) and are mapped through ``host_path`` onto the ro mount.
 * Bounded: per-bundle size cap, total on-disk cap (oldest ready bundles are
-  evicted), expiry (default 24 h), file-count cap. One builder thread.
+  evicted), expiry (default 24 h), file-count cap. One builder thread; the
+  scheduler's housekeeping runs ``sweep``, and so does ``create``.
   A refused request raises ``DownloadError`` whose ``DownloadErrorCode``
   says why. An expired bundle is never served, swept or not.
 * Single tracks are not bundled — ``/api/dl/track`` streams the file itself.
@@ -458,10 +459,6 @@ def _loop() -> None:
         cfg = _cfg
         if cfg is None:
             continue
-        try:
-            sweep(cfg)
-        except Exception as exc:               # noqa: BLE001
-            log.warning("download sweep failed: %s", exc)
         while True:
             with _lock:
                 items = _load(cfg)
