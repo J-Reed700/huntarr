@@ -12,8 +12,8 @@ export default {
     const op = can("operator");
     const defs = [["playlists", "Playlists", ["id"]], ["albums", "Saved albums"], ["liked", "Liked songs"], ["artists", "Followed artists"]];
     const head = h("div", {});
-    const tabCtl = createTabs(scope, defs, r.q.tab || "playlists", (tab, { scope, out }) => ({
-      playlists: () => playlists(scope, out),
+    const tabCtl = createTabs(scope, defs, r.q.tab || "playlists", (tab, { scope, out, reload }) => ({
+      playlists: () => playlists(scope, out, reload),
       albums: () => albums(scope, out),
       liked: () => liked(scope, out),
       artists: () => artists(scope, out),
@@ -48,9 +48,9 @@ export default {
     scope.poll(paintHead, 6000);
 
     // ---------------- playlists ----------------
-    async function playlists(scope, out) {
+    async function playlists(scope, out, reload) {
       const curId = route().q.id;
-      if (curId) return playlistDetail(scope, out, curId);
+      if (curId) return playlistDetail(scope, out, curId, reload);
       mount(out, h("div", { class: "skel" }, h("div"), h("div"), h("div")));
       const res = await api("/api/spotify/playlists");
       if (!scope.alive()) return;
@@ -61,7 +61,7 @@ export default {
         mount(list, h("div", { class: "table-wrap" }, h("table", { class: "table" }, h("thead", {}, h("tr", {}, h("th", {}, "Playlist"), h("th", { class: "num" }, "Tracks"), h("th", {}, "Cache"), h("th", {}, "Hunt"), h("th", {}, "Mirror"), h("th", {}, "Wants"), h("th", {}))),
           h("tbody", {}, ...rows.map(p => {
             const w = p.wants || {};
-            return h("tr", { class: "click", onClick: () => { setQuery({ id: p.spotify_id }); playlistDetail(scope, out, p.spotify_id); } },
+            return h("tr", { class: "click", onClick: () => { setQuery({ id: p.spotify_id }); reload(); } },
               h("td", {}, h("div", { class: "b" }, p.name), h("div", { class: "muted xs" }, p.owner || "")),
               h("td", { class: "num" }, p.track_count),
               h("td", {}, h("span", { class: "badge " + (p.tracks_state === "ok" ? "ok" : p.tracks_state ? "warn" : "dim") }, p.tracks_state || "not crawled"), p.tracks_synced_ts ? h("div", { class: "muted xs" }, fmt.ago(p.tracks_synced_ts)) : null),
@@ -72,28 +72,28 @@ export default {
       };
       q.addEventListener("input", paint);
       mount(out, h("div", { class: "hint mb" }, h("b", {}, "Hunt"), " feeds the playlist's albums into the want queue (default off — connecting Spotify can never mass-download). ", h("b", {}, "Mirror"), " recreates it in Navidrome from owned tracks. Open a playlist for track-level control."),
-        h("div", { class: "filterbar" }, q, op ? h("button", { class: "btn sm ghost ml-auto", onClick: () => pasteUrl(scope, out) }, "+ Add playlist by URL") : null), list);
+        h("div", { class: "filterbar" }, q, op ? h("button", { class: "btn sm ghost ml-auto", onClick: () => pasteUrl(reload) }, "+ Add playlist by URL") : null), list);
       paint();
     }
     function toggle(p, field, cls) {
       return h("button", { class: `toggle ${cls}` + (p[field] ? " on" : ""), disabled: !op, onClick: op ? action(null, async (e) => { e.stopPropagation(); const btn = e.currentTarget; /* null after the await — capture first */ const on = !btn.classList.contains("on"); const r = await api("/api/playlist_toggle", { id: p.spotify_id, field, value: on }); p[field] = on ? 1 : 0; btn.classList.toggle("on", on); if (field === "hunt") toast(on ? `Hunt on: ${r.added} new wants, ${r.moved} resurrected` : `Hunt off: ${r.moved} wants parked`, on ? "ok" : ""); refreshStatusSoon(); }) : (e) => e.stopPropagation() });
     }
-    function pasteUrl(scope, out) {
+    function pasteUrl(reload) {
       const inp = h("input", { class: "input", placeholder: "https://open.spotify.com/playlist/…" });
-      modal({ title: "Register a playlist", body: h("div", { class: "stack" }, h("p", { class: "hint" }, "Any playlist — yours or public. It appears in the roster with Hunt/Mirror off."), inp), actions: [{ label: "Add", cls: "primary", onClick: async () => { const r = await api("/api/resolve_url", { url: inp.value.trim() }); toast(r.detail || "added", "ok"); playlists(scope, out); } }] });
+      modal({ title: "Register a playlist", body: h("div", { class: "stack" }, h("p", { class: "hint" }, "Any playlist — yours or public. It appears in the roster with Hunt/Mirror off."), inp), actions: [{ label: "Add", cls: "primary", onClick: async () => { const r = await api("/api/resolve_url", { url: inp.value.trim() }); toast(r.detail || "added", "ok"); reload(); } }] });
     }
 
-    async function playlistDetail(scope, out, pid) {
+    async function playlistDetail(scope, out, pid, reload) {
       mount(out, h("div", { class: "skel" }, h("div"), h("div"), h("div")));
       const d = await api(`/api/spotify/playlist_tracks?id=${encodeURIComponent(pid)}`);
       if (!scope.alive()) return;
-      let mode = "tracks", filt = "all";
+      let mode = "tracks", filt = "all", segHost;   // segHost: built by segEl() while the page is assembled
       const s = d.summary;
       const body = h("div", {});
       const albumKey = (t) => t.want_key || t.album_id || `manual:${t.artist}:${t.album}`;
       sel.configure("albums", [
-        { label: "Hunt selected", role: "operator", onClick: async (items) => { const r = await api("/api/spotify/request", { items, source: `playlist:${d.name}` }); toast(`${r.added} queued · ${r.skipped_owned} already owned`, "ok"); sel.clear(); refreshStatusSoon(); playlistDetail(out, pid, alive); } },
-        { label: "Un-want", cls: "danger", role: "operator", onClick: async (items) => { const r = await api("/api/spotify/drop", { keys: items.map(i => i.want_key || i.album_id || i.key) }); toast(`${r.dropped} dropped`); sel.clear(); refreshStatusSoon(); playlistDetail(out, pid, alive); } },
+        { label: "Hunt selected", role: "operator", onClick: async (items) => { const r = await api("/api/spotify/request", { items, source: `playlist:${d.name}` }); toast(`${r.added} queued · ${r.skipped_owned} already owned`, "ok"); sel.clear(); refreshStatusSoon(); reload(); } },
+        { label: "Un-want", cls: "danger", role: "operator", onClick: async (items) => { const r = await api("/api/spotify/drop", { keys: items.map(i => i.want_key || i.album_id || i.key) }); toast(`${r.dropped} dropped`); sel.clear(); refreshStatusSoon(); reload(); } },
         { label: "→ Navidrome playlist", cls: "", role: "operator", onClick: async (items) => { const name = await promptText({ title: "Navidrome playlist name", value: d.name + " (picks)" }); if (!name) return; const tracks = d.tracks.filter(t => items.some(i => i.key === albumKey(t))).map(t => ({ title: t.title, artist: t.artist })); const r = await api("/api/make_playlist", { name, tracks }); toast(`${r.matched}/${r.total} matched → “${r.name || name}”`, "ok"); } },
       ]);
       const paint = () => {
@@ -108,12 +108,12 @@ export default {
               h("td", {}, x.album, x.year ? h("span", { class: "muted xs" }, ` ${x.year}`) : null), h("td", { class: "muted" }, x.artist),
               h("td", { class: "num" }, mode === "tracks" ? fmt.mmss(x.duration_s) : `${x.tracks}/${x.album_total || "?"}`),
               h("td", {}, libBadge(x)),
-              h("td", {}, op ? h("div", { class: "actions" }, !x.owned && !isOpen(x.want) ? h("button", { class: "btn xs primary", onClick: action(null, async (e) => { e.stopPropagation(); const r = await api("/api/spotify/request", { items: [item], source: `playlist:${d.name}` }); toast(r.added ? "Hunting the album" : "already owned / queued", r.added ? "ok" : "warn"); refreshStatusSoon(); playlistDetail(out, pid, alive); }) }, x.have ? "Complete" : "Hunt album") : null) : null));
+              h("td", {}, op ? h("div", { class: "actions" }, !x.owned && !isOpen(x.want) ? h("button", { class: "btn xs primary", onClick: action(null, async (e) => { e.stopPropagation(); const r = await api("/api/spotify/request", { items: [item], source: `playlist:${d.name}` }); toast(r.added ? "Hunting the album" : "already owned / queued", r.added ? "ok" : "warn"); refreshStatusSoon(); reload(); }) }, x.have ? "Complete" : "Hunt album") : null) : null));
           })));
         mount(body, rows.length ? h("div", { class: "table-wrap" }, table) : h("div", { class: "empty" }, "nothing matches"));
       };
       mount(out,
-        h("div", { class: "row mb" }, h("a", { class: "btn sm ghost", href: "#", onClick: (e) => { e.preventDefault(); setQuery({ id: "" }); playlists(scope, out); } }, "← Playlists"), h("h2", { style: { fontSize: "18px" } }, d.name), h("span", { class: "muted small" }, `${d.track_count} tracks · cache ${d.state || "?"} · ${d.synced_ts ? fmt.ago(d.synced_ts) : "never"}`),
+        h("div", { class: "row mb" }, h("a", { class: "btn sm ghost", href: "#", onClick: (e) => { e.preventDefault(); setQuery({ id: "" }); reload(); } }, "← Playlists"), h("h2", { style: { fontSize: "18px" } }, d.name), h("span", { class: "muted small" }, `${d.track_count} tracks · cache ${d.state || "?"} · ${d.synced_ts ? fmt.ago(d.synced_ts) : "never"}`),
           h("span", { class: "ml-auto" }), h("label", { class: "toggle-row small" }, "Hunt ", toggle({ spotify_id: pid, hunt: d.hunt }, "hunt", "warn")), h("label", { class: "toggle-row small" }, "Mirror ", toggle({ spotify_id: pid, mirror: d.mirror }, "mirror", "good")),
           op ? h("button", { class: "btn sm", onClick: action(null, async () => { const r = await api("/api/spotify/sync", { scope: "playlist", id: pid }); toast(r.status, r.status === "started" ? "ok" : "warn"); }) }, "⟳ Refresh") : null),
         h("div", { class: "stats mb" },
@@ -122,7 +122,6 @@ export default {
         h("div", { class: "filterbar" }, segEl(), h("div", { class: "chips" }, ...[["all", "All"], ["missing", "Missing"], ["partial", "Partial"], ["wanted", "Queued"], ["owned", "Owned"]].map(([k, l]) => h("span", { class: "chip" + (filt === k ? " active" : ""), onClick: (e) => { filt = k; [...e.currentTarget.parentNode.children].forEach(c => c.classList.remove("active")); e.currentTarget.classList.add("active"); paint(); } }, l))),
           op ? h("button", { class: "btn sm ml-auto", onClick: () => { for (const a of d.albums) if (!a.owned && !isOpen(a.want)) { const k = a.want_key || a.key; sel.set(k, { key: k, want_key: a.want_key || k, album_id: a.album_id, artist: a.artist, album: a.album, year: a.year, album_total: a.album_total }, true); } paint(); toast(`${sel.values().length} albums selected`); } }, "Select all missing") : null),
         body);
-      let segHost;
       function segEl() { segHost = h("div", { class: "seg sm" }); paintSeg(); return segHost; }
       function paintSeg() { mount(segHost, ...[["tracks", "Tracks"], ["albums", "Albums"]].map(([k, l]) => h("button", { class: mode === k ? "active" : "", onClick: () => { mode = k; paintSeg(); paint(); } }, l))); }
       paint();

@@ -195,15 +195,18 @@ export default {
     }
 
     // ---------------- quarantine ----------------
-    async function quarantine({ scope }, forceRefresh = false) {
+    let rescan = false;                  // ↻ asks the next load to rescan the quarantine dir
+    async function quarantine({ scope, reload }) {
+      const refresh = rescan || route().q.refresh;
+      rescan = false;
       const tree = h("div", { class: "tree card tight" });
       const pane = h("div", {});
       mount(out, h("div", { class: "hint mb" }, "Failed imports by date and reason. Each reason dir says what went wrong: ", h("code", {}, "beet_rc_N"), " non-zero exit · ", h("code", {}, "unverified"), " no fingerprint/MB match · ", h("code", {}, "duplicates"), " identical existing · ", h("code", {}, "recovery"), " what dedup/cleanup scripts moved (never deleted)."),
         h("div", { class: "spread tree" }, tree, pane));
-      const q = await api("/api/beets/quarantine?refresh=" + (forceRefresh || route().q.refresh ? "1" : "0"));
+      const q = await api("/api/beets/quarantine?refresh=" + (refresh ? "1" : "0"));
       if (!scope.alive()) return;
       if (!q.ok) { mount(pane, h("div", { class: "notice bad" }, q.error)); return; }
-      mount(tree, h("div", { class: "row between", style: { padding: "4px 8px" } }, h("b", {}, `${fmt.num(q.total)} entries`), h("button", { class: "btn xs ghost", onClick: () => quarantine({ scope }, true) }, "↻")),
+      mount(tree, h("div", { class: "row between", style: { padding: "4px 8px" } }, h("b", {}, `${fmt.num(q.total)} entries`), h("button", { class: "btn xs ghost", onClick: () => { rescan = true; reload(); } }, "↻")),
         ...q.buckets.map(b => h("details", { open: b === q.buckets[0] }, h("summary", { class: "node" }, b.name, h("span", { class: "n" }, fmt.num(b.total))), h("div", { class: "kids" }, ...b.reasons.map(rs => h("div", { class: "node", onClick: (e) => { tree.querySelectorAll(".node.active").forEach(n => n.classList.remove("active")); e.currentTarget.classList.add("active"); showReason(b.name, rs.name); } }, rs.name, h("span", { class: "n" }, rs.count + (rs.capped ? "+" : ""))))))));
       mount(pane, h("div", { class: "empty" }, "Pick a bucket → reason."));
       let reasonGen = 0;

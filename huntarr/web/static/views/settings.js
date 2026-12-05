@@ -10,12 +10,12 @@ export default {
       ...(isAdmin() ? [["users", "Users"]] : []),
       ...(op ? [["system", "System"]] : []),
     ];
-    const tabCtl = createTabs(scope, defs, r.q.tab || (op ? "automation" : "account"), (tab, { scope, out }) => ({
+    const tabCtl = createTabs(scope, defs, r.q.tab || (op ? "automation" : "account"), (tab, { scope, out, reload }) => ({
       automation, spotify, ytmusic, peers, blocklist, account, users, system,
-    })[tab](scope, out));
+    })[tab](scope, out, reload));
     mount(root, h("div", { class: "page-head" }, h("div", {}, h("h1", {}, "Settings"), h("div", { class: "sub" }, "Programs, tunables, connections, the import blocklist, your account and (admins) everyone else's."))), tabCtl.el, tabCtl.out);
 
-    async function automation(scope, out) {
+    async function automation(scope, out, reload) {
       mount(out, h("div", { class: "skel" }, h("div"), h("div"), h("div")));
       const a = await api("/api/automation?count=1");
       if (!scope.alive()) return;
@@ -24,10 +24,10 @@ export default {
       const progCtl = (name, st, cand) => { const open = (st.wanted || 0) + (st.grabbed || 0); const parked = st.skipped || 0; return h("div", { class: "stack" },
         h("div", { class: "row" }, h("span", { class: "badge " + (open ? "ok" : parked ? "warn" : "dim") }, open ? `${open} open` : parked ? "paused" : "not started"), h("span", { class: "muted small" }, `${st.done || 0} done · ${parked} parked · ${st.exhausted || 0} exhausted`, cand !== null && cand !== undefined ? ` · ${cand} candidates in beets` : "")),
         h("div", { class: "row" },
-          h("button", { class: "btn sm primary", onClick: action(null, async () => { if (await confirm({ title: `Seed ${name}?`, body: `Creates a want for every candidate album (${cand ?? "?"}). Re-running picks up new ones; existing wants are untouched.`, ok: "Seed" })) { const r = await api("/api/automation/program", { program: name, action: "seed" }); toast(`${r.seeded} new wants`, "ok"); refreshStatusSoon(); automation(scope, out); } }) }, "Seed / rescan"),
-          open ? h("button", { class: "btn sm", onClick: action(null, async () => { const r = await api("/api/automation/program", { program: name, action: "pause" }); toast(`${r.paused} parked`); automation(scope, out); refreshStatusSoon(); }) }, "Pause") : null,
-          parked ? h("button", { class: "btn sm", onClick: action(null, async () => { const r = await api("/api/automation/program", { program: name, action: "resume" }); toast(`${r.resumed} resumed`, "ok"); automation(scope, out); refreshStatusSoon(); }) }, "Resume") : null,
-          (open || parked) ? h("button", { class: "btn sm danger", onClick: action(null, async () => { if (await confirm({ title: `Clear all ${name} wants?`, body: "Done wants stay. Everything open or parked becomes skipped.", ok: "Clear", danger: true, typed: name })) { const r = await api("/api/automation/program", { program: name, action: "clear" }); toast(`${r.cleared} cleared`); automation(scope, out); refreshStatusSoon(); } }) }, "Clear") : null)); };
+          h("button", { class: "btn sm primary", onClick: action(null, async () => { if (await confirm({ title: `Seed ${name}?`, body: `Creates a want for every candidate album (${cand ?? "?"}). Re-running picks up new ones; existing wants are untouched.`, ok: "Seed" })) { const r = await api("/api/automation/program", { program: name, action: "seed" }); toast(`${r.seeded} new wants`, "ok"); refreshStatusSoon(); reload(); } }) }, "Seed / rescan"),
+          open ? h("button", { class: "btn sm", onClick: action(null, async () => { const r = await api("/api/automation/program", { program: name, action: "pause" }); toast(`${r.paused} parked`); reload(); refreshStatusSoon(); }) }, "Pause") : null,
+          parked ? h("button", { class: "btn sm", onClick: action(null, async () => { const r = await api("/api/automation/program", { program: name, action: "resume" }); toast(`${r.resumed} resumed`, "ok"); reload(); refreshStatusSoon(); }) }, "Resume") : null,
+          (open || parked) ? h("button", { class: "btn sm danger", onClick: action(null, async () => { if (await confirm({ title: `Clear all ${name} wants?`, body: "Done wants stay. Everything open or parked becomes skipped.", ok: "Clear", danger: true, typed: name })) { const r = await api("/api/automation/program", { program: name, action: "clear" }); toast(`${r.cleared} cleared`); reload(); refreshStatusSoon(); } }) }, "Clear") : null)); };
       const knob = (key, label, hint) => { const spec = lim[key]; const inp = h("input", { class: "input sm", type: "number", value: s[key], min: spec?.[0], max: spec?.[1], style: { maxWidth: "120px" } }); inp.addEventListener("change", action(null, async () => { const r = await api("/api/automation/settings", { [key]: +inp.value }); toast(`${label} → ${r.applied[key]}`, "ok"); })); return field(label, inp, hint + (spec ? ` (${spec[0]}–${spec[1]})` : "")); };
       const boolKnob = (key, label, hint) => { const t = h("button", { class: "toggle" + (s[key] ? " on" : ""), onClick: action(null, async (e) => { const btn = e.currentTarget; const on = !btn.classList.contains("on"); await api("/api/automation/settings", { [key]: on }); btn.classList.toggle("on", on); toast(`${label} ${on ? "on" : "off"}`, "ok"); }) }); return h("div", { class: "toggle-row" }, t, h("div", {}, h("div", { class: "lbl" }, label), h("div", { class: "sub" }, hint))); };
       mount(out,
@@ -48,7 +48,7 @@ export default {
           h("details", { class: "acc mt" }, h("summary", {}, "Env-only settings (read-only)"), h("div", { class: "acc-body" }, h("dl", { class: "kv small" }, ...Object.entries(a.readonly).flatMap(([k, v]) => [h("dt", {}, k), h("dd", { class: "mono" }, String(v))]))))));
     }
 
-    async function spotify(scope, out) {
+    async function spotify(scope, out, reload) {
       const st = await api("/api/settings");
       if (!scope.alive()) return;
       const sp = st.spotify;
@@ -60,15 +60,15 @@ export default {
       mount(out, status,
         h("div", { class: "grid c2" },
           h("div", { class: "card accent" }, h("h3", {}, "Browser cookie (recommended)"), h("div", { class: "hint mb" }, "No dev app, no Premium gate. On a computer logged into ", h("b", {}, "open.spotify.com"), ": DevTools (F12) → Application → Cookies → https://open.spotify.com → copy ", h("b", {}, "sp_dc"), ". Lasts about a year. ", sp.proxy ? "Spotify traffic egresses through the VPN proxy." : ""),
-            h("div", { class: "row nowrap" }, spdc, reveal, h("button", { class: "btn primary", onClick: action(null, async () => { const r = await api("/api/spotify/spdc", { sp_dc: spdc.value.trim() }); toast(`Connected as ${r.user} — syncing`, "ok"); spotify(scope, out); refreshStatusSoon(); }) }, "Connect"))),
+            h("div", { class: "row nowrap" }, spdc, reveal, h("button", { class: "btn primary", onClick: action(null, async () => { const r = await api("/api/spotify/spdc", { sp_dc: spdc.value.trim() }); toast(`Connected as ${r.user} — syncing`, "ok"); reload(); refreshStatusSoon(); }) }, "Connect"))),
           h("div", { class: "card" }, h("h3", {}, "Developer app"), h("div", { class: "hint mb" }, "Create an app at developer.spotify.com/dashboard with redirect URI exactly ", h("code", { class: "mono" }, "http://127.0.0.1:8888/callback"), " (Spotify rejects localhost / https / trailing slash)."),
             h("div", { class: "stack" }, h("div", { class: "row nowrap" }, cid, csec, h("button", { class: "btn", onClick: action(null, async () => { await api("/api/spotify/creds", { client_id: cid.value.trim(), client_secret: csec.value.trim() }); toast("Saved", "ok"); }) }, "Save")),
               h("button", { class: "btn ghost", onClick: action(null, async () => { const r = await api("/api/spotify/auth_url"); window.open(r.url, "_blank", "noopener,noreferrer"); toast(h("span", {}, "Opened Spotify approval — ", h("a", { href: r.url, target: "_blank", rel: "noopener noreferrer", class: "acc" }, "open link if blocked")), "ok", 10000); }) }, "Open Spotify approval…"),
-              h("div", { class: "row nowrap" }, paste, h("button", { class: "btn", onClick: action(null, async () => { await api("/api/spotify/exchange", { url: paste.value.trim() }); toast("Connected", "ok"); spotify(scope, out); }) }, "Connect"))))),
-        sp.connected ? h("div", { class: "row mt" }, h("button", { class: "btn sm danger", onClick: action(null, async () => { if (await confirm({ title: "Disconnect Spotify?", body: "Removes the stored token/cookie. The cache stays.", ok: "Disconnect", danger: true })) { await api("/api/spotify/disconnect", {}); spotify(scope, out); } }) }, "Disconnect")) : null);
+              h("div", { class: "row nowrap" }, paste, h("button", { class: "btn", onClick: action(null, async () => { await api("/api/spotify/exchange", { url: paste.value.trim() }); toast("Connected", "ok"); reload(); }) }, "Connect"))))),
+        sp.connected ? h("div", { class: "row mt" }, h("button", { class: "btn sm danger", onClick: action(null, async () => { if (await confirm({ title: "Disconnect Spotify?", body: "Removes the stored token/cookie. The cache stays.", ok: "Disconnect", danger: true })) { await api("/api/spotify/disconnect", {}); reload(); } }) }, "Disconnect")) : null);
     }
 
-    async function ytmusic(scope, out) {
+    async function ytmusic(scope, out, reload) {
       mount(out, h("div", { class: "skel" }, h("div"), h("div")));
       const st = await api("/api/ytmusic/status");
       if (!scope.alive()) return;
@@ -114,14 +114,14 @@ export default {
                   const r = await api("/api/ytmusic/cookies", { cookies: txt.value.trim() });
                   toast(`Saved ${r.cookies.cookie_count} YouTube cookies`, "ok");
                   txt.value = "";
-                  ytmusic(scope, out);
+                  reload();
                 }) }, "Connect"),
                 h("button", { class: "btn", onClick: () => fileInp.click() }, "Upload cookies.txt…"),
                 fileInp,
                 h("button", { class: "btn ml-auto", onClick: action(null, async () => {
                   const r = await api("/api/ytmusic/test", {});
                   toast(r.ok ? (r.premium ? `Premium verified: ${r.max_audio}` : `Connected (free): ${r.max_audio}`) : `Probe failed: ${r.error}`, r.ok && r.premium ? "ok" : r.ok ? "warn" : "bad", 6000);
-                  ytmusic(scope, out);
+                  reload();
                 }) }, "Test Premium quality")))),
           h("div", { class: "card" },
             h("h3", {}, "Fallback Pipeline Status"),
@@ -138,21 +138,21 @@ export default {
           if (await confirm({ title: "Sign out of YouTube Music?", body: "Removes /state/yt_cookies.txt. Future grabs will fall back to free-tier quality.", ok: "Sign out", danger: true })) {
             await api("/api/ytmusic/disconnect", {});
             toast("Signed out of YouTube Music");
-            ytmusic(scope, out);
+            reload();
           }
         }) }, "Sign out")) : null);
     }
 
-    async function peers(scope, out) {
+    async function peers(scope, out, reload) {
       const p = await api("/api/peers");
       if (!scope.alive()) return;
       const banInp = h("input", { class: "input sm", placeholder: "username", style: { maxWidth: "220px" } });
       mount(out, h("div", { class: "hint mb" }, `Peer reputation from grab outcomes. A peer whose grabs all fail ${p.strikes} times is auto-banned. Banned peers are excluded from every hunt and every picker.`),
         h("div", { class: "grid c2" },
-          h("div", { class: "card" }, h("h3", {}, "Banned", h("span", { class: "right" }, p.banned.length)), h("div", { class: "row mb" }, banInp, h("button", { class: "btn sm danger", onClick: action(null, async () => { await api("/api/ban", { username: banInp.value.trim(), reason: "manual" }); banInp.value = ""; peers(scope, out); }) }, "Ban")),
-            p.banned.length ? h("div", { class: "list" }, ...p.banned.map(b => h("div", { class: "item" }, h("div", { class: "main" }, h("div", { class: "t mono small" }, b.username), h("div", { class: "s" }, b.reason, " · ", b.at || "")), h("div", { class: "end" }, h("button", { class: "btn xs", onClick: action(null, async () => { await api("/api/unban", { username: b.username }); peers(scope, out); }) }, "Unban"))))) : h("div", { class: "hint" }, "none")),
+          h("div", { class: "card" }, h("h3", {}, "Banned", h("span", { class: "right" }, p.banned.length)), h("div", { class: "row mb" }, banInp, h("button", { class: "btn sm danger", onClick: action(null, async () => { await api("/api/ban", { username: banInp.value.trim(), reason: "manual" }); banInp.value = ""; reload(); }) }, "Ban")),
+            p.banned.length ? h("div", { class: "list" }, ...p.banned.map(b => h("div", { class: "item" }, h("div", { class: "main" }, h("div", { class: "t mono small" }, b.username), h("div", { class: "s" }, b.reason, " · ", b.at || "")), h("div", { class: "end" }, h("button", { class: "btn xs", onClick: action(null, async () => { await api("/api/unban", { username: b.username }); reload(); }) }, "Unban"))))) : h("div", { class: "hint" }, "none")),
           h("div", { class: "card" }, h("h3", {}, "Reputation", h("span", { class: "right" }, "top peers by grabs")), h("div", { class: "table-wrap", style: { border: 0 } }, h("table", { class: "table" }, h("thead", {}, h("tr", {}, h("th", {}, "Peer"), h("th", { class: "num" }, "Grabs"), h("th", { class: "num" }, "OK"), h("th", { class: "num" }, "Failed"), h("th", { class: "num" }, "Rep"), h("th", {}))),
-            h("tbody", {}, ...p.stats.slice(0, 60).map(s => h("tr", {}, h("td", { class: "mono small" }, s.username, s.banned ? h("span", { class: "badge bad", style: { marginLeft: "6px" } }, "banned") : null), h("td", { class: "num" }, s.grabs), h("td", { class: "num good" }, s.completed), h("td", { class: "num " + (s.failed ? "bad" : "") }, s.failed), h("td", { class: "num" }, s.reputation), h("td", {}, h("div", { class: "actions" }, !s.banned ? h("button", { class: "btn xs danger", onClick: action(null, async () => { await api("/api/ban", { username: s.username, reason: "manual" }); peers(scope, out); }) }, "Ban") : null))))))))));
+            h("tbody", {}, ...p.stats.slice(0, 60).map(s => h("tr", {}, h("td", { class: "mono small" }, s.username, s.banned ? h("span", { class: "badge bad", style: { marginLeft: "6px" } }, "banned") : null), h("td", { class: "num" }, s.grabs), h("td", { class: "num good" }, s.completed), h("td", { class: "num " + (s.failed ? "bad" : "") }, s.failed), h("td", { class: "num" }, s.reputation), h("td", {}, h("div", { class: "actions" }, !s.banned ? h("button", { class: "btn xs danger", onClick: action(null, async () => { await api("/api/ban", { username: s.username, reason: "manual" }); reload(); }) }, "Ban") : null))))))))));
     }
 
     // ---- import blocklist ------------------------------------------------------
@@ -250,7 +250,7 @@ export default {
       await load();
     }
 
-    async function system(scope, out) {
+    async function system(scope, out, reload) {
       const [st, b, svc, db, me] = await Promise.all([api("/api/settings"), api("/api/backups"), api("/api/services").catch(() => null), api("/api/beets/db_stats").catch(() => ({})), api("/api/auth/me").catch(() => ({}))]);
       if (!scope.alive()) return;
       const conn = (name, ok, detail) => h("div", { class: "svc" }, h("span", { class: "dot " + (ok ? "ok" : "bad") }), h("span", { class: "nm" }, name), h("span", { class: "st" }, detail || (ok ? "configured" : "not configured")));
@@ -278,7 +278,7 @@ export default {
           h("div", { class: "section-title" }, "beets DB"), h("dl", { class: "kv small" }, h("dt", {}, "musiclibrary.db"), h("dd", { class: "mono" }, fmt.bytes(db.db)), h("dt", {}, "WAL"), h("dd", { class: "mono" }, fmt.bytes(db.wal)), h("dt", {}, "import.log"), h("dd", { class: "mono" }, fmt.bytes(db.import_log), db.import_log_mtime ? ` · ${fmt.ago(db.import_log_mtime)}` : ""))),
         h("div", { class: "stack", style: { gap: "12px" } },
           h("div", { class: "card" }, h("h3", {}, "Access"), h("div", { class: "hint" }, "Browser access is by account (Settings → Account / Users). Scripts and curl can use ", h("code", { class: "mono" }, "X-Huntarr-Token"), " with ", h("code", { class: "mono" }, "HUNTARR_UI_TOKEN"), " from .env — it acts as an admin named ", h("i", {}, "token"), ". ", me.token_configured ? h("span", { class: "badge ok" }, "token configured") : h("span", { class: "badge dim" }, "no API token set"))),
-          h("div", { class: "card" }, h("h3", {}, "Backups", h("button", { class: "btn xs right", onClick: action(null, async () => { const r = await api("/api/backups/huntarr", {}); toast(`Snapshot ${r.backup}`, "ok"); system(scope, out); }) }, "Snapshot huntarr.db now")),
+          h("div", { class: "card" }, h("h3", {}, "Backups", h("button", { class: "btn xs right", onClick: action(null, async () => { const r = await api("/api/backups/huntarr", {}); toast(`Snapshot ${r.backup}`, "ok"); reload(); }) }, "Snapshot huntarr.db now")),
             h("div", { class: "hint mb" }, `huntarr.db ${fmt.bytes(b.state_db_size)} · beets DB ${fmt.bytes(b.beets_db_size)}. Daily huntarr snapshots keep 14 days; beets backups happen at the start of nightly maintenance. Accounts and sessions live in huntarr.db too.`),
             h("div", { class: "grid c2" }, h("div", {}, h("div", { class: "section-title" }, "huntarr"), ...b.huntarr.slice(0, 8).map(f => h("div", { class: "row small mono" }, h("span", { class: "ellip" }, f.name), h("span", { class: "muted ml-auto" }, fmt.bytes(f.size))))), h("div", {}, h("div", { class: "section-title" }, "beets"), ...b.beets.slice(0, 8).map(f => h("div", { class: "row small mono" }, h("span", { class: "ellip" }, f.name), h("span", { class: "muted ml-auto" }, fmt.bytes(f.size))))))),
           svc?.available ? h("div", { class: "card" }, h("h3", {}, "Containers"), ...svc.services.map(s => h("div", { class: "svc" }, h("span", { class: "dot " + (!s.exists ? "" : s.running ? (s.health === "unhealthy" ? "warn" : "ok") : "bad") }), h("span", { class: "nm" }, s.name), h("span", { class: "st" }, s.exists ? `${s.status}${s.health ? " · " + s.health : ""}` : "absent")))) : null)));
