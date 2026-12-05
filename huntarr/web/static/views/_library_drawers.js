@@ -224,6 +224,12 @@ export function blockButton(name, blocked, { cls = "btn sm", after } = {}) {
   return b;
 }
 
+// Undo puts a removal's files and beets rows back. It never touches the import
+// blocklist, so an artist blocked alongside the removal stays blocked.
+export function confirmUndoRemoval(tracks) {
+  return confirm({ title: "Undo this removal?", body: `Moves ${fmt.num(tracks)} files back to their original paths (never overwriting) and re-inserts the exact beets rows. The import blocklist is not changed: if you blocked the artist, unblock it on the Blocklist page.`, ok: "Undo" });
+}
+
 export async function openRemoval(id) {
   const d = drawer({ title: "Removal", wide: true, body: h("div", { class: "skel" }, h("div"), h("div")) });
   let r;
@@ -232,13 +238,13 @@ export async function openRemoval(id) {
   d.setTitle(`Removal · ${r.artists.join(", ") || r.id}`);
   const op = can("operator");
   const undoBtn = r.undone_ts || !op ? null : h("button", { class: "btn sm primary", onClick: action(null, async () => {
-    if (!(await confirm({ title: "Undo this removal?", body: `Moves ${fmt.num(r.tracks)} files back to their original paths (never overwriting) and re-inserts the exact beets rows${r.blocked?.length ? `, and unblocks ${r.blocked.join(", ")}` : ""}.`, ok: "Undo" }))) return;
+    if (!(await confirmUndoRemoval(r.tracks))) return;
     const j = await api("/api/library/removal/undo", { id: r.id }); if (!j.ok) throw new Error(j.error);
     invalidateFacetCache();
     toast("Undo started", "ok"); d.close().then(() => openJob(j.job.id));
   }) }, "Undo removal");
   mount(d.body,
-    h("div", { class: "row mb" }, r.undone_ts ? h("span", { class: "badge ok" }, `undone ${fmt.datetime(r.undone_ts)}`) : h("span", { class: "badge bad" }, "in quarantine"), r.errors ? h("span", { class: "badge warn" }, `${r.errors} errors`) : null, r.blocked?.length ? h("span", { class: "badge dim" }, `blocked: ${r.blocked.join(", ")}`) : null, h("span", { class: "muted small" }, `${fmt.datetime(r.ts)} · by ${r.requested_by || "?"}${r.reason ? ` · ${r.reason}` : ""}`), h("span", { class: "ml-auto" }), undoBtn),
+    h("div", { class: "row mb" }, r.undone_ts ? h("span", { class: "badge ok" }, `undone ${fmt.datetime(r.undone_ts)}`) : h("span", { class: "badge bad" }, "in quarantine"), r.errors ? h("span", { class: "badge warn" }, `${r.errors} errors`) : null, h("span", { class: "muted small" }, `${fmt.datetime(r.ts)} · by ${r.requested_by || "?"}${r.reason ? ` · ${r.reason}` : ""}`), h("span", { class: "ml-auto" }), undoBtn),
     h("div", { class: "plan-stats mb" }, h("div", { class: "stat" }, h("div", { class: "k" }, "Files"), h("div", { class: "v" }, fmt.num(r.tracks))), h("div", { class: "stat" }, h("div", { class: "k" }, "Album rows"), h("div", { class: "v" }, fmt.num(r.albums))), h("div", { class: "stat" }, h("div", { class: "k" }, "Size"), h("div", { class: "v" }, fmt.bytes(r.bytes))), h("div", { class: "stat" }, h("div", { class: "k" }, "Extras"), h("div", { class: "v" }, fmt.num(r.extras)))),
     h("div", { class: "mono xs muted mb wrap-anywhere" }, r.run_dir),
     r.errors_detail?.length ? h("div", { class: "notice bad mb" }, h("div", { class: "body" }, ...r.errors_detail.slice(0, 5).map(e => h("div", {}, e.error || JSON.stringify(e))))) : null,

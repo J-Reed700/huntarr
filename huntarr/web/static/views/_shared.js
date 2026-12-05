@@ -40,4 +40,5 @@ export {
   removeDialog,
   blockButton,
   openRemoval,
+  confirmUndoRemoval,
 } from "./_library_drawers.js";
