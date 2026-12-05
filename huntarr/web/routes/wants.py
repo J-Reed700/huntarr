@@ -77,7 +77,8 @@ def attempts(ctx: Ctx):
 
 
 @post("/api/request")
-def request(ctx: Ctx):
+@common.reports_pass_request
+def request(ctx: Ctx, ask_for_pass: common.PassAsker):
     cfg = ctx.cfg
     rgid, artist, album = ctx.b("rgid"), ctx.b("artist"), ctx.b("album")
     year = max(0, ctx.bi("year"))
@@ -95,8 +96,7 @@ def request(ctx: Ctx):
                 have.item_count,
                 have.expected,
             )
-            return ctx.json(200, {"added": False, "pass_queued": False,
-                                  **common.owned_payload(have)})
+            return ctx.json(200, {"added": False, **common.owned_payload(have)})
     key = f"request:rg:{rgid}"
     with common.state(cfg) as st:
         added = st.upsert_want(
@@ -104,16 +104,16 @@ def request(ctx: Ctx):
         )
         if added:
             st.log_event("request", artist, album, "via ui")
-    pass_queued = False
     if added:
         count_backfill.submit(cfg, [(key, rgid)])
-        pass_queued = common.request_pass(ctx.cfg)
-        log.info("request queued: %s — %s (pass queued: %s)", artist, album, pass_queued)
-    return ctx.json(200, {"added": added, "pass_queued": pass_queued})
+        outcome = ask_for_pass()
+        log.info("request queued: %s — %s (pass request %s)", artist, album, outcome)
+    return ctx.json(200, {"added": added})
 
 
 @post("/api/request_artist")
-def request_artist(ctx: Ctx):
+@common.reports_pass_request
+def request_artist(ctx: Ctx, ask_for_pass: common.PassAsker):
     cfg = ctx.cfg
     artist_id, name = ctx.b("id"), ctx.b("name")
     if not artist_id or not name:
@@ -155,18 +155,19 @@ def request_artist(ctx: Ctx):
                 resurrect=True,
                 cfg=cfg,
             )
-    pass_queued = common.request_pass(ctx.cfg) if added else False
+    if added:
+        ask_for_pass()
     log.info(
         "artist request: %s -> %d queued, %d already owned", name, added, skipped
     )
     return ctx.json(
-        200, {"added": added, "total": len(albums), "skipped_owned": skipped,
-              "pass_queued": pass_queued}
+        200, {"added": added, "total": len(albums), "skipped_owned": skipped}
     )
 
 
 @post("/api/request_bulk")
-def request_bulk(ctx: Ctx):
+@common.reports_pass_request
+def request_bulk(ctx: Ctx, ask_for_pass: common.PassAsker):
     cfg = ctx.cfg
     items = ctx.body.get("items")
     if not isinstance(items, list) or not items or len(items) > 200:
@@ -202,15 +203,16 @@ def request_bulk(ctx: Ctx):
                 st.log_event("request", artist, album, "bulk via ui")
     if backfill:
         count_backfill.submit(cfg, backfill)
-    pass_queued = common.request_pass(ctx.cfg) if added else False
+    if added:
+        ask_for_pass()
     return ctx.json(
-        200, {"added": added, "skipped_owned": skipped, "skipped_blocked": blocked,
-              "pass_queued": pass_queued}
+        200, {"added": added, "skipped_owned": skipped, "skipped_blocked": blocked}
     )
 
 
 @post("/api/add")
-def add(ctx: Ctx):
+@common.reports_pass_request
+def add(ctx: Ctx, ask_for_pass: common.PassAsker):
     cfg = ctx.cfg
     artist, album = ctx.b("artist"), ctx.b("album")
     if not artist or not album:
@@ -224,8 +226,7 @@ def add(ctx: Ctx):
     if not ctx.bb("force"):
         have = common.already_have(cfg, artist, album)
         if have:
-            return ctx.json(200, {"added": False, "pass_queued": False,
-                                  **common.owned_payload(have)})
+            return ctx.json(200, {"added": False, **common.owned_payload(have)})
     with common.state(cfg) as st:
         new = st.upsert_want(
             f"manual:{norm_artist(artist)}:{norm_album(album)}",
@@ -239,8 +240,9 @@ def add(ctx: Ctx):
         )
         if new:
             st.log_event("request", artist, album, "manual add via ui")
-    pass_queued = common.request_pass(ctx.cfg) if new else False
-    return ctx.json(200, {"added": bool(new), "pass_queued": pass_queued})
+    if new:
+        ask_for_pass()
+    return ctx.json(200, {"added": bool(new)})
 
 
 @post("/api/drop")
@@ -275,7 +277,8 @@ def drop_source(ctx: Ctx):
 
 
 @post("/api/retry")
-def retry(ctx: Ctx):
+@common.reports_pass_request
+def retry(ctx: Ctx, ask_for_pass: common.PassAsker):
     want_id = ctx.body.get("id")
     ids = ctx.body.get("ids")
     if isinstance(ids, list):
@@ -288,8 +291,9 @@ def retry(ctx: Ctx):
     with common.state(ctx.cfg) as st:
         for i in ids:
             n += 1 if st.retry_now(i) else 0
-    pass_queued = common.request_pass(ctx.cfg) if n else False
-    return ctx.json(200 if n else 404, {"retried": n, "pass_queued": pass_queued})
+    if n:
+        ask_for_pass()
+    return ctx.json(200 if n else 404, {"retried": n})
 
 
 @post("/api/want/priority")
@@ -427,7 +431,8 @@ def grab(ctx: Ctx):
 
 
 @post("/api/resolve_url")
-def resolve_url(ctx: Ctx):
+@common.reports_pass_request
+def resolve_url(ctx: Ctx, ask_for_pass: common.PassAsker):
     cfg = ctx.cfg
     url = ctx.b("url")
     m = re.search(r"musicbrainz\.org/release-group/([0-9a-f-]{36})", url)
@@ -589,12 +594,11 @@ def resolve_url(ctx: Ctx):
                 sp_album.name,
                 "spotify url, no MB match — free-text want",
             )
-        pass_queued = common.request_pass(ctx.cfg)
+        ask_for_pass()
         return ctx.json(
             200,
             {
                 "kind": "queued",
-                "pass_queued": pass_queued,
                 "detail": (
                     f"No MusicBrainz match for {sp_album.artist} — {sp_album.name};"
                     " queued as a free-text want instead."
