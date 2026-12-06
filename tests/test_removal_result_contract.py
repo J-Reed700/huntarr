@@ -113,6 +113,33 @@ class RemovalResultContractTests(unittest.TestCase):
              "complete": True, "tracks": 2, "albums": 1})
         self.assertEqual(undo, {"ok": False, "error": "removal already undone"})
 
+    def test_a_run_whose_manifest_is_not_shaped_as_written_lists_as_broken(self) -> None:
+        """R4-n2: a manifest whose targets, plan or result was not an object
+        crashed the removals listing, and the job finalizer that searches it.
+        Every helper wrote targets and plan whole before any change, and a
+        result, if any, as an object; a run whose manifest is otherwise is
+        listed as broken, and the rest of the listing stands."""
+        album_id = self.lib.add_album("B", "Blb")
+        self.lib.add_item(album_id, "B", "Blb", "01")
+        _, legacy = self.lib.run("--artist=A", "--apply")
+        _, kept = self.lib.run("--artist=B", "--apply", "--job-id", "library_2")
+        path, kept_id = Path(legacy["manifest"]), Path(kept["run_dir"]).name
+        written = json.loads(path.read_text())
+        not_whole = {"targets": (None, {}, {"artists": ["A"], "album_ids": []}),
+                     "plan": (None, {}, {"artists": ["A"]})}
+
+        for key in ("targets", "plan", "result"):
+            for value in ([], ["x"], "x", 5, *not_whole.get(key, ())):
+                with self.subTest(key=key, value=value):
+                    path.write_text(json.dumps({**written, key: value}))
+
+                    listing = {s["id"]: s for s in libops.removals(self.cfg)}
+                    found = libops._run_for_job(self.cfg, {"id": "library_9", "started_ts": 0}, {"artists": ["A"]})
+
+                    self.assertEqual(listing[path.parent.name], {"id": path.parent.name, "broken": True})
+                    self.assertEqual(listing[kept_id]["tracks"], 1)
+                    self.assertIsNone(found)
+
     def test_the_helper_and_the_preflight_want_the_same_room(self) -> None:
         """m8: libops asked for the plan's bytes x 1.05 + 1 GB free, the helper
         for its bytes x 1.05: a removal the UI refuses could run, and the other

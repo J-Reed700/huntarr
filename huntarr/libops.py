@@ -312,7 +312,7 @@ def _run_for_job(cfg: HuntarrConfig, job: dict, side: dict) -> dict | None:
             continue
         if not s.get("moved_count"):
             continue
-        got = set(Request.from_record(s.get("targets")).artists)
+        got = set(Request.from_record(s["targets"]).artists)
         if want and got == want:
             return s
         if not want and s.get("requested_by") == side.get("requested_by"):
@@ -561,7 +561,7 @@ def removals(cfg: HuntarrConfig, limit: int = 60) -> list[dict]:
 
 def _summary(m: dict) -> dict:
     res = m.get(Manifest.RESULT) or {}
-    plan = RunPlan.from_record(m.get(Manifest.PLAN))
+    plan = RunPlan.from_record(m[Manifest.PLAN])
     moved_count = res.get(Result.MOVED)
     if moved_count is None:
         moved_count = sum(1 for e in m.get(Entry.ITEMS, []) if e.get(Entry.DONE))
