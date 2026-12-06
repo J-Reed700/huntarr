@@ -214,13 +214,8 @@ def commands(ctx: Ctx):
     )
 
 
-def _allowed_roots(ctx: Ctx) -> tuple[str, ...] | None:
-    roots = [
-        getattr(ctx.cfg, "beets_music_root", "") or "",
-        getattr(ctx.cfg, "beets_quarantine_root", "") or "",
-    ]
-    cleaned = tuple(r.strip() for r in roots if isinstance(r, str) and r.strip())
-    return cleaned or None
+def _allowed_roots(ctx: Ctx) -> tuple[str, ...]:
+    return (ctx.cfg.effective_beets_music_root, ctx.cfg.effective_beets_quarantine_root)
 
 
 def _build(ctx: Ctx, apply: bool, for_preview: bool = False) -> list[str]:

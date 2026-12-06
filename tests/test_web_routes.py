@@ -16,6 +16,7 @@ from huntarr import auth, beetsops, blocklist, config, db, domain, library, stat
 from huntarr.web import common, start_ui
 from huntarr.web.routes import recovery as recovery_routes
 from huntarr.web.routes import wants as wants_routes
+from tests.support.mountinfo import hermetic_from_env
 
 
 def _http_req(
@@ -163,6 +164,9 @@ class WebRoutesTest(unittest.TestCase):
             clear=False,
         )
         self._env_patch.start()
+        hermetic = hermetic_from_env()
+        hermetic.start()
+        self.addCleanup(hermetic.stop)
         self._reset_caches()
 
         self.cfg = config.HuntarrConfig.from_env()

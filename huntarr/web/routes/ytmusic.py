@@ -23,10 +23,9 @@ def ytmusic_save_cookies(ctx: Ctx):
     raw = ctx.b("cookies")
     if not raw:
         return ctx.error(400, "paste your cookies.txt export or music.youtube.com Cookie header")
-    cookies_path = ctx.cfg.ytmusic_cookies_file or (ctx.cfg.state_dir / "yt_cookies.txt")
     try:
         stat = ytmusic.save_cookies(
-            cookies_path,
+            ctx.cfg.ytmusic_cookies_file,
             raw,
             probe_cache=ytmusic.probe_cache_path(ctx.cfg),
         )

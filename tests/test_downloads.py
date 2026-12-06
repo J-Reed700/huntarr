@@ -32,6 +32,8 @@ class DownloadsTests(unittest.TestCase):
             dl_keep_bytes=200 * (1 << 20),
             dl_ttl_seconds=3600,
             dl_max_files=500,
+            effective_beets_music_root="/merged",
+            effective_beets_quarantine_root="/quarantine",
         )
         self.f1 = self.music_root / "Music" / "Artist" / "01.flac"
         self.f2 = self.music_root / "Music" / "Artist" / "02.flac"

@@ -1,11 +1,35 @@
+# The image needs only: Dockerfile, requirements.txt, huntarr/ and docker/.
+# Docker anchors patterns at the context root, so nested matches need **/.
+
+# VCS, CI, agent worktrees, docs and local deployment files
 .git/
 .github/
+.claude/
+README.md
+docker-compose*.yml
+.env
+.env.*
+
+# Runtime state and tests
 state/
 tests/
-__pycache__/
-*.pyc
-.pytest_cache/
-.env
-.env.example
-docker-compose*.yml
-README.md
+
+# Python caches and build output, at any depth
+**/__pycache__/
+**/*.py[cod]
+**/.pytest_cache/
+**/.mypy_cache/
+**/.ruff_cache/
+**/*.egg-info/
+**/.coverage
+**/htmlcov/
+dist/
+build/
+
+# Virtual environments and editor/OS noise
+.venv/
+venv/
+**/.DS_Store
+**/*.swp
+.vscode/
+.idea/
