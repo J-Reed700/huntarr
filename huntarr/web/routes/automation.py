@@ -51,7 +51,7 @@ def automation(ctx: Ctx):
         {
             "programs": {
                 "spotify_sync": {
-                    "connected": cfg.spotify_configured,
+                    "sync_ready": cfg.spotify_configured,
                     "want_sources": list(cfg.want_sources),
                 },
                 "prowlarr": {

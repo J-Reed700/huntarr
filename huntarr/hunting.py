@@ -8,13 +8,14 @@ import logging
 import os
 import time
 from contextlib import nullcontext
+from dataclasses import dataclass
 
-from huntarr import domain
+from huntarr import domain, matching
 from huntarr.config import HuntarrConfig
 from huntarr.ports import IndexerClient, TransferClient
 from huntarr.prowlarr import ProwlarrError, rank as rank_releases
 from huntarr.reconcile import _backoff
-from huntarr.slskd_client import SlskdError, rank_candidates
+from huntarr.slskd_client import Candidate, SlskdError, rank_candidates
 from huntarr.state import HuntarrState, Want
 
 log = logging.getLogger("huntarr.pipeline")
@@ -36,6 +37,74 @@ def search_texts_for_want(want: Want) -> list[tuple[str, bool]]:
             seen.add(cleaned.casefold())
             out.append((cleaned, has_artist))
     return out
+
+
+@dataclass(frozen=True)
+class CandidateSearch:
+    """Outcome of one want's slskd search: the ranked candidates of the first
+    tier that produced any, the last query sent, the transport error that
+    stopped the search, if any, and the last query slskd rejected (4xx) when
+    slskd answered no query at all."""
+
+    candidates: list[Candidate]
+    query: str
+    transport_error: SlskdError | None = None
+    rejected: SlskdError | None = None
+
+
+def find_candidates(
+    cfg: HuntarrConfig,
+    slskd: TransferClient,
+    want: Want,
+    *,
+    tried: set[tuple[str, str]],
+    banned: set[str],
+    reputation: dict[str, float],
+    timeout: int,
+    text: str | None = None,
+) -> CandidateSearch:
+    """Search slskd for *want*, tightest tier first (or only the custom *text*).
+
+    A tier query without the artist keeps only folders by the wanted artist;
+    the operator's custom *text* is trusted as is, so an alias finds the
+    folder. A want only a lossless copy satisfies keeps only lossless
+    folders. A 4xx rejects just that query; a transport error stops the
+    search.
+    """
+    # Custom text counts as naming the artist: the operator chose it.
+    tiers = [(text, True)] if text else search_texts_for_want(want)
+    ranked: list[Candidate] = []
+    query = ""
+    rejected: SlskdError | None = None
+    answered = False
+    for query, has_artist in tiers:
+        try:
+            responses = slskd.search(query, timeout)
+            answered = True
+        except SlskdError as exc:
+            if exc.status is not None and 400 <= exc.status < 500:
+                log.warning("slskd rejected query %r (%s) — trying next tier", query, exc)
+                rejected = exc
+                continue
+            log.error("slskd search failed for %r: %s", query, exc)
+            return CandidateSearch([], query, exc, rejected)
+        ranked = rank_candidates(
+            responses,
+            want.track_count,
+            cfg.min_candidate_ratio,
+            cfg.max_candidate_ratio,
+            cfg.prefer_lossless,
+            tried,
+            min_bitrate=cfg.min_bitrate,
+            banned=banned,
+            reputation=reputation,
+            lossless_only=want.lossless_only,
+        )
+        if not has_artist:
+            ranked = [c for c in ranked if matching.artist_matches(want.artist, c.dir)]
+        if ranked:
+            break
+    return CandidateSearch(ranked, query, rejected=None if answered else rejected)
 
 
 def _ytmusic_already_tried(tried: set[tuple[str, str]], playlist_id: str) -> bool:
@@ -130,12 +199,16 @@ def _ytmusic_fallback(
     want: Want,
     apply: bool,
     tried: set[tuple[str, str]],
+    *,
+    deadline: float,
 ) -> str | None:
     """Last-resort official YouTube Music album/single fallback after repeated misses.
 
-    Never fires for lossless upgrade wants.
+    Never fires for lossless upgrade wants. The download is capped by the pass
+    *deadline*.
     Returns ``"grabbed"``, ``"would_grab"``, ``"changed"`` (the want changed during the
-    search or the download, so the download is not tracked), or ``None``.
+    search or the download, so the download is not tracked), ``"unavailable"`` (no
+    download can work this pass: skip the tier from now on), or ``None``.
     """
     if want.lossless_only:
         return None
@@ -177,6 +250,8 @@ def _ytmusic_fallback(
     if not state.claim_hunted(want.id, "ytmusic", claimed_dir):
         log.info("%s — %s changed during the search — not downloading", want.artist, want.album)
         return "changed"
+    # claim_held hands the claim back on any exception, a deferral included, so a
+    # deferred or unavailable download leaves the want wanted and untried.
     try:
         with state.claim_held(want.id, "ytmusic", claimed_dir):
             res = ytmusic.download_album(
@@ -184,7 +259,14 @@ def _ytmusic_fallback(
                 best,
                 artist_override=want.artist,
                 album_override=want.album,
+                deadline=deadline,
             )
+    except ytmusic.YtMusicUnavailable as exc:
+        log.warning("ytmusic downloads unavailable, skipping YouTube Music for the rest of this pass: %s", exc)
+        return "unavailable"
+    except ytmusic.YtMusicDeferred as exc:
+        log.info("ytmusic download deferred for %s — %s (%s): %s", want.artist, want.album, best.playlist_id, exc)
+        return None
     except ytmusic.YtMusicError as exc:
         log.warning("ytmusic download failed for %s — %s (%s): %s", want.artist, want.album, best.playlist_id, exc)
         state.note_tried(want.id, "ytmusic", best.playlist_id)
@@ -263,7 +345,7 @@ def ytmusic_grab_wants(
                     browse_id="",
                     playlist_id=playlist_id,
                     title=want.album,
-                    artist=want.artist,
+                    credits=(want.artist,),
                     year=want.year,
                     track_count=want.track_count or 0,
                     kind="album",
@@ -397,66 +479,35 @@ def hunt(
 
         stats["searched"] += 1
         tried = state.tried_candidates(want.id)
-        artist_tokens = domain.extract_match_tokens(domain.norm_artist(want.artist))
-        ranked: list = []
-        transport_failed = False
-
-        for text, has_artist in search_texts_for_want(want):
-            try:
-                responses = slskd.search(text, cfg.search_timeout)
-            except SlskdError as exc:
-                if exc.status is not None and 400 <= exc.status < 500:
-                    log.warning("slskd rejected query %r (%s) — trying next tier", text, exc)
-                    consecutive_transport_failures = 0
-                    continue
-                log.error("slskd search failed for %r: %s", text, exc)
-                transport_failed = True
-                break
-
-            consecutive_transport_failures = 0
-            ranked = rank_candidates(
-                responses,
-                want.track_count,
-                cfg.min_candidate_ratio,
-                cfg.max_candidate_ratio,
-                cfg.prefer_lossless,
-                tried,
-                min_bitrate=cfg.min_bitrate,
-                banned=banned,
-                reputation=reputation,
-                lossless_only=want.lossless_only,
+        search = find_candidates(
+            cfg,
+            slskd,
+            want,
+            tried=tried,
+            banned=banned,
+            reputation=reputation,
+            timeout=cfg.search_timeout,
+        )
+        ranked = search.candidates
+        if ranked:
+            best = ranked[0]
+            log.info(
+                "%d candidate(s) for %s — %s via %r; best: %s:%s "
+                "(%d files, lossless=%s, ~%dkbps, slot=%s, queue=%d)",
+                len(ranked),
+                want.artist,
+                want.album,
+                search.query,
+                best.username,
+                domain.dir_leaf(best.dir),
+                best.audio_count,
+                best.lossless,
+                best.avg_bitrate,
+                best.has_free_slot,
+                best.queue_length,
             )
-            if not has_artist:
-                if not artist_tokens:
-                    ranked = []
-                else:
-                    ranked = [
-                        c
-                        for c in ranked
-                        if domain.tokens_match_path(
-                            artist_tokens, domain.normalize(c.dir), require_all=False
-                        )
-                    ]
-            if ranked:
-                best = ranked[0]
-                log.info(
-                    "%d candidate(s) for %s — %s via %r; best: %s:%s "
-                    "(%d files, lossless=%s, ~%dkbps, slot=%s, queue=%d)",
-                    len(ranked),
-                    want.artist,
-                    want.album,
-                    text,
-                    best.username,
-                    domain.dir_leaf(best.dir),
-                    best.audio_count,
-                    best.lossless,
-                    best.avg_bitrate,
-                    best.has_free_slot,
-                    best.queue_length,
-                )
-                break
 
-        if transport_failed and not ranked:
+        if search.transport_error is not None:
             stats["transport_error"] += 1
             consecutive_transport_failures += 1
             log.warning(
@@ -471,6 +522,7 @@ def hunt(
                 )
                 break
             continue
+        consecutive_transport_failures = 0
 
         # The fallbacks count every miss, drop-window misses included, so a fresh
         # release reaches them on schedule; the cap and the backoff count only the
@@ -497,7 +549,9 @@ def hunt(
             and want.search_misses + 1 >= cfg.ytmusic_after_misses
             and yt_used < cfg.ytmusic_max_per_pass
         ):
-            yt = _ytmusic_fallback(cfg, state, want, apply, tried)
+            yt = _ytmusic_fallback(cfg, state, want, apply, tried, deadline=deadline)
+            if yt == "unavailable":
+                yt_ready = False
             if yt == "grabbed":
                 stats["ytmusic"] += 1
                 continue

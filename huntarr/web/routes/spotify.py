@@ -4,7 +4,6 @@ from __future__ import annotations
 import json
 import tempfile
 import threading
-import time
 from pathlib import Path
 
 import requests
@@ -256,22 +255,25 @@ def sync(ctx: Ctx):
     from huntarr import spsync
 
     ignore_cd = ctx.bb("ignore_cooldown")
+    reset = ctx.bb("reset")
+    busy_msg = "sync is currently running — wait before resetting"
 
-    with _SYNC_LOCK:
-        locked = spsync.is_sync_busy(cfg)
-        if ctx.bb("reset") and locked:
-            return ctx.error(409, "sync is currently running — wait before resetting")
+    # sp_sync.lock decides whether a sync is running. _SYNC_LOCK is held for
+    # a UI worker's whole life so a second click cannot start another one
+    # before the first has taken sp_sync.lock.
+    if not _SYNC_LOCK.acquire(blocking=False):
+        if reset:
+            return ctx.error(409, busy_msg)
+        return ctx.json(200, {"status": "running", "busy": True})
+    started = False
+    try:
+        busy = spsync.is_sync_busy(cfg)
+        if reset and busy:
+            return ctx.error(409, busy_msg)
         with common.state(cfg) as st:
             cool = spsync.cooldown_remaining(st)
-            job = spsync.get_job(st)
-            busy = locked or bool(
-                job
-                and job.get("status") == "running"
-                and time.time() - job.get("updated_ts", 0) < 900
-            )
-            if ctx.bb("reset") and job:
+            if reset and spsync.get_job(st):
                 st.set_meta(spsync.JOB_META, "")
-                busy = False
         if cool > 0 and not ignore_cd:
             return ctx.json(200, {"status": "cooldown", "cooldown_s": cool})
         if busy:
@@ -289,8 +291,14 @@ def sync(ctx: Ctx):
                 )
             except Exception as exc:                    # noqa: BLE001
                 log.warning("ui-triggered sync run failed: %s", exc)
+            finally:
+                _SYNC_LOCK.release()
 
         threading.Thread(target=_work, daemon=True, name="sp-sync").start()
+        started = True
+    finally:
+        if not started:
+            _SYNC_LOCK.release()
     return ctx.json(200, {"status": "started", "scope": scope})
 
 
@@ -474,7 +482,7 @@ def spdc(ctx: Ctx, ask_for_pass: common.PassAsker):
             a.audit(ctx.user, "POST /api/spotify/spdc", f"user={name}", "", ctx.ip)
     log.info("spotify connected via sp_dc cookie (user %s)", name)
     ask_for_pass()
-    return ctx.json(200, {"connected": True, "user": name})
+    return ctx.json(200, {**cfg.spotify_readiness, "user": name})
 
 
 @post("/api/spotify/creds")
@@ -484,6 +492,15 @@ def creds(ctx: Ctx):
         return ctx.error(400, "client_id and client_secret required")
     config_mod.save_spotify_app(ctx.cfg, cid, secret)
     return ctx.json(200, {"saved": True})
+
+
+@post("/api/spotify/creds/clear")
+def clear_creds(ctx: Ctx):
+    """Forget the app credentials saved in the UI; the env pair, if set,
+    applies. Reports the Spotify readiness flags, as the refresh token goes
+    with the app that obtained it."""
+    config_mod.delete_spotify_app(ctx.cfg)
+    return ctx.json(200, ctx.cfg.spotify_readiness)
 
 
 @get("/api/spotify/auth_url", role="operator")
@@ -518,18 +535,19 @@ def exchange(ctx: Ctx, ask_for_pass: common.PassAsker):
     refresh_token = tok.get("refresh_token") if isinstance(tok, dict) else ""
     if not refresh_token:
         return ctx.error(502, "no refresh_token returned")
-    config_mod.save_spotify_token(cfg, {"refresh_token": refresh_token})
+    config_mod.save_spotify_grant(cfg, refresh_token, cfg.spotify_client_id)
     if ctx.user:
         with ctx.auth() as a:
             a.audit(ctx.user, "POST /api/spotify/exchange", "oauth", "", ctx.ip)
     ask_for_pass()
-    return ctx.json(200, {"connected": True})
+    return ctx.json(200, cfg.spotify_readiness)
 
 
 @post("/api/spotify/disconnect")
 def disconnect(ctx: Ctx):
+    """Remove the sp_dc cookie and the OAuth refresh token (both flags)."""
     config_mod.delete_spotify_token(ctx.cfg)
-    return ctx.json(200, {"connected": False})
+    return ctx.json(200, ctx.cfg.spotify_readiness)
 
 
 # ---- Navidrome playlists / radio ------------------------------------------

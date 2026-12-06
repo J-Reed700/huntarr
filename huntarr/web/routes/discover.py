@@ -82,15 +82,29 @@ def calendar(ctx: Ctx):
     return ctx.json(200, {"upcoming": upcoming, "recent": recent})
 
 
+def _unknown_day_note(mb_date: str) -> str:
+    """" (2026, day unknown)" or " (Mar 2026, day unknown)" for a release
+    dated only to its year or month; "" for a full date."""
+    d = mb_date[:10]
+    if len(d) == 4:
+        return f" ({d}, day unknown)"
+    if len(d) == 7:
+        return f" ({time.strftime('%b %Y', time.strptime(d, '%Y-%m'))}, day unknown)"
+    return ""
+
+
 @get("/calendar.ics")
 def calendar_ics(ctx: Ctx):
+    today = time.strftime("%Y-%m-%d")
     with common.state(ctx.cfg) as st:
-        rows = st.calendar_rows(time.strftime("%Y-%m-%d"), "9999")
+        rows = st.calendar_rows(today, "9999")
     ev = []
     for r in rows:
-        d = (r["date"] + "-01-01")[:10].replace("-", "")
+        # A year- or month-precision release whose period has begun is due
+        # from today on, not on a first day already past.
+        d = max(domain.period_start(r["date"]), today).replace("-", "")
         uid = _ics_escape(r["rgid"])
-        summary = f"{_ics_escape(r['artist'])} — {_ics_escape(r['album'])}"
+        summary = _ics_escape(f"{r['artist']} — {r['album']}{_unknown_day_note(r['date'])}")
         ev.append(
             f"BEGIN:VEVENT\r\nUID:{uid}@huntarr\r\nDTSTART;VALUE=DATE:{d}"
             f"\r\nSUMMARY:{summary}\r\nEND:VEVENT"

@@ -9,10 +9,9 @@ from __future__ import annotations
 
 import json
 import logging
-import re
 import time
 
-from huntarr import library, spgql
+from huntarr import domain, library, spgql
 from huntarr.config import HuntarrConfig
 from huntarr.lock import LockBusy, hold, is_locked
 from huntarr.spotify import (
@@ -226,16 +225,6 @@ def cooldown_remaining(state: HuntarrState) -> int:
 # --- stage runners -----------------------------------------------------------
 
 
-def _compile_exclude(pattern: str) -> re.Pattern[str] | None:
-    if not pattern:
-        return None
-    try:
-        return re.compile(pattern, re.IGNORECASE)
-    except re.error as exc:
-        log.warning("ignoring invalid HUNTARR_PLAYLIST_EXCLUDE regex %r: %s", pattern, exc)
-        return None
-
-
 def _run_paged_stage(
     ctx: _Ctx,
     *,
@@ -267,7 +256,7 @@ def _run_paged_stage(
 def _stage_playlists(ctx: _Ctx) -> None:
     job, state, cfg = ctx.job, ctx.state, ctx.cfg
     gen = job["gen"]
-    exclude = _compile_exclude(cfg.playlist_exclude)
+    exclude = domain.compile_playlist_exclude(cfg.playlist_exclude)
     known = {r["spotify_id"]: r["track_count"] for r in state.playlists()}
 
     def _apply(items: list) -> None:
@@ -590,15 +579,6 @@ def continue_sync(
         _save(state, job)
         return job
 
-    if not spotify.has_sp_dc():
-        job["status"] = "error"
-        job["detail"] = (
-            "Spotify sync requires an sp_dc browser cookie "
-            "(classic OAuth tokens cannot query web-player GraphQL)"
-        )
-        _save(state, job)
-        return job
-
     job["status"] = "running"
     job["detail"] = ""
     with spgql.SpotifyGQL(spotify, cfg.state_dir) as gql:
@@ -733,9 +713,15 @@ def job_summary(job: dict | None) -> dict:
 def overview(state: HuntarrState, cfg: HuntarrConfig) -> dict:
     """Everything the Spotify tab needs in one read — cache-only, instant."""
     job = get_job(state)
+    busy = is_sync_busy(cfg)
+    if job and job.get("status") == "running" and not busy:
+        # Nobody holds sp_sync.lock: the run was interrupted (e.g. a restart
+        # mid-sync). Show it as resumable rather than live.
+        job["status"] = "partial"
     return {
-        "connected": cfg.spotify_configured,
-        "busy": is_sync_busy(cfg),
+        **cfg.spotify_readiness,
+        "connected": cfg.spotify_configured,  # = sync_ready, read by spotify.js
+        "busy": busy,
         "cooldown_s": cooldown_remaining(state),
         "stale": needs_sync(state),
         "counts": state.sp_counts(),

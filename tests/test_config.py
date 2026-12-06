@@ -74,19 +74,16 @@ class ConfigTests(unittest.TestCase):
             self.assertFalse(cfg.spotify_configured)
 
     def test_pair_consistent_spotify_creds(self):
-        save_spotify_app(
-            HuntarrConfig.from_env() if False else type("C", (), {"state_dir": self.state_dir})(),
-            "file_id",
-            "file_secret",
-        )
+        with self._env():
+            save_spotify_app(HuntarrConfig.from_env(), "file_id", "file_secret")
         # Incomplete env pair must NOT mix env id with file secret
         with self._env(SPOTIFY_CLIENT_ID="env_only_id"):
             cfg = HuntarrConfig.from_env()
             self.assertEqual((cfg.spotify_client_id, cfg.spotify_client_secret), ("file_id", "file_secret"))
-        # Complete env pair wins
+        # The pair saved from the UI beats a complete env pair (CI-3)
         with self._env(SPOTIFY_CLIENT_ID="env_id", SPOTIFY_CLIENT_SECRET="env_secret"):
             cfg = HuntarrConfig.from_env()
-            self.assertEqual((cfg.spotify_client_id, cfg.spotify_client_secret), ("env_id", "env_secret"))
+            self.assertEqual((cfg.spotify_client_id, cfg.spotify_client_secret), ("file_id", "file_secret"))
 
     def test_parse_tunable_rejects_bool_and_non_int_float(self):
         self.assertEqual(parse_tunable("max_grabs_per_pass", 10), 10)

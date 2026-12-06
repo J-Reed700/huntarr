@@ -153,6 +153,7 @@ class TestCli(unittest.TestCase):
             tok = json.loads((tmp / "spotify_token.json").read_text(encoding="utf-8"))
             self.assertEqual(tok["sp_dc"], "keep_cookie")
             self.assertEqual(tok["refresh_token"], "rt_new")
+            self.assertEqual(tok["client_id"], "cid", "D-31: huntarr auth did not record the token's app")
 
     def test_add_blocklisted_artist_rejected_before_logging_and_seed_gaps_coverage_default(self) -> None:
         with tempfile.TemporaryDirectory() as d:

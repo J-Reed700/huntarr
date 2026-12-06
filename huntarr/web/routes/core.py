@@ -42,12 +42,10 @@ def status(ctx: Ctx):
             raw = {}
     sync = raw.get("sync") if isinstance(raw.get("sync"), dict) else {}
     sync_err = sync.get("error", "") or ""
-    low = sync_err.lower()
     spotify = {
-        "configured": cfg.spotify_configured,
+        **cfg.spotify_readiness,
         "ok": bool(cfg.spotify_configured) and not sync_err,
         "error": sync_err if is_op else ("sync error" if sync_err else ""),
-        "needs_spdc": ("premium" in low or "403" in low or "subscription" in low),
     }
     jobs = common.jobs(cfg)
     running = jobs.running()
@@ -350,7 +348,9 @@ def settings(ctx: Ctx):
         {
             "spotify": {
                 "creds_set": bool(cfg.spotify_client_id and cfg.spotify_client_secret),
-                "connected": cfg.spotify_configured,
+                "creds_saved": cfg.spotify_creds_saved,
+                **cfg.spotify_readiness,
+                "connected": cfg.spotify_configured,  # = sync_ready, until settings.js reads it
                 "cookie_auth": has_spdc,
                 "last_sync": last_sync,
                 "proxy": bool(cfg.spotify_proxy),
