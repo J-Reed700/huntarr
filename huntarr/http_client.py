@@ -6,6 +6,7 @@ Layer 1 — imports stdlib, requests, huntarr.__version__.
 from __future__ import annotations
 
 import email.utils
+import ipaddress
 import math
 import os
 import re
@@ -14,7 +15,7 @@ import time
 import weakref
 from datetime import datetime, timezone
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import SplitResult, urlsplit
 
 import requests
 
@@ -22,6 +23,8 @@ from huntarr import __version__
 
 # Absolute URLs inside free text, and urllib3's "... with url: /path?query".
 _URL_IN_TEXT_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9+.-]*://[^\s'\"<>]+")
+_SCHEME_RE = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*)://")
+_HOST_LABEL_RE = re.compile(r"[a-z0-9_](?:[a-z0-9_-]*[a-z0-9_])?")  # hostname: lowercased
 _URLLIB3_TARGET_RE = re.compile(r"(\burl: )\S+")
 
 
@@ -32,16 +35,46 @@ def redact_url(url: str) -> str:
     (``user:pass@``), the path (a Discord token, an ntfy topic) and the query
     (Gotify ``?token=``, Subsonic ``t``/``s``). Whatever followed the
     authority becomes ``/…``; a URL without scheme or host becomes ``…``.
+    The authority itself is shown only for http(s) and only when it parses as
+    a plain host[:port], with no ``@`` after it and no ``\\`` in it: other
+    schemes (Apprise-style ``tgram://<bot token>``) and anything else (a
+    password holding an unencoded ``/``, ``?``, ``#`` or ``\\``, which cuts
+    ``user:pass@`` short so that ``user:1234`` looks like host:port) become
+    ``scheme://…``.
     """
     try:
         parts = urlsplit(url)
-    except ValueError:
-        return "…"
+    except ValueError:  # e.g. a bracketed host that is no IPv6 address
+        scheme = _SCHEME_RE.match(url.strip())
+        return f"{scheme.group(1).lower()}://…" if scheme else "…"
     host = parts.netloc.rpartition("@")[2]
     if not parts.scheme or not host:
         return "…"
+    if parts.scheme not in ("http", "https") or not _is_plain_authority(parts):
+        return f"{parts.scheme}://…"
     tail = parts.path not in ("", "/") or parts.query or parts.fragment
     return f"{parts.scheme}://{host}{'/…' if tail else ''}"
+
+
+def _is_plain_authority(parts: SplitResult) -> bool:
+    """*parts*' host is a DNS name or an IP literal and its port is a number,
+    split where urllib3 splits it too: no ``@`` after it says the userinfo ran
+    on past where the split ended it, and urllib3 ends an authority at ``\\``."""
+    if "\\" in parts.netloc or "@" in parts.path + parts.query + parts.fragment:
+        return False
+    try:
+        _ = parts.port
+    except ValueError:
+        return False
+    name = parts.hostname or ""
+    if parts.netloc.rpartition("@")[2].startswith("["):
+        try:
+            ipaddress.IPv6Address(name)
+        except ValueError:
+            return False
+        return True
+    labels = name.removesuffix(".").split(".")
+    return all(_HOST_LABEL_RE.fullmatch(label) for label in labels)
 
 
 def _redact_text(text: str) -> str:
@@ -272,6 +305,9 @@ class HttpSession:
     ) -> requests.Response:
         eff_timeout = self._timeout if timeout is None else float(timeout)
         attempts = (self._max_retries if retries is None else max(0, int(retries))) + 1
+        # Errors name the URL redacted here: free-text redaction finds a URL
+        # only up to a space or a quote, which a password or a query may hold.
+        shown = redact_url(url)
 
         for attempt in range(attempts):
             self._pace()
@@ -285,15 +321,19 @@ class HttpSession:
                     continue
                 # requests echoes a scheme-less URL (MissingSchema), whitespace
                 # trimmed, out of the URL pattern's reach, and an invalid header's
-                # value (an API key?); the raw exception is not chained.
+                # value (an API key?); urllib3 names the host and port it split
+                # from a URL, which for a withheld authority may be userinfo.
+                # The raw exception is not chained.
                 echoed = url.strip()
                 if isinstance(exc, requests.exceptions.InvalidHeader):
                     detail = "invalid header value"
+                elif shown.endswith("://…"):
+                    detail = type(exc).__name__
                 elif echoed:
                     detail = str(exc).replace(echoed, redact_url(echoed))
                 else:
                     detail = str(exc)
-                raise HttpError(f"{method.upper()} {redact_url(url)}: {detail}") from None
+                raise HttpError(f"{method.upper()} {shown}: {detail}") from None
 
             if resp.status_code == 429:
                 ra = parse_retry_after(
@@ -306,7 +346,7 @@ class HttpSession:
                 if raise_for_status:
                     resp.close()
                     raise RateLimitError(
-                        f"HTTP 429 on {url}", status=429, retry_after=ra
+                        f"HTTP 429 on {shown}", status=429, retry_after=ra
                     )
                 return resp
 
@@ -331,13 +371,13 @@ class HttpSession:
                 status = resp.status_code
                 resp.close()
                 raise HttpError(
-                    f"HTTP {status} on {url}",
+                    f"HTTP {status} on {shown}",
                     status=status,
                     retry_after=ra,
                 )
             return resp
 
-        raise HttpError(f"{method.upper()} {url}: exhausted attempts")
+        raise HttpError(f"{method.upper()} {shown}: exhausted attempts")
 
     def request_json(self, method: str, url: str, **kwargs: Any) -> Any:
         resp = self.request(method, url, **kwargs)
@@ -345,7 +385,7 @@ class HttpSession:
             return resp.json()
         except ValueError as exc:
             raise HttpError(
-                f"invalid JSON from {url}: {exc}", status=resp.status_code
+                f"invalid JSON from {redact_url(url)}: {exc}", status=resp.status_code
             ) from exc
 
     def get(self, url: str, **kwargs: Any) -> requests.Response:
