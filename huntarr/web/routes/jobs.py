@@ -1,7 +1,9 @@
-"""Jobs: list, detail + live log tail, cancel, huntarr CLI launcher."""
+"""Jobs: list, detail + live log tail, cancel, re-run, huntarr CLI launcher."""
 from __future__ import annotations
 
-from huntarr.jobs import PASS_EXCLUSIVE, huntarr_argv
+from huntarr import beetsops
+from huntarr.dockerctl import DockerClient
+from huntarr.jobs import PASS_EXCLUSIVE, huntarr_args, huntarr_argv
 from huntarr.web import common
 from huntarr.web.router import get, post
 from huntarr.web.context import Ctx
@@ -36,6 +38,30 @@ def tail(ctx: Ctx):
 @post("/api/jobs/cancel")
 def cancel(ctx: Ctx):
     res = common.jobs(ctx.cfg).cancel(ctx.b("id"), force=ctx.bb("force"))
+    return ctx.json(200 if res["ok"] else 409, res)
+
+
+@post("/api/jobs/rerun")
+def rerun(ctx: Ctx):
+    """Start a job again from what it recorded. ``apply`` turns a script's
+    dry run into the real one. A huntarr CLI job runs again as it ran. A
+    beet command goes back through the console, which asks to confirm what
+    it touches, so it is not re-run here."""
+    j = common.jobs(ctx.cfg)
+    job = j.get(ctx.b("id"))
+    if job is None:
+        return ctx.error(404, "unknown job")
+    if job["kind"] == "script":
+        res = beetsops.rerun_script(
+            ctx.cfg, DockerClient(ctx.cfg.docker_sock), j, job["meta"], apply=ctx.bb("apply")
+        )
+    elif job["kind"] == "huntarr":
+        res = j.start_local(
+            kind="huntarr", title=job["title"], argv=huntarr_argv(*huntarr_args(job["argv"])),
+            mode=job["mode"], exclusive=job["meta"].get("exclusive"),
+        )
+    else:
+        return ctx.error(409, f"a {job['kind']} job is not re-run here")
     return ctx.json(200 if res["ok"] else 409, res)
 
 
