@@ -7,6 +7,7 @@ YouTube Music grab went to the huntarr CLI launcher, which doesn't know it.
 """
 from __future__ import annotations
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -49,6 +50,10 @@ class RecordingJobs(FakeJobs):
 
     def get(self, job_id: str) -> dict | None:
         return self.rows.get(job_id)
+
+    def tail(self, job_id: str, lines: int = 200) -> dict | None:
+        row = self.rows.get(job_id)
+        return None if row is None else {"job": dict(row), "text": "", "progress": {}}
 
 
 class RerunTest(unittest.TestCase):
@@ -120,6 +125,15 @@ class RerunTest(unittest.TestCase):
         res = jobs_routes.rerun(Ctx(handler=None, cfg=self.cfg, method="POST", path="/api/jobs/rerun",
                                     query={}, body={"id": "nope"}, user=user))
         self.assertEqual(res.code, 404)
+
+    def test_the_drawer_is_told_which_jobs_run_again(self) -> None:
+        user = Principal(id=1, username="op", display="op", role="operator")
+        for kind, again in (("script", True), ("huntarr", True), ("beet", True), ("library", False), ("album", False)):
+            self.jobs.start_local(kind=kind, title=kind, argv=[], mode="run")
+            jid = f"j{len(self.jobs.started)}"
+            res = jobs_routes.tail(Ctx(handler=None, cfg=self.cfg, method="GET", path="/api/jobs/tail",
+                                       query={"id": [jid]}, body={}, user=user))
+            self.assertEqual(json.loads(res.body)["job"].get("rerun"), again, kind)
 
 
 if __name__ == "__main__":
