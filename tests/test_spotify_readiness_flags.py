@@ -86,6 +86,18 @@ class SpotifyReadinessFlagTests(_SpotifyRouteCase):
         neither = {"sync_ready": False, "api_ready": False}
         self.assertEqual(self._flags(self._cfg(**ENV_PAIR)), {"settings": neither, "status": neither, "overview": neither})
 
+    def test_status_reports_spotify_readiness_only_as_the_two_flags(self) -> None:
+        """Review D-32: /api/status carries no third readiness word beside
+        the two flags (``configured`` repeated ``sync_ready``; ``needs_spdc``
+        had no reader)."""
+        cfg = self._cfg()
+        Path(cfg.token_file).write_text(json.dumps({"sp_dc": "cookie"}), encoding="utf-8")
+        _, status = self._call(core_routes.status, cfg, "GET", "/api/status")
+        self.assertEqual(
+            status["spotify"],
+            {"sync_ready": True, "api_ready": True, "ok": True, "error": ""},
+        )
+
 
 class SavedAppCredentialTests(_SpotifyRouteCase):
     def test_clear_route_removes_the_saved_pair_and_the_env_pair_applies(self) -> None:
