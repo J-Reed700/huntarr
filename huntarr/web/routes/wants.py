@@ -223,7 +223,7 @@ def add(ctx: Ctx):
             return ctx.json(200, {"added": False, **common.owned_payload(have)})
     with common.state(cfg) as st:
         new = st.upsert_want(
-            f"manual:{norm_artist(artist)}:{norm_album(album)}",
+            domain.manual_key(artist, album),
             artist,
             album,
             year,
@@ -579,7 +579,7 @@ def resolve_url(ctx: Ctx):
             )
         with common.state(cfg) as st:
             st.upsert_want(
-                f"manual:{norm_artist(sp_album.artist)}:{norm_album(sp_album.name)}",
+                domain.manual_key(sp_album.artist, sp_album.name),
                 sp_album.artist,
                 sp_album.name,
                 sp_album.year,

@@ -10,7 +10,7 @@ from pathlib import Path
 import requests
 
 from huntarr import blocklist, config as config_mod, spotify as spotify_mod
-from huntarr.domain import OPEN_STATUSES, norm_album, norm_artist
+from huntarr.domain import OPEN_STATUSES, manual_key, norm_artist
 from huntarr.web import common
 from huntarr.web.router import get, post
 from huntarr.web.context import Ctx
@@ -20,7 +20,7 @@ _SYNC_LOCK = threading.Lock()
 
 
 def _want_key(album_id: str, artist: str, album: str) -> str:
-    return album_id or f"manual:{norm_artist(artist)}:{norm_album(album)}"
+    return album_id or manual_key(artist, album)
 
 
 @get("/api/spotify/overview")
