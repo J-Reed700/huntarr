@@ -86,5 +86,46 @@ class DropWindowMissesTest(unittest.TestCase):
         self.assertEqual(self.st.get_want(self.wid).status, "exhausted", "ACQ-4: cap ignored after window")
 
 
+    def _exhausted_after_a_window(self) -> None:
+        """Exhausted, with misses from a drop window that has closed."""
+        cap = self.cfg.search_miss_cap
+        self.st._conn.execute(
+            "UPDATE wants SET status='exhausted', search_misses=?, window_misses=?, drop_window_until=?"
+            " WHERE id=?",
+            (2 * cap, cap, int(time.time()) - 1, self.wid),
+        )
+        self.st._conn.commit()
+
+    def _passes_to_exhaust(self) -> int:
+        """Empty searches, outside any window, until reconcile exhausts the want."""
+        self._set(drop_window_until=int(time.time()) - 1)
+        for n in range(1, 3 * self.cfg.search_miss_cap):
+            self._set(next_attempt_ts=0)
+            self._hunt()
+            reconcile.reconcile(self.cfg, self.st, self.lib, None, now=time.time())
+            if self.st.get_want(self.wid).status == "exhausted":
+                return n
+        return 0
+
+    def test_a_want_hunted_afresh_counts_misses_from_zero(self) -> None:
+        """ACQ-4 (R2-3): re-requesting, reopening the drop window of, or retrying an
+        exhausted want forgets its old window misses with its other misses, so the cap
+        exhausts it again after cap misses."""
+        afresh = {
+            "re-request": lambda: self.st.upsert_want(
+                "release:rg:rg-new", "Band", "Brand New", 2026, 10, "drop", resurrect=True, source_ref="mbid-band"
+            ),
+            "drop window": lambda: self.st.open_drop_window(self.wid, 3600),
+            "Retry": lambda: self.st.retry_now(self.wid),
+        }
+        for name, hunt_afresh in afresh.items():
+            with self.subTest(name):
+                self._exhausted_after_a_window()
+                hunt_afresh()
+                self.assertEqual(self.st.get_want(self.wid).status, "wanted")
+                self.assertEqual(self._passes_to_exhaust(), self.cfg.search_miss_cap,
+                                 f"R2-3: {name} kept the old window misses")
+
+
 if __name__ == "__main__":
     unittest.main()

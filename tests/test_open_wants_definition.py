@@ -68,13 +68,37 @@ class OpenWantsDefinitionTest(unittest.TestCase):
         self.assertEqual(wanted, sorted(domain.OPEN_STATUSES), "R1-E9: the 'wanted' filter disagrees on open")
         self.assertEqual(missing, ["done", "skipped"], "R1-E9: the 'missing' filter disagrees on open")
 
-    def test_status_api_publishes_the_open_statuses(self) -> None:
-        """WANT-OPEN (R1-E9): the frontend reads what open means from /api/status."""
+    def test_playlist_summary_counts_the_open_wants(self) -> None:
+        """WANT-OPEN (R2-3): a playlist's wanted counts use the one open definition."""
+        self.st.upsert_playlist("pl-1", "Mix", len(domain.WANT_STATUSES))
+        for pos, status in enumerate(domain.WANT_STATUSES):
+            self.st._conn.execute(
+                "INSERT INTO sp_tracks (track_id, title, artist, album, album_id, year, album_total)"
+                " VALUES (?,?,?,?,?,?,?)",
+                (f"t-{status}", "Song", "Artist", f"Album {status}", f"k-{status}", 2020, 10),
+            )
+            self.st._conn.execute(
+                "INSERT INTO sp_playlist_tracks (playlist_id, track_id, pos) VALUES (?,?,?)",
+                ("pl-1", f"t-{status}", pos),
+            )
+        self.st._conn.commit()
+        ctx = Ctx(mock.Mock(), self._cfg(), "GET", "/api/spotify/playlist_tracks", {"id": ["pl-1"]}, {})
+        with mock.patch("huntarr.library.get_cached_library", return_value=None):
+            summary = json.loads(spotify_routes.playlist_tracks(ctx).body)["summary"]
+        open_count = len(domain.OPEN_STATUSES)
+        self.assertEqual(summary["wanted"], open_count, "R2-3: the playlist's wanted tracks disagree on open")
+        self.assertEqual(summary["albums_wanted"], open_count, "R2-3: the playlist's wanted albums disagree on open")
+
+    def _cfg(self) -> config.HuntarrConfig:
         with mock.patch.dict(os.environ, {"HUNTARR_STATE_DIR": self._tmp.name}):
             config.clear_config_cache()
             cfg = config.HuntarrConfig.from_env()
         self.addCleanup(config.clear_config_cache)
-        ctx = Ctx(mock.Mock(), cfg, "GET", "/api/status", {}, {})
+        return cfg
+
+    def test_status_api_publishes_the_open_statuses(self) -> None:
+        """WANT-OPEN (R1-E9): the frontend reads what open means from /api/status."""
+        ctx = Ctx(mock.Mock(), self._cfg(), "GET", "/api/status", {}, {})
         ctx.user = None
         body = json.loads(core_routes.status(ctx).body)
         self.assertEqual(body.get("open_statuses"), list(domain.OPEN_STATUSES), "R1-E9: /api/status lacks open_statuses")

@@ -87,6 +87,29 @@ class AlbumIdentityMergeTest(unittest.TestCase):
         due = [w.spotify_album_id for w in self.st.eligible_for_hunt(50)]
         self.assertIn("sp-w26", due, "R1-E2: held back by a different album's grab")
 
+    def test_hold_back_reads_past_a_held_back_page(self) -> None:
+        """ACQ-3 (R2-3): a page of wants all held back by a grab in flight does not end
+        the hunt's list; the next page is still due."""
+        self.st.upsert_want("sp-a", "Artist A", "Record", 2020, 10, "saved_albums")
+        grabbed = self.st.want_id_by_key("sp-a")
+        self.st.set_status(grabbed, "done", "", from_statuses=("wanted",))
+        self.st.upsert_want("sp-a2", "Artist A", "Record", 2020, 10, "saved_albums")
+        self.st._conn.execute("UPDATE wants SET status='grabbed' WHERE id=?", (grabbed,))
+        self.st._conn.commit()
+        self.st.upsert_want("sp-b", "Artist B", "Other Record", 2020, 10, "saved_albums")
+        due = [w.spotify_album_id for w in self.st.eligible_for_hunt(1)]
+        self.assertEqual(due, ["sp-b"], "R2-3: a held-back page ended the hunt's list")
+
+    def test_apostrophes_are_not_word_breaks(self) -> None:
+        """ACQ-3 (R2-3): a name spelled with or without its apostrophe is one name."""
+        self.st.upsert_want("sp-gnr-1", "Guns N' Roses", "Appetite for Destruction", 1987, 12, "saved_albums")
+        self.st.upsert_want("sp-gnr-2", "Guns N Roses", "Appetite for Destruction", 1987, 12, "saved_albums")
+        self.st.upsert_want("sp-tv-1", "Taylor Swift", "Fearless (Taylor's Version)", 2021, 26, "saved_albums")
+        self.st.upsert_want("sp-tv-2", "Taylor Swift", "Fearless (Taylors Version)", 2021, 26, "saved_albums")
+        for a, b in (("sp-gnr-1", "sp-gnr-2"), ("sp-tv-1", "sp-tv-2")):
+            self.assertEqual(self.st.want_by_key(a).id, self.st.want_by_key(b).id,
+                             f"R2-3: {a} and {b} differ only by an apostrophe")
+
     def test_same_album_same_year_still_merges(self) -> None:
         """ACQ-3: the same artist, title and year under two keys is one want."""
         self.st.upsert_want("sp-z", "Artist Z", "New Record", 2026, 12, "saved_albums")
