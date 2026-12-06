@@ -201,6 +201,11 @@ The UI lives in `huntarr/web/static/`. JS tests live in `tests/js/`.
 - Credit matching misses transliterations and short forms, which would need MusicBrainz ids or aliases. The slskd/Prowlarr path matcher trades precision for recall.
 - The schema upgrade is one-way (the backup is `<db>.pre-want-sources`) and needs SQLite ≥ 3.35.
 
-## Roadmap (larger refactors, not started)
+## Done on `refactor/state-facade`
 
-- Remove the `HuntarrState.__getattr__` facade, so callers use the repos directly. That is about 300 call sites in `huntarr/` and 600 in tests. It also removes `WantsRepo`'s `owner` back-reference, which exists only to reach `has_want` through the facade.
+- **The `HuntarrState` facade is gone.** Every caller names its store, e.g. `state.wants.upsert_want(...)` or `st.peers.banned_peers()`.
+  - `__getattr__`, `_repos` and `WantsRepo`'s `owner` back-reference are removed.
+  - `events_repo` is now `events`.
+  - The three type errors the facade's `Any` had hidden are fixed.
+
+The roadmap has no items left.
