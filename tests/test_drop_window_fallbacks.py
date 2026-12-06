@@ -104,5 +104,16 @@ class DropWindowFallbacksTest(unittest.TestCase):
         self.assertEqual(self._reconcile(), "exhausted", "R1-E1: the cap no longer exhausts after the window")
 
 
+    def test_window_misses_do_not_lengthen_the_backoff(self) -> None:
+        """ACQ-4 (R2-5): the window's empty searches count toward neither the cap nor the
+        backoff: a fresh release missed through its window is searched again within the
+        first backoff (a day) of the window's last search."""
+        for _ in range(8):
+            self._hunt_pass()
+        wait = self.st.get_want(self.wid).next_attempt_ts - time.time()
+        self.assertLessEqual(wait, self.cfg.backoff_seconds[0],
+                             f"R2-5: next search in {wait / 86_400:.1f} days after the window")
+
+
 if __name__ == "__main__":
     unittest.main()
