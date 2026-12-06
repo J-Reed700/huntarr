@@ -14,19 +14,11 @@ from huntarr import (
     seeding,
 )
 from huntarr.helpers.library_remove import HUGE
-from huntarr.refusal import Refusal, Refused
 from huntarr.web import common
 from huntarr.web.context import Ctx
 from huntarr.web.router import get, post
 
 log = common.log
-
-_REFUSAL_STATUS = {Refusal.INVALID: 400, Refusal.NOT_FOUND: 404, Refusal.CONFLICT: 409}
-
-
-def _refused(ctx: Ctx, exc: Refused):
-    return ctx.error(_REFUSAL_STATUS[exc.kind], str(exc), **exc.detail)
-
 
 def _is_operator(ctx: Ctx) -> bool:
     return bool(ctx.user and ctx.user.can("operator"))
@@ -282,10 +274,7 @@ def want(ctx: Ctx, ask_for_pass: common.PassAsker):
     kind = ctx.b("kind") or "gapfill"
     if not album_id or kind not in seeding.LIBRARY_WANT_KINDS:
         return ctx.error(400, "album_id + kind (gapfill|upgrade)")
-    try:
-        res = seeding.request_album(ctx.cfg, album_id, kind, ctx.bi("expected"))
-    except Refused as exc:
-        return _refused(ctx, exc)
+    res = seeding.request_album(ctx.cfg, album_id, kind, ctx.bi("expected"))
     if res["added"]:
         ask_for_pass()
     return ctx.json(200, res)
@@ -371,31 +360,28 @@ def remove(ctx: Ctx):
     artists_t, album_ids_t, item_ids_t = _targets(ctx)
     if not (artists_t or album_ids_t or item_ids_t):
         return ctx.error(400, "artists, album_ids or item_ids required")
-    try:
-        plan = removal_saga.prepare_removal(ctx.cfg, artists_t, album_ids_t, item_ids_t)
-        # confirm is read once the plan stands: an empty plan or unready storage answers first
-        raw_confirm = ctx.body.get("confirm")
-        if raw_confirm is not None and not isinstance(raw_confirm, dict):
-            return ctx.error(400, "confirm must be an object")
-        confirm = raw_confirm if isinstance(raw_confirm, dict) else {}
-        confirm_tracks = _confirm_tracks(confirm)
-        if confirm_tracks is None:
-            return ctx.error(400, "confirm.tracks must be an integer")
-        res = removal_saga.start_confirmed_removal(
-            ctx.cfg,
-            common.jobs(ctx.cfg),
-            plan,
-            confirm_fingerprint=confirm.get("fingerprint"),
-            confirm_tracks=confirm_tracks,
-            allow_huge=ctx.bb("allow_huge"),
-            block=ctx.bb("block"),
-            reason=ctx.b("reason"),
-            requested_by=ctx.username,
-            drop_wants=ctx.body.get("drop_wants", True) is not False,
-            unfollow=ctx.body.get("unfollow", True) is not False,
-        )
-    except Refused as exc:
-        return _refused(ctx, exc)
+    plan = removal_saga.prepare_removal(ctx.cfg, artists_t, album_ids_t, item_ids_t)
+    # confirm is read once the plan stands: an empty plan or unready storage answers first
+    raw_confirm = ctx.body.get("confirm")
+    if raw_confirm is not None and not isinstance(raw_confirm, dict):
+        return ctx.error(400, "confirm must be an object")
+    confirm = raw_confirm if isinstance(raw_confirm, dict) else {}
+    confirm_tracks = _confirm_tracks(confirm)
+    if confirm_tracks is None:
+        return ctx.error(400, "confirm.tracks must be an integer")
+    res = removal_saga.start_confirmed_removal(
+        ctx.cfg,
+        common.jobs(ctx.cfg),
+        plan,
+        confirm_fingerprint=confirm.get("fingerprint"),
+        confirm_tracks=confirm_tracks,
+        allow_huge=ctx.bb("allow_huge"),
+        block=ctx.bb("block"),
+        reason=ctx.b("reason"),
+        requested_by=ctx.username,
+        drop_wants=ctx.body.get("drop_wants", True) is not False,
+        unfollow=ctx.body.get("unfollow", True) is not False,
+    )
     if res["ok"]:
         log.info(
             "library removal started by %s: %s", ctx.username, res["job"]["title"]
@@ -429,12 +415,9 @@ def removal(ctx: Ctx):
 def removal_undo(ctx: Ctx):
     if not ctx.cfg.beets_console_available:
         return ctx.error(503, "docker socket not mounted")
-    try:
-        res = removal_saga.undo_removal(
-            ctx.cfg, common.jobs(ctx.cfg), ctx.b("id"), ctx.username
-        )
-    except Refused as exc:
-        return _refused(ctx, exc)
+    res = removal_saga.undo_removal(
+        ctx.cfg, common.jobs(ctx.cfg), ctx.b("id"), ctx.username
+    )
     return ctx.json(200 if res["ok"] else 409, res)
 
 

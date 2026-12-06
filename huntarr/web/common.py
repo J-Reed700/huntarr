@@ -19,7 +19,7 @@ from huntarr.config import HuntarrConfig
 from huntarr.jobs import Jobs
 from huntarr.library import BeetsLibrary
 from huntarr.state import HuntarrState
-from huntarr.web.context import Ctx, Response
+from huntarr.web.context import Ctx, Response, answer
 
 log = logging.getLogger("huntarr.webui")
 
@@ -134,15 +134,15 @@ class PassAsker:
 
 def reports_pass_request(route: Callable[[Ctx, PassAsker], Response]) -> Callable[[Ctx], Response]:
     """Decorate a route that may ask for a pass. The route is handed a
-    ``PassAsker``, and every response it returns, errors and early returns
-    included, gets a ``pass_request`` field with the asker's outcome. The
-    field is added to the response the route built, so no return in the
-    route can leave it out; each must be a JSON object, or it is refused."""
+    ``PassAsker``, and every response it returns, errors, early returns and
+    service refusals included, gets a ``pass_request`` field with the asker's
+    outcome. The field is added to the response the route built, so no return
+    in the route can leave it out; each must be a JSON object, or it is refused."""
 
     @functools.wraps(route)
     def handler(ctx: Ctx) -> Response:
         ask_for_pass = PassAsker(ctx.cfg)
-        resp = route(ctx, ask_for_pass)
+        resp = answer(lambda c: route(c, ask_for_pass), ctx)
         payload = _json_object(resp)
         if payload is None:
             raise TypeError(

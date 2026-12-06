@@ -44,7 +44,7 @@ from huntarr.auth import Auth, Principal
 from huntarr.config import HuntarrConfig
 from huntarr.web import cookies, framing, router
 from huntarr.web.admission import Admission
-from huntarr.web.context import Ctx, Response
+from huntarr.web.context import Ctx, Response, answer
 from huntarr.web.identity import RequestIdentity, peer_is_trusted, same_origin
 from huntarr.web.router import Perm
 
@@ -465,7 +465,7 @@ class _Handler(BaseHTTPRequestHandler):
             self.close_connection = True
             return Ctx.error(503, "server overloaded")
         try:
-            resp = fn(ctx)
+            resp = answer(fn, ctx)
             if not isinstance(resp, Response):
                 raise TypeError(f"{fn.__qualname__} returned {type(resp).__name__}, not a Response")
             if perm.audit and 200 <= resp.code < 300 and ctx.user is not None:
