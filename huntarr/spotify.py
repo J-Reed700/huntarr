@@ -462,7 +462,7 @@ class SpotifyClient:
         # Merge-write atomically so sp_dc and refresh_token never clobber each other.
         new_rt = tok.get("refresh_token")
         if new_rt and new_rt != state["refresh_token"]:
-            config.save_spotify_token(self.token_file, {"refresh_token": new_rt})
+            config.save_spotify_grant(self.token_file, str(new_rt), self.client_id)
 
     def get_access_token(self, force_refresh: bool = False) -> str:
         """Return a valid bearer token, refreshing when missing, expired, or forced."""

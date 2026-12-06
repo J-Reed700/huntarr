@@ -223,6 +223,7 @@ class TestSpotifyClient(unittest.TestCase):
                 saved = json.loads(tok_file.read_text(encoding="utf-8"))
                 self.assertEqual(saved["sp_dc"], "keep_me")
                 self.assertEqual(saved["refresh_token"], "rt_new")
+                self.assertEqual(saved["client_id"], "cid", "D-31: a rotated token lost its app")
                 self.assertEqual(tok_file.stat().st_mode & 0o777, 0o600)
 
     def test_null_safe_parsers(self) -> None:
