@@ -283,7 +283,7 @@ class DerivedSourceActivityTest(unittest.TestCase):
         self._program("gapfill", "pause")
         for album_id in (7, 8):
             album = {"artist": "G", "album": f"G{album_id}", "year": 2000, "tracks": 3, "tracktotal": 10}
-            with mock.patch.object(library_routes.libquery, "album", return_value=album):
+            with mock.patch.object(seeding.libquery, "album", return_value=album):
                 out = self._post(library_routes.want, {"album_id": album_id, "kind": "gapfill"})
             self.assertIs(out["added"], True, f"R1-E4: G{album_id} not reported queued")
             self.assertTrue(self._hunted(f"gapfill:beets:{album_id}"), "R1-E4: a library request waits for the paused program")

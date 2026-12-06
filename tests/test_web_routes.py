@@ -197,7 +197,7 @@ class WebRoutesTest(unittest.TestCase):
 
     def test_library_modify_confirm_count_gate(self) -> None:
         with (
-            mock.patch("huntarr.web.routes.library.DockerClient") as m_docker,
+            mock.patch("huntarr.beet_actions.DockerClient") as m_docker,
             mock.patch.object(common, "jobs") as m_jobs,
         ):
             m_jobs.return_value.start_beets.return_value = {"ok": True, "job": {"id": "job-small"}}
@@ -252,7 +252,7 @@ class WebRoutesTest(unittest.TestCase):
 
     def test_library_beet_apostrophe_quoting(self) -> None:
         with (
-            mock.patch("huntarr.web.routes.library.DockerClient") as m_docker,
+            mock.patch("huntarr.beet_actions.DockerClient") as m_docker,
             mock.patch.object(common, "jobs") as m_jobs,
         ):
             m_docker.return_value.exec_run.return_value = {

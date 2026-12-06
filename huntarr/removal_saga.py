@@ -6,7 +6,10 @@ belongs with it — parking open wants, blocking, unfollowing, writing the
 event feed — happens here, so every entry point (UI, CLI) gets identical
 semantics. It follows the job's OUTCOME, not its start: reserve when the job
 starts (start_removal), then confirm or compensate when it finishes
-(on_library_job, the finalizer). Undo jobs start and settle here too.
+(on_library_job, the finalizer). Undo jobs start and settle here too. A
+removal or undo asked for from the UI starts only once the beets
+container's storage passes the preflight, and a removal only if the
+library still matches the plan the user confirmed.
 
 Layer 4.
 """
@@ -25,7 +28,8 @@ from huntarr import (
 )
 from huntarr.config import HuntarrConfig
 from huntarr.dockerctl import DockerClient
-from huntarr.helpers.library_remove import Request, Result
+from huntarr.helpers.library_remove import HUGE, Request, Result
+from huntarr.refusal import Refusal, Refused
 from huntarr.state import HuntarrState
 
 if TYPE_CHECKING:
@@ -306,4 +310,62 @@ def start_undo(cfg: HuntarrConfig, jobs: Jobs, run_id: str, requested_by: str) -
     return res
 
 
-__all__ = ["on_library_job", "start_removal", "start_undo"]
+def _require_storage(cfg: HuntarrConfig, need_bytes: int = 0) -> None:
+    pf = removal_helper.preflight(cfg, force=True, need_bytes=need_bytes)
+    if not pf.get("ok"):
+        raise Refused(Refusal.CONFLICT,
+                      f"storage is not ready in the beets container — {pf.get('error')}",
+                      preflight=pf)
+
+
+def prepare_removal(cfg: HuntarrConfig, artists: list[str], album_ids: list[int],
+                    item_ids: list[int]) -> dict:
+    """The plan of a removal about to be applied: refused when it matches
+    nothing or the storage it needs is not ready."""
+    plan = removal_plan.build(cfg, artists, album_ids, item_ids)
+    if plan["empty"]:
+        raise Refused(Refusal.INVALID, "nothing matched — exact names/ids only")
+    _require_storage(cfg, plan.get("est_bytes", 0))
+    return plan
+
+
+def start_confirmed_removal(cfg: HuntarrConfig, jobs: Jobs, plan: dict, *,
+                            confirm_fingerprint: object, confirm_tracks: int,
+                            allow_huge: bool, block: bool, reason: str, requested_by: str,
+                            drop_wants: bool, unfollow: bool) -> dict:
+    """start_removal, once the user has confirmed exactly this plan (its
+    fingerprint and track count) and, past HUGE tracks, its size."""
+    if confirm_fingerprint != plan["fingerprint"] or confirm_tracks != plan["tracks"]:
+        raise Refused(Refusal.CONFLICT, "the library changed since the preview — review again",
+                      plan={k: v for k, v in plan.items() if k != "albums"})
+    if plan["too_many"] and not allow_huge:
+        raise Refused(Refusal.INVALID,
+                      f"{plan['tracks']} tracks exceeds {HUGE}; confirm allow_huge to proceed")
+    return start_removal(cfg, jobs, plan, block=block, reason=reason, requested_by=requested_by,
+                         drop_wants=drop_wants, unfollow=unfollow, allow_huge=allow_huge)
+
+
+def undo_removal(cfg: HuntarrConfig, jobs: Jobs, run_id: str, requested_by: str) -> dict:
+    """start_undo, once the storage passes the preflight."""
+    _require_storage(cfg)
+    return start_undo(cfg, jobs, run_id, requested_by)
+
+
+def undo_jobs(jobs: Jobs, run_id: str) -> list[dict]:
+    """The latest undo jobs of a removal run."""
+    return [
+        j
+        for j in jobs.list(limit=60, kind="library")
+        if j["meta"].get("removal") == run_id
+    ][:5]
+
+
+__all__ = [
+    "on_library_job",
+    "prepare_removal",
+    "start_confirmed_removal",
+    "start_removal",
+    "start_undo",
+    "undo_jobs",
+    "undo_removal",
+]

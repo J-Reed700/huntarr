@@ -3,15 +3,18 @@
 A plan is a read-only walk of musiclibrary.db (libquery) that tells the UI
 exactly what a removal would remove, with a fingerprint the apply call must
 echo back (no "the list changed under me" surprises). It also names the
-wants a removal parks and the label its job and events carry.
+wants a removal parks and the label its job and events carry, and the
+preview adds what the UI shows beside it: the open wants and follows the
+removal ends, and whether the beets container can run it now.
 
 Layer 2.
 """
 from __future__ import annotations
 
-from huntarr import blocklist, domain, libquery
+from huntarr import blocklist, domain, libquery, removal_helper
 from huntarr.config import HuntarrConfig
 from huntarr.helpers.library_remove import HUGE, Request, Targets, fingerprint
+from huntarr.state import HuntarrState
 
 TYPED_CONFIRM_TRACKS = 30         # UI: ask to type the name above this
 
@@ -142,4 +145,28 @@ def label(plan: dict) -> str:
     return f"{plan['tracks']} tracks"
 
 
-__all__ = ["TYPED_CONFIRM_TRACKS", "build", "label", "park_keys"]
+def preview(cfg: HuntarrConfig, artists: list[str], album_ids: list[int],
+            item_ids: list[int]) -> dict:
+    """A plan as the UI previews it: with the open wants it would park, the
+    followed artists it names, and the preflight when beets can be reached."""
+    plan = build(cfg, artists, album_ids, item_ids)
+    with HuntarrState(cfg.state_db) as st:
+        names = Request.from_record(plan["targets"]).artists
+        keys = park_keys(plan)
+        plan["open_wants"] = len(st.wants_for_artists_and_keys(names, keys))
+        low = {n.casefold() for n in names}
+        plan["followed"] = [
+            r["name"]
+            for r in st.followed_artists()
+            if r["name"].casefold() in low
+        ]
+    plan["console"] = cfg.beets_console_available
+    plan["preflight"] = (
+        removal_helper.preflight(cfg, need_bytes=plan.get("est_bytes", 0))
+        if plan["console"]
+        else None
+    )
+    return plan
+
+
+__all__ = ["TYPED_CONFIRM_TRACKS", "build", "label", "park_keys", "preview"]
