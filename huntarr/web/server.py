@@ -98,6 +98,7 @@ class _Handler(BaseHTTPRequestHandler):
     server_version = "huntarr"
     protocol_version = "HTTP/1.1"
     rfile: framing.RequestReader
+    server: _Server
     _unread_input = 0  # request input still on the wire, to drain before closing
     _continue_due = False  # client awaits "100 Continue" before sending the body
 
