@@ -14,7 +14,7 @@ from unittest import mock
 
 from huntarr import libops, libquery_ops
 from huntarr.helpers import library_remove
-from library_fixture import BeetsLibrary
+from tests.library_fixture import BeetsLibrary
 
 _WHOLE_ROW = re.compile(r"SELECT\s+\*\s+FROM\s+(items|albums)\b", re.IGNORECASE)
 _BY_ID = re.compile(r"SELECT \* FROM (items|albums) WHERE id=\S+$")

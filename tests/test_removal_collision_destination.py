@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 from huntarr import libops
-from library_fixture import BeetsLibrary
+from tests.library_fixture import BeetsLibrary
 
 
 class CollisionDestinationTests(unittest.TestCase):

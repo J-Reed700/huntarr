@@ -8,7 +8,7 @@ from pathlib import Path
 
 from huntarr import domain
 from huntarr.helpers import library_remove
-from library_fixture import BeetsLibrary
+from tests.library_fixture import BeetsLibrary
 
 
 class ExtrasSweepTests(unittest.TestCase):

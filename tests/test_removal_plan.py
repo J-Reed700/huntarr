@@ -11,7 +11,7 @@ from unittest import mock
 from huntarr import libops
 from huntarr.helpers import library_remove
 from huntarr.helpers.library_remove import HUGE
-from library_fixture import BeetsLibrary
+from tests.library_fixture import BeetsLibrary
 
 
 class RemovalPlanTests(unittest.TestCase):

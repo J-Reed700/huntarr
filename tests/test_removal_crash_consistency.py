@@ -13,7 +13,7 @@ from pathlib import Path
 from unittest import mock
 
 from huntarr.helpers import library_remove
-from library_fixture import BeetsLibrary
+from tests.library_fixture import BeetsLibrary
 
 
 class RemovalCrashConsistencyTests(unittest.TestCase):

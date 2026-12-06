@@ -8,7 +8,7 @@ from unittest import mock
 
 from huntarr import recovery
 from huntarr.state import HuntarrState
-from library_fixture import BeetsLibrary
+from tests.library_fixture import BeetsLibrary
 
 
 def _missing_track(item_id: int, album_id: int, album: str) -> dict:
