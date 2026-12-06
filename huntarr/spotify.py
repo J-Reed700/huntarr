@@ -2,8 +2,10 @@
 
 No spotipy. Every HTTP call uses a context-managed HttpSession with explicit
 timeouts, 429s honor Retry-After (via http_client.parse_retry_after) without
-double-sleeping or negative-sleep crashes, and rotated refresh tokens are
-persisted via config.save_spotify_token (atomic 0o600 merge-write).
+double-sleeping or negative-sleep crashes, and what a successful refresh
+proves (the app, any rotated token) is recorded via
+config.record_refreshed_grant: an atomic 0o600 merge-write that never
+overwrites a token another writer changed meanwhile.
 """
 from __future__ import annotations
 

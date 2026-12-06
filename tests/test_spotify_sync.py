@@ -8,12 +8,13 @@ import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from typing import ClassVar
 from unittest.mock import MagicMock, patch
 
 import requests
 
-from huntarr import library as lib_mod
 from huntarr import config, spgql, spsync
+from huntarr import library as lib_mod
 from huntarr.config import HuntarrConfig, clear_config_cache
 from huntarr.db import reset_schema_cache
 from huntarr.http_client import HttpError
@@ -253,8 +254,8 @@ class RefreshRecordsGrantTests(unittest.TestCase):
     app that refreshed, and a rotated token, but never over a change another
     writer made while the refresh was in flight (Review D-34)."""
 
-    NO_ROTATION = {"access_token": "acc", "expires_in": 3600}
-    ROTATION = {**NO_ROTATION, "refresh_token": "R2-this-process"}
+    NO_ROTATION: ClassVar[dict[str, object]] = {"access_token": "acc", "expires_in": 3600}
+    ROTATION: ClassVar[dict[str, object]] = {**NO_ROTATION, "refresh_token": "R2-this-process"}
 
     def setUp(self) -> None:
         self._td = tempfile.TemporaryDirectory()
@@ -310,9 +311,9 @@ class RefreshRecordsGrantTests(unittest.TestCase):
                 self.token_file.write_text(json.dumps({"refresh_token": "rt"}), encoding="utf-8")
                 before = self.token_file.read_bytes()
                 with SpotifyClient("cid", "csec", self.token_file, proxy="") as sp, \
-                        patch.object(sp._http, "post", return_value=answer):
-                    with self.assertRaises(SpotifyError):
-                        sp._refresh()
+                        patch.object(sp._http, "post", return_value=answer), \
+                        self.assertRaises(SpotifyError):
+                    sp._refresh()
                 self.assertEqual(self.token_file.read_bytes(), before, f"D-36: a refresh answered {label} recorded a grant")
 
 
