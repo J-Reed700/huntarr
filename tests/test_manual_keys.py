@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from huntarr import cli, config, domain
+from huntarr import cli, config
 from huntarr.db import reset_schema_cache
 from huntarr.spotify import SpAlbum
 from huntarr.state import HuntarrState
@@ -65,6 +65,13 @@ class ManualKeysTest(unittest.TestCase):
         ):
             self._post(wants_routes.resolve_url, {"url": "https://open.spotify.com/album/sp1"})
 
+    def _wants_titled(self, artist: str, album: str) -> list:
+        """Every want of ``artist`` stored under the title ``album``."""
+        rows = self.st._conn.execute(
+            "SELECT spotify_album_id FROM wants WHERE artist = ? AND album = ?", (artist, album)
+        ).fetchall()
+        return [self.st.want_by_key(r[0]) for r in rows]
+
     def test_an_edition_asked_for_by_name_is_its_own_want(self) -> None:
         """ACQ-3 (R2-7): after 'Fearless' is done, asking by name for 'Fearless (Taylor's
         Version)' or 'Fearless (Platinum Edition)' queues that edition, from every place
@@ -78,14 +85,17 @@ class ManualKeysTest(unittest.TestCase):
                 self.st._conn.commit()
                 for album, year in (("Fearless (Taylor's Version)", 2021), ("Fearless (Platinum Edition)", 2008)):
                     ask(artist, album, year)
-                    want = self.st.want_by_key(domain.manual_key(artist, album))
-                    self.assertIsNotNone(want, f"R2-7: the request for {album!r} was dropped")
-                    self.assertEqual((want.album, want.status), (album, "wanted"))
+                    wants = self._wants_titled(artist, album)
+                    self.assertEqual(len(wants), 1, f"R2-7: the request for {album!r} was dropped")
+                    self.assertEqual(wants[0].status, "wanted")
 
     def test_one_album_asked_for_twice_is_one_want(self) -> None:
-        """ACQ-3 (R2-7): the same title, however it is punctuated, is one key."""
-        self.assertEqual(domain.manual_key("Taylor Swift", "Fearless (Taylor's Version)"),
-                         domain.manual_key("taylor swift", "Fearless [Taylors Version]"))
+        """ACQ-3 (R2-7): the same title asked for twice by name, however it is punctuated,
+        is one want, with no year for the name match to join them by."""
+        self._cli_add("Taylor Swift", "Fearless (Taylor's Version)", 0)
+        self._cli_add("taylor swift", "Fearless [Taylors Version]", 0)
+        n = self.st._conn.execute("SELECT COUNT(*) FROM wants").fetchone()[0]
+        self.assertEqual(n, 1, "R2-7: one album asked for twice is two wants")
 
 
 if __name__ == "__main__":
