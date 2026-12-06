@@ -12,7 +12,7 @@ from unittest import mock
 from huntarr.auth import Principal
 from huntarr.web.context import Ctx
 from huntarr.web.routes import recovery as recovery_routes
-from library_fixture import BeetsLibrary
+from tests.library_fixture import BeetsLibrary
 
 
 def _error_from_sqlite(db: Path, *, read_only: bool) -> sqlite3.OperationalError:

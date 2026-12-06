@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 from huntarr import blocklist, libops
 from huntarr.state import HuntarrState
-from library_fixture import BeetsLibrary, FakeJobs
+from tests.library_fixture import BeetsLibrary, FakeJobs
 
 
 class LibraryFinalizerIdempotencyTests(unittest.TestCase):

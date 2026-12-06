@@ -16,7 +16,7 @@ from unittest import mock
 from huntarr import blocklist, libops
 from huntarr.helpers import library_remove
 from huntarr.state import HuntarrState
-from library_fixture import BeetsLibrary, FakeJobs
+from tests.library_fixture import BeetsLibrary, FakeJobs
 
 
 class _RemovalOfA(unittest.TestCase):

@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from library_fixture import BeetsLibrary
+from tests.library_fixture import BeetsLibrary
 
 
 class UndoIdReuseTests(unittest.TestCase):

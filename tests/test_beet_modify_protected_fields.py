@@ -13,7 +13,7 @@ from huntarr.auth import Principal
 from huntarr.web.context import Ctx
 from huntarr.web.routes import beets as beets_routes
 from huntarr.web.routes import library as library_routes
-from library_fixture import BeetsLibrary, FakeJobs
+from tests.library_fixture import BeetsLibrary, FakeJobs
 
 PROTECTED = ("path=/etc/passwd", "id=7", "album_id=7", "artpath=/tmp/x.jpg",
              "lyricspath=/tmp/x", "path!", "PATH=/tmp/x")
