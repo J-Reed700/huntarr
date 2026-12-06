@@ -752,3 +752,8 @@ class Jobs:
 def huntarr_argv(*args: str) -> list[str]:
     """argv for running huntarr's own CLI as a local job."""
     return [sys.executable, "-m", "huntarr.cli", *args]
+
+
+def huntarr_args(argv: list[str]) -> list[str]:
+    """The CLI arguments in an argv ``huntarr_argv`` built."""
+    return argv[3:]

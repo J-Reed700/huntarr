@@ -207,14 +207,14 @@ test("R2-5: Run for real from a script's dry-run refreshes the facets once the r
     const id = url.searchParams.get("id");
     return { job: id === SCRIPT_DRY_RUN.id ? SCRIPT_DRY_RUN : { id, title: "job", status: "running", argv: [] }, text: "", progress: {} };
   });
-  b.route("/api/beets/scripts/run", () => ({ ok: true, job: { id: "sreal1", mode: "apply" } }));
+  b.route("/api/jobs/rerun", () => ({ ok: true, job: { id: "sreal1", mode: "apply" } }));
   const { openJob } = await b.import("_jobs_drawer.js");
   const n = await facetFetchesAround(b, async () => {
     openJob(SCRIPT_DRY_RUN.id);
     (await until(() => b.button("Run for real", b.$("#drawer-host")), { what: "the dry-run job drawer" })).click();
     await until(() => b.calls("/api/jobs/tail").some((c) => c.url.searchParams.get("id") === "sreal1"), { what: "the real run's job drawer" });
   });
-  assert.equal(b.calls("/api/beets/scripts/run").at(-1).body.apply, true);
+  assert.deepEqual(b.calls("/api/jobs/rerun").at(-1).body, { id: SCRIPT_DRY_RUN.id, apply: true });
   assert.equal(n.after, n.during + 1, "R2-5: rows a script removes must leave the genre/type facets once it is done");
 });
 
