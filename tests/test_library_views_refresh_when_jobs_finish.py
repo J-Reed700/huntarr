@@ -42,7 +42,8 @@ class NoInvalidationAtStart(unittest.TestCase):
 
 
 class InvalidationWhenJobSettles(unittest.TestCase):
-    def _run_with_finished_job(self, *, kind: str, mode: str) -> tuple[mock.MagicMock, mock.MagicMock]:
+    def _run_with_finished_job(self, *, kind: str, mode: str, meta: dict | None = None,
+                               ) -> tuple[mock.MagicMock, mock.MagicMock]:
         with tempfile.TemporaryDirectory() as d:
             cfg = make_cfg(Path(d))
             con = db.open_huntarr_db(cfg.state_db)
@@ -51,7 +52,7 @@ class InvalidationWhenJobSettles(unittest.TestCase):
                     "INSERT INTO jobs(id, kind, title, argv, mode, runner, log, status, exit_code,"
                     " started_ts, finished_ts, meta) VALUES('j1', ?, 't', '[]', ?, 'beets', 'x.log',"
                     " 'ok', 0, 1, 2, ?)",
-                    (kind, mode, json.dumps({"cmd": "modify"})),
+                    (kind, mode, json.dumps(meta or {"cmd": "modify"})),
                 )
                 con.commit()
             finally:
@@ -67,6 +68,13 @@ class InvalidationWhenJobSettles(unittest.TestCase):
         lib_inval, watcher_clear = self._run_with_finished_job(kind="beet", mode="apply")
         lib_inval.assert_called()
         watcher_clear.assert_called()
+
+    def test_a_finished_library_job_drops_the_library_cache_once(self) -> None:
+        """NIT-2: the finalizer registry drops the library views for every apply job;
+        the library job's own hook does not drop them again."""
+        lib_inval, _ = self._run_with_finished_job(
+            kind="library", mode="apply", meta={"op": "undo", "removal": "", "requested_by": "t"})
+        self.assertEqual(lib_inval.call_count, 1, "NIT-2: one finished job dropped the library cache twice")
 
     def test_finished_read_only_job_keeps_caches(self) -> None:
         """OPS-4 control: a read-only beet job changes nothing, so caches stay warm."""

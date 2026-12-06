@@ -19,6 +19,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
+from huntarr.config import HuntarrConfig
 from huntarr.domain import AUDIO_EXTENSIONS, LOSSLESS_EXTENSIONS, dir_leaf
 from huntarr.http_client import HttpError, HttpSession, default_user_agent
 
@@ -160,11 +161,13 @@ def lossless_folder(files: Iterable[dict]) -> bool:
 
 
 class SlskdClient:
-    def __init__(self, base_url: str, api_key: str, *, timeout: float = HTTP_TIMEOUT):
+    def __init__(
+        self, base_url: str, api_key: str, *, cfg: HuntarrConfig, timeout: float = HTTP_TIMEOUT
+    ):
         self.base = base_url.rstrip("/") + "/api/v0"
         self._http = HttpSession(
             timeout=timeout,
-            user_agent=default_user_agent(component="slskd"),
+            user_agent=default_user_agent(cfg, component="slskd"),
             headers={"X-API-Key": api_key},
         )
 

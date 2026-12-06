@@ -16,6 +16,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from huntarr.spotify import SpotifyClient
+from tests.support.clients import client_cfg
 
 
 class _RotatingSpotify:
@@ -46,7 +47,7 @@ class RefreshLockTest(unittest.TestCase):
             token_file = Path(d) / "spotify_token.json"
             token_file.write_text(json.dumps({"refresh_token": "rt1", "client_id": "cid"}))
             server = _RotatingSpotify("rt1")
-            clients = [SpotifyClient("cid", "secret", token_file, proxy="") for _ in range(2)]
+            clients = [SpotifyClient("cid", "secret", token_file, cfg=client_cfg()) for _ in range(2)]
             for c in clients:
                 c._http.post = server.post
             errors: list[Exception] = []

@@ -19,6 +19,7 @@ from huntarr import hunting, ytmusic
 from huntarr.config import HuntarrConfig
 from huntarr.state import HuntarrState
 from tests.fake_ytdlp import WRITE_ONE_TRACK, install_fake_ytdlp
+from tests.support.processes import gone
 
 PLAYLIST_ID = "OLAK5uy_timeout01"
 ROOT = Path(__file__).resolve().parent.parent
@@ -59,28 +60,6 @@ def _candidate() -> ytmusic.YtAlbumCandidate:
         url=f"https://music.youtube.com/playlist?list={PLAYLIST_ID}",
         score=95.0,
     )
-
-
-def _is_zombie(pid: int) -> bool:
-    try:
-        stat = Path(f"/proc/{pid}/stat").read_text()
-    except OSError:
-        return False
-    return stat.rsplit(")", 1)[1].split()[0] == "Z"
-
-
-def _gone(pid: int, within: float = 3.0) -> bool:
-    """True once *pid* has exited; a zombie still awaiting its reaper counts."""
-    end = time.monotonic() + within
-    while time.monotonic() < end:
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return True
-        if _is_zombie(pid):
-            return True
-        time.sleep(0.02)
-    return False
 
 
 def _read_pids(path: Path, within: float = 10.0) -> tuple[int, int]:
@@ -306,8 +285,8 @@ class YtMusicTimeoutBackoffTests(unittest.TestCase):
         ytdlp_pid, grandchild_pid = _read_pids(pids_file)
         self.pids += [ytdlp_pid, grandchild_pid]
         self.assertLess(elapsed, 10.0, "ACQ-1: yt-dlp outlived the pass deadline")
-        self.assertTrue(_gone(ytdlp_pid), "ACQ-1: yt-dlp survived its timeout")
-        self.assertTrue(_gone(grandchild_pid), "ACQ-1: yt-dlp's child survived the timeout")
+        self.assertTrue(gone(ytdlp_pid), "ACQ-1: yt-dlp survived its timeout")
+        self.assertTrue(gone(grandchild_pid), "ACQ-1: yt-dlp's child survived the timeout")
         self.assertEqual(list(self.drop.glob(".huntarr_yt_*")), [])
         self.assertEqual(self.st.tried_candidates(want_id), set())
         self._assert_backed_off_untried(want_id)
@@ -410,8 +389,8 @@ class YtMusicTimeoutBackoffTests(unittest.TestCase):
         job, ytdlp_pid, grandchild_pid = self._start_grab_job()
         os.killpg(job.pid, signal.SIGTERM)
         job.wait(timeout=10)
-        self.assertTrue(_gone(ytdlp_pid), "ACQ-1: yt-dlp outlived the cancelled job")
-        self.assertTrue(_gone(grandchild_pid), "ACQ-1: yt-dlp's child outlived the cancelled job")
+        self.assertTrue(gone(ytdlp_pid), "ACQ-1: yt-dlp outlived the cancelled job")
+        self.assertTrue(gone(grandchild_pid), "ACQ-1: yt-dlp's child outlived the cancelled job")
         self.assertEqual(
             list(self.drop.glob(".huntarr_yt_*")),
             [],
@@ -425,7 +404,7 @@ class YtMusicTimeoutBackoffTests(unittest.TestCase):
         job, ytdlp_pid, _grandchild_pid = self._start_grab_job()
         os.killpg(job.pid, signal.SIGKILL)
         job.wait(timeout=10)
-        self.assertTrue(_gone(ytdlp_pid), "ACQ-1: yt-dlp outlived the force-cancelled job")
+        self.assertTrue(gone(ytdlp_pid), "ACQ-1: yt-dlp outlived the force-cancelled job")
 
 
 if __name__ == "__main__":

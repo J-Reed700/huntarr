@@ -181,15 +181,22 @@ def norm_album(album: str | None) -> str:
     return normalize(stripped)
 
 
+def fold_and(text: str) -> str:
+    """*text* with each standalone ``&``, ``+`` or ``and`` (any case) written as the
+    word ``and``, so the three connectors read alike. One inside a word ("Rock&Roll",
+    "Band", "C++") is left alone. ``normalize`` would drop ``&`` and ``+`` as
+    punctuation, so fold before it."""
+    return " ".join("and" if w.casefold() in _AND_WORDS else w for w in text.split())
+
+
 def identity_name(text: str | None) -> str:
-    """A name as album identity compares it: folded, apostrophes dropped, ``&``, ``+``
-    and ``and`` one word when they stand alone, other punctuation a space. Unlike
-    ``norm_artist``/``norm_album`` it keeps edition qualifiers and a leading "the", which
-    tell albums and artists apart."""
+    """A name as album identity compares it: folded, apostrophes dropped, connectors
+    one word (``fold_and``), other punctuation a space. Unlike ``norm_artist``/
+    ``norm_album`` it keeps edition qualifiers and a leading "the", which tell albums
+    and artists apart."""
     if not text:
         return ""
-    words = _APOSTROPHE_RE.sub("", _fold(text)).split()
-    return normalize(" ".join("and" if w in _AND_WORDS else w for w in words))
+    return normalize(fold_and(_APOSTROPHE_RE.sub("", _fold(text))))
 
 
 MANUAL_KEY_PREFIX = "manual:"
@@ -639,6 +646,7 @@ __all__ = [
     "extract_match_tokens",
     "extract_rgid_from_key",
     "extract_year",
+    "fold_and",
     "grab_provider",
     "identity_name",
     "is_external_grab",

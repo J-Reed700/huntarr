@@ -26,9 +26,12 @@ outbox: a settled job's kind may have a *finalizer*
 Its progress lives in the row's
 ``finalize_*`` columns: ``pending`` until the hook succeeds (``done``); a hook
 that raises, or dies with the process, is retried with backoff and ends
-``failed`` after ``_FINALIZE_MAX_ATTEMPTS``. Delivery is at-least-once, so hooks must be
-idempotent. That is how a removal's huntarr-side bookkeeping follows the
-job's OUTCOME rather than its start (libops.start_removal).
+``failed`` after ``_FINALIZE_MAX_ATTEMPTS``. These columns are the one record
+that a job was finalized. Delivery is at-least-once, so a hook either writes
+its effects through ``Jobs.complete(job)``, which commits them with the
+``done`` mark so they land once, or is idempotent. That is how a removal's
+huntarr-side bookkeeping follows the job's OUTCOME rather than its start
+(libops.start_removal).
 
 Progress is parsed heuristically from the log tail (``n/m``, ``NN%``,
 ``[n/m]``) — good enough for a progress bar, never load-bearing.
@@ -37,7 +40,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import re
 import shlex
 import signal
@@ -47,7 +49,8 @@ import sys
 import threading
 import time
 import uuid
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable
 
@@ -55,6 +58,7 @@ from huntarr import config as huntarr_config, db as huntarr_db, proc_identity, p
 from huntarr.config import HuntarrConfig
 from huntarr.dockerctl import DockerClient, DockerError
 from huntarr.domain import tail_file
+from huntarr.state import HuntarrState
 
 log = logging.getLogger("huntarr.jobs")
 
@@ -71,6 +75,9 @@ _MAX_CONCURRENT = {"beets": 3, "local": 2}
 _FINALIZE_MAX_ATTEMPTS = 8
 _FINALIZE_BACKOFF_S = 30
 _FINALIZE_BACKOFF_CAP_S = 3600
+# The claimed attempt settles the job, unless another claimant or outcome came first.
+_MARK_DONE = ("UPDATE jobs SET finalize_state='done', finalize_error=''"
+              " WHERE id=? AND finalize_attempts=? AND finalize_state='pending'")
 
 _PROGRESS_RES = (
     re.compile(r"\[(\d+)/(\d+)\]"),
@@ -81,6 +88,11 @@ _PROGRESS_RES = (
 _START_LOCK = threading.Lock()
 
 Finalizer = Callable[["Jobs", dict], None]
+
+
+class FinalizationSuperseded(Exception):
+    """A hook's claim no longer holds its job (``Jobs.complete``): another attempt was
+    claimed, or an outcome recorded, while it ran. Its effects were rolled back."""
 
 
 def _proc_tag(job_id: str) -> tuple[str, str]:
@@ -102,6 +114,11 @@ def _update_if_any(c: sqlite3.Connection, assign: str, assign_args: tuple,
     if c.execute(f"SELECT EXISTS(SELECT 1 FROM jobs WHERE {where})", where_args).fetchone()[0]:
         c.execute(f"UPDATE jobs SET {assign} WHERE {where}", (*assign_args, *where_args))
         c.commit()
+
+
+def _claimed_attempt(job: dict) -> int:
+    """The attempt a hook handed *job* runs under: the claim was made from this snapshot."""
+    return job["finalize_attempts"] + 1
 
 
 def _finalize_backoff(attempt: int) -> int:
@@ -299,7 +316,7 @@ class Jobs:
         and only the claimant's outcome lands. Attempts that died with the
         process recorded no outcome; once they reach the cap the row fails
         instead of being claimed again."""
-        attempt = job["finalize_attempts"] + 1
+        attempt = _claimed_attempt(job)
         c = _conn(self.db)
         try:
             if attempt > _FINALIZE_MAX_ATTEMPTS:
@@ -323,6 +340,10 @@ class Jobs:
                 return
             try:
                 self._finalizers[job["kind"]](self, job)
+            except FinalizationSuperseded:
+                log.info("finalizer for job %s (%s) was overtaken (attempt %d)",
+                         job["id"], job["kind"], attempt)
+                return
             except Exception as exc:                 # noqa: BLE001
                 gave_up = attempt >= _FINALIZE_MAX_ATTEMPTS
                 log.exception("finalizer for job %s (%s) failed (attempt %d/%d%s)",
@@ -330,19 +351,30 @@ class Jobs:
                               ", giving up" if gave_up else "")
                 c.execute(
                     "UPDATE jobs SET finalize_state=?, finalize_error=?"
-                    " WHERE id=? AND finalize_attempts=?",
+                    " WHERE id=? AND finalize_attempts=? AND finalize_state='pending'",
                     ("failed" if gave_up else "pending", f"{type(exc).__name__}: {exc}"[:500],
                      job["id"], attempt),
                 )
             else:
-                c.execute(
-                    "UPDATE jobs SET finalize_state='done', finalize_error=''"
-                    " WHERE id=? AND finalize_attempts=?",
-                    (job["id"], attempt),
-                )
+                c.execute(_MARK_DONE, (job["id"], attempt))
             c.commit()
         finally:
             c.close()
+
+    @contextmanager
+    def complete(self, job: dict) -> Iterator[HuntarrState]:
+        """A hook's effects and its job's ``done`` mark, committed together.
+
+        The hook writes its effects through the yielded state, whose connection holds
+        ``BEGIN IMMEDIATE``: never through another connection, which would wait on this
+        one's write lock. On exit the job is marked done under the attempt the hook was
+        claimed for, and both commit. If that claim no longer holds the job, both roll
+        back and ``FinalizationSuperseded`` tells the hook to skip its after-commit work.
+        A hook that never calls this is marked done when it returns."""
+        with HuntarrState(self.db) as st, st.transaction():
+            yield st
+            if st.db.execute(_MARK_DONE, (job["id"], _claimed_attempt(job))).rowcount != 1:
+                raise FinalizationSuperseded(job["id"])
 
     def _probe(self, r: sqlite3.Row) -> tuple[bool, int | None, str]:
         """(finished?, exit_code, status) for a running row. Read-only: the
@@ -599,9 +631,8 @@ class Jobs:
                       f"# started {time.strftime('%F %T')}\n"
                       f"# argv: {shlex.join(argv)}\n").encode())
             fh.flush()
-            proc = proc_registry.spawn(argv, tag=_proc_tag(job_id), stdout=fh,
-                                       stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                                       start_new_session=True)
+            proc = proc_registry.spawn_group(argv, tag=_proc_tag(job_id), stdout=fh,
+                                             stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
             job = self._activate_reservation(job_id, pid=proc.pid,
                                              pid_identity=self._pid_identity(proc.pid))
         except OSError as exc:
@@ -687,17 +718,9 @@ class Jobs:
             else:
                 return {"ok": False, "error": "the job's process is gone"}
             try:
-                os.killpg(int(pid), sig_num)
+                proc_registry.signal_group(int(pid), sig_num)
             except ProcessLookupError:
                 return {"ok": False, "error": f"process group {pid} not found"}
-            except PermissionError:
-                try:
-                    if proc is not None:
-                        (proc.kill if force else proc.terminate)()
-                    else:
-                        os.kill(int(pid), sig_num)
-                except OSError as exc:
-                    return {"ok": False, "error": str(exc)}
             except OSError as exc:
                 return {"ok": False, "error": str(exc)}
             return {"ok": True, "signal": sig}
