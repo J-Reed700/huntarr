@@ -338,6 +338,30 @@ class DurableMoveTests(unittest.TestCase):
         self.assertEqual(self.dst.read_bytes(), b"audio" * 1000)
         self.assertFalse(self.src.exists())
 
+    def test_a_partial_that_cannot_be_dropped_is_never_written_through(self) -> None:
+        """R3-n2: a symlink answer that cannot be undone leaves the partial
+        naming the source; the copy that follows must fail on it rather than
+        write through it into the source."""
+        part, real_unlink, refused = library_remove._partial_of(self.dst), os.unlink, []
+
+        def symlinking(a, b, *args, **kw):
+            os.symlink(a, b)
+
+        def unlink(path, *args, **kw):
+            if os.fspath(path) == os.fspath(part) and os.path.islink(part) and not refused:
+                refused.append(part)
+                raise OSError(errno.EIO, os.strerror(errno.EIO), os.fspath(path))
+            real_unlink(path, *args, **kw)
+
+        with mock.patch("os.link", symlinking), mock.patch("os.unlink", unlink), \
+                mock.patch("os.rename", self._across(os.rename)), self.assertRaises(OSError):
+            library_remove._move_exact(self.src, self.dst)
+
+        self.assertEqual(refused, [part])
+        self.assertEqual(self.src.read_bytes(), b"audio" * 1000, "R3-n2: the copy wrote through a partial into the source")
+        self.assertFalse(os.path.lexists(self.dst))
+        self.assertEqual(self._partials(), [])
+
     def _move_with_failing_folder_sync(self) -> None:
         real_fsync = os.fsync
 
