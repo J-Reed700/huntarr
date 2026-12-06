@@ -468,7 +468,8 @@ function buildNav() {
       const a = e.target.closest(".nav-item");
       if (!a || !menuCtl) return;
       e.preventDefault();
-      overlayClose(menuCtl).then(() => navigate(a.getAttribute("href")));
+      const href = a.getAttribute("href");
+      overlayClose(menuCtl).then(() => { if (location.hash !== href) location.hash = href; });   // the page shown already stays as it is
     });
   }
 }
