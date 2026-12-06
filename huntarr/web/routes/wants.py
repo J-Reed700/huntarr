@@ -1,18 +1,22 @@
 """The want queue: list, request, add, drop, retry, candidates, grab."""
 from __future__ import annotations
 
-import re
-
-import requests
-
-from huntarr import blocklist, count_backfill, domain, mb
-from huntarr.domain import norm_album, norm_artist
+from huntarr import album_requests, domain, hunting, link_resolver
+from huntarr.album_requests import AlbumAsk, LookupFailed, Outcome
 from huntarr.web import common
 from huntarr.web.router import get, post
 from huntarr.web.context import Ctx
 
 log = common.log
 _MAX_ENQUEUE_FILES = 500
+
+
+def _blocked(ctx: Ctx, artist: str):
+    return ctx.error(409, f"artist {artist!r} is on the import blocklist")
+
+
+def _lookup_failed(ctx: Ctx, exc: LookupFailed):
+    return ctx.error(503, str(exc), retry=True) if exc.busy else ctx.error(502, str(exc))
 
 
 @get("/api/wants")
@@ -81,31 +85,26 @@ def request(ctx: Ctx, ask_for_pass: common.PassAsker):
     year = max(0, ctx.bi("year"))
     if not rgid or not artist or not album:
         return ctx.error(400, "rgid, artist, album required")
-    if blocklist.is_blocked(artist, cfg):
-        return ctx.error(409, f"artist {artist!r} is on the import blocklist")
-    if not ctx.bb("force"):
-        have = common.already_have(cfg, artist, album, rgid=rgid)
-        if have:
-            log.info(
-                "request skipped (owned): %s — %s (%d/%d)",
-                artist,
-                album,
-                have.item_count,
-                have.expected,
-            )
-            return ctx.json(200, {"added": False, **common.owned_payload(have)})
-    key = f"request:rg:{rgid}"
+    ask = AlbumAsk(domain.request_key(rgid), artist, album, year, rgid=rgid)
     with common.state(cfg) as st:
-        added = st.upsert_want(
-            key, artist, album, year, None, "request", resurrect=True, cfg=cfg
+        res = album_requests.request_album(
+            cfg, st, ask, source="request", note="via ui", force=ctx.bb("force")
         )
-        if added:
-            st.log_event("request", artist, album, "via ui")
-    if added:
-        count_backfill.submit(cfg, [(key, rgid)])
+    if res.outcome is Outcome.BLOCKED:
+        return _blocked(ctx, artist)
+    if res.have:
+        log.info(
+            "request skipped (owned): %s — %s (%d/%d)",
+            artist,
+            album,
+            res.have.item_count,
+            res.have.expected,
+        )
+        return ctx.json(200, {"added": False, **common.owned_payload(res.have)})
+    if res.added:
         outcome = ask_for_pass()
         log.info("request queued: %s — %s (pass request %s)", artist, album, outcome)
-    return ctx.json(200, {"added": added})
+    return ctx.json(200, {"added": res.added})
 
 
 @post("/api/request_artist")
@@ -115,50 +114,28 @@ def request_artist(ctx: Ctx, ask_for_pass: common.PassAsker):
     artist_id, name = ctx.b("id"), ctx.b("name")
     if not artist_id or not name:
         return ctx.error(400, "id and name required")
-    if blocklist.is_blocked(name, cfg):
-        return ctx.error(409, f"artist {name!r} is on the import blocklist")
-    try:
-        albums = mb.artist_release_groups(artist_id, cfg=cfg)
-    except mb.MBUnavailable:
-        return ctx.json(503, {"error": "MusicBrainz is busy", "retry": True})
-    except (requests.RequestException, ValueError) as exc:
-        return ctx.error(502, f"musicbrainz: {exc}")
     raw_types = ctx.body.get("types")
     types = (
         {str(t).strip().lower() for t in raw_types if t}
         if isinstance(raw_types, list)
-        else {"album", "ep"}
+        else None
     )
-    force = ctx.bb("force")
-    added = skipped = 0
-    with common.state(cfg) as st:
-        for a in albums:
-            if types and (a.get("type") or "album").lower() not in types:
-                continue
-            if a.get("secondary"):
-                continue
-            if not force and common.already_have(
-                cfg, name, a["album"], rgid=a["rgid"]
-            ):
-                skipped += 1
-                continue
-            added += st.upsert_want(
-                f"request:rg:{a['rgid']}",
-                name,
-                a["album"],
-                a["year"],
-                None,
-                "request",
-                resurrect=True,
-                cfg=cfg,
+    try:
+        with common.state(cfg) as st:
+            res = album_requests.request_discography(
+                cfg, st, artist_id, name, types, force=ctx.bb("force")
             )
-    if added:
+    except album_requests.ArtistBlocked:
+        return _blocked(ctx, name)
+    except LookupFailed as exc:
+        return _lookup_failed(ctx, exc)
+    if res.added:
         ask_for_pass()
     log.info(
-        "artist request: %s -> %d queued, %d already owned", name, added, skipped
+        "artist request: %s -> %d queued, %d already owned", name, res.added, res.skipped_owned
     )
     return ctx.json(
-        200, {"added": added, "total": len(albums), "skipped_owned": skipped}
+        200, {"added": res.added, "total": res.total, "skipped_owned": res.skipped_owned}
     )
 
 
@@ -169,41 +146,29 @@ def request_bulk(ctx: Ctx, ask_for_pass: common.PassAsker):
     items = ctx.body.get("items")
     if not isinstance(items, list) or not items or len(items) > 200:
         return ctx.error(400, "items: 1-200 required")
-    force = ctx.bb("force")
-    backfill: list[tuple[str, str]] = []
-    skipped = added = blocked = 0
+    asks: list[AlbumAsk] = []
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        rgid = str(it.get("rgid", "")).strip()
+        artist = str(it.get("artist", "")).strip()
+        album = str(it.get("album", "")).strip()
+        if not rgid or not artist or not album:
+            continue
+        try:
+            year = max(0, int(it.get("year") or 0))
+        except (TypeError, ValueError):
+            year = 0
+        asks.append(AlbumAsk(domain.request_key(rgid), artist, album, year, rgid=rgid))
     with common.state(cfg) as st:
-        for it in items:
-            if not isinstance(it, dict):
-                continue
-            rgid = str(it.get("rgid", "")).strip()
-            artist = str(it.get("artist", "")).strip()
-            album = str(it.get("album", "")).strip()
-            if not rgid or not artist or not album:
-                continue
-            if blocklist.is_blocked(artist, cfg):
-                blocked += 1
-                continue
-            if not force and common.already_have(cfg, artist, album, rgid=rgid):
-                skipped += 1
-                continue
-            try:
-                year = max(0, int(it.get("year") or 0))
-            except (TypeError, ValueError):
-                year = 0
-            key = f"request:rg:{rgid}"
-            if st.upsert_want(
-                key, artist, album, year, None, "request", resurrect=True, cfg=cfg
-            ):
-                added += 1
-                backfill.append((key, rgid))
-                st.log_event("request", artist, album, "bulk via ui")
-    if backfill:
-        count_backfill.submit(cfg, backfill)
-    if added:
+        tally = album_requests.request_albums(
+            cfg, st, asks, source="request", note="bulk via ui", force=ctx.bb("force")
+        )
+    if tally.added:
         ask_for_pass()
     return ctx.json(
-        200, {"added": added, "skipped_owned": skipped, "skipped_blocked": blocked}
+        200,
+        {"added": tally.added, "skipped_owned": len(tally.owned), "skipped_blocked": tally.blocked},
     )
 
 
@@ -214,32 +179,22 @@ def add(ctx: Ctx, ask_for_pass: common.PassAsker):
     artist, album = ctx.b("artist"), ctx.b("album")
     if not artist or not album:
         return ctx.error(400, "artist and album required")
-    if blocklist.is_blocked(artist, cfg):
-        return ctx.error(409, f"artist {artist!r} is on the import blocklist")
     year = ctx.bi("year")
     tracks = ctx.bi("tracks")
     if year < 0 or tracks < 0:
         return ctx.error(400, "year and tracks must be non-negative")
-    if not ctx.bb("force"):
-        have = common.already_have(cfg, artist, album, total=tracks or None)
-        if have:
-            return ctx.json(200, {"added": False, **common.owned_payload(have)})
+    ask = AlbumAsk(domain.manual_key(artist, album), artist, album, year, tracks or None)
     with common.state(cfg) as st:
-        new = st.upsert_want(
-            domain.manual_key(artist, album),
-            artist,
-            album,
-            year,
-            tracks or None,
-            "manual",
-            resurrect=True,
-            cfg=cfg,
+        res = album_requests.request_album(
+            cfg, st, ask, source="manual", note="manual add via ui", force=ctx.bb("force")
         )
-        if new:
-            st.log_event("request", artist, album, "manual add via ui")
-    if new:
+    if res.outcome is Outcome.BLOCKED:
+        return _blocked(ctx, artist)
+    if res.have:
+        return ctx.json(200, {"added": False, **common.owned_payload(res.have)})
+    if res.added:
         ask_for_pass()
-    return ctx.json(200, {"added": bool(new)})
+    return ctx.json(200, {"added": res.added})
 
 
 @post("/api/drop")
@@ -253,10 +208,7 @@ def drop(ctx: Ctx):
     else:
         return ctx.error(400, "id or ids required")
     with common.state(ctx.cfg) as st, st.transaction():
-        n = sum(
-            st.set_status(i, "skipped", "dropped via ui", from_statuses=domain.OPEN_STATUSES)
-            for i in ids
-        )
+        n = sum(st.drop_want(i, "dropped via ui") for i in ids)
     return ctx.json(200, {"dropped": n})
 
 
@@ -302,7 +254,7 @@ def priority(ctx: Ctx):
     prio = ctx.bi("priority", 0)
     if not isinstance(want_id, int) or isinstance(want_id, bool):
         return ctx.error(400, "id required")
-    clamped = max(domain.PRIORITY_MIN, min(prio, domain.PRIORITY_MAX))
+    clamped = domain.clamp_priority(prio)
     with common.state(ctx.cfg) as st:
         if not st.set_priority_by_id(want_id, clamped):
             return ctx.error(404, "unknown want")
@@ -346,33 +298,31 @@ def candidates(ctx: Ctx):
         return ctx.error(400, "id required")
     if not cfg.slskd_configured:
         return ctx.error(400, "slskd not configured")
-    with common.state(cfg) as st:
-        want_obj = st.get_want(want_id)
-        tried = st.tried_candidates(want_id)
-        banned = st.banned_peers()
-        rep = st.peer_reputation()
-    if want_obj is None:
-        return ctx.error(404, "unknown want")
-    from huntarr.hunting import find_candidates
-    from huntarr.slskd_client import SlskdClient, candidate_to_dict
+    from huntarr.slskd_client import candidate_to_dict
 
-    with SlskdClient(cfg.slskd_url, cfg.slskd_api_key, cfg=cfg) as slskd:
-        search = find_candidates(
-            cfg,
-            slskd,
-            want_obj,
-            tried=tried,
-            banned=banned,
-            reputation=rep,
-            timeout=min(cfg.search_timeout, 30),
-            text=ctx.b("text") or None,
-        )
+    with common.state(cfg) as st:
+        found = hunting.search_on_demand(cfg, st, want_id, ctx.b("text") or None)
+    if found is None:
+        return ctx.error(404, "unknown want")
+    search = found.search
     if search.transport_error is not None:
         return ctx.error(502, f"slskd: {search.transport_error}")
     if not search.candidates and search.rejected is not None:
         return ctx.error(502, f"slskd: {search.rejected}")
-    out = [candidate_to_dict(c, max_files=80, tried=tried) for c in search.candidates[:30]]
+    out = [candidate_to_dict(c, max_files=80, tried=found.tried) for c in search.candidates[:30]]
     return ctx.json(200, {"candidates": out, "query": search.query})
+
+
+def _grab_refused(ctx: Ctx, exc: hunting.GrabRefused):
+    if exc.refusal is hunting.GrabRefusal.UNKNOWN_WANT:
+        return ctx.error(404, "unknown want")
+    if exc.refusal is hunting.GrabRefusal.NEEDS_LOSSLESS:
+        return ctx.error(400, "a lossless upgrade takes only a lossless copy")
+    if exc.refusal is hunting.GrabRefusal.ALREADY_GRABBED and exc.want is not None:
+        return ctx.error(
+            409, f"already grabbed from {exc.want.grabbed_username} — Retry to release it first"
+        )
+    return ctx.error(409, "want changed meanwhile — reload and try again")
 
 
 @post("/api/grab")
@@ -393,29 +343,15 @@ def grab(ctx: Ctx):
         or not all(isinstance(f, dict) and f.get("filename") for f in files)
     ):
         return ctx.error(400, f"id, username, and 1-{_MAX_ENQUEUE_FILES} files required")
-    from huntarr.slskd_client import SlskdClient, SlskdError, lossless_folder
+    from huntarr.slskd_client import SlskdError
 
-    with common.state(cfg) as st:
-        w = st.get_want(want_id)
-        if w is None:
-            return ctx.error(404, "unknown want")
-        if w.lossless_only and not lossless_folder(files):
-            return ctx.error(400, "a lossless upgrade takes only a lossless copy")
-        if w.status == "grabbed":
-            return ctx.error(409, f"already grabbed from {w.grabbed_username} — Retry to release it first")
-        if not st.claim_grab(want_id, username, dir_, from_statuses=(w.status,)):
-            return ctx.error(409, "want changed meanwhile — reload and try again")
-    with common.state(cfg) as st:
-        try:
-            with (
-                st.claim_held(want_id, username, dir_, to_status=w.status),
-                SlskdClient(cfg.slskd_url, cfg.slskd_api_key, cfg=cfg) as slskd,
-            ):
-                slskd.enqueue(username, files)
-        except SlskdError as exc:
-            return ctx.error(502, f"slskd: {exc}")
-        st.record_grab(want_id, username, dir_)
-        st.record_peer_grab(username)
+    try:
+        with common.state(cfg) as st:
+            hunting.grab_on_demand(cfg, st, want_id, username, dir_, files)
+    except hunting.GrabRefused as exc:
+        return _grab_refused(ctx, exc)
+    except SlskdError as exc:
+        return ctx.error(502, f"slskd: {exc}")
     log.info("manual grab via ui: want %d from %s", want_id, username)
     return ctx.json(200, {"grabbed": True})
 
@@ -424,179 +360,24 @@ def grab(ctx: Ctx):
 @common.reports_pass_request
 def resolve_url(ctx: Ctx, ask_for_pass: common.PassAsker):
     cfg = ctx.cfg
-    url = ctx.b("url")
-    m = re.search(r"musicbrainz\.org/release-group/([0-9a-f-]{36})", url)
-    if m:
-        try:
-            rg = mb.mb_get(f"/release-group/{m.group(1)}", {"inc": "artist-credits"}, cfg=cfg)
-        except mb.MBUnavailable:
-            return ctx.json(503, {"error": "MusicBrainz is busy", "retry": True})
-        except (requests.RequestException, ValueError) as exc:
-            return ctx.error(502, f"musicbrainz: {exc}")
-        album = {
-            "rgid": rg["id"],
-            "album": rg.get("title", ""),
-            "artist": mb.credit(rg.get("artist-credit")),
-            "year": mb.rg_year(rg),
-            "type": rg.get("primary-type") or "",
-        }
-        return ctx.json(
-            200, {"kind": "album", "album": common.annotate_owned(cfg, [album])[0]}
+    try:
+        res = link_resolver.resolve(cfg, ctx.b("url"))
+    except LookupFailed as exc:
+        return _lookup_failed(ctx, exc)
+    except album_requests.ArtistBlocked as exc:
+        return _blocked(ctx, str(exc))
+    except link_resolver.SpotifyNotConnected:
+        return ctx.error(400, "connect Spotify to resolve Spotify links")
+    except link_resolver.Unrecognized:
+        return ctx.error(
+            400,
+            "unrecognized URL — MusicBrainz release-group/artist and"
+            " Spotify album/track/playlist links are supported",
         )
-    m = re.search(r"musicbrainz\.org/artist/([0-9a-f-]{36})", url)
-    if m:
-        try:
-            a = mb.mb_get(f"/artist/{m.group(1)}", {}, cfg=cfg)
-        except mb.MBUnavailable:
-            return ctx.json(503, {"error": "MusicBrainz is busy", "retry": True})
-        except (requests.RequestException, ValueError) as exc:
-            return ctx.error(502, f"musicbrainz: {exc}")
-        return ctx.json(
-            200,
-            {"kind": "artist", "artist": {"id": a["id"], "name": a.get("name", "")}},
-        )
-    m = re.search(
-        r"open\.spotify\.com(?:/[a-z-]+)?/(album|track|playlist)/([A-Za-z0-9]+)", url
-    )
-    if m:
-        sp_kind, sp_id = m.group(1), m.group(2)
-        if sp_kind == "playlist":
-            if cfg.spotify_api_ready:
-                from huntarr.spotify import (
-                    SpotifyClient,
-                    SpotifyError,
-                    SpotifyRateLimitError,
-                )
-
-                try:
-                    with SpotifyClient(
-                        cfg.spotify_client_id,
-                        cfg.spotify_client_secret,
-                        cfg.token_file,
-                        cfg=cfg,
-                    ) as client:
-                        pl = client.playlist_info(sp_id)
-                    with common.state(cfg) as st:
-                        st.upsert_playlist(pl.id, pl.name, pl.track_count)
-                    return ctx.json(
-                        200,
-                        {
-                            "kind": "playlist",
-                            "detail": (
-                                f"Playlist “{pl.name}” ({pl.track_count} tracks)"
-                                " registered — flip Hunt/Mirror in Spotify → Playlists."
-                            ),
-                        },
-                    )
-                except SpotifyRateLimitError as exc:
-                    return ctx.json(
-                        503,
-                        {"error": f"spotify rate limited: {exc}", "retry": True},
-                    )
-                except SpotifyError as exc:
-                    return ctx.error(502, f"spotify: {exc}")
-            return ctx.json(
-                200,
-                {
-                    "kind": "playlist",
-                    "detail": "Connect Spotify first, then paste this link again.",
-                },
-            )
-        if not cfg.spotify_api_ready:
-            return ctx.error(400, "connect Spotify to resolve Spotify links")
-        from huntarr.spotify import (
-            SpotifyClient,
-            SpotifyError,
-            SpotifyRateLimitError,
-        )
-
-        try:
-            with SpotifyClient(
-                cfg.spotify_client_id,
-                cfg.spotify_client_secret,
-                cfg.token_file,
-                cfg=cfg,
-            ) as client:
-                sp_album = (
-                    client.album(sp_id)
-                    if sp_kind == "album"
-                    else client.track_album(sp_id)
-                )
-        except SpotifyRateLimitError as exc:
-            return ctx.json(
-                503, {"error": f"spotify rate limited: {exc}", "retry": True}
-            )
-        except SpotifyError as exc:
-            return ctx.error(502, f"spotify: {exc}")
-        try:
-            hits = mb.search("album", f"{sp_album.artist} {sp_album.name}", cfg=cfg)
-        except (requests.RequestException, ValueError, mb.MBUnavailable):
-            hits = []
-        match = next(
-            (
-                h
-                for h in hits
-                if norm_artist(h["artist"]) == norm_artist(sp_album.artist)
-                and norm_album(h["album"]) == norm_album(sp_album.name)
-            ),
-            None,
-        )
-        if match:
-            return ctx.json(
-                200,
-                {"kind": "album", "album": common.annotate_owned(cfg, [match])[0]},
-            )
-        have = common.already_have(
-            cfg,
-            sp_album.artist,
-            sp_album.name,
-            total=sp_album.total_tracks or None,
-        )
-        if have:
-            return ctx.json(
-                200,
-                {
-                    "kind": "owned",
-                    "detail": (
-                        f"Already in your library: {sp_album.artist} — {sp_album.name}"
-                        f" ({have.item_count}/{have.expected} tracks). Nothing queued."
-                    ),
-                },
-            )
-        if blocklist.is_blocked(sp_album.artist, cfg):
-            return ctx.error(
-                409, f"artist {sp_album.artist!r} is on the import blocklist"
-            )
-        with common.state(cfg) as st:
-            st.upsert_want(
-                domain.manual_key(sp_album.artist, sp_album.name),
-                sp_album.artist,
-                sp_album.name,
-                sp_album.year,
-                sp_album.total_tracks or None,
-                "manual",
-                resurrect=True,
-                cfg=cfg,
-            )
-            st.log_event(
-                "request",
-                sp_album.artist,
-                sp_album.name,
-                "spotify url, no MB match — free-text want",
-            )
+    if res.album is not None:
+        return ctx.json(200, {"kind": "album", "album": common.annotate_owned(cfg, [res.album])[0]})
+    if res.artist is not None:
+        return ctx.json(200, {"kind": "artist", "artist": res.artist})
+    if res.kind == "queued":
         ask_for_pass()
-        return ctx.json(
-            200,
-            {
-                "kind": "queued",
-                "detail": (
-                    f"No MusicBrainz match for {sp_album.artist} — {sp_album.name};"
-                    " queued as a free-text want instead."
-                ),
-            },
-        )
-    return ctx.error(
-        400,
-        "unrecognized URL — MusicBrainz release-group/artist and"
-        " Spotify album/track/playlist links are supported",
-    )
+    return ctx.json(200, {"kind": res.kind, "detail": res.detail})

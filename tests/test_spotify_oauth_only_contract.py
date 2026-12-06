@@ -85,8 +85,8 @@ class SpotifyOAuthOnlyContractTests(unittest.TestCase):
         client.album.return_value = SpAlbum("alb1", "Band", "Record", 2024, 10)
         body = {"url": "https://open.spotify.com/album/alb1"}
         with mock.patch("huntarr.spotify.SpotifyClient", return_value=client), \
-             mock.patch.object(wants_routes.mb, "search", return_value=[]), \
-             mock.patch.object(wants_routes.common, "already_have", return_value=None), \
+             mock.patch("huntarr.mb.search", return_value=[]), \
+             mock.patch("huntarr.album_requests.already_have", return_value=None), \
              mock.patch.object(wants_routes.common, "request_pass"):
             resp = wants_routes.resolve_url(Ctx(None, self.cfg, "POST", "/api/resolve_url", {}, body, throttle=Throttle(), refusals=RefusalTally()))
         self.assertEqual(resp.code, 200, resp.body)

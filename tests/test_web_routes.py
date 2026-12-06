@@ -20,11 +20,11 @@ from huntarr import (
     db,
     domain,
     library,
+    mb,
     state,
 )
 from huntarr.web import common, start_ui
 from huntarr.web.routes import recovery as recovery_routes
-from huntarr.web.routes import wants as wants_routes
 from tests.beets_library import create_beets_db
 from tests.support.mountinfo import hermetic_from_env
 
@@ -521,7 +521,7 @@ class WebRoutesTest(unittest.TestCase):
 
     def test_wants_mb_unavailable_returns_503(self) -> None:
         with mock.patch.object(
-            wants_routes.mb, "artist_release_groups", side_effect=wants_routes.mb.MBUnavailable("down")
+            mb, "artist_release_groups", side_effect=mb.MBUnavailable("down")
         ):
             st_1, _, raw_1 = _http_req(
                 self.port,
@@ -534,7 +534,7 @@ class WebRoutesTest(unittest.TestCase):
             self.assertTrue(json.loads(raw_1).get("retry"))
 
         with mock.patch.object(
-            wants_routes.mb, "mb_get", side_effect=wants_routes.mb.MBUnavailable("down")
+            mb, "mb_get", side_effect=mb.MBUnavailable("down")
         ):
             st_2, _, raw_2 = _http_req(
                 self.port,
