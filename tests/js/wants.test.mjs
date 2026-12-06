@@ -3,10 +3,13 @@
    the grab route's 409s. */
 import { test, before, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { bootApp, until, tick, reply, STATUS } from "./support/browser.mjs";
+import { bootApp, until, tick, reply, deferred, STATUS } from "./support/browser.mjs";
 import { FakeEvent } from "./support/dom.mjs";
 
 const IDLE = "idle — no hunting source";
+const GRABBED = "already grabbed from peerA — Retry to release it first";
+const CHANGED = "want changed meanwhile — reload and try again";
+const CANDIDATE = { username: "peerB", dir: "Music\\Air\\Album", dir_leaf: "Album", files: [{ filename: "01.flac", size: 1 }], size: 1, count: 1, lossless: true, bitrate: 0, slot: true, queue: 0, tried: false };
 
 const want = (id, status, extra = {}) => ({
   id, status, active: true, artist: "Air", album: `Album ${id}`, source: "gapfill", track_count: 10, attempts: 0, search_misses: 0,
@@ -23,6 +26,7 @@ before(async () => {
       const w = rows.find((r) => r.id === +url.searchParams.get("id"));
       return w ? { want: w, attempts: [], events: [], owned: null } : reply(404, { error: "unknown want" });
     },
+    "/api/candidates": () => ({ query: "Air Album", candidates: [CANDIDATE] }),
   } });
 });
 afterEach(() => {
@@ -159,4 +163,63 @@ test("X5: a row whose drop dropped nothing stays, reloaded, instead of vanishing
   await until(() => b.calls("/api/drop").length && (b.calls("/api/wants").length > n || !rowOf(9)), { what: "the drop to land" });
   await tick(10);
   assert.ok(rowOf(9), "X5: the server dropped nothing, so the row must not be removed");
+});
+
+test("X6: a grab refused because the want is already grabbed shows the server's words and offers Retry there", async () => {
+  rows = [want(10, "grabbed", { grabbed_username: "peerA" })];
+  b.route("/api/grab", () => reply(409, { error: GRABBED }));
+  b.route("/api/retry", () => ({ retried: 1, pass_request: "queued" }));
+  const { pickCandidates } = await b.import("_pickers.js");
+  pickCandidates(10, { title: "Air — Album 10" });
+  const grab = await until(() => b.button("Grab", b.$("#drawer-host .drawer")), { what: "the candidate list" });
+  const n = toasts().length;
+  grab.click();
+  const notice = () => b.$("#drawer-host .drawer .notice.warn");
+  await until(() => toasts().length > n || notice(), { what: "the refusal" });
+  assert.ok(notice(), "X6: the refusal belongs in the picker, where the grab was tried");
+  assert.ok(notice().textContent.includes(GRABBED), "X6: the server's text, as it sent it");
+  const retry = await until(() => b.button("Retry", notice()), { what: "X6: the inline Retry" });
+  retry.click();
+  await until(() => b.calls("/api/retry").length, { what: "the retry" });
+  assert.deepEqual(b.calls("/api/retry").at(-1).body, { id: 10 });
+  await tick(10);
+  assert.ok(!notice(), "X6: once Retry has released the want, its refusal no longer stands");
+});
+
+test("X6: a grab refused because the want changed meanwhile shows the server's words and reloads the view", async () => {
+  await showQueue([want(11, "wanted")], "x6");
+  b.route("/api/grab", () => reply(409, { error: CHANGED }));
+  b.button("Pick", rowOf(11)).click();
+  const grab = await until(() => b.button("Grab", b.$("#drawer-host .drawer")), { what: "the candidate list" });
+  rows = [want(11, "done")];             // what changed meanwhile
+  const loads = b.calls("/api/wants").length, n = toasts().length;
+  grab.click();
+  const notice = () => b.$("#drawer-host .drawer .notice.warn");
+  await until(() => toasts().length > n || notice(), { what: "the refusal" });
+  assert.ok(notice(), "X6: the refusal belongs in the picker, where the grab was tried");
+  assert.ok(notice().textContent.includes(CHANGED), "X6: the server's text, as it sent it");
+  assert.ok(!b.button("Retry", notice()), "X6: the want is not grabbed, so there is nothing for Retry to release");
+  await until(() => b.calls("/api/wants").length > loads, { what: "X6: the queue reloading the want that changed" });
+});
+
+test("X6: grabbing again clears the last refusal, and a grab that lands reloads the view", async () => {
+  await showQueue([want(14, "wanted")], "x6c");
+  b.route("/api/grab", () => reply(409, { error: CHANGED }));
+  b.button("Pick", rowOf(14)).click();
+  const grab = await until(() => b.button("Grab", b.$("#drawer-host .drawer")), { what: "the candidate list" });
+  const notice = () => b.$("#drawer-host .drawer .notice.warn"), n = toasts().length;
+  grab.click();
+  await until(() => toasts().length > n || notice(), { what: "the refusal" });
+  assert.ok(notice(), "X6: the refusal belongs in the picker, where the grab was tried");
+  await tick(10);                                // the refused grab's reload
+  const landed = deferred();
+  b.route("/api/grab", () => landed.promise);
+  grab.click();
+  await tick(5);
+  assert.ok(!notice(), "X6: a new grab must clear the last one's refusal");
+  const loads = b.calls("/api/wants").length;
+  landed.resolve({ ok: true });
+  await until(() => !b.$("#drawer-host .drawer"), { what: "the picker to close" });
+  await tick(10);
+  assert.ok(b.calls("/api/wants").length > loads, "X6: a grab that lands must reload the view that opened the picker");
 });
