@@ -125,3 +125,12 @@ test("a huntarr command leaves out an optional number left blank", async () => {
   b.overlay.closeAllOverlays();
   assert.deepEqual(b.calls("/api/huntarr/run")[0].body.ints, { "--seed-limit": 10 }, "a blank --min-missing went out as 0, which the server refuses");
 });
+
+test("R3-8: a beets run refreshes the facets when the server says it applies, not when it was asked to", async () => {
+  const { confirmBeetsRun } = await b.import("_primitives.js");
+  for (const [mode, refreshed] of [["run", false], ["apply", true]]) {
+    b.route("/api/beets/run", () => ({ ok: true, job: { id: `r8-${mode}`, mode } }));
+    const n = await facetFetchesAround(b, () => confirmBeetsRun({ raw: "ls", apply: true }));
+    assert.equal(n.after, n.during + (refreshed ? 1 : 0), `R3-8: a ${mode} job ${refreshed ? "must" : "must not"} refresh the facets`);
+  }
+});
