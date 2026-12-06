@@ -15,11 +15,11 @@ import unittest
 from contextlib import ExitStack
 from unittest import mock
 
-from huntarr.auth import Perm
 from huntarr.config import clear_config_cache
 from huntarr.web import router
 from huntarr.web import server as server_mod
 from huntarr.web.context import Ctx, Response
+from huntarr.web.router import Perm
 from tests.test_web_request_gating import _LiveServer
 
 _SLOW_LOGIN = (

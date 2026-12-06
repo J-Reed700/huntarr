@@ -40,12 +40,13 @@ from urllib.parse import ParseResult, parse_qs, urlparse
 from huntarr import auth as authmod, db, domain, netaddr, throttle
 from huntarr.throttle import Throttle
 from huntarr.audit import RefusalTally, open_audit_log, summarize_body, target_of, write_refusal_tally
-from huntarr.auth import Auth, Perm, Principal
+from huntarr.auth import Auth, Principal
 from huntarr.config import HuntarrConfig
 from huntarr.web import cookies, framing, router
 from huntarr.web.admission import Admission
 from huntarr.web.context import Ctx, Response
 from huntarr.web.identity import RequestIdentity, peer_is_trusted, same_origin
+from huntarr.web.router import Perm
 
 log = logging.getLogger("huntarr.webui")
 

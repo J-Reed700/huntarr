@@ -8,8 +8,8 @@ from collections.abc import Callable
 from typing import Any
 from unittest import mock
 
-from huntarr.auth import Perm
 from huntarr.web import router
+from huntarr.web.router import Perm
 from tests.http_harness import LiveServer
 
 
