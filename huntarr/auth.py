@@ -28,8 +28,6 @@ log = logging.getLogger("huntarr.auth")
 ROLES = ("viewer", "operator", "admin")
 _RANK = {r: i for i, r in enumerate(ROLES)}
 
-SESSION_COOKIE = "huntarr_session"
-_LEGACY_SESSION_COOKIE = "hunter_session"  # its name before the rename, still honoured
 SESSION_TTL = 12 * 3600            # plain login
 SESSION_TTL_REMEMBER = 30 * 86_400  # "remember me"
 SESSION_TOUCH_EVERY = 300           # write last_seen at most this often
@@ -197,44 +195,6 @@ def _verify_attempt(ip: str, subject: str, password: str, stored: str | None) ->
     except AuthError:
         throttle.refund_attempt(ip, subject)
         raise
-
-
-# --------------------------------------------------------------------------
-# cookie helpers (string-level only)
-# --------------------------------------------------------------------------
-
-def parse_cookies(header: str) -> dict[str, str]:
-    out: dict[str, str] = {}
-    for part in (header or "").split(";"):
-        k, _, v = part.strip().partition("=")
-        if k:
-            out[k] = v
-    return out
-
-
-def session_token(cookie_header: str) -> str:
-    """The session token a Cookie header carries, under SESSION_COOKIE or
-    its pre-rename name; "" if none."""
-    cookies = parse_cookies(cookie_header)
-    return cookies.get(SESSION_COOKIE, "") or cookies.get(_LEGACY_SESSION_COOKIE, "")
-
-
-def session_cookie(
-    token: str, max_age: int | None, *, secure: bool = False
-) -> str:
-    base = f"{SESSION_COOKIE}={token}; Path=/; HttpOnly; SameSite=Lax"
-    if secure:
-        base += "; Secure"
-    if max_age is not None:
-        base += f"; Max-Age={int(max_age)}"
-    return base
-
-
-def clear_cookie(*, secure: bool = False) -> str:
-    base = f"{SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"
-    if secure:
-        base += "; Secure"
-    return base
 
 
 def _tok_hash(token: str) -> str:
@@ -751,18 +711,13 @@ __all__ = [
     "Perm",
     "Principal",
     "ROLES",
-    "SESSION_COOKIE",
     "SESSION_TTL",
     "SESSION_TTL_REMEMBER",
     "SetupToken",
     "check_password_policy",
     "check_username",
-    "clear_cookie",
     "hash_password",
     "needs_rehash",
-    "parse_cookies",
-    "session_cookie",
-    "session_token",
     "token_principal",
     "verify_password",
 ]

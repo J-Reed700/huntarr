@@ -24,8 +24,8 @@ Strict 6-layer DAG architecture (enforced by tests/test_architecture.py):
              beets_scripts.py, beetsops.py, jobs.py, job_finalizers.py, libops.py,
              downloads.py, recovery.py, count_backfill.py
     Layer 5  __main__.py, cli.py, scheduler.py,
-             web/ (context, router, common, server, framing, admission,
-             identity, routes/*)
+             web/ (context, router, cookies, common, server, framing,
+             admission, identity, routes/*)
 """
 from __future__ import annotations
 
@@ -108,6 +108,7 @@ LAYER_MAP: dict[str, int] = {
     "huntarr.web": 5,
     "huntarr.web.context": 5,
     "huntarr.web.router": 5,
+    "huntarr.web.cookies": 5,
     "huntarr.web.common": 5,
     "huntarr.web.server": 5,
     "huntarr.web.framing": 5,
