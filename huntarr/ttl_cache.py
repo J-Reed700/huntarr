@@ -63,11 +63,9 @@ class TTLCache:
         if value.get("ok") is False or value.get("exec_ok") is False:
             return True
         sources = value.get("sources")
-        if isinstance(sources, list) and any(
+        return isinstance(sources, list) and any(
             isinstance(s, dict) and s.get("ok") is False for s in sources
-        ):
-            return True
-        return False
+        )
 
     def get(self, key: Any, ttl: float, producer: Callable[[], Any]) -> Any:
         ttl_f = max(0.0, float(ttl))

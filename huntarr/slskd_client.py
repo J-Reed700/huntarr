@@ -422,9 +422,8 @@ def rank_candidates(
             if lossless_only and not lossless:
                 continue
             bitrate, reported = _avg_bitrate(files)
-            if min_bitrate and not lossless:
-                if bitrate <= 0 or (reported and bitrate < min_bitrate):
-                    continue
+            if min_bitrate and not lossless and (bitrate <= 0 or (reported and bitrate < min_bitrate)):
+                continue
             candidates.append(Candidate(
                 username=username,
                 dir=dir_,

@@ -96,93 +96,90 @@ class TestPlaylistSync(unittest.TestCase):
         )
 
     def test_resolve_track_title_fallback_when_title_artist_has_non_matching_results(self) -> None:
-        with tempfile.TemporaryDirectory() as d:
-            with HuntarrState(Path(d) / "huntarr.db") as st:
-                sub = MagicMock(spec=SubsonicClient)
-                sub.search_songs.side_effect = [
-                    [{"id": "wrong", "title": "Other Song", "artist": "Artist", "duration": 200}],
-                    [{"id": "right", "title": "Target", "artist": "Artist", "duration": 200}],
-                ]
-                tr = SpTrack("tid1", "Target", "Artist", 200, SpAlbum("a", "Artist", "Alb", 2020, 1))
-                sid, did = resolve_track(sub, st, tr)
-                self.assertEqual(sid, "right")
-                self.assertTrue(did)
-                self.assertEqual(sub.search_songs.call_count, 2)
+        with tempfile.TemporaryDirectory() as d, HuntarrState(Path(d) / "huntarr.db") as st:
+            sub = MagicMock(spec=SubsonicClient)
+            sub.search_songs.side_effect = [
+                [{"id": "wrong", "title": "Other Song", "artist": "Artist", "duration": 200}],
+                [{"id": "right", "title": "Target", "artist": "Artist", "duration": 200}],
+            ]
+            tr = SpTrack("tid1", "Target", "Artist", 200, SpAlbum("a", "Artist", "Alb", 2020, 1))
+            sid, did = resolve_track(sub, st, tr)
+            self.assertEqual(sid, "right")
+            self.assertTrue(did)
+            self.assertEqual(sub.search_songs.call_count, 2)
 
     def test_mirror_playlists_skips_truncated_and_isolates_errors(self) -> None:
-        with tempfile.TemporaryDirectory() as d:
-            with HuntarrState(Path(d) / "huntarr.db") as st:
-                spotify = MagicMock()
-                spotify.playlists.return_value = [
-                    SpPlaylist("p_trunc", "Truncated", 2),
-                    SpPlaylist("p_fail", "Failing", 1),
-                    SpPlaylist("p_ok", "Working", 1),
-                ]
-                t1 = SpTrack("t1", "One", "Art", 180, SpAlbum("a1", "Art", "Alb", 2020, 1))
-                t2 = SpTrack("t2", "Two", "Art", 180, SpAlbum("a1", "Art", "Alb", 2020, 1))
-                t3 = SpTrack("t3", "Three", "Art", 180, SpAlbum("a1", "Art", "Alb", 2020, 1))
-                spotify.playlist_tracks.side_effect = [
-                    [t1, t2],
-                    RuntimeError("spotify read failed"),
-                    [t3],
-                ]
-                st.spotify.set_track_match("t3", "nd-3")  # already cached
+        with tempfile.TemporaryDirectory() as d, HuntarrState(Path(d) / "huntarr.db") as st:
+            spotify = MagicMock()
+            spotify.playlists.return_value = [
+                SpPlaylist("p_trunc", "Truncated", 2),
+                SpPlaylist("p_fail", "Failing", 1),
+                SpPlaylist("p_ok", "Working", 1),
+            ]
+            t1 = SpTrack("t1", "One", "Art", 180, SpAlbum("a1", "Art", "Alb", 2020, 1))
+            t2 = SpTrack("t2", "Two", "Art", 180, SpAlbum("a1", "Art", "Alb", 2020, 1))
+            t3 = SpTrack("t3", "Three", "Art", 180, SpAlbum("a1", "Art", "Alb", 2020, 1))
+            spotify.playlist_tracks.side_effect = [
+                [t1, t2],
+                RuntimeError("spotify read failed"),
+                [t3],
+            ]
+            st.spotify.set_track_match("t3", "nd-3")  # already cached
 
-                sub = MagicMock(spec=SubsonicClient)
-                sub.playlists_multi.return_value = {"Truncated": ["nd-pl-1"]}
-                st.events.set_meta("nd_playlists", '{"Truncated": "nd-pl-1"}')
-                sub.search_songs.return_value = [
-                    {"id": "nd-1", "title": "One", "artist": "Art", "duration": 180}
-                ]
-                sub.create_or_replace.return_value = "nd-pl-ok"
+            sub = MagicMock(spec=SubsonicClient)
+            sub.playlists_multi.return_value = {"Truncated": ["nd-pl-1"]}
+            st.events.set_meta("nd_playlists", '{"Truncated": "nd-pl-1"}')
+            sub.search_songs.return_value = [
+                {"id": "nd-1", "title": "One", "artist": "Art", "duration": 180}
+            ]
+            sub.create_or_replace.return_value = "nd-pl-ok"
 
-                # lookup_cap=1 -> p_trunc resolves t1 (1 lookup), hits cap on uncached t2 -> must NOT overwrite!
-                stats = mirror_playlists(
+            # lookup_cap=1 -> p_trunc resolves t1 (1 lookup), hits cap on uncached t2 -> must NOT overwrite!
+            stats = mirror_playlists(
+                spotify,
+                sub,
+                st,
+                exclude_re="",
+                prefix="",
+                lookup_cap=1,
+                apply=True,
+                deadline=time.time() + 60,
+            )
+            self.assertEqual(stats.errors, 1)
+            sub.create_or_replace.assert_called_once_with("Working", ["nd-3"], None)
+
+    def test_mirror_playlists_skips_overwrite_on_transient_subsonic_error_and_passes_miss_retry(self) -> None:
+        with tempfile.TemporaryDirectory() as d, HuntarrState(Path(d) / "huntarr.db") as st:
+            spotify = MagicMock()
+            spotify.playlists.return_value = [SpPlaylist("p1", "Mix", 2)]
+            t1 = SpTrack("t1", "One", "Art", 180, SpAlbum("a1", "Art", "Alb", 2020, 1))
+            t2 = SpTrack("t2", "Two", "Art", 180, SpAlbum("a1", "Art", "Alb", 2020, 1))
+            spotify.playlist_tracks.return_value = [t1, t2]
+
+            sub = MagicMock(spec=SubsonicClient)
+            sub.playlists_multi.return_value = {"Mix": ["nd-mix"]}
+            st.events.set_meta("nd_playlists", '{"Mix": "nd-mix"}')
+            sub.search_songs.side_effect = [
+                [{"id": "nd-1", "title": "One", "artist": "Art", "duration": 180}],
+                SubsonicError("transient timeout"),
+            ]
+
+            with patch.object(st.spotify, "get_track_match", wraps=st.spotify.get_track_match) as mock_gtm:
+                mirror_playlists(
                     spotify,
                     sub,
                     st,
                     exclude_re="",
                     prefix="",
-                    lookup_cap=1,
+                    lookup_cap=50,
                     apply=True,
                     deadline=time.time() + 60,
+                    miss_retry_s=12345,
                 )
-                self.assertEqual(stats.errors, 1)
-                sub.create_or_replace.assert_called_once_with("Working", ["nd-3"], None)
-
-    def test_mirror_playlists_skips_overwrite_on_transient_subsonic_error_and_passes_miss_retry(self) -> None:
-        with tempfile.TemporaryDirectory() as d:
-            with HuntarrState(Path(d) / "huntarr.db") as st:
-                spotify = MagicMock()
-                spotify.playlists.return_value = [SpPlaylist("p1", "Mix", 2)]
-                t1 = SpTrack("t1", "One", "Art", 180, SpAlbum("a1", "Art", "Alb", 2020, 1))
-                t2 = SpTrack("t2", "Two", "Art", 180, SpAlbum("a1", "Art", "Alb", 2020, 1))
-                spotify.playlist_tracks.return_value = [t1, t2]
-
-                sub = MagicMock(spec=SubsonicClient)
-                sub.playlists_multi.return_value = {"Mix": ["nd-mix"]}
-                st.events.set_meta("nd_playlists", '{"Mix": "nd-mix"}')
-                sub.search_songs.side_effect = [
-                    [{"id": "nd-1", "title": "One", "artist": "Art", "duration": 180}],
-                    SubsonicError("transient timeout"),
-                ]
-
-                with patch.object(st.spotify, "get_track_match", wraps=st.spotify.get_track_match) as mock_gtm:
-                    mirror_playlists(
-                        spotify,
-                        sub,
-                        st,
-                        exclude_re="",
-                        prefix="",
-                        lookup_cap=50,
-                        apply=True,
-                        deadline=time.time() + 60,
-                        miss_retry_s=12345,
-                    )
-                sub.create_or_replace.assert_not_called()
-                self.assertTrue(
-                    any(c.kwargs.get("miss_retry_s") == 12345 for c in mock_gtm.call_args_list)
-                )
+            sub.create_or_replace.assert_not_called()
+            self.assertTrue(
+                any(c.kwargs.get("miss_retry_s") == 12345 for c in mock_gtm.call_args_list)
+            )
 
 
 class TestMusicBrainz(unittest.TestCase):
@@ -207,8 +204,10 @@ class TestMusicBrainz(unittest.TestCase):
 
         t1 = threading.Thread(target=grab)
         t2 = threading.Thread(target=grab)
-        t1.start(); t2.start()
-        t1.join(); t2.join()
+        for t in (t1, t2):
+            t.start()
+        for t in (t1, t2):
+            t.join()
         self.assertEqual(len(sessions), 2)
         self.assertIsNot(sessions[0], sessions[1])
 
@@ -274,14 +273,17 @@ class TestMusicBrainz(unittest.TestCase):
             sleeps.append(secs)
             clock["now"] += secs
 
-        with patch.object(
-            self.client.session(self.cfg),
-            "get",
-            return_value=_resp(503, headers={"Retry-After": "999"}),
-        ), patch("huntarr.http_client.time.sleep", side_effect=fake_sleep), \
-             patch("huntarr.http_client.time.monotonic", side_effect=lambda: clock["now"]):
-            with self.assertRaises(mb.MBUnavailable):
-                mb.mb_get("/artist", {"query": "test_no_sleep"}, cfg=self.cfg)
+        with (
+            patch.object(
+                self.client.session(self.cfg),
+                "get",
+                return_value=_resp(503, headers={"Retry-After": "999"}),
+            ),
+            patch("huntarr.http_client.time.sleep", side_effect=fake_sleep),
+            patch("huntarr.http_client.time.monotonic", side_effect=lambda: clock["now"]),
+            self.assertRaises(mb.MBUnavailable),
+        ):
+            mb.mb_get("/artist", {"query": "test_no_sleep"}, cfg=self.cfg)
         # 4 attempts -> retry sleeps only on attempts 0, 1, 2 (each capped at 30s)
         retry_sleeps = [s for s in sleeps if s >= 10.0]
         self.assertEqual(len(retry_sleeps), 3)

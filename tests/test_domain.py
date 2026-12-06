@@ -209,16 +209,16 @@ class LockTests(unittest.TestCase):
             lf = Path(d) / ".lock"
             with lock.hold_advisory(lf):
                 self.assertTrue(lock.is_locked(lf))
-                with self.assertRaises(lock.LockBusy):
-                    with lock.hold_advisory(lf):
-                        pass
-            with mock.patch("huntarr.lock.fcntl.flock", side_effect=OSError(errno.EIO, os.strerror(errno.EIO))):
-                with self.assertRaises(OSError):
-                    with lock.hold_advisory(lf):
-                        self.fail("ran without a lock after an I/O error")
-            with self.assertRaises(OSError) as raised:
-                with lock.hold_advisory(lf):
-                    raise OSError(errno.ENOLCK, "raised by the locked body")
+                with self.assertRaises(lock.LockBusy), lock.hold_advisory(lf):
+                    pass
+            with (
+                mock.patch("huntarr.lock.fcntl.flock", side_effect=OSError(errno.EIO, os.strerror(errno.EIO))),
+                self.assertRaises(OSError),
+                lock.hold_advisory(lf),
+            ):
+                self.fail("ran without a lock after an I/O error")
+            with self.assertRaises(OSError) as raised, lock.hold_advisory(lf):
+                raise OSError(errno.ENOLCK, "raised by the locked body")
             self.assertIn("raised by the locked body", str(raised.exception))
 
 

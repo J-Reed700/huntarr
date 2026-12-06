@@ -50,7 +50,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from huntarr import db as huntarr_db
@@ -509,10 +509,8 @@ class Jobs:
             c.commit()
             return None, []
         except Exception:
-            try:
+            with suppress(sqlite3.Error):
                 c.rollback()
-            except sqlite3.Error:
-                pass
             raise
         finally:
             c.close()
@@ -626,7 +624,7 @@ class Jobs:
         fh = None
         proc = None
         try:
-            fh = open(log_path, "ab")
+            fh = open(log_path, "ab")  # noqa: SIM115 - the child writes to it; the reaper thread closes it
             fh.write((f"# huntarr job {job_id} [{kind} · {mode}] {title}\n"
                       f"# started {time.strftime('%F %T')}\n"
                       f"# argv: {shlex.join(argv)}\n").encode())
@@ -637,20 +635,16 @@ class Jobs:
                                              pid_identity=self._pid_identity(proc.pid))
         except OSError as exc:
             if fh is not None:
-                try:
+                with suppress(OSError):
                     fh.close()
-                except OSError:
-                    pass
             if proc is not None:
                 proc_registry.unregister(proc)
             self._release_reservation(job_id)
             return {"ok": False, "error": f"spawn failed: {exc}"}
         except BaseException:
             if proc is not None:
-                try:
+                with suppress(OSError):
                     proc.terminate()
-                except OSError:
-                    pass
                 try:
                     proc.wait(timeout=2)
                 except (OSError, subprocess.SubprocessError) as exc:
@@ -662,10 +656,8 @@ class Jobs:
                         log.debug("local job %s kill wait failed: %s", job_id, kexc)
                 proc_registry.unregister(proc)
             if fh is not None:
-                try:
+                with suppress(OSError):
                     fh.close()
-                except OSError:
-                    pass
             self._release_reservation(job_id)
             raise
 
@@ -678,10 +670,8 @@ class Jobs:
             except OSError:
                 pass
             finally:
-                try:
+                with suppress(OSError):
                     fh.close()
-                except OSError:
-                    pass
             c = _conn(self.db)
             try:
                 self._settle(c, job_id, self._status_for(rc), rc)

@@ -1,6 +1,7 @@
 """Status, pulse, transfers, pass history, events, art proxy, apply switch."""
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 import sqlite3
@@ -277,10 +278,8 @@ def art(ctx: Ctx):
             finally:
                 resp.close()
         if not got:
-            try:
+            with contextlib.suppress(OSError):
                 miss.touch()
-            except OSError:
-                pass
             return ctx.error(404, "no art")
     try:
         cached_bytes = cached.read_bytes()

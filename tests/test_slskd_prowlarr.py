@@ -291,12 +291,12 @@ class TestSlskdClient(unittest.TestCase):
 
 class TestProwlarr(unittest.TestCase):
     def test_client_context_and_error_wrapping(self) -> None:
-        with ProwlarrClient("http://prowlarr:9696", "api-key", cfg=client_cfg()) as client:
-            with patch.object(
-                client._http, "get_json", side_effect=HttpError("timeout")
-            ):
-                with self.assertRaises(ProwlarrError):
-                    client.search("test")
+        with (
+            ProwlarrClient("http://prowlarr:9696", "api-key", cfg=client_cfg()) as client,
+            patch.object(client._http, "get_json", side_effect=HttpError("timeout")),
+            self.assertRaises(ProwlarrError),
+        ):
+            client.search("test")
 
     def test_parse_protocol_lowercase_and_lossy_transcode_rejection(self) -> None:
         r_transcode = _parse({

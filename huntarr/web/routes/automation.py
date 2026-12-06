@@ -1,6 +1,7 @@
 """Automation programs, tunables, peers (ban/unban/reputation), backups."""
 from __future__ import annotations
 
+import contextlib
 import secrets
 import sqlite3
 import threading
@@ -229,14 +230,10 @@ def backups(ctx: Ctx):
             out[key] = rows[:30]
         except OSError:
             out[key] = []
-    try:
+    with contextlib.suppress(OSError):
         out["state_db_size"] = cfg.state_db.stat().st_size
-    except OSError:
-        pass
-    try:
+    with contextlib.suppress(OSError):
         out["beets_db_size"] = cfg.beets_db.stat().st_size
-    except OSError:
-        pass
     return ctx.json(200, out)
 
 

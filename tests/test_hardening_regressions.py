@@ -686,17 +686,19 @@ class WebSecurityAndRoutesRegressions(unittest.TestCase):
         fake_docker.available = True
         fake_docker.exec_run.return_value = {"exit_code": 0, "output": "1\tBand - One\n__HUNTARR_COUNT__=1\n"}
         fake_docker.exec_detached.return_value = {"ok": True, "exec_id": "exec-spl"}
-        with mock.patch.object(beets_routes, "DockerClient", return_value=fake_docker):
-            with mock.patch("huntarr.web.common.jobs") as m_jobs:
-                m_jobs.return_value.start_beets.return_value = {"ok": True, "job": {"id": "j_spl", "status": "running"}}
-                st, _, raw = _http(
-                    self.port,
-                    "POST",
-                    "/api/beets/run",
-                    headers={"Cookie": self.op_cookie, "Origin": self.origin},
-                    body={"command": "splupdate", "apply": True},
-                )
-                self.assertEqual(st, 200, raw.decode())
+        with (
+            mock.patch.object(beets_routes, "DockerClient", return_value=fake_docker),
+            mock.patch("huntarr.web.common.jobs") as m_jobs,
+        ):
+            m_jobs.return_value.start_beets.return_value = {"ok": True, "job": {"id": "j_spl", "status": "running"}}
+            st, _, raw = _http(
+                self.port,
+                "POST",
+                "/api/beets/run",
+                headers={"Cookie": self.op_cookie, "Origin": self.origin},
+                body={"command": "splupdate", "apply": True},
+            )
+            self.assertEqual(st, 200, raw.decode())
 
         captured_argv: list[list[str]] = []
 
@@ -704,20 +706,22 @@ class WebSecurityAndRoutesRegressions(unittest.TestCase):
             captured_argv.append(list(argv))
             return {"ok": True, "job": {"id": "j_trk", "status": "running"}}
 
-        with mock.patch.object(beet_actions, "DockerClient", return_value=fake_docker):
-            with mock.patch("huntarr.web.common.jobs") as m_jobs:
-                m_jobs.return_value.start_beets.side_effect = fake_start_beets
-                st, _, raw = _http(
-                    self.port,
-                    "POST",
-                    "/api/library/beet",
-                    headers={"Cookie": self.op_cookie, "Origin": self.origin},
-                    body={"action": "write", "item_id": 1},
-                )
-                self.assertEqual(st, 200, raw.decode())
-                self.assertEqual(len(captured_argv), 1)
-                self.assertEqual(captured_argv[0][:3], ["beet", "-c", "/custom.yaml"])
-                self.assertNotIn("-a", captured_argv[0])
+        with (
+            mock.patch.object(beet_actions, "DockerClient", return_value=fake_docker),
+            mock.patch("huntarr.web.common.jobs") as m_jobs,
+        ):
+            m_jobs.return_value.start_beets.side_effect = fake_start_beets
+            st, _, raw = _http(
+                self.port,
+                "POST",
+                "/api/library/beet",
+                headers={"Cookie": self.op_cookie, "Origin": self.origin},
+                body={"action": "write", "item_id": 1},
+            )
+            self.assertEqual(st, 200, raw.decode())
+            self.assertEqual(len(captured_argv), 1)
+            self.assertEqual(captured_argv[0][:3], ["beet", "-c", "/custom.yaml"])
+            self.assertNotIn("-a", captured_argv[0])
 
 
 class BundledStandaloneHelpersRegressions(unittest.TestCase):

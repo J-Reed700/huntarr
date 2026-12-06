@@ -4,6 +4,7 @@ Layer 1 — imports stdlib and ``huntarr.domain`` only.
 """
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import secrets
@@ -778,10 +779,8 @@ def backup_sqlite(src_path: Path, dst_path: Path, timeout: float = 30.0) -> Path
         dst = None
         src.close()
         src = None
-        try:
+        with contextlib.suppress(OSError):
             os.chmod(tmp, 0o600)
-        except OSError:
-            pass
         fd = os.open(tmp, os.O_RDONLY)
         try:
             os.fsync(fd)
@@ -790,19 +789,13 @@ def backup_sqlite(src_path: Path, dst_path: Path, timeout: float = 30.0) -> Path
         os.replace(tmp, dst_path)
     except Exception:
         if dst is not None:
-            try:
+            with contextlib.suppress(sqlite3.Error):
                 dst.close()
-            except sqlite3.Error:
-                pass
         if src is not None:
-            try:
+            with contextlib.suppress(sqlite3.Error):
                 src.close()
-            except sqlite3.Error:
-                pass
-        try:
+        with contextlib.suppress(OSError):
             os.unlink(tmp)
-        except OSError:
-            pass
         raise
 
     return dst_path

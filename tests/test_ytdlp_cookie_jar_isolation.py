@@ -7,6 +7,7 @@ The fake yt-dlp drives the real ``yt_dlp`` library's cookie jar (local file
 I/O only), so the write-back is the genuine one."""
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import signal
@@ -170,10 +171,8 @@ class YtDlpCookieJarIsolationTests(unittest.TestCase):
                 os.killpg(job.pid, signal.SIGKILL)
                 job.wait()
             if seen:
-                try:
+                with contextlib.suppress(ProcessLookupError):
                     os.kill(seen["pid"], signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
         orphan = Path(seen["jar"])
         self.assertTrue(orphan.exists(), "a SIGKILLed run cannot have removed its own copy")
         return orphan

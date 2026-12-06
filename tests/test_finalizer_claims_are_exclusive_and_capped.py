@@ -8,6 +8,7 @@ the next attempt would be claimed.
 """
 from __future__ import annotations
 
+import contextlib
 import tempfile
 import time
 import unittest
@@ -64,10 +65,8 @@ class FinalizerClaims(unittest.TestCase):
             raise _ProcessDied
 
         for _ in range(jobs_mod._FINALIZE_MAX_ATTEMPTS + 3):
-            try:
+            with contextlib.suppress(_ProcessDied):
                 Jobs(self.cfg, finalizers={"library": dies}).refresh()
-            except _ProcessDied:
-                pass
             self.now += _DAY
         self.assertEqual(len(calls), jobs_mod._FINALIZE_MAX_ATTEMPTS,
                          "R1 MINOR-4: retried past the attempt cap")

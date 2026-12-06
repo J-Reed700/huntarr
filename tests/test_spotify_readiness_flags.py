@@ -19,6 +19,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from typing import ClassVar
 from unittest import mock
 
 from huntarr import spotify_creds, spsync
@@ -212,7 +213,7 @@ class SavedAppCredentialTests(_SpotifyRouteCase):
 class AppPairGrantTests(_SpotifyRouteCase):
     """D-31: a refresh token belongs to one app pair; changing the pair drops it."""
 
-    EXCHANGE = {"url": "http://127.0.0.1/callback?code=abc"}
+    EXCHANGE: ClassVar[dict[str, str]] = {"url": "http://127.0.0.1/callback?code=abc"}
 
     def _link_app(self, client_id: str, **env: str) -> None:
         """Save *client_id*'s pair in the UI and finish the OAuth exchange with it."""

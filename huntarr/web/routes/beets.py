@@ -292,7 +292,7 @@ def run(ctx: Ctx):
         argv = _build(ctx, apply=apply)
     except (beetcmd.PolicyError, ValueError) as exc:
         return ctx.error(400, str(exc))
-    cmd, qtoks, album = beetcmd.query_of(argv)
+    cmd, qtoks, _album = beetcmd.query_of(argv)
     if cmd is None:
         return ctx.error(400, "unknown command")
     if cmd.cls == "mutate" and apply:

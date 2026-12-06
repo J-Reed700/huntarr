@@ -31,9 +31,11 @@ class InvalidEnvWarningTests(unittest.TestCase):
         return mock.patch.dict(os.environ, {"HUNTARR_STATE_DIR": self.tmp.name, **extra}, clear=True)
 
     def test_each_bad_value_warns_with_variable_and_default(self) -> None:
-        with self._env(**{name: bad for name, (bad, *_rest) in _BAD.items()}):
-            with self.assertLogs("huntarr.config", "WARNING") as logs:
-                cfg = HuntarrConfig.from_env()
+        with (
+            self._env(**{name: bad for name, (bad, *_rest) in _BAD.items()}),
+            self.assertLogs("huntarr.config", "WARNING") as logs,
+        ):
+            cfg = HuntarrConfig.from_env()
         for name, (bad, field, value, default_text) in _BAD.items():
             with self.subTest(variable=name):
                 self.assertEqual(getattr(cfg, field), value)
