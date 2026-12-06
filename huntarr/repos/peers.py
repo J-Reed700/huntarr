@@ -28,7 +28,6 @@ class PeersRepo:
             " ON CONFLICT(username) DO UPDATE SET grabs=grabs+1, last_ts=?",
             (username, now, now),
         )
-        self._db.commit()
 
     def record_peer_outcome(self, username: str, ok: bool) -> None:
         if not username or domain.is_external_grab(username):
@@ -40,7 +39,6 @@ class PeersRepo:
             f" ON CONFLICT(username) DO UPDATE SET {col}={col}+1, last_ts=?",
             (username, now, now),
         )
-        self._db.commit()
 
     def peer_reputation(self) -> dict[str, float]:
         out: dict[str, float] = {}
@@ -79,14 +77,12 @@ class PeersRepo:
             " ON CONFLICT(username) DO NOTHING",
             (username, reason[:200], int(time.time())),
         )
-        self._db.commit()
         return cur.rowcount > 0
 
     def unban_peer(self, username: str) -> bool:
         cur = self._db.execute(
             "DELETE FROM banned_peers WHERE username=?", (username,)
         )
-        self._db.commit()
         return cur.rowcount > 0
 
     def banned_peers(self) -> set[str]:

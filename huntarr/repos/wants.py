@@ -268,7 +268,6 @@ class WantsRepo:
                 " AND track_count IS NULL",
                 (track_count, spotify_album_id, spotify_album_id),
             )
-            self._db.commit()
 
     def get_want(self, want_id: int) -> Want | None:
         row = self._db.execute(
@@ -324,7 +323,6 @@ class WantsRepo:
         cur = self._db.execute(
             f"UPDATE wants SET {', '.join(sets)} WHERE id=?", args
         )
-        self._db.commit()
         return cur.rowcount > 0
 
     def all_open(self) -> list[Want]:
@@ -376,7 +374,6 @@ class WantsRepo:
             f"UPDATE wants SET priority=? WHERE id=({_ID_BY_KEY})",
             (priority, spotify_album_id, spotify_album_id),
         )
-        self._db.commit()
         return cur.rowcount > 0
 
     def set_priority_by_id(self, want_id: int, priority: int) -> bool:
@@ -384,7 +381,6 @@ class WantsRepo:
             "UPDATE wants SET priority=? WHERE id=?",
             (priority, want_id),
         )
-        self._db.commit()
         return cur.rowcount > 0
 
     def bulk_set_priority(self, pairs: Iterable[tuple[int, int]]) -> int:
@@ -409,7 +405,6 @@ class WantsRepo:
             " WHERE id=?",
             (int(time.time()) + seconds, want_id),
         )
-        self._db.commit()
 
     def set_status(
         self,
@@ -433,7 +428,6 @@ class WantsRepo:
             f"UPDATE wants SET status=?, note=?, updated_ts=? WHERE id=? AND {where}",
             (_check_status(status), note, int(time.time()), want_id, *expected, *(grabbed_by or ())),
         )
-        self._db.commit()
         if cur.rowcount and row and status in ("done", "exhausted", "skipped"):
             self._events.log_event(status, row["artist"], row["album"], note)
         return cur.rowcount > 0
@@ -467,7 +461,6 @@ class WantsRepo:
             f" WHERE id=? AND {where}",
             (now, username, dir_, now, want_id, *expected),
         )
-        self._db.commit()
         return cur.rowcount > 0
 
     def record_grab(self, want_id: int, username: str, dir_: str) -> None:
@@ -476,15 +469,15 @@ class WantsRepo:
         row = self._db.execute(
             "SELECT artist, album FROM wants WHERE id=?", (want_id,)
         ).fetchone()
-        self._db.execute(
-            "UPDATE wants SET attempts=attempts+1, updated_ts=? WHERE id=?",
-            (now, want_id),
-        )
-        self._db.execute(
-            "INSERT INTO attempts (want_id, username, dir, ts) VALUES (?,?,?,?)",
-            (want_id, username, dir_, now),
-        )
-        self._db.commit()
+        with self._db.transaction():
+            self._db.execute(
+                "UPDATE wants SET attempts=attempts+1, updated_ts=? WHERE id=?",
+                (now, want_id),
+            )
+            self._db.execute(
+                "INSERT INTO attempts (want_id, username, dir, ts) VALUES (?,?,?,?)",
+                (want_id, username, dir_, now),
+            )
         if row:
             self._events.log_event("grab", row["artist"], row["album"], f"peer {username}")
 
@@ -514,7 +507,6 @@ class WantsRepo:
                 dir_,
             ),
         )
-        self._db.commit()
         return cur.rowcount > 0
 
     @contextmanager
@@ -555,7 +547,6 @@ class WantsRepo:
             f" WHERE {_THAT_CLAIM} AND NOT {_GRAB_RECORDED}",
             (int(time.time()), want_id, username, dir_, claimed_ts),
         )
-        self._db.commit()
         return cur.rowcount > 0
 
     def grab_recorded(
@@ -593,7 +584,6 @@ class WantsRepo:
             " WHERE id=? AND status='grabbed' AND grabbed_username=? AND grabbed_dir=?",
             (dir_, int(time.time()), want_id, username, claimed_dir),
         )
-        self._db.commit()
         return cur.rowcount > 0
 
     def mark_grabbed(
@@ -627,7 +617,6 @@ class WantsRepo:
             " next_attempt_ts=?, updated_ts=? WHERE id=?",
             (miss, now, miss, now + backoff_seconds, now, want_id),
         )
-        self._db.commit()
 
     def tried_candidates(self, want_id: int) -> set[tuple[str, str]]:
         rows = self._db.execute(
@@ -640,7 +629,6 @@ class WantsRepo:
             "INSERT INTO attempts (want_id, username, dir, ts) VALUES (?,?,?,?)",
             (want_id, username, dir_, int(time.time())),
         )
-        self._db.commit()
 
     def attempt_history(self, want_id: int) -> list[sqlite3.Row]:
         return self._db.execute(
@@ -799,7 +787,6 @@ class WantsRepo:
                 f" AND artist LIKE ? AND album LIKE ? AND {LINKED_LIKE_SQL}",
                 (int(time.time()), artist_like, album_like, source_like),
             )
-        self._db.commit()
         return cur.rowcount
 
     def drop_wants_for_blocked(
@@ -860,7 +847,6 @@ class WantsRepo:
             " WHERE status = 'skipped' AND note = ?",
             (int(time.time()), note),
         )
-        self._db.commit()
         return cur.rowcount
 
     def recent_open(self, limit: int) -> list[sqlite3.Row]:

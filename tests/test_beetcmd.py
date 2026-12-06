@@ -39,6 +39,7 @@ class BeetCmdTests(unittest.TestCase):
             query="artist:Foo",
             options={"-o": "/merged/Music/Foo/cover.jpg", "-n": "cover.jpg"},
             apply=True,
+            allowed_roots=("/merged",),
         )
         self.assertEqual(
             argv,

@@ -13,6 +13,7 @@ import fcntl
 import functools
 import logging
 import os
+import re
 import sys
 import time
 from collections.abc import Iterator
@@ -131,22 +132,35 @@ def read_holder(lock_file: Path) -> str:
         return ""
 
 
-def _proc_locks_has_inode(st: os.stat_result) -> bool | None:
+_HOLDER_PID_RE = re.compile(r"\bpid=(\d+)\b")
+
+
+def _proc_locks_has_inode(st: os.stat_result, holder_pid: str) -> bool | None:
     """Read-only Linux /proc/locks probe: returns True/False if readable, else None.
 
     Avoids acquiring LOCK_EX during a probe so concurrent non-blocking ``hold()``
     callers never suffer spurious ``LockBusy`` races.
+
+    The kernel names the device of the inode's superblock, which on Btrfs
+    subvolumes (and other filesystems that give ``stat()`` an anonymous device)
+    is not ``st_dev``. A lock on this inode number under another device still
+    counts when its holder is the pid the lock file records.
     """
     try:
         with open("/proc/locks", encoding="utf-8", errors="replace") as f:
             lines = f.read().splitlines()
     except OSError:
         return None
-    target = f"{os.major(st.st_dev):02x}:{os.minor(st.st_dev):02x}:{st.st_ino}"
+    device = f"{os.major(st.st_dev):02x}:{os.minor(st.st_dev):02x}"
+    inode = str(st.st_ino)
     for line in lines:
         parts = line.split()
         # Format: <n>: FLOCK ADVISORY WRITE <pid> <maj>:<min>:<ino> 0 EOF
-        if len(parts) >= 6 and parts[1] == "FLOCK" and parts[5].lower() == target:
+        # (a blocked waiter's line reads "<n>: -> FLOCK ...", so it never matches)
+        if len(parts) < 6 or parts[1] != "FLOCK":
+            continue
+        dev, _, ino = parts[5].lower().rpartition(":")
+        if ino == inode and (dev == device or parts[4] == holder_pid):
             return True
     return False
 
@@ -158,7 +172,8 @@ def is_locked(lock_file: Path) -> bool:
         st = lock_file.stat()
     except OSError:
         return False
-    probed = _proc_locks_has_inode(st)
+    holder = _HOLDER_PID_RE.search(read_holder(lock_file))
+    probed = _proc_locks_has_inode(st, holder.group(1) if holder else "")
     if probed is not None:
         return probed
     try:
