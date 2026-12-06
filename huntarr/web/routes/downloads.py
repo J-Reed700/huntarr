@@ -47,30 +47,15 @@ def estimate(ctx: Ctx):
     )
 
 
-_ERROR_STATUS = {
-    downloads.DownloadErrorCode.NOTHING_TO_DOWNLOAD: 400,
-    downloads.DownloadErrorCode.TOO_LARGE: 413,
-    downloads.DownloadErrorCode.TOO_MANY_FILES: 413,
-    downloads.DownloadErrorCode.INSUFFICIENT_SPACE: 507,
-    downloads.DownloadErrorCode.TOO_MANY_ACTIVE: 429,
-    downloads.DownloadErrorCode.VIEWER_PENDING_QUOTA: 429,
-    downloads.DownloadErrorCode.VIEWER_TOTAL_QUOTA: 429,
-}
-
-
 @post("/api/downloads", role="viewer")
 def create(ctx: Ctx):
-    try:
-        bundle = downloads.create(
-            ctx.cfg,
-            title=ctx.b("title"),
-            requested_by=ctx.username,
-            role=ctx.user.role if ctx.user else "viewer",
-            **_sel(ctx),
-        )
-    except downloads.DownloadError as exc:
-        return ctx.json(_ERROR_STATUS[exc.code],
-                        {"ok": False, "error": str(exc), "code": exc.code.value})
+    bundle = downloads.create(
+        ctx.cfg,
+        title=ctx.b("title"),
+        requested_by=ctx.username,
+        role=ctx.user.role if ctx.user else "viewer",
+        **_sel(ctx),
+    )
     return ctx.json(200, {"ok": True, "bundle": _public_bundle(bundle)})
 
 

@@ -16,8 +16,8 @@ Rules:
 * Bounded: per-bundle size cap, total on-disk cap (oldest ready bundles are
   evicted), expiry (default 24 h), file-count cap. One builder thread; the
   scheduler's housekeeping runs ``sweep``, and so does ``create``.
-  A refused request raises ``DownloadError`` whose ``DownloadErrorCode``
-  says why. An expired bundle is never served, swept or not.
+  A refused request raises ``refusal.Refused`` whose ``code`` detail, a
+  ``DownloadErrorCode``, says why. An expired bundle is never served, swept or not.
 * Single tracks are not bundled — ``/api/dl/track`` streams the file itself.
 """
 from __future__ import annotations
@@ -37,6 +37,7 @@ from pathlib import Path
 
 from huntarr import domain, libquery
 from huntarr.config import HuntarrConfig
+from huntarr.refusal import Refusal, Refused
 from huntarr.state import HuntarrState
 
 log = logging.getLogger(__name__)
@@ -66,12 +67,9 @@ class DownloadErrorCode(enum.Enum):
     VIEWER_TOTAL_QUOTA = "viewer_total_quota"
 
 
-class DownloadError(Exception):
-    """A refused bundle request; the message is for the user."""
-
-    def __init__(self, code: DownloadErrorCode, message: str) -> None:
-        super().__init__(message)
-        self.code = code
+def _refused(kind: Refusal, code: DownloadErrorCode, message: str) -> Refused:
+    """A refused bundle request: *kind* for the caller, *code* for the user's page."""
+    return Refused(kind, message, ok=False, code=code.value)
 
 
 def _dir(cfg: HuntarrConfig) -> Path:
@@ -251,21 +249,21 @@ def bundle_file_info(cfg: HuntarrConfig, bundle: dict) -> tuple[Path, str] | Non
 
 def create(cfg: HuntarrConfig, *, title: str, requested_by: str, item_ids=(), album_ids=(),
            artists=(), role: str = "") -> dict:
-    """Queue a bundle and return it; raise ``DownloadError`` if refused."""
+    """Queue a bundle and return it; raise ``Refused`` if refused."""
     # Reclaim expired bundles BEFORE enforcing disk headroom and viewer quotas
     # so restarts with only expired bundles never lock out new downloads.
     sweep(cfg)
     sel = resolve(cfg, item_ids=item_ids, album_ids=album_ids, artists=artists)
     if not sel["count"]:
-        raise DownloadError(DownloadErrorCode.NOTHING_TO_DOWNLOAD,
-                            "nothing to download (no files found on disk)")
+        raise _refused(Refusal.INVALID, DownloadErrorCode.NOTHING_TO_DOWNLOAD,
+                       "nothing to download (no files found on disk)")
     if sel["bytes"] > cfg.dl_max_bundle_bytes:
-        raise DownloadError(DownloadErrorCode.TOO_LARGE,
-                            f"bundle would be {sel['bytes'] / (1 << 30):.1f} GB — cap is "
-                            f"{cfg.dl_max_bundle_bytes / (1 << 30):.0f} GB; split the selection")
+        raise _refused(Refusal.TOO_LARGE, DownloadErrorCode.TOO_LARGE,
+                       f"bundle would be {sel['bytes'] / (1 << 30):.1f} GB — cap is "
+                       f"{cfg.dl_max_bundle_bytes / (1 << 30):.0f} GB; split the selection")
     if len(sel["files"]) > cfg.dl_max_files:
-        raise DownloadError(DownloadErrorCode.TOO_MANY_FILES,
-                            f"too many files ({len(sel['files'])} > {cfg.dl_max_files})")
+        raise _refused(Refusal.TOO_LARGE, DownloadErrorCode.TOO_MANY_FILES,
+                       f"too many files ({len(sel['files'])} > {cfg.dl_max_files})")
     dl_dir = _dir(cfg)
     bid = time.strftime("%Y%m%d_%H%M%S") + "_" + uuid.uuid4().hex[:6]
     now = int(time.time())
@@ -289,21 +287,21 @@ def create(cfg: HuntarrConfig, *, title: str, requested_by: str, item_ids=(), al
                 if x.get("status") in ("queued", "building")
             )
             if free_bytes - pending_remaining - sel["bytes"] < MIN_FREE_HEADROOM_BYTES:
-                raise DownloadError(DownloadErrorCode.INSUFFICIENT_SPACE,
-                                    "insufficient free space in state directory"
-                                    " (need 2 GB headroom after pending bundles)")
+                raise _refused(Refusal.NO_SPACE, DownloadErrorCode.INSUFFICIENT_SPACE,
+                               "insufficient free space in state directory"
+                               " (need 2 GB headroom after pending bundles)")
 
         user_active = [x for x in items
                        if x.get("requested_by") == requested_by
                        and x.get("status") in ("queued", "building")]
         if len(user_active) >= MAX_ACTIVE_PER_USER:
-            raise DownloadError(DownloadErrorCode.TOO_MANY_ACTIVE,
-                                f"too many active bundles ({len(user_active)} >= {MAX_ACTIVE_PER_USER})")
+            raise _refused(Refusal.OVER_QUOTA, DownloadErrorCode.TOO_MANY_ACTIVE,
+                           f"too many active bundles ({len(user_active)} >= {MAX_ACTIVE_PER_USER})")
         if role == "viewer":
             pending_bytes = sum(int(x.get("bytes_total", 0) or 0) for x in user_active) + sel["bytes"]
             if pending_bytes > VIEWER_MAX_PENDING_BYTES:
-                raise DownloadError(DownloadErrorCode.VIEWER_PENDING_QUOTA,
-                                    "viewer pending bundle quota exceeded (10 GB max)")
+                raise _refused(Refusal.OVER_QUOTA, DownloadErrorCode.VIEWER_PENDING_QUOTA,
+                               "viewer pending bundle quota exceeded (10 GB max)")
             viewer_total = sum(
                 int(x.get("bytes_total", 0) or 0)
                 for x in items
@@ -311,8 +309,8 @@ def create(cfg: HuntarrConfig, *, title: str, requested_by: str, item_ids=(), al
                 and x.get("status") in ("queued", "building", "ready")
             ) + sel["bytes"]
             if viewer_total > VIEWER_MAX_TOTAL_BYTES:
-                raise DownloadError(DownloadErrorCode.VIEWER_TOTAL_QUOTA,
-                                    "viewer total bundle disk quota exceeded (20 GB max)")
+                raise _refused(Refusal.OVER_QUOTA, DownloadErrorCode.VIEWER_TOTAL_QUOTA,
+                               "viewer total bundle disk quota exceeded (20 GB max)")
         # Write manifest BEFORE saving registry row so a disk-full failure leaves no orphan row.
         _write_manifest(cfg, bid, sel["files"])
         items.append(b)
