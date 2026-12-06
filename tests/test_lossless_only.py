@@ -1,5 +1,5 @@
-"""An upgrade want is satisfied only by a lossless copy: the hunter, the fallbacks and
-the API read one rule, ``Want.lossless_only``."""
+"""An upgrade want is satisfied only by a lossless copy: the hunter, the fallbacks, the
+YouTube Music routes and the API read one rule, ``Want.lossless_only``."""
 from __future__ import annotations
 
 import dataclasses
@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import config, hunting
+from huntarr import config, hunting, prowlarr, ytmusic
 from huntarr.db import reset_schema_cache
 from huntarr.slskd_client import SlskdClient
 from huntarr.state import HuntarrState
@@ -19,6 +19,7 @@ from huntarr.web import common
 from huntarr.web.context import Ctx
 from huntarr.web.routes import automation as automation_routes
 from huntarr.web.routes import wants as wants_routes
+from huntarr.web.routes import ytmusic as ytmusic_routes
 
 
 class LosslessOnlyTest(unittest.TestCase):
@@ -50,6 +51,20 @@ class LosslessOnlyTest(unittest.TestCase):
     def _hunt(self) -> None:
         hunting.hunt(self.cfg, self.st, self.slskd, None, True, 2, time.time() + 60)
 
+    def _wants(self) -> tuple[int, int]:
+        """An upgrade want, and an ordinary want of another album by the same artist."""
+        self.st.upsert_want("upgrade:beets:9", "Band", "Record", 2000, 10, "upgrade")
+        self.st.upsert_want("sp-other", "Band", "Other", 2000, 10, "saved_albums")
+        return self.st.want_id_by_key("upgrade:beets:9"), self.st.want_id_by_key("sp-other")
+
+    def _with_youtube_music(self) -> None:
+        drop = Path(self._tmp.name) / "yt"
+        drop.mkdir()
+        self.cfg = dataclasses.replace(self.cfg, ytmusic_fallback=True, ytmusic_drop_dir=drop, ytmusic_after_misses=1)
+        avail = mock.patch.object(ytmusic, "ytdlp_available", return_value=True)
+        avail.start()
+        self.addCleanup(avail.stop)
+
     def test_hunter_never_grabs_a_lossy_copy_for_an_upgrade(self) -> None:
         """R2-3: a 320 kbps copy an ordinary want takes is refused for an upgrade want."""
         self.st.upsert_want("upgrade:beets:9", "Band", "Record", 2000, 10, "upgrade")
@@ -73,9 +88,7 @@ class LosslessOnlyTest(unittest.TestCase):
         """R2-lossless: /api/wants and /api/want say which wants only a lossless copy
         satisfies, by the rule the server enforces: an upgrade want cleared with its
         program and retried is still lossless-only, and an ordinary want is not."""
-        self.st.upsert_want("upgrade:beets:9", "Band", "Record", 2000, 10, "upgrade")
-        self.st.upsert_want("sp-other", "Band", "Other", 2000, 10, "saved_albums")
-        upgrade = self.st.want_id_by_key("upgrade:beets:9")
+        upgrade, _ = self._wants()
         self._api(automation_routes.program, "POST", {}, {"program": "upgrade", "action": "clear"})
         self._api(wants_routes.retry, "POST", {}, {"id": upgrade})
         self.assertEqual(self.st.get_want(upgrade).status, "wanted")
@@ -84,6 +97,53 @@ class LosslessOnlyTest(unittest.TestCase):
         self.assertEqual(listed, {"upgrade:beets:9": True, "sp-other": False}, "R2-lossless: /api/wants")
         one = self._api(wants_routes.want, "GET", {"id": [str(upgrade)]}, {})
         self.assertIs(one["want"].get("lossless_only"), True, "R2-lossless: /api/want")
+
+    def test_prowlarr_never_grabs_a_lossy_release_for_an_upgrade(self) -> None:
+        """R2-lossless: the Prowlarr fallback passes over a lossy release for an upgrade
+        want, and takes the same kind of release for an ordinary one."""
+        upgrade, other = self._wants()
+        client = mock.MagicMock()
+        for wid, album, outcome in ((upgrade, "Record", None), (other, "Other", "grabbed")):
+            client.search.return_value = [
+                prowlarr.Release(f"Band - {album} (2000) [MP3 320]", "g", 1, "idx", "usenet", 100 << 20, None, False, 1.0)
+            ]
+            got = hunting._prowlarr_fallback(self.cfg, client, self.st, self.st.get_want(wid), True, set())
+            self.assertEqual(got, outcome, f"R2-lossless: Prowlarr for {album}")
+        self.assertEqual(client.grab.call_count, 1)
+
+    def test_hunt_never_asks_youtube_music_for_an_upgrade(self) -> None:
+        """R2-lossless: the hunt's YouTube Music fallback is never searched for an upgrade
+        want; an ordinary want with no Soulseek copy reaches it."""
+        self._with_youtube_music()
+        self.slskd.search.return_value = []
+        self._wants()
+        with mock.patch.object(ytmusic, "search_albums", return_value=[]) as search:
+            self._hunt()
+        self.assertEqual({c.args[1:3] for c in search.call_args_list}, {("Band", "Other")}, "R2-lossless")
+
+    def test_yt_grab_never_takes_an_upgrade(self) -> None:
+        """R2-lossless: yt-grab skips an upgrade want, and searches for an ordinary one."""
+        self._with_youtube_music()
+        upgrade, other = self._wants()
+        with mock.patch.object(ytmusic, "search_albums", return_value=[]) as search:
+            hunting.ytmusic_grab_wants(self.cfg, [upgrade, other])
+        self.assertEqual({c.args[1:3] for c in search.call_args_list}, {("Band", "Other")}, "R2-lossless")
+
+    def test_youtube_music_routes_refuse_an_upgrade(self) -> None:
+        """R2-lossless: the YouTube Music search and grab routes refuse an upgrade want,
+        and serve an ordinary one."""
+        self._with_youtube_music()
+        upgrade, other = self._wants()
+
+        def code(handler, body: dict) -> int:
+            return handler(Ctx(mock.Mock(), self.cfg, "POST", "/", {}, body)).code
+
+        with mock.patch.object(ytmusic, "search_albums", return_value=[]), mock.patch.object(common, "jobs") as jobs:
+            jobs.return_value.start_local.return_value = {"ok": True}
+            for handler in (ytmusic_routes.ytmusic_search, ytmusic_routes.ytmusic_grab):
+                with self.subTest(handler.__name__):
+                    self.assertEqual(code(handler, {"id": upgrade}), 400, "R2-lossless: an upgrade served")
+                    self.assertEqual(code(handler, {"id": other}), 200)
 
 
 if __name__ == "__main__":
