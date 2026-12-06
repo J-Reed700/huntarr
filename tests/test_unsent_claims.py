@@ -247,6 +247,29 @@ class UnsentClaimsTest(unittest.TestCase):
         self.st.record_grab(self.wid, "p1", "U2/War")
         self.assertEqual(self.st.get_want(self.wid).attempts, 1, "R2: one send counted twice")
 
+    def test_recorded_grab_is_counted_once(self) -> None:
+        """DATA-8 (R2 NIT): reconcile counts only a grab nobody recorded; one recorded
+        before it failed keeps its single attempt."""
+        self.assertTrue(self.st.mark_grabbed(self.wid, "p1", "U2/War"))
+        self.slskd.download_states.return_value = {
+            ("p1", norm_dir("U2/War")): {"active": 0, "errored": 2, "succeeded": 0, "total": 2}
+        }
+        now = self.st.get_want(self.wid).grabbed_ts + reconcile.unsent_claim_seconds(self.cfg) + 1
+        reconcile.reconcile(self.cfg, self.st, self.lib, self.slskd, now=now)
+        self.assertEqual(self.st.get_want(self.wid).attempts, 1, "R2: a recorded grab counted twice")
+
+    def test_sent_claim_left_unrecorded_can_spend_the_last_attempt(self) -> None:
+        """DATA-8 (R2 NIT): the grab counted for a sent claim nobody recorded is an attempt
+        like any other: at the attempt cap its failure exhausts the want."""
+        self.cfg = dataclasses.replace(self.cfg, max_attempts=1)
+        self.assertTrue(self.st.claim_grab(self.wid, "p1", "U2/War"))
+        self.slskd.download_states.return_value = {
+            ("p1", norm_dir("U2/War")): {"active": 0, "errored": 2, "succeeded": 0, "total": 2}
+        }
+        now = self.st.get_want(self.wid).grabbed_ts + reconcile.unsent_claim_seconds(self.cfg) + 1
+        reconcile.reconcile(self.cfg, self.st, self.lib, self.slskd, now=now)
+        self.assertEqual(self.st.get_want(self.wid).status, "exhausted", "R2: the counted grab spent no attempt")
+
     def test_reconcile_keeps_a_claim_slskd_is_downloading(self) -> None:
         """DATA-8 (R1-E7): a claim whose transfer slskd shows is not taken for unsent."""
         self.assertTrue(self.st.claim_grab(self.wid, "p1", "U2/War"))
