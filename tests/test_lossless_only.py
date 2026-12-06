@@ -19,7 +19,7 @@ from huntarr.slskd_client import SlskdClient
 from huntarr.state import HuntarrState
 from huntarr.throttle import Throttle
 from huntarr.web import common
-from huntarr.web.context import Ctx
+from huntarr.web.context import Ctx, answer
 from huntarr.web.routes import automation as automation_routes
 from huntarr.web.routes import wants as wants_routes
 from huntarr.web.routes import ytmusic as ytmusic_routes
@@ -164,7 +164,7 @@ class LosslessOnlyTest(unittest.TestCase):
 
         def grab(wid: int, user: str, files: list[dict]) -> int:
             body = {"id": wid, "username": user, "dir": "Band/Record", "files": files}
-            return wants_routes.grab(Ctx(mock.Mock(), self.cfg, "POST", "/", {}, body, throttle=Throttle(), refusals=RefusalTally())).code
+            return answer(wants_routes.grab, Ctx(mock.Mock(), self.cfg, "POST", "/", {}, body, throttle=Throttle(), refusals=RefusalTally())).code
 
         mixed = self._folder(".flac")[:9] + self._folder(".mp3")[9:]
         extras = [{"filename": f"Band/Record/{name}", "size": 100_000} for name in ("cover.jpg", "Record.cue", "Record.log")]

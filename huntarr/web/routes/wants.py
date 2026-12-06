@@ -313,18 +313,6 @@ def candidates(ctx: Ctx):
     return ctx.json(200, {"candidates": out, "query": search.query})
 
 
-def _grab_refused(ctx: Ctx, exc: hunting.GrabRefused):
-    if exc.refusal is hunting.GrabRefusal.UNKNOWN_WANT:
-        return ctx.error(404, "unknown want")
-    if exc.refusal is hunting.GrabRefusal.NEEDS_LOSSLESS:
-        return ctx.error(400, "a lossless upgrade takes only a lossless copy")
-    if exc.refusal is hunting.GrabRefusal.ALREADY_GRABBED and exc.want is not None:
-        return ctx.error(
-            409, f"already grabbed from {exc.want.grabbed_username} — Retry to release it first"
-        )
-    return ctx.error(409, "want changed meanwhile — reload and try again")
-
-
 @post("/api/grab")
 def grab(ctx: Ctx):
     cfg = ctx.cfg
@@ -348,8 +336,6 @@ def grab(ctx: Ctx):
     try:
         with common.state(cfg) as st:
             hunting.grab_on_demand(cfg, st, want_id, username, dir_, files)
-    except hunting.GrabRefused as exc:
-        return _grab_refused(ctx, exc)
     except SlskdError as exc:
         return ctx.error(502, f"slskd: {exc}")
     log.info("manual grab via ui: want %d from %s", want_id, username)

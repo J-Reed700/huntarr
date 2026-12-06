@@ -18,7 +18,7 @@ from huntarr.slskd_client import SlskdClient, SlskdError
 from huntarr.state import HuntarrState
 from huntarr.throttle import Throttle
 from huntarr.web import common
-from huntarr.web.context import Ctx
+from huntarr.web.context import Ctx, answer
 from huntarr.web.routes import discover as discover_routes
 from huntarr.web.routes import wants as wants_routes
 
@@ -61,7 +61,7 @@ class OnDemandGrabsTest(unittest.TestCase):
         return rc
 
     def _post(self, handler, body: dict) -> tuple[int, dict]:
-        resp = handler(Ctx(mock.Mock(), self.cfg, "POST", "/", {}, body, throttle=Throttle(), refusals=RefusalTally()))
+        resp = answer(handler, Ctx(mock.Mock(), self.cfg, "POST", "/", {}, body, throttle=Throttle(), refusals=RefusalTally()))
         return resp.code, json.loads(resp.body)
 
     def test_yt_grab_holds_off_the_hunter_during_its_download(self) -> None:
