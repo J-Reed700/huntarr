@@ -155,6 +155,7 @@ class PassRequest(enum.StrEnum):
     QUEUED = "queued"          # it asked for one, and the request is recorded
     FAILED = "failed"          # it asked for one, and the request could not be recorded
     NOT_NEEDED = "not_needed"  # it did not ask: nothing changed that a pass acts on
+    STARTED = "started"        # it ran a pass itself, as the job in this response
 
 
 class PassAsker:
@@ -167,6 +168,11 @@ class PassAsker:
 
     def __call__(self) -> PassRequest:
         self.outcome = PassRequest.QUEUED if request_pass(self._cfg) else PassRequest.FAILED
+        return self.outcome
+
+    def started(self) -> PassRequest:
+        """The route ran a pass itself, as a job, so it asks for none."""
+        self.outcome = PassRequest.STARTED
         return self.outcome
 
 

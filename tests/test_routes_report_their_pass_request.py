@@ -7,7 +7,8 @@ early returns included, carries ``pass_request``:
 
 * ``"queued"``: it asked for a pass, and the request is recorded;
 * ``"failed"``: it asked, and the request could not be recorded;
-* ``"not_needed"``: it did not ask, as nothing changed that a pass acts on.
+* ``"not_needed"``: it did not ask, as nothing changed that a pass acts on;
+* ``"started"``: it ran a pass itself, as a job (a tracked ``/api/pass``).
 
 ``POST /api/pass``, whose only work is the request, answers 503 when it fails.
 """
@@ -146,6 +147,21 @@ class RoutesReportTheirPassRequest(unittest.TestCase):
         self._break_the_marker()
         self.assertEqual(self._post("/api/pass", {}), (503, {
             "error": "pass request could not be recorded", "pass_request": "failed"}))
+
+    def test_the_pass_route_says_started_when_it_runs_the_pass_as_a_job(self) -> None:
+        """R4-1: a tracked pass runs as a job of the route's own, so it asks
+        the scheduler for nothing, and the client must not read "nothing will
+        run". A job that cannot start is refused, and nothing runs."""
+        with mock.patch("huntarr.jobs.Jobs.start_local",
+                        return_value={"ok": True, "job": {"id": "j"}}):
+            self.assertEqual(self._post("/api/pass", {"track": True}), (200, {
+                "detail": "pass started", "job": {"id": "j"}, "pass_request": "started"}))
+        with mock.patch("huntarr.jobs.Jobs.start_local",
+                        return_value={"ok": False, "error": "a pass is running"}):
+            self.assertEqual(self._post("/api/pass", {"track": True}), (409, {
+                "error": "a pass is running", "detail": "a pass is running",
+                "pass_request": "not_needed"}))
+        self.assertFalse(self._marker().exists(), "R4-1: the route ran a pass and asked for one")
 
 
 class _Calls(ast.NodeVisitor):
