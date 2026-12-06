@@ -125,13 +125,13 @@ class LibOpsHardeningTests(unittest.TestCase):
         (d / "auto" / "lib" / "artist_blocklist.txt").write_text("", encoding="utf-8")
         con = sqlite3.connect(self.cfg.beets_db)
         con.executescript(
-            "CREATE TABLE albums (id INTEGER PRIMARY KEY, albumartist TEXT, album TEXT, year INTEGER, mb_releasegroupid TEXT, artpath BLOB);"
-            "CREATE TABLE items (id INTEGER PRIMARY KEY, album_id INTEGER, albumartist TEXT, artist TEXT, album TEXT, title TEXT, length REAL, bitrate INTEGER, format TEXT);"
+            "CREATE TABLE albums (id INTEGER PRIMARY KEY, albumartist TEXT, album TEXT, year INTEGER, mb_releasegroupid TEXT, artpath BLOB, added REAL);"
+            "CREATE TABLE items (id INTEGER PRIMARY KEY, album_id INTEGER, albumartist TEXT, artist TEXT, album TEXT, title TEXT, length REAL, bitrate INTEGER, format TEXT, path BLOB);"
         )
         for aid in range(1, 46):
             rgid = "rg-1" if aid == 1 else ""
-            con.execute("INSERT INTO albums VALUES (?, '-M-', ?, 2020, ?, X'')", (aid, f"Alb {aid}", rgid))
-            con.execute("INSERT INTO items VALUES (?, ?, '-M-', '-M-', ?, 'T', 100.0, 320000, 'FLAC')", (aid, aid, f"Alb {aid}"))
+            con.execute("INSERT INTO albums VALUES (?, '-M-', ?, 2020, ?, X'', 0)", (aid, f"Alb {aid}", rgid))
+            con.execute("INSERT INTO items VALUES (?, ?, '-M-', '-M-', ?, 'T', 100.0, 320000, 'FLAC', ?)", (aid, aid, f"Alb {aid}", f"/m/{aid}.flac".encode()))
         con.commit()
         con.close()
         libops._PREFLIGHT.update(ts=0.0, res=None)
@@ -178,7 +178,7 @@ class LibOpsHardeningTests(unittest.TestCase):
             "ts": int(time.time()),
             "requested_by": "admin",
             "plan": {"artists": ["Artist"], "bytes": 10},
-            "targets": {"artists": ["Artist"]},
+            "targets": {"artists": ["Artist"], "album_ids": [], "item_ids": []},
             "items": [{"moved": True}],
             "albums": [],
             "result": {"moved": 1, "albums_removed": 0, "bytes": 10},

@@ -5,6 +5,7 @@ Layer 0 — imports stdlib only.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -394,6 +395,14 @@ def atomic_write_bytes(path: Path, data: bytes, mode: int | None = None) -> None
         except OSError:
             pass
         raise
+    # Make the rename itself durable. Best effort: some filesystems cannot
+    # open or fsync a directory, and the new contents are already in place.
+    with contextlib.suppress(OSError):
+        dir_fd = os.open(path.parent, os.O_RDONLY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
 
 
 def atomic_write_text(
