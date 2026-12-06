@@ -11,10 +11,12 @@ import logging
 import re
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Protocol
 
 from huntarr.config import HuntarrConfig
-from huntarr.domain import norm_artist, normalize
+from huntarr.domain import compile_playlist_exclude, norm_artist, normalize
+from huntarr.lock import hold
 from huntarr.spotify import SpAlbum, SpPlaylist, SpTrack
 from huntarr.state import HuntarrState
 from huntarr.subsonic import HTTP_TIMEOUT, SubsonicClient, SubsonicError
@@ -181,6 +183,19 @@ def _save_owned_playlists(state: HuntarrState, owned: dict[str, str]) -> None:
     state.set_meta("nd_playlists", json.dumps(owned))
 
 
+def _record_playlist_ownership(
+    state_dir: Path, state: HuntarrState, name: str, playlist_id: str
+) -> dict[str, str]:
+    """Add *name* -> *playlist_id* to the owned-playlist map and return the
+    fresh map. The pass and the web UI both write it, so the read-modify-write
+    runs under one lock and neither drops the other's entries."""
+    with hold(state_dir / "nd_playlists.lock", blocking=True):
+        owned = _load_owned_playlists(state)
+        owned[name] = playlist_id
+        _save_owned_playlists(state, owned)
+    return owned
+
+
 def _resolve_owned_playlist(
     name: str,
     existing_multi: dict[str, list[str]],
@@ -207,6 +222,7 @@ def _resolve_owned_playlist(
 def _persist_new_playlist_ownership(
     subsonic: SubsonicClient,
     state: HuntarrState,
+    state_dir: Path,
     name: str,
     new_id: str | None,
     owned_pls: dict[str, str],
@@ -220,9 +236,8 @@ def _persist_new_playlist_ownership(
             log.warning("playlist %r created but ID lookup failed: %s", name, exc)
             return None
     if resolved_id:
-        owned_pls[name] = resolved_id
+        owned_pls.update(_record_playlist_ownership(state_dir, state, name, resolved_id))
         existing_multi.setdefault(name, []).append(resolved_id)
-        _save_owned_playlists(state, owned_pls)
     return resolved_id
 
 
@@ -309,9 +324,7 @@ def create_navidrome_playlist(
 
     if new_id:
         with HuntarrState(cfg.state_db) as st:
-            fresh_owned = _load_owned_playlists(st)
-            fresh_owned[clean_name] = new_id
-            _save_owned_playlists(st, fresh_owned)
+            _record_playlist_ownership(cfg.state_dir, st, clean_name, new_id)
 
     total_in = len(song_ids) if song_ids is not None else len(tracks or ())
     return {
@@ -331,6 +344,7 @@ def mirror_playlists(
     subsonic: SubsonicClient,
     state: HuntarrState,
     *,
+    state_dir: Path,
     exclude_re: str,
     prefix: str,
     lookup_cap: int,
@@ -340,7 +354,7 @@ def mirror_playlists(
     miss_retry_s: int = 259_200,
 ) -> MirrorStats:
     stats = MirrorStats()
-    exclude = re.compile(exclude_re, re.IGNORECASE) if exclude_re else None
+    exclude = compile_playlist_exclude(exclude_re)
     existing_multi = subsonic.playlists_multi()
     owned_pls = _load_owned_playlists(state)
     seen_target_names: set[str] = set()
@@ -432,7 +446,7 @@ def mirror_playlists(
                 log.info("playlist %r: wrote %d/%d tracks", name, len(song_ids), len(tracks))
                 if not existing_id:
                     _persist_new_playlist_ownership(
-                        subsonic, state, name, new_id, owned_pls, existing_multi
+                        subsonic, state, state_dir, name, new_id, owned_pls, existing_multi
                     )
             except SubsonicError as exc:
                 stats.errors += 1

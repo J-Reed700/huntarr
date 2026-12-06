@@ -354,44 +354,26 @@ def candidates(ctx: Ctx):
         rep = st.peer_reputation()
     if want_obj is None:
         return ctx.error(404, "unknown want")
-    from huntarr.pipeline import search_texts_for_want
-    from huntarr.slskd_client import (
-        SlskdClient,
-        SlskdError,
-        candidate_to_dict,
-        rank_candidates,
-    )
+    from huntarr.hunting import find_candidates
+    from huntarr.slskd_client import SlskdClient, candidate_to_dict
 
-    texts = (
-        [ctx.b("text")]
-        if ctx.b("text")
-        else [t for t, _ in search_texts_for_want(want_obj)]
-    )
-    ranked: list = []
-    used = ""
-    try:
-        with SlskdClient(cfg.slskd_url, cfg.slskd_api_key) as slskd:
-            for text in texts:
-                responses = slskd.search(text, min(cfg.search_timeout, 30))
-                ranked = rank_candidates(
-                    responses,
-                    want_obj.track_count,
-                    cfg.min_candidate_ratio,
-                    cfg.max_candidate_ratio,
-                    cfg.prefer_lossless,
-                    tried,
-                    min_bitrate=cfg.min_bitrate,
-                    banned=banned,
-                    reputation=rep,
-                    lossless_only=want_obj.lossless_only,
-                )
-                used = text
-                if ranked:
-                    break
-    except SlskdError as exc:
-        return ctx.error(502, f"slskd: {exc}")
-    out = [candidate_to_dict(c, max_files=80, tried=tried) for c in ranked[:30]]
-    return ctx.json(200, {"candidates": out, "query": used})
+    with SlskdClient(cfg.slskd_url, cfg.slskd_api_key) as slskd:
+        search = find_candidates(
+            cfg,
+            slskd,
+            want_obj,
+            tried=tried,
+            banned=banned,
+            reputation=rep,
+            timeout=min(cfg.search_timeout, 30),
+            text=ctx.b("text") or None,
+        )
+    if search.transport_error is not None:
+        return ctx.error(502, f"slskd: {search.transport_error}")
+    if not search.candidates and search.rejected is not None:
+        return ctx.error(502, f"slskd: {search.rejected}")
+    out = [candidate_to_dict(c, max_files=80, tried=tried) for c in search.candidates[:30]]
+    return ctx.json(200, {"candidates": out, "query": search.query})
 
 
 @post("/api/grab")
@@ -480,7 +462,7 @@ def resolve_url(ctx: Ctx, ask_for_pass: common.PassAsker):
     if m:
         sp_kind, sp_id = m.group(1), m.group(2)
         if sp_kind == "playlist":
-            if cfg.spotify_configured:
+            if cfg.spotify_api_ready:
                 from huntarr.spotify import (
                     SpotifyClient,
                     SpotifyError,
@@ -521,7 +503,7 @@ def resolve_url(ctx: Ctx, ask_for_pass: common.PassAsker):
                     "detail": "Connect Spotify first, then paste this link again.",
                 },
             )
-        if not cfg.spotify_configured:
+        if not cfg.spotify_api_ready:
             return ctx.error(400, "connect Spotify to resolve Spotify links")
         from huntarr.spotify import (
             SpotifyClient,

@@ -23,6 +23,7 @@ def _make_cfg(tmp: Path, *, apply: bool = True) -> HuntarrConfig:
     return HuntarrConfig(
         spotify_client_id="",
         spotify_client_secret="",
+        spotify_creds_saved=False,
         token_file=tmp / "spotify_token.json",
         want_sources=("saved_albums", "playlists"),
         playlist_exclude="",
@@ -347,11 +348,11 @@ class TestReconcileHuntWatch(unittest.TestCase):
                     {"rgid": "rg-livesingle", "album": "LiveSingle", "year": 2026, "date": today, "type": "Single", "secondary": ["Live"]},
                     # Already owned must be skipped
                     {"rgid": "rg-owned", "album": "AlreadyOwned", "year": 2026, "date": today, "type": "Album", "secondary": []},
-                    # Real new drop (survives MBUnavailable on rg_track_count!)
+                    # Real new drop (survives an unknown track count while MB is down)
                     {"rgid": "rg-new", "album": "Brand New", "year": 2026, "date": today, "type": "Album", "secondary": []},
                 ]
                 with patch.object(mb, "artist_release_groups", return_value=rgs), \
-                     patch.object(mb, "rg_track_count", side_effect=mb.MBUnavailable("503")):
+                     patch.object(mb, "rg_track_count", return_value=None):
                     stats = pipeline.watch_artists(cfg, st, lib, time.time() + 60)
 
                 self.assertEqual(stats["new_wants"], 1)

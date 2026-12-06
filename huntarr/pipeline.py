@@ -77,6 +77,10 @@ def _mb_release_after_follow(
     return in_win, fresh
 
 
+# Release types listed on the release calendar, whatever an artist's want types.
+_CALENDAR_TYPES = frozenset({"album", "ep"})
+
+
 def watch_artists(
     cfg: HuntarrConfig,
     state: HuntarrState,
@@ -94,20 +98,20 @@ def watch_artists(
     for artist in due:
         if time.time() > deadline:
             break
-        try:
-            rgs = mb.artist_release_groups(artist["mbid"])
-        except Exception as exc:                       # noqa: BLE001
-            log.warning("artist check failed for %s: %s", artist["name"], exc)
-            continue
-
-        followed_date = time.strftime("%Y-%m-%d", time.localtime(artist["followed_ts"]))
-        today = time.strftime("%Y-%m-%d")
         keys = artist.keys() if hasattr(artist, "keys") else []
         want_types = {
             t.strip().lower()
             for t in (artist["want_types"] if "want_types" in keys else "album,ep").split(",")
             if t.strip()
         }
+        try:
+            rgs = mb.artist_release_groups(artist["mbid"], want_types | _CALENDAR_TYPES)
+        except Exception as exc:                       # noqa: BLE001
+            log.warning("artist check failed for %s: %s", artist["name"], exc)
+            continue
+
+        followed_date = time.strftime("%Y-%m-%d", time.localtime(artist["followed_ts"]))
+        today = time.strftime("%Y-%m-%d")
 
         hit_deadline = False
         for rg in rgs:
@@ -119,7 +123,11 @@ def watch_artists(
             rtype = (rg.get("type") or "album").lower()
             secondary = rg.get("secondary") or []
 
-            if not secondary and rg["date"] >= _date_minus_days(90):
+            if (
+                rtype in _CALENDAR_TYPES
+                and not secondary
+                and domain.period_end(rg["date"]) >= _date_minus_days(90)
+            ):
                 state.upsert_calendar(
                     rg["rgid"],
                     artist["mbid"],
@@ -153,10 +161,7 @@ def watch_artists(
             ) is not None:
                 continue
 
-            try:
-                tcount = mb.rg_track_count(rg["rgid"])
-            except mb.MBUnavailable:
-                tcount = None
+            tcount = mb.rg_track_count(rg["rgid"])
 
             if lib is not None and tcount and lib.already_have(
                 artist["name"],
@@ -226,6 +231,7 @@ def mirror(
             spotify,
             subsonic,
             state,
+            state_dir=cfg.state_dir,
             exclude_re=cfg.playlist_exclude,
             prefix=cfg.playlist_prefix,
             lookup_cap=cfg.playlist_match_cap,

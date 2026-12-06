@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 import os
 import re
 import secrets
@@ -17,6 +18,8 @@ from pathlib import Path
 from typing import Any, TypeVar
 
 T = TypeVar("T")
+
+log = logging.getLogger(__name__)
 
 
 def env_get(name: str, legacy_name: str | None = None) -> str | None:
@@ -89,9 +92,12 @@ def misses_exhausted(
     (``counted_misses``), checked outside its drop window."""
     return not in_drop_window and counted_misses(search_misses, window_misses) >= cap
 
+
+# A bare "feat"/"ft"/"featuring" counts only when a featured name follows it,
+# so "Little Feat" keeps its last word.
 _FEAT_RE = re.compile(
     r"\s*[(\[]\s*(?:feat\.?|ft\.?|featuring)\b.*$|"
-    r"\s+(?:feat\.?|ft\.?|featuring)(?=\s|\.|$).*$",
+    r"\s+(?:feat\.?|ft\.?|featuring)(?=[\s.]+\S).*$",
     re.IGNORECASE,
 )
 _PARENS_EDITION_RE = re.compile(
@@ -142,12 +148,17 @@ def normalize(text: str | None) -> str:
     return _WS_RE.sub(" ", cleaned).strip()
 
 
+def strip_feat(artist: str | None) -> str:
+    """The artist name without a featured-artist tail ("A feat. B", "A (ft. B)")."""
+    return _FEAT_RE.sub("", artist or "")
+
+
 def norm_artist(artist: str | None) -> str:
     """Normalize an artist name: strip feat. tail, drop leading 'the '
     only when non-empty remainder survives (keeps 'The The' -> 'the')."""
     if not artist:
         return ""
-    base = _FEAT_RE.sub("", artist)
+    base = strip_feat(artist)
     out = normalize(base)
     if out.startswith("the "):
         rest = out[4:].strip()
@@ -195,13 +206,39 @@ def blocklist_norm(text: str | None) -> str:
     and strip all non-alphanumeric characters including underscores."""
     if not text:
         return ""
-    s = _FEAT_RE.sub("", text)
+    s = strip_feat(text)
     s = _fold(s)
     s = _NUMWORD_RE.sub(lambda m: _NUMWORDS[m.group(0)], s)
     candidate = _THE_WORD_RE.sub("", s)
     if _PUNCT_UNDERSCORE_RE.sub("", candidate):
         s = candidate
     return _PUNCT_UNDERSCORE_RE.sub("", s)
+
+
+def period_start(mb_date: str) -> str:
+    """First day a year- or month-precision MusicBrainz date can mean
+    ("2026" -> "2026-01-01", "2026-09" -> "2026-09-01")."""
+    d = mb_date[:10]
+    return d + "0000-01-01"[len(d):]
+
+
+def period_end(mb_date: str) -> str:
+    """Last day a year- or month-precision MusicBrainz date can mean
+    ("2026" -> "2026-12-31", "2026-09" -> "2026-09-31"), comparable as a
+    string with full dates."""
+    d = mb_date[:10]
+    return d + "0000-12-31"[len(d):]
+
+
+def compile_playlist_exclude(pattern: str) -> re.Pattern[str] | None:
+    """Compile HUNTARR_PLAYLIST_EXCLUDE; an invalid regex is logged and ignored."""
+    if not pattern:
+        return None
+    try:
+        return re.compile(pattern, re.IGNORECASE)
+    except re.error as exc:
+        log.warning("ignoring invalid HUNTARR_PLAYLIST_EXCLUDE regex %r: %s", pattern, exc)
+        return None
 
 
 def extract_match_tokens(norm_text: str | None) -> list[str]:
@@ -579,6 +616,7 @@ __all__ = [
     "blocklist_norm",
     "bound_kind",
     "chunked",
+    "compile_playlist_exclude",
     "container_to_host_path",
     "counted_misses",
     "dir_leaf",
@@ -596,8 +634,10 @@ __all__ = [
     "norm_album",
     "norm_artist",
     "normalize",
+    "period_end",
     "resolve_under",
     "split_source_label",
+    "strip_feat",
     "tail_file",
     "tokens_match_path",
 ]

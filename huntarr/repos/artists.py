@@ -8,6 +8,7 @@ import sqlite3
 import time
 from typing import Any
 
+from huntarr import domain
 from huntarr.repos.base import StateDB
 
 
@@ -152,11 +153,14 @@ class ArtistsRepo:
         self._db.commit()
 
     def calendar_rows(self, since: str, until: str) -> list[sqlite3.Row]:
-        return self._db.execute(
+        """Releases whose date period overlaps *since*..*until*: a year- or
+        month-precision date counts until the end of its period."""
+        rows = self._db.execute(
             "SELECT rgid, artist, album, date, rtype FROM calendar"
             " WHERE date >= ? AND date <= ? ORDER BY date",
-            (since, until),
+            (since[:4], until),  # coarse: same year or later; exact check below
         ).fetchall()
+        return [r for r in rows if domain.period_end(r["date"]) >= since]
 
 
 __all__ = ["ArtistsRepo"]

@@ -6,12 +6,15 @@ Layer 1 — imports stdlib, requests, huntarr.__version__.
 from __future__ import annotations
 
 import email.utils
+import fcntl
 import math
 import os
 import threading
 import time
 import weakref
+from collections.abc import Callable
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 import requests
@@ -112,12 +115,18 @@ class RateLimiter:
         self._lock = threading.Lock()
         self._next_slot = 0.0
 
-    def acquire(self, min_interval: float | None = None) -> None:
-        step = self._min_interval if min_interval is None else max(0.0, float(min_interval))
+    def _advance(self, step: Callable[[float, float], float]) -> tuple[float, float]:
+        """Atomically replace the next free slot with ``step(now, slot)``;
+        return ``(now, slot)`` as they were."""
         with self._lock:
             now = time.monotonic()
-            slot = max(now, self._next_slot)
-            self._next_slot = slot + step
+            slot = self._next_slot
+            self._next_slot = step(now, slot)
+        return now, slot
+
+    def acquire(self, min_interval: float | None = None) -> None:
+        step = self._min_interval if min_interval is None else max(0.0, float(min_interval))
+        now, slot = self._advance(lambda now, nxt: max(now, nxt) + step)
         delay = slot - now
         if delay > 0:
             time.sleep(delay)
@@ -127,12 +136,47 @@ class RateLimiter:
         wait = max(0.0, float(delay))
         if wait <= 0:
             return
-        with self._lock:
-            self._next_slot = max(self._next_slot, time.monotonic() + wait)
+        self._advance(lambda now, nxt: max(nxt, now + wait))
 
     def reset(self) -> None:
-        with self._lock:
-            self._next_slot = 0.0
+        self._advance(lambda _now, _nxt: 0.0)
+
+
+# A shared slot further ahead than this was written before a reboot
+# restarted the monotonic clock; it is discarded. A live slot is at most a
+# Retry-After (capped at 30 s) plus a few queued requests ahead.
+_SHARED_SLOT_MAX_AHEAD_S = 60.0
+
+
+class SharedRateLimiter(RateLimiter):
+    """``RateLimiter`` whose next slot lives in a flock'd file, so every
+    process on the host using that file (web server, pass, jobs) shares one
+    budget. Slots are ``time.monotonic()`` values, which are system-wide.
+    Falls back to the in-process slot while the file cannot be opened."""
+
+    def __init__(self, min_interval: float, slot_file: Path) -> None:
+        super().__init__(min_interval)
+        self._slot_file = slot_file
+
+    def _advance(self, step: Callable[[float, float], float]) -> tuple[float, float]:
+        try:
+            fd = os.open(self._slot_file, os.O_RDWR | os.O_CREAT, 0o600)
+        except OSError:
+            return super()._advance(step)
+        with self._lock, open(fd, "r+", encoding="ascii") as fh:
+            fcntl.flock(fh, fcntl.LOCK_EX)
+            now = time.monotonic()
+            try:
+                slot = float(fh.read() or 0.0)
+            except ValueError:
+                slot = 0.0
+            if slot > now + _SHARED_SLOT_MAX_AHEAD_S:
+                slot = 0.0
+            fh.seek(0)
+            fh.truncate()
+            fh.write(repr(step(now, slot)))
+            fh.flush()
+        return now, slot
 
 
 class PoliteClient:
@@ -360,6 +404,7 @@ __all__ = [
     "PoliteClient",
     "RateLimitError",
     "RateLimiter",
+    "SharedRateLimiter",
     "build_requests_session",
     "default_user_agent",
     "parse_retry_after",
