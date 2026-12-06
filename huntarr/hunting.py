@@ -474,6 +474,9 @@ def hunt(
                 break
             continue
 
+        # The fallbacks count every miss, drop-window misses included, so a fresh
+        # release reaches them on schedule; the cap and the backoff count only the
+        # misses outside a window (domain.counted_misses).
         if (
             not ranked
             and prowlarr is not None
@@ -510,7 +513,7 @@ def hunt(
         if not ranked:
             state.bump_backoff(
                 want.id,
-                _backoff(cfg, want.search_misses + 1),
+                _backoff(cfg, domain.counted_misses(want.search_misses, want.window_misses) + 1),
                 count_attempt=apply,
             )
             stats["no_candidate"] += 1

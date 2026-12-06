@@ -83,13 +83,18 @@ SOURCE_KIND_RANK: dict[str, int] = {
 DEFAULT_SOURCE_KIND_RANK = 1
 
 
+def counted_misses(search_misses: int, window_misses: int) -> int:
+    """The empty searches that count against a want: those outside a drop window. The
+    miss cap and the backoff read these; the fallbacks read every miss."""
+    return search_misses - window_misses
+
+
 def misses_exhausted(
     search_misses: int, window_misses: int, *, in_drop_window: bool, cap: int
 ) -> bool:
-    """Whether a want has missed enough searches to be unfindable: ``cap`` empty searches
-    outside its drop window. Empty searches inside the window count toward the fallbacks
-    (``search_misses``) but never toward this cap (``window_misses``)."""
-    return not in_drop_window and search_misses - window_misses >= cap
+    """Whether a want has missed enough searches to be unfindable: ``cap`` counted misses
+    (``counted_misses``), checked outside its drop window."""
+    return not in_drop_window and counted_misses(search_misses, window_misses) >= cap
 
 _FEAT_RE = re.compile(
     r"\s*[(\[]\s*(?:feat\.?|ft\.?|featuring)\b.*$|"
@@ -561,6 +566,7 @@ __all__ = [
     "bound_kind",
     "chunked",
     "container_to_host_path",
+    "counted_misses",
     "dir_leaf",
     "env_get",
     "env_present",
