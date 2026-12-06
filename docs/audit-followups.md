@@ -75,12 +75,16 @@ Another agent reviewed PR #4. Its claims were checked against the code.
 - A crashed pass's error is redacted (`http_client.redact_text`) in `heartbeat.json` and the pass history; viewers get pass stats with error texts reduced to "error".
 - `start_ui` takes one config source, asked at start and on every request.
 
-**Reported, not yet checked.** Verify each with a failing test before fixing; drop any that don't reproduce.
-- UI:
-  - `#/jobs?id=<id>` opens a drawer that can't be closed.
-  - "Run for real"/"Re-run" fails for `smart_merge` (`--apply` unreachable), `resilient_import` and `yt-grab`.
-  - A blank optional int in Beets → Scripts → huntarr CLI sends `0` (HTTP 400).
-  - `skipped`/`done` wants hide Complete/Upgrade/Request in Library views.
+**Fixed on `fix/ui-bugs`** (one commit each, with a test that failed first):
+- A `#/jobs?id=<id>` link drops the id from its history entry before the drawer opens, so closing the drawer lands on `#/jobs` instead of opening it again.
+- "Run for real" and "Re-run" post the job's id to `POST /api/jobs/rerun`. The server starts the job again from what it recorded: `beets_scripts.rerun_script` for a script job, or the recorded argv for a `huntarr` job.
+  - Smart-merge runs through its own `beets_scripts.smart_merge`, so its `--apply` is reachable.
+  - Import and yt-grab re-run as well.
+  - Only `beet` commands still go through the console's confirm.
+- A blank optional number in Beets → Scripts → huntarr CLI is left out of the command.
+- Every Request, Complete, Upgrade and Hunt button asks one question, `requestable(want)`: is there no want, or only a closed one?
+  - An explicit request (`resurrect=True`) now reopens a `done` want, as it already did a `skipped` or `exhausted` one.
+  - Automatic sources still leave a closed want closed.
 
 **Owner decisions** (both taken as recommended):
 - **Downloads registry:** move it into SQLite.
@@ -226,43 +230,33 @@ Another agent reviewed PR #4. Its claims were checked against the code.
     - Add a CI lint job with ruff pinned.
     - mypy must show nothing new; about 53-66 errors are pre-existing.
 
-## P3: front end (WP-F round-3 review, all minor)
+## P3: front end (WP-F round-3 review): done on `fix/ui-bugs`
 
 The UI lives in `huntarr/web/static/`. JS tests live in `tests/js/`.
 
-- **R3-1:** the open-status listener (`app.js`, about line 663) redraws the whole view, which closes an open drawer or `confirm()` and leaves a dead Back press. Guard it with `!topOverlay()`.
-  - Test: with a drawer open, `open_statuses` arrives and the drawer stays put. After close, the view redraws.
-- **R3-3:** the idle badge doesn't show in the artist and playlist views.
-  - Backend: add `active` to both SELECTs in `WantsRepo.wants_status_map` (`huntarr/repos/wants.py:749`), using the same expression as `_api_row`.
-  - Frontend: render `idleBadge(w)` in `wantBadge` (`views/_want_drawer.js`).
-- **R3-4:** six overlay behaviours have no test.
-  - Change the reload test fixture to `{ ovl: 1e6, ovlPage: 0.5 }`.
-  - Add tests for these:
-    - navigate after a retired sheet's step-over;
-    - navigate after retiring under a pending Back;
-    - second teardown of a retired sheet keeps focus;
-    - no focus hand-back to a retired sheet;
-    - the palette's double-pick guard.
-- **R3-5:** some behaviours have no test:
+- **R3-1:** a status answer that names new open statuses redraws the view only once no sheet is open (`redrawIfStale`). If a render has since drawn the view afresh, it doesn't redraw at all.
+- **R3-3:** `wants_status_map` sends `active`, and `wantBadge` adds the idle badge. Artist and playlist views now say when nothing hunts a want.
+- **R3-4:** the sheet stack's retired-sheet, reload and double-pick paths have tests. The reload fixture carries another page's `ovlPage`.
+- **R3-5:** these behaviours have tests:
   - the idle badge when `active` is missing;
-  - Drop closing when nothing was dropped;
-  - Pause offered on a paused program;
-  - Clear on a paused program with nothing open.
-
-  Also, the paused-program test fixture should be `{ wanted: 4 }` (a paused program keeps its open wants).
-- **R3-6:** missing fields should fail closed.
-  - `idleBadge` only when `w.active === false`.
-  - YouTube Music only when `w.lossless_only === false`, at both sites. **Trap:** `wants_status_map` doesn't send `lossless_only` (R3-3 adds only `active`). Add it to both SELECTs first, or the artist and playlist drawers lose their YouTube Music buttons.
-  - The queue shouldn't fetch while `openStatuses()` is null: show "waiting for status…".
-- **R3-7:** use one `requestable(w)` predicate, `!w || isOpen(w.status) === false`, at the 7 request/Hunt sites (`_want_drawer.js`, `spotify.js`).
-- **R3-8:** use one "this job applies" check, `res.job.mode === "apply"`, shared by `startLibraryJob` and `confirmBeetsRun`.
-- **R3-9:** `passToast`'s failed branch says "Saved…" even when nothing was saved. Keep the action's own outcome, then add "No pass could be queued — see the logs".
-- **R3-10:** navigating from inside a sheet leaves a dead Back press. Write one overlay helper that closes all pushed sheets through history and then navigates. Use it in `navigate()`, links inside sheets, the palette and the menu.
-- **R3-11:** `app.js` (680 lines) is gathering domain policy. Move `store` and the open-status helpers into `core/status.js`, and move `passToast` out, so `app.js` is just the router and shell.
-- **Contract test:** add one test that checks the JS reads only fields the API sends. Cover:
-  - `active`, `lossless_only`, `open_statuses`, `dropped`
-  - `gapfill_paused` / `upgrade_paused`
-  - `pass_request`, `sync_ready` / `api_ready` / `creds_saved`
+  - the want drawer's Drop;
+  - a paused program's Pause, Resume and Clear. The fixture is `{ wanted: 4 }`.
+- **R3-6:** missing fields fail closed.
+  - The idle badge needs `active === false`.
+  - YouTube Music needs `lossless_only === false`.
+  - The queue shows "waiting for status…" until it knows the open statuses.
+  - Only full want rows (`/api/wants`, `/api/want`) carry `lossless_only`, and only the views built on them offer YouTube Music.
+- **R3-7:** every Request, Complete, Upgrade and Hunt site uses one `requestable(w)`. It is true for no want or a closed one, and stays false until the open statuses are known.
+- **R3-8:** a library job refreshes the facets when the server answers `job.mode === "apply"` (`followLibraryJob`). `startLibraryJob` and `confirmBeetsRun` share it.
+- **R3-9:** `passToast` keeps the action's own outcome and adds "No pass could be queued — see the logs".
+- **R3-10:** `leaveSheets` (`core/overlay.js`) steps history back over every open sheet, then navigates, so the new view's entry takes the sheets' place. `navigate()`, the palette, the phone menu and any in-app link inside a sheet all go through it.
+- **R3-11:** what `app.js` used to own now has its own modules, and views import them directly:
+  - `core/status.js`: the status store and the open-status helpers;
+  - `core/toast.js`: `toast` and `errToast`;
+  - `core/pass.js`: `passToast`.
+- **Contract test:** `tests/test_ui_reads_fields_the_api_sends.py` lists each field the UI relies on, the JS that reads it and the route that sends it.
+  - One test checks that each JS file still reads its field.
+  - One test checks, against a live server, that each route still sends its field.
 
 ## Known limitations (documented, not bugs to fix now)
 
