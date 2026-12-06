@@ -258,6 +258,25 @@ class WebSecurityTests(unittest.TestCase):
         )
         self.assertEqual(st6, 200)
 
+    def test_a_session_cookie_of_either_name_denies_a_sign_in_without_origin(self):
+        """G4: a sign-in POST without Origin or Sec-Fetch-Site passes only
+        when it carries no session cookie (a script, not a browser). The
+        pre-rename hunter_session cookie is still a session cookie, so a
+        stale one denies that pass as a stale huntarr_session does."""
+        self._setup_admin()
+        login = json.dumps({"username": "admin", "password": "correct-horse-99"}).encode()
+        for cookie, want in (
+            (None, 200),
+            ("huntarr_session=stale-token", 403),
+            ("hunter_session=stale-token", 403),
+        ):
+            with self.subTest(cookie=cookie):
+                headers = {"Content-Type": "application/json"}
+                if cookie:
+                    headers["Cookie"] = cookie
+                st, _h, _d = _http_req(self.port, "POST", "/api/auth/login", body=login, headers=headers)
+                self.assertEqual(st, want, f"G4: a sign-in with cookie {cookie} and no Origin")
+
     def test_origin_on_another_port_is_cross_origin(self):
         """A-29: an Origin naming this host on another port (another app on
         the NAS) is refused; without Sec-Fetch-Site the port is the only

@@ -29,6 +29,7 @@ ROLES = ("viewer", "operator", "admin")
 _RANK = {r: i for i, r in enumerate(ROLES)}
 
 SESSION_COOKIE = "huntarr_session"
+_LEGACY_SESSION_COOKIE = "hunter_session"  # its name before the rename, still honoured
 SESSION_TTL = 12 * 3600            # plain login
 SESSION_TTL_REMEMBER = 30 * 86_400  # "remember me"
 SESSION_TOUCH_EVERY = 300           # write last_seen at most this often
@@ -206,6 +207,13 @@ def parse_cookies(header: str) -> dict[str, str]:
         if k:
             out[k] = v
     return out
+
+
+def session_token(cookie_header: str) -> str:
+    """The session token a Cookie header carries, under SESSION_COOKIE or
+    its pre-rename name; "" if none."""
+    cookies = parse_cookies(cookie_header)
+    return cookies.get(SESSION_COOKIE, "") or cookies.get(_LEGACY_SESSION_COOKIE, "")
 
 
 def session_cookie(
@@ -750,6 +758,7 @@ __all__ = [
     "needs_rehash",
     "parse_cookies",
     "session_cookie",
+    "session_token",
     "token_principal",
     "verify_password",
 ]

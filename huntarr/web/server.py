@@ -226,18 +226,18 @@ class _Handler(BaseHTTPRequestHandler):
         method: str,
         path: str,
         query: dict[str, list[str]],
-        cookies: dict[str, str],
+        session: str,
         ip: str,
         auth: Auth,
     ) -> tuple[Principal | None, bool]:
-        """Returns ``(principal, token_locked_out)``."""
+        """Returns ``(principal, token_locked_out)``; *session* is the session
+        cookie's token ("" if none)."""
         tok = self._token_supplied(method, path, query)
         if tok:
             matched, locked = throttle.verify_ui_token(ip, tok, cfg.ui_token)
             return (authmod.token_principal() if matched else None), locked
-        raw = cookies.get(authmod.SESSION_COOKIE, "") or cookies.get("hunter_session", "")
-        if raw:
-            return auth.principal_for_token(raw, ip=ip), False
+        if session:
+            return auth.principal_for_token(session, ip=ip), False
         return None, False
 
     def _authorize(
@@ -254,10 +254,10 @@ class _Handler(BaseHTTPRequestHandler):
         required password change. A refusal is counted, not written as a row:
         it costs the sender nothing to repeat."""
         action = f"{method} {path}"
-        cookies = authmod.parse_cookies(self.headers.get("Cookie", ""))
+        session = authmod.session_token(self.headers.get("Cookie", ""))
         with Auth(cfg.state_db, session_lifetime=cfg.session_lifetime) as auth:
             user, tok_locked = self._principal(
-                cfg, method, path, query, cookies, who.client_ip, auth
+                cfg, method, path, query, session, who.client_ip, auth
             )
             if tok_locked:
                 auth.audit.note_refusal("ui-token 429")
@@ -265,8 +265,7 @@ class _Handler(BaseHTTPRequestHandler):
             if method == "POST" and (
                 (user is not None and user.via == "cookie") or path in _CSRF_CHECKED_PUBLIC
             ):
-                has_cookie = bool(cookies.get(authmod.SESSION_COOKIE))
-                allow_absent = user is None and not has_cookie and path in _CSRF_CHECKED_PUBLIC
+                allow_absent = user is None and not session and path in _CSRF_CHECKED_PUBLIC
                 if not same_origin(self.headers, who, allow_absent=allow_absent):
                     if user is None:
                         auth.audit.note_refusal("cross-origin refused")
