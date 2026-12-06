@@ -164,7 +164,7 @@ def _prowlarr_fallback(
                 best.size >> 20,
                 best.lossless,
             )
-            state.bump_backoff(want.id, max(cfg.interval * 2, 3600), count_attempt=False)
+            state.bump_backoff(want, max(cfg.interval * 2, 3600), count_attempt=False)
             return "would_grab"
         for rel in ranked[:2]:
             if not state.claim_hunted(want.id, *rel.key):
@@ -243,7 +243,7 @@ def _ytmusic_fallback(
             best.score,
             best.playlist_id,
         )
-        state.bump_backoff(want.id, max(cfg.interval * 2, 3600), count_attempt=False)
+        state.bump_backoff(want, max(cfg.interval * 2, 3600), count_attempt=False)
         return "would_grab"
 
     # Claimed under the playlist id; the landed folder is known only after the download.
@@ -573,7 +573,7 @@ def hunt(
 
         if not ranked:
             state.bump_backoff(
-                want.id,
+                want,
                 _backoff(cfg, domain.counted_misses(want.search_misses, want.window_misses) + 1),
                 count_attempt=apply and not yt_untried,
             )
@@ -595,7 +595,7 @@ def hunt(
                 best.username,
                 best.audio_count,
             )
-            state.bump_backoff(want.id, max(cfg.interval * 2, 3600), count_attempt=False)
+            state.bump_backoff(want, max(cfg.interval * 2, 3600), count_attempt=False)
             stats["would_grab"] += 1
             continue
 
@@ -631,7 +631,7 @@ def hunt(
             break
         else:
             state.bump_backoff(
-                want.id,
+                want,
                 _backoff(cfg, want.attempts + 1),
                 count_attempt=False,
             )
