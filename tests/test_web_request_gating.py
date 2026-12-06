@@ -365,31 +365,34 @@ class AuditFailureTests(_WithUsers):
 
 class UiTokenThrottleTests(_WithUsers):
     def test_concurrent_wrong_tokens_cannot_exceed_the_threshold(self) -> None:
-        """SEC-2: a UI-token attempt is checked and charged in one atomic step
-        (A-09: throttle.verify_ui_token), so concurrent guesses cannot overshoot."""
+        """SEC-2, A-29: a UI-token attempt is checked, compared and charged in
+        one atomic step (A-09: throttle.verify_ui_token), so concurrent guesses
+        cannot overshoot. Each comparison waits (up to 0.3 s) for every guess
+        to reach one: atomic, they arrive one at a time and the lock stops all
+        past the limit; with the check apart from the charge, all n arrive."""
         n = throttle.LOCKOUT_AFTER + 4
-        real_compare = authmod.hmac.compare_digest
+        real_compare = throttle.hmac.compare_digest
         expected = self.cfg.ui_token.encode()
-        lock = threading.Lock()
+        arrived = threading.Condition()
         state = {"compared": 0}
         codes: list[int] = []
-        start = threading.Barrier(n)
 
         def counted_compare(a, b):
             if b == expected:
-                with lock:
+                with arrived:
                     state["compared"] += 1
+                    arrived.notify_all()
+                    arrived.wait_for(lambda: state["compared"] >= n, timeout=0.3)
             return real_compare(a, b)
 
         def guess() -> None:
-            start.wait(5)
             st, _h, _d = _http_req(
                 self.port, "GET", "/api/transfers", headers={"X-Huntarr-Token": "wrong-token-00"}
             )
-            with lock:
+            with arrived:
                 codes.append(st)
 
-        with mock.patch.object(authmod.hmac, "compare_digest", side_effect=counted_compare):
+        with mock.patch.object(throttle.hmac, "compare_digest", side_effect=counted_compare):
             threads = [threading.Thread(target=guess) for _ in range(n)]
             for t in threads:
                 t.start()

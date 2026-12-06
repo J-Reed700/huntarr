@@ -258,6 +258,24 @@ class WebSecurityTests(unittest.TestCase):
         )
         self.assertEqual(st6, 200)
 
+    def test_origin_on_another_port_is_cross_origin(self):
+        """A-29: an Origin naming this host on another port (another app on
+        the NAS) is refused; without Sec-Fetch-Site the port is the only
+        thing that tells them apart."""
+        cookie = self._setup_admin()
+        st, _h, _d = _http_req(
+            self.port,
+            "POST",
+            "/api/auth/logout_all",
+            body=b"{}",
+            headers={
+                "Content-Type": "application/json",
+                "Cookie": cookie,
+                "Origin": f"http://127.0.0.1:{self.port + 1}",
+            },
+        )
+        self.assertEqual(st, 403, "A-29: an Origin on another port passed as same-origin")
+
     def test_must_change_pw_blocks_get_and_post_except_allowlist(self):
         admin_cookie = self._setup_admin()
         st, _h, _d = _http_req(
