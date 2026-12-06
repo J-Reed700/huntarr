@@ -43,6 +43,7 @@ _GRAB_RECORDED = (
 _HUNT_COUNTERS = ("attempts", "search_misses", "window_misses")
 _EXHAUSTED = "status='exhausted'"
 _NOT_WANTED = "status<>'wanted'"
+_NOT_BROWSE = f"substr(spotify_album_id, 1, {len(domain.BROWSE_KEY_PREFIX)}) <> '{domain.BROWSE_KEY_PREFIX}'"
 _ID_BY_KEY = (
     "SELECT id FROM wants WHERE spotify_album_id = ?"
     " UNION ALL SELECT want_id FROM want_aliases WHERE key = ? LIMIT 1"
@@ -335,7 +336,8 @@ class WantsRepo:
     def eligible_for_hunt(self, limit: int) -> list[Want]:
         """Due wants that a source hunts, in hunt order (drop window, then the most urgent
         active source, then priority), one per album (ACQ-3): a want for an album already
-        grabbed, or due earlier in the order, waits. Read ``limit`` rows a page."""
+        grabbed, or due earlier in the order, waits. A Discover download's want is never
+        hunted. Read ``limit`` rows a page."""
         now = int(time.time())
         taken = [
             _row_identity(r)
@@ -351,7 +353,7 @@ class WantsRepo:
             rows = self._db.execute(
                 f"{_WANTS} WHERE status='wanted'"
                 " AND (next_attempt_ts <= ? OR drop_window_until > ?)"
-                f" AND {ACTIVE_WANT_SQL}"
+                f" AND {ACTIVE_WANT_SQL} AND {_NOT_BROWSE}"
                 f" ORDER BY CASE WHEN drop_window_until > ? THEN -1 ELSE {HUNT_RANK_SQL} END,"
                 " priority, created_ts, id LIMIT ? OFFSET ?",
                 (now, now, now, limit, offset),

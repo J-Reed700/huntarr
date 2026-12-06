@@ -367,9 +367,18 @@ def extract_year(date_str: str | None) -> int:
     return int(s[:4]) if len(s) >= 4 and s[:4].isdigit() else 0
 
 
+# A Discover download's want: one peer's folder, tracked until its transfer ends and
+# never hunted, since its name is a folder's, not an album's.
+BROWSE_KEY_PREFIX = "browse:"
+
 # Keys of wants bound to one beets album or one browse download: never merged with
 # another want for the same album.
-_BOUND_KEY_PREFIXES = ("upgrade:", "gapfill:", "recovery:", "browse:")
+_BOUND_KEY_PREFIXES = ("upgrade:", "gapfill:", "recovery:", BROWSE_KEY_PREFIX)
+
+
+def browse_key(username: str, leaf: str) -> str:
+    """The want key of a Discover download of *leaf* from *username*."""
+    return f"{BROWSE_KEY_PREFIX}{username}:{leaf[:80]}"
 
 
 def extract_rgid_from_key(key: str | None) -> str | None:
@@ -617,7 +626,9 @@ __all__ = [
     "atomic_write_json",
     "atomic_write_text",
     "blocklist_norm",
+    "BROWSE_KEY_PREFIX",
     "bound_kind",
+    "browse_key",
     "chunked",
     "compile_playlist_exclude",
     "container_to_host_path",
