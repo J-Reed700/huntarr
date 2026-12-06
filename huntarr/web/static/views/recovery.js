@@ -3,19 +3,19 @@
    handful, or take everything that matches the filter. A re-request is
    album-shaped because that is what Soulseek serves, but selection stays
    per-track so you can see exactly what was lost. */
-import { api, h, mount, fmt, toast, action, confirm, busy, sel, setQuery, qs, can } from "../app.js";
+import { api, h, mount, fmt, toast, action, confirm, busy, sel, setQuery, qs, can, passToast } from "../app.js";
 import { openAlbum, openTrack, debouncedInput } from "./_shared.js";
 
 const SORTS = [["artist", "Artist · album · track"], ["album", "Album"], ["title", "Title"],
                ["added", "Recently added first"], ["size", "Largest first"]];
 
 export default {
-  async render(root, r) {
+  async render(root, r, scope) {
     const state = { q: r.q.q || "", sort: r.q.sort || "artist", fmt: r.q.fmt || "",
                     artist: r.q.artist || "", album_id: +(r.q.album_id || 0),
                     offset: 0, limit: 100 };
     const head = h("div", {}), filterHost = h("div", { class: "facets" }), body = h("div", {});
-    const searchInp = debouncedInput({
+    const searchInp = debouncedInput(scope, {
       placeholder: "Search artist, album or title",
       value: state.q,
       delay: 320,
@@ -35,7 +35,7 @@ export default {
     const requeue = async (payload) => {
       const r2 = await api("/api/recovery/requeue", payload);
       if (r2.returned) toast(`${fmt.num(r2.returned)} of those files are back on disk — skipped`, "warn", 5000);
-      if (r2.queued) toast(`Queued ${fmt.num(r2.queued)} album${r2.queued === 1 ? "" : "s"} covering ${fmt.num(r2.tracks || 0)} track${r2.tracks === 1 ? "" : "s"}`, "ok", 5000);
+      if (r2.queued) passToast(`Queued ${fmt.num(r2.queued)} album${r2.queued === 1 ? "" : "s"} covering ${fmt.num(r2.tracks || 0)} track${r2.tracks === 1 ? "" : "s"}`, r2);
       else if (!r2.returned) toast(r2.note || "Nothing queued — already wanted or blocked", "warn", 5000);
       sel.clear();
       await load();
@@ -159,8 +159,8 @@ export default {
       if (!res) mount(body, h("div", { class: "skel" }, h("div"), h("div"), h("div")));
       let next;
       try { next = await api("/api/recovery" + qs({ ...params(), offset: state.offset, limit: state.limit, refresh: refresh ? 1 : "" })); }
-      catch (e) { if (myGen === loadGen && root.isConnected) mount(body, h("div", { class: "notice bad" }, e.message)); return; }
-      if (myGen !== loadGen || !root.isConnected) return;
+      catch (e) { if (myGen === loadGen && scope.alive()) mount(body, h("div", { class: "notice bad" }, e.message)); return; }
+      if (myGen !== loadGen || !scope.alive()) return;
       res = next;
       paintHead();
       paintFilterControls();
