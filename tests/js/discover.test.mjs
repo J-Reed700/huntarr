@@ -77,6 +77,10 @@ test("R2-6: adding a want words the pass as the server's pass_request says", asy
   t = await add();
   assert.equal(t.textContent, "Want added", "R2-6: no pass was needed, so the toast says nothing about one");
   assert.ok(t.classList.contains("ok"));
+  pass = "started";
+  t = await add();
+  assert.equal(t.textContent, "Want added", "R2-6: a pass the route ran itself is shown by its job drawer, so the toast adds nothing");
+  assert.ok(t.classList.contains("ok"));
 });
 
 test("UI-12: searching from the manual tab keeps the manual form's typed fields", async () => {
