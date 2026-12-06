@@ -8,11 +8,17 @@ const NOT_CONNECTED = { sync_ready: false, api_ready: false, creds_saved: false,
 // the rest of /api/settings, as far as the System tab reads it
 const SYSTEM = { ytmusic: {}, slskd: {}, navidrome: {}, prowlarr: {}, audiomuse: {}, webhook: false, console: false, paths: {} };
 let b, settingsDown = false, spotify = NOT_CONNECTED;
+// /api/automation, as far as the Automation tab reads it, with the Gap-fill program as `gapfill` and `paused`
+let gapfill = {}, paused = false;
+const AUTOMATION = () => ({ apply: false, settings: {}, limits: {}, readonly: {}, programs: {
+  gapfill, gapfill_candidates: 5, gapfill_paused: paused, upgrade: {}, upgrade_candidates: 0, upgrade_paused: false,
+  release_watch: { followed: 0, check_hours: 24 }, playlist_hunts: 0, spotify_sync: { connected: false, want_sources: [] }, prowlarr: { configured: false }, ytmusic: {} } });
 before(async () => {
   b = await bootApp({ hash: "#/settings?tab=spotify", routes: {
     "/api/settings": () => (settingsDown ? reply(500, { error: "settings unavailable" }) : { ...SYSTEM, spotify }),
     "/api/spotify/spdc": () => ({ sync_ready: true, api_ready: true, user: "listener", pass_request: "queued" }),
     "/api/backups": () => ({ state_db_size: 0, beets_db_size: 0, huntarr: [], beets: [] }),
+    "/api/automation": () => AUTOMATION(),
   } });
 });
 const spdcField = () => until(() => b.$$("#view input").find((i) => i.placeholder === "sp_dc cookie value"), { what: "sp_dc field" });
@@ -132,4 +138,57 @@ test("X7: the System tab's Spotify row is green only when sync is ready", async 
   r = await openTab("system", { sync_ready: true, api_ready: true, cookie_auth: true }, row);
   assert.ok(r.querySelector(".dot").classList.contains("ok"));
   assert.equal(r.querySelector(".st").textContent, "sp_dc cookie");
+});
+
+// Opens the Automation tab afresh with the Gap-fill program as given, and returns its card.
+async function gapfillCard(counts, isPaused) {
+  gapfill = counts; paused = isPaused;
+  const n = b.calls("/api/automation").length;
+  await b.navigate(`#/settings?tab=automation&x8=${n}`);
+  return until(() => b.calls("/api/automation").length > n && b.$$("#view .card").find((c) => c.querySelector("h3")?.textContent === "Gap-fill"), { what: "the Gap-fill card" });
+}
+const badgeOf = (card) => card.querySelector(".badge")?.textContent;
+const toasts = () => b.$$("#toasts .toast");
+async function clickForToast(btn) {
+  const n = toasts().length;
+  btn.click();
+  return (await until(() => toasts().length > n && toasts().at(-1), { what: "the toast" })).textContent;
+}
+
+test("X8: a paused program offers Resume, not Pause, even with nothing open", async () => {
+  const card = await gapfillCard({ done: 3 }, true);
+  assert.equal(badgeOf(card), "paused", "X8: paused is the server's flag; pausing leaves no count behind");
+  assert.ok(b.button("Resume", card), "X8: a paused program can be resumed whatever its counts");
+  assert.ok(!b.button("Pause", card));
+});
+
+test("X8: a program with open wants that is not paused offers Pause, not Resume", async () => {
+  const card = await gapfillCard({ wanted: 2, exhausted: 1, skipped: 4 }, false);
+  assert.equal(badgeOf(card), "3 open", "X8: open is every status status.open_statuses names");
+  assert.ok(b.button("Pause", card));
+  assert.ok(!b.button("Resume", card), "X8: skipped wants are not a paused program");
+  assert.match(card.textContent, /4 skipped/);
+});
+
+test("X8: Pause and Resume say what the server answered in paused and resumed", async () => {
+  b.route("/api/automation/program", (url, body) => (body.action === "pause" ? { paused: 2 } : { resumed: 2 }));
+  let card = await gapfillCard({ wanted: 2 }, false);
+  assert.equal(await clickForToast(b.button("Pause", card)), "Paused gapfill: 2 wants idle");
+  card = await gapfillCard({ wanted: 2 }, true);
+  assert.equal(await clickForToast(b.button("Resume", card)), "Resumed gapfill: 2 wants back in the queue");
+});
+
+test("X8: a program's Clear says the shared Clear text, and a cleared program is no longer paused", async () => {
+  const { CLEAR_SOURCE_EFFECT } = await b.import("_shared.js");
+  const card = await gapfillCard({ wanted: 1 }, true);
+  b.button("Clear", card).click();
+  const dialog = await until(() => b.$("#modal-host .modal"), { what: "the Clear confirm" });
+  assert.equal(dialog.querySelector("p.hint").textContent, CLEAR_SOURCE_EFFECT, "X8: every Clear says what Clear does in the one shared text");
+  b.$$("#modal-host .modal input").forEach((i) => b.input(i, "gapfill"));
+  b.route("/api/automation/program", () => { gapfill = { skipped: 1 }; paused = false; return { cleared: 1 }; });
+  const loads = b.calls("/api/automation").length;
+  assert.equal(await clickForToast(b.button("Clear", dialog)), "1 wants skipped");
+  const after = await until(() => b.calls("/api/automation").length > loads
+    && b.$$("#view .card").find((c) => c.querySelector("h3")?.textContent === "Gap-fill" && !b.button("Resume", c)), { what: "X8: the card reloaded out of the paused state" });
+  assert.ok(badgeOf(after) !== "paused");
 });
