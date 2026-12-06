@@ -215,6 +215,7 @@ class _Handler(BaseHTTPRequestHandler):
         method: str,
         path: str,
         query: dict[str, list[str]],
+        cookies: dict[str, str],
         ip: str,
         auth: Auth,
     ) -> tuple[Principal | None, bool]:
@@ -222,7 +223,6 @@ class _Handler(BaseHTTPRequestHandler):
         tok = self._token_supplied(method, path, query)
         if tok:
             return authmod.verify_ui_token(ip, tok, cfg.ui_token)
-        cookies = authmod.parse_cookies(self.headers.get("Cookie", ""))
         raw = cookies.get(authmod.SESSION_COOKIE, "") or cookies.get("hunter_session", "")
         if raw:
             return auth.principal_for_token(raw, ip=ip), False
@@ -241,19 +241,18 @@ class _Handler(BaseHTTPRequestHandler):
         lockout, cross-origin POST, setup or sign-in required, role, or a
         required password change."""
         action, target = f"{method} {path}", _sanitize_path(self.path)
+        cookies = authmod.parse_cookies(self.headers.get("Cookie", ""))
         with Auth(cfg.state_db, session_lifetime=cfg.session_lifetime) as auth:
-            user, tok_locked = self._principal(cfg, method, path, query, who.client_ip, auth)
+            user, tok_locked = self._principal(
+                cfg, method, path, query, cookies, who.client_ip, auth
+            )
             if tok_locked:
                 auth.note_refusal("ui-token 429")
                 return None, Ctx.error(429, "too many invalid token attempts")
             if method == "POST" and (
                 (user is not None and user.via == "cookie") or path in _CSRF_CHECKED_PUBLIC
             ):
-                has_cookie = bool(
-                    authmod.parse_cookies(self.headers.get("Cookie", "")).get(
-                        authmod.SESSION_COOKIE
-                    )
-                )
+                has_cookie = bool(cookies.get(authmod.SESSION_COOKIE))
                 allow_absent = user is None and not has_cookie and path in _CSRF_CHECKED_PUBLIC
                 if not same_origin(self.headers, who, allow_absent=allow_absent):
                     if user is None:
