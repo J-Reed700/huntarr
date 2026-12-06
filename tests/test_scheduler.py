@@ -17,6 +17,7 @@ def _make_cfg(tmp: Path) -> HuntarrConfig:
     return HuntarrConfig(
         spotify_client_id="",
         spotify_client_secret="",
+        spotify_creds_saved=False,
         token_file=tmp / "tok.json",
         want_sources=("saved_albums",),
         playlist_exclude="",
