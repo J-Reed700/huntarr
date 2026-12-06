@@ -1,7 +1,12 @@
-/* huntarr — app core: API client, DOM builder, hash router, view lifecycle,
-   polling, overlays (drawer / modal / toast / palette), selection bar. */
+/* huntarr — app shell: API client, DOM builder, hash router, view lifecycle,
+   status polling, sheets (drawer / modal / palette), selection bar. What the
+   shell shares with views without owning (the sheet stack, the status store
+   and what it says about wants, toasts, pass wording) lives in core/. */
 import { createScope } from "./core/scope.js";
 import { overlayOpen, overlayClose, topOverlay, closeAllOverlays, leaveSheets, focusables, trapFocus } from "./core/overlay.js";
+import { store, openStatuses, openCount } from "./core/status.js";
+import { toast, errToast } from "./core/toast.js";
+import { passToast } from "./core/pass.js";
 
 // ---------- API + session ----------
 // Who am I. Filled by boot() from /api/auth/me; every 401 re-opens the gate.
@@ -163,28 +168,6 @@ export const fmt = {
   date(ts) { if (!ts) return "—"; return new Date(ts * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" }); },
   datetime(ts) { if (!ts) return "—"; return new Date(ts * 1000).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }); },
 };
-
-// ---------- toast ----------
-export function toast(msg, kind = "", ms = 3200) {
-  const el = h("div", { class: "toast " + kind }, msg);
-  $("#toasts").appendChild(el);
-  setTimeout(() => { el.style.opacity = "0"; el.style.transition = "opacity .25s"; setTimeout(() => el.remove(), 260); }, ms);
-}
-export function errToast(e) { toast(e?.message || String(e), "bad", 5000); }
-
-// Every route that can ask the hunt loop for a pass answers pass_request:
-// "queued", "failed" (the request could not be recorded), "not_needed", or
-// "started" (the route ran the pass itself as the job it returns, whose drawer
-// is the feedback, so the toast adds nothing about passes).
-// `done` says what the action did ("" when the pass is all it asked for) and
-// shows in `kind`; `r` is the response, or the responses of a batch sent one
-// request at a time, whose worst answer stands for the batch.
-export function passToast(done, r, kind = "ok") {
-  const pass = [r].flat().map((x) => x?.pass_request);
-  if (pass.includes("failed")) toast([done, "No pass could be queued — see the logs"].filter(Boolean).join(". "), "warn", 6000);
-  else if (pass.includes("queued")) toast([done, "A pass is queued"].filter(Boolean).join(". "), kind);
-  else if (done) toast(done, kind);
-}
 
 // busy button helper
 export async function busy(btn, promise) {
@@ -369,29 +352,6 @@ let viewScope = createScope();
 // gate disposes it and starts a fresh one.
 let sessionWork = createScope();
 export const sessionScope = () => sessionWork;
-let _readyResolve;
-export const store = {
-  status: null, listeners: new Set(),
-  // resolves after the first /api/status answer (or 1.5 s) so views never read status before it exists
-  ready: null,
-  resetReady() { this.ready = new Promise((res) => { _readyResolve = res; setTimeout(res, 1500); }); },
-  on(fn) { this.listeners.add(fn); return () => this.listeners.delete(fn); },
-  emit() { this.listeners.forEach(f => { try { f(this.status); } catch {} }); },
-};
-store.resetReady();
-
-// Which want statuses are open (still wanted) is the server's call, sent as
-// status.open_statuses. Until a status answer names them nobody knows, and
-// these answer null: callers leave out whatever depends on the answer (so
-// "not open" is `isOpen(s) === false`), never a guessed list.
-export const openStatuses = () => store.status?.open_statuses || null;
-export const isOpen = (status) => openStatuses()?.includes(status) ?? null;
-export const openCount = (counts) => openStatuses()?.reduce((n, s) => n + (counts?.[s] || 0), 0) ?? null;
-// An album can be asked for (Request, Complete, Upgrade, Hunt) when it has no
-// want or a closed one: the server reopens a closed want it is asked for
-// again. Unknown until the open statuses are, like isOpen.
-export const requestable = (w) => isOpen(w?.status) === false;
-
 const safeDecode = (s) => { try { return decodeURIComponent(s); } catch { return s; } };
 export function route() {
   const hash = location.hash.replace(/^#\/?/, "");
@@ -548,9 +508,9 @@ document.addEventListener("keydown", (e) => {
 // ---------- status pill + heartbeat ----------
 let statusTimer = null;
 async function refreshStatus() {
-  if (gateEl || session.me?.must_change_pw) { _readyResolve(); return; }
-  try { store.status = await api("/api/status"); } catch (e) { if (e.status !== 401 && e.status !== 403) console.warn(e); _readyResolve(); return; }
-  _readyResolve();
+  if (gateEl || session.me?.must_change_pw) { store.markReady(); return; }
+  try { store.status = await api("/api/status"); } catch (e) { if (e.status !== 401 && e.status !== 403) console.warn(e); store.markReady(); return; }
+  store.markReady();
   const s = store.status;
   const c = s.counts || {};
   const open = openCount(c);

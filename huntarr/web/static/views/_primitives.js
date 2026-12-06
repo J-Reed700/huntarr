@@ -1,5 +1,7 @@
 /* Shared UI primitives, badges, tabs, inputs, and job-waiter helper. */
-import { api, h, clear, mount, fmt, toast, confirm, artUrl, libArtUrl, sel, setQuery, loadError, sessionScope, isOpen } from "../app.js";
+import { api, h, clear, mount, fmt, confirm, artUrl, libArtUrl, sel, setQuery, loadError, sessionScope } from "../app.js";
+import { isOpen } from "../core/status.js";
+import { toast } from "../core/toast.js";
 import { invalidateFacetCache } from "./_filters.js";
 
 export const quoteArg = (a) => (a === "" || /[\s"'\\]/.test(a)) ? JSON.stringify(a) : a;

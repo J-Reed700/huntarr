@@ -11,6 +11,7 @@ const SHELL_IDS = ["sidebar", "nav", "side-status", "main", "topbar", "crumbs", 
 export const APP_URL = new URL("../../../huntarr/web/static/app.js", import.meta.url).href;
 export const VIEWS_URL = new URL("../../../huntarr/web/static/views/", import.meta.url).href;
 const OVERLAY_URL = new URL("../../../huntarr/web/static/core/overlay.js", import.meta.url).href;
+const STATUS_URL = new URL("../../../huntarr/web/static/core/status.js", import.meta.url).href;
 
 export const ADMIN = { username: "admin1", display: "Admin", role: "admin", must_change_pw: false };
 export const STATUS = { counts: {}, open_statuses: ["wanted", "grabbed", "exhausted"], heartbeat: null, interval: 60, apply: false, jobs_running: 0, jobs: [], console: true, storage: null, spotify: null };
@@ -170,7 +171,7 @@ export async function bootApp({ hash = "#/dashboard", routes = {}, storage = {},
 
   const mod = await import(APP_URL);
   const browser = {
-    app: mod, overlay: await import(OVERLAY_URL), document, window, location, history, localStorage, requests,
+    app: mod, overlay: await import(OVERLAY_URL), status: await import(STATUS_URL), document, window, location, history, localStorage, requests,
     route(path, handler) { table[path] = handler; },
     /** Requests to `path`, optionally only those made after index `since`. */
     calls(path, since = 0) { return requests.slice(since).filter((r) => r.path === path); },

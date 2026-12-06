@@ -1,4 +1,6 @@
-import { api, h, mount, fmt, toast, action, busy, navigate, link, cover, artUrl, sel, qs, can, route, passToast } from "../app.js";
+import { api, h, mount, fmt, action, busy, navigate, link, cover, artUrl, sel, qs, can, route } from "../app.js";
+import { toast } from "../core/toast.js";
+import { passToast } from "../core/pass.js";
 import { openMbArtist, requestBtn, ownedOrWant, removeDialog, blockButton, queueDownload, createTabs } from "./_shared.js";
 import { facetBar, facetParams, groupView, applyGroupPick, selectAllButton, FACET_KEYS } from "./_filters.js";
 
