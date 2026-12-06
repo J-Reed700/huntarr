@@ -131,6 +131,27 @@ class HeaderBlockLimitTests(_WithUsers):
         )
         self.assertTrue(closed)
 
+    def test_header_values_are_padded_by_spaces_and_tabs_only(self) -> None:
+        """A-32: only spaces and tabs pad a header value (RFC 9110 OWS). A
+        Content-Length padded with a no-break space or a vertical tab is not a
+        length, and a Transfer-Encoding of one is not absent."""
+        for head, status in (
+            (b"Content-Length: \xa02", b"400"),
+            (b"Content-Length: 2\x0b", b"400"),
+            (b"Transfer-Encoding: \xa0", b"411"),
+        ):
+            with self.subTest(head=head):
+                got, closed = _exchange(
+                    self.port,
+                    b"POST /api/auth/login HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                    b"Content-Type: application/json\r\n" + head + b"\r\n\r\n{}",
+                )
+                self.assertTrue(
+                    got.startswith(b"HTTP/1.1 " + status),
+                    f"A-32: {head!r} was read as padding: {got[:60]!r}",
+                )
+                self.assertTrue(closed)
+
     def test_content_length_past_any_limit_is_413(self) -> None:
         """A-20: a Content-Length longer than any accepted size (5000 digits,
         past int()'s own limit) is 413 and a close."""
