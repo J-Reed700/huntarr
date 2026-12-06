@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import libops
+from huntarr import removal_plan
 from huntarr.helpers import library_remove
 from huntarr.helpers.library_remove import HUGE
 from tests.library_fixture import BeetsLibrary
@@ -24,7 +24,7 @@ class RemovalPlanTests(unittest.TestCase):
         self._td.cleanup()
 
     def _plan(self, artists: list = (), album_ids: list = (), item_ids: list = ()) -> dict:
-        return libops.removal_plan(self.cfg, list(artists), list(album_ids), list(item_ids))
+        return removal_plan.build(self.cfg, list(artists), list(album_ids), list(item_ids))
 
     def _album(self, artist: str, name: str, tracks: int, *, year: int = 2020, rgid: str = "") -> tuple[int, list[int]]:
         aid = self.lib.add_album(artist, name)

@@ -19,15 +19,18 @@ from huntarr import (
     beetcmd,
     beetsops,
     blocklist,
+    blocklist_admin,
     config,
     db,
     jobs,
-    libops,
     libquery,
     library,
     notify,
     pipeline,
     recovery,
+    removal_helper,
+    removal_runs,
+    removal_saga,
     state,
 )
 from huntarr.web import common, start_ui
@@ -417,10 +420,10 @@ class JobsAndLibopsRegressions(unittest.TestCase):
             st = state.HuntarrState(cfg.state_db)
             try:
                 st.upsert_want("k1", "BlockMe", "Alb", 2020, 8, "manual", cfg=cfg)
-                note = libops._park_note("j_fail")
+                note = removal_saga._park_note("j_fail")
                 st.park_wants(["BlockMe"], [], note)
-                with mock.patch.object(libops, "job_result", return_value={"ok": False, "error": "disk full"}):
-                    libops._finish_removal(
+                with mock.patch.object(removal_helper, "job_result", return_value={"ok": False, "error": "disk full"}):
+                    removal_saga._finish_removal(
                         FakeJobs(cfg),
                         {"id": "j_fail", "status": "ok", "exit_code": 0},
                         {"op": "remove", "artists": ["BlockMe"], "block": True, "side": {"drop_wants": True, "artists": ["BlockMe"]}},
@@ -731,7 +734,7 @@ class BundledStandaloneHelpersRegressions(unittest.TestCase):
 
             no_docker = mock.MagicMock()
             no_docker.available = False
-            res = libops.blocklist_edit(
+            res = blocklist_admin.edit(
                 cfg, no_docker, add=["The Beatles", "beatles", "Radiohead"], remove=[]
             )
             self.assertTrue(res["ok"], res)
@@ -741,7 +744,7 @@ class BundledStandaloneHelpersRegressions(unittest.TestCase):
             self.assertTrue(blocklist.is_blocked("Beatles", cfg))
             self.assertTrue((root / "state" / "artist_blocklist.txt").is_file())
 
-            res2 = libops.blocklist_edit(cfg, no_docker, add=[], remove=["beatles", "Nobody"])
+            res2 = blocklist_admin.edit(cfg, no_docker, add=[], remove=["beatles", "Nobody"])
             self.assertTrue(res2["ok"], res2)
             self.assertEqual(res2["removed"], ["beatles"])
             self.assertEqual(res2["missing"], ["Nobody"])
@@ -802,7 +805,7 @@ class BundledStandaloneHelpersRegressions(unittest.TestCase):
             )
 
             def run_bundled(extra_args: list[str]) -> tuple[int, dict]:
-                argv, env = libops._removal_exec_spec(cfg, ["--db", str(db_path), *extra_args])
+                argv, env = removal_helper.exec_spec(cfg, ["--db", str(db_path), *extra_args])
                 self.assertIn("_HUNTARR_HELPER_B64", env)
                 proc = subprocess.run(
                     argv,
@@ -811,7 +814,7 @@ class BundledStandaloneHelpersRegressions(unittest.TestCase):
                     text=True,
                     check=False,
                 )
-                parsed = libops._parse_result_json(proc.stdout)
+                parsed = removal_helper._parse_result_json(proc.stdout)
                 self.assertIsNotNone(parsed, f"stdout={proc.stdout!r} stderr={proc.stderr!r}")
                 return proc.returncode, parsed
 
@@ -832,12 +835,12 @@ class BundledStandaloneHelpersRegressions(unittest.TestCase):
             self.assertFalse(nfo_path.exists())
             self.assertFalse(album_dir.exists())
 
-            # Manifest readable by libops.removals()
-            runs = libops.removals(cfg)
+            # Manifest readable by removal_runs.removals()
+            runs = removal_runs.removals(cfg)
             self.assertEqual(len(runs), 1)
             run_id = runs[0]["id"]
             self.assertEqual(runs[0]["job_id"], "j_test_1")
-            detail = libops.removal(cfg, run_id)
+            detail = removal_runs.removal(cfg, run_id)
             self.assertIsNotNone(detail)
 
             # DB rows removed
@@ -872,7 +875,7 @@ class BundledStandaloneHelpersRegressions(unittest.TestCase):
             finally:
                 c.close()
 
-            self.assertTrue(libops.removal(cfg, run_id)["undone_ts"])
+            self.assertTrue(removal_runs.removal(cfg, run_id)["undone_ts"])
 
 
 if __name__ == "__main__":

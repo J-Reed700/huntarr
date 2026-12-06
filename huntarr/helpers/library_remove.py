@@ -23,7 +23,7 @@ Python stdlib, optional `beets` config auto-discovery):
      `undone_ts` is stamped only once everything recorded is back.
 
 Emits progress lines (`[i/n] ...`) and a final `RESULT {json}` line parsed by
-`huntarr.libops`.
+`huntarr.removal_helper`.
 """
 from __future__ import annotations
 
@@ -76,7 +76,7 @@ AUDIO_EXTS = frozenset({
 
 class Result:
     """Keys of the final ``RESULT {json}`` line of a preflight, a removal or
-    an undo, dry run or not. huntarr.libops reads the line through these names."""
+    an undo, dry run or not. huntarr.removal_helper reads the line through these names."""
     OK = "ok"
     ERROR = "error"
     ERRORS = "errors"
@@ -105,7 +105,7 @@ class Result:
 
 class Entry:
     """Keys of a run as load_run returns it: its lists of entries, and the
-    fields of those. huntarr.libops reads runs through these names."""
+    fields of those. huntarr.removal_runs reads runs through these names."""
     ITEMS = "items"
     ALBUMS = "albums"
     EXTRAS = "extras"
@@ -128,7 +128,7 @@ class Entry:
 
 class Manifest:
     """Top-level keys of a run's manifest.json. The helper writes them;
-    huntarr.libops reads them through these names. A manifest from before the
+    huntarr.removal_runs reads them through these names. A manifest from before the
     journal also holds the run's entries, under Entry's list names."""
     ID = "id"
     TS = "ts"
@@ -142,7 +142,7 @@ class Manifest:
 
 
 def space_needed(nbytes: int) -> int:
-    """The free space a removal of *nbytes* needs in quarantine: the libops
+    """The free space a removal of *nbytes* needs in quarantine: huntarr's
     preflight asks it of the plan's estimate, the job of the files' sizes."""
     return int(nbytes * 1.05) + 1_000_000_000
 
@@ -158,7 +158,7 @@ class Targets(NamedTuple):
 
 class Request(NamedTuple):
     """What a removal is asked to remove (Targets is what that resolves to).
-    A run's manifest keeps its record under Manifest.TARGETS; a libops plan
+    A run's manifest keeps its record under Manifest.TARGETS; a removal_plan
     keeps it too."""
     artists: list[str]
     album_ids: list[int]

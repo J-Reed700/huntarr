@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import blocklist, libops
+from huntarr import blocklist, removal_plan, removal_runs, removal_saga
 from huntarr.helpers import library_remove
 from huntarr.state import HuntarrState
 from tests.library_fixture import BeetsLibrary, FakeJobs
@@ -37,9 +37,9 @@ class _RemovalOfA(unittest.TestCase):
         self._td.cleanup()
 
     def _start(self, *, album_ids: list[int] | None = None) -> tuple[dict, dict]:
-        plan = libops.removal_plan(self.cfg, [] if album_ids else ["A"], album_ids or [], [])
+        plan = removal_plan.build(self.cfg, [] if album_ids else ["A"], album_ids or [], [])
         fake = FakeJobs(self.cfg)
-        libops.start_removal(self.cfg, fake, plan, block=True, reason="", requested_by="t",
+        removal_saga.start_removal(self.cfg, fake, plan, block=True, reason="", requested_by="t",
                              drop_wants=True, unfollow=True)
         return plan, fake.started[0]
 
@@ -48,7 +48,7 @@ class _RemovalOfA(unittest.TestCase):
         log.write_text(f"# job\n{'RESULT ' + json.dumps(res) if res else ''}\nexit={rc}\n")
         job = {"id": started["job_id"], "kind": "library", "title": "Remove A", "status": status,
                "exit_code": rc, "log": str(log), "started_ts": int(time.time()), "meta": started["meta"]}
-        libops.on_library_job(FakeJobs(self.cfg), job)
+        removal_saga.on_library_job(FakeJobs(self.cfg), job)
 
     def _assert_compensated(self) -> None:
         with HuntarrState(self.cfg.state_db) as st:
@@ -224,7 +224,7 @@ class DoneMarksTests(unittest.TestCase):
         marks = [json.loads(line) for line in journal]
         self.assertEqual([m for m in marks if m["op"] == "done"], [],
                          "R3-m1: a delete that never committed was marked done")
-        self.assertEqual(libops._summary(library_remove.load_run(manifest))["moved_count"], 0)
+        self.assertEqual(removal_runs._summary(library_remove.load_run(manifest))["moved_count"], 0)
         self.assertEqual(len(self.lib.sql("SELECT id FROM items")), 2)
 
     def test_a_killed_run_counts_as_its_tracks_those_whose_rows_it_removed(self) -> None:
@@ -243,7 +243,7 @@ class DoneMarksTests(unittest.TestCase):
                 self.assertRaises(KeyboardInterrupt):
             self.lib.run("--artist=A", "--apply")
 
-        summary = libops._summary(library_remove.load_run(self.lib.manifest()))
+        summary = removal_runs._summary(library_remove.load_run(self.lib.manifest()))
         self.assertEqual((summary["complete"], summary["moved_count"]), (False, 1), summary)
         self.assertEqual(summary["tracks"], 1, "R3-n3: a killed run counts the tracks it only journaled")
 

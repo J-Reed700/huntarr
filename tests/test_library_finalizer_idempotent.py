@@ -16,7 +16,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import blocklist, db, job_finalizers, libops
+from huntarr import blocklist, db, job_finalizers, removal_plan, removal_saga
 from huntarr.jobs import Jobs
 from huntarr.state import HuntarrState
 from tests.job_rows import seed_job
@@ -64,9 +64,9 @@ class LibraryFinalizationLedger(unittest.TestCase):
         return job_id
 
     def _removal(self, status: str, result: dict) -> str:
-        plan = libops.removal_plan(self.cfg, ["A"], [], [])
+        plan = removal_plan.build(self.cfg, ["A"], [], [])
         fake = FakeJobs(self.cfg)
-        libops.start_removal(self.cfg, fake, plan, block=True, reason="", requested_by="t")
+        removal_saga.start_removal(self.cfg, fake, plan, block=True, reason="", requested_by="t")
         started = fake.started[0]
         return self._seed(started["job_id"], status, result, started["meta"])
 
@@ -126,7 +126,7 @@ class LibraryFinalizationLedger(unittest.TestCase):
 
     def test_a_hook_that_raises_leaves_the_job_pending_with_no_effects(self) -> None:
         job_id = self._removal("ok", _CONFIRMED)
-        with mock.patch.object(libops, "_removal_detail", side_effect=RuntimeError("boom")):
+        with mock.patch.object(removal_saga, "_removal_detail", side_effect=RuntimeError("boom")):
             self._reconcile()       # after the unfollow, before the event
 
         row = self._row(job_id)

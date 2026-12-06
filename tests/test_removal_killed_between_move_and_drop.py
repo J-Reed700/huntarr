@@ -10,7 +10,7 @@ import time
 import unittest
 from unittest import mock
 
-from huntarr import libops
+from huntarr import removal_saga
 from huntarr.helpers import library_remove
 from tests.library_fixture import FakeJobs
 from tests.test_removal_confirms_only_real_changes import _RemovalOfA
@@ -22,7 +22,7 @@ class KilledBetweenMoveAndDropTest(_RemovalOfA):
         log.write_text("# job\nexit=-9\n")
         job = {"id": started["job_id"], "kind": "library", "title": "Remove A", "status": "killed",
                "exit_code": -9, "log": str(log), "started_ts": int(time.time()), "meta": started["meta"]}
-        libops.on_library_job(jobs, job)
+        removal_saga.on_library_job(jobs, job)
 
     def test_a_run_killed_before_its_row_drop_is_undone(self) -> None:
         plan, started = self._start()
@@ -57,7 +57,7 @@ class KilledBetweenMoveAndDropTest(_RemovalOfA):
         log.write_text(f"# job\nRESULT {json.dumps(res)}\nexit={rc}\n")
         job = {"id": started["job_id"], "kind": "library", "title": "Remove A", "status": "ok",
                "exit_code": rc, "log": str(log), "started_ts": int(time.time()), "meta": started["meta"]}
-        libops.on_library_job(jobs, job)
+        removal_saga.on_library_job(jobs, job)
         self.assertEqual([s for s in jobs.started if (s.get("meta") or {}).get("op") == "undo"], [])
 
 
