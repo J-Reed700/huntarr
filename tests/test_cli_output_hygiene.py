@@ -148,6 +148,8 @@ class LogFilePrivateModeTests(_CliCase):
                 self.assertEqual(rc, 0)
                 fchmod.assert_called()  # the warning's path was taken: the file stayed 0644
                 self.assertEqual(stat.S_IMODE(existing.stat().st_mode), 0o644)
+                if stderr is broken:
+                    broken.write.assert_called()  # and the warning was attempted
                 self.assertNotIn("stays open", out.getvalue(), "A-15 (F3): the warning went to stdout")
                 logging.getLogger("huntarr").warning("A-15 probe line")
                 lines = existing.read_text().splitlines()
