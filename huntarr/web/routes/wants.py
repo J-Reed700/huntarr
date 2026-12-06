@@ -118,7 +118,7 @@ def request_artist(ctx: Ctx, ask_for_pass: common.PassAsker):
     if blocklist.is_blocked(name, cfg):
         return ctx.error(409, f"artist {name!r} is on the import blocklist")
     try:
-        albums = mb.artist_release_groups(artist_id)
+        albums = mb.artist_release_groups(artist_id, cfg=cfg)
     except mb.MBUnavailable:
         return ctx.json(503, {"error": "MusicBrainz is busy", "retry": True})
     except (requests.RequestException, ValueError) as exc:
@@ -428,7 +428,7 @@ def resolve_url(ctx: Ctx, ask_for_pass: common.PassAsker):
     m = re.search(r"musicbrainz\.org/release-group/([0-9a-f-]{36})", url)
     if m:
         try:
-            rg = mb.mb_get(f"/release-group/{m.group(1)}", {"inc": "artist-credits"})
+            rg = mb.mb_get(f"/release-group/{m.group(1)}", {"inc": "artist-credits"}, cfg=cfg)
         except mb.MBUnavailable:
             return ctx.json(503, {"error": "MusicBrainz is busy", "retry": True})
         except (requests.RequestException, ValueError) as exc:
@@ -446,7 +446,7 @@ def resolve_url(ctx: Ctx, ask_for_pass: common.PassAsker):
     m = re.search(r"musicbrainz\.org/artist/([0-9a-f-]{36})", url)
     if m:
         try:
-            a = mb.mb_get(f"/artist/{m.group(1)}", {})
+            a = mb.mb_get(f"/artist/{m.group(1)}", {}, cfg=cfg)
         except mb.MBUnavailable:
             return ctx.json(503, {"error": "MusicBrainz is busy", "retry": True})
         except (requests.RequestException, ValueError) as exc:
@@ -529,7 +529,7 @@ def resolve_url(ctx: Ctx, ask_for_pass: common.PassAsker):
         except SpotifyError as exc:
             return ctx.error(502, f"spotify: {exc}")
         try:
-            hits = mb.search("album", f"{sp_album.artist} {sp_album.name}")
+            hits = mb.search("album", f"{sp_album.artist} {sp_album.name}", cfg=cfg)
         except (requests.RequestException, ValueError, mb.MBUnavailable):
             hits = []
         match = next(

@@ -11,10 +11,10 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from unittest import mock
 
 from huntarr import count_backfill
+from tests.support.configs import make_cfg
 
 
 class FailedLookup(unittest.TestCase):
@@ -22,10 +22,10 @@ class FailedLookup(unittest.TestCase):
         """R1 MINOR-5: the pair after a failing lookup is still fetched."""
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        cfg = SimpleNamespace(state_db=Path(tmp.name) / "huntarr.db")
+        cfg = make_cfg(state_dir=Path(tmp.name))
         second_fetched = threading.Event()
 
-        def rg_track_count(rgid: str) -> int:
+        def rg_track_count(rgid: str, *, cfg) -> int:
             if rgid == "rg1":
                 raise KeyError("media")
             second_fetched.set()

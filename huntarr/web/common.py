@@ -24,7 +24,7 @@ from huntarr.web.context import Ctx, Response
 log = logging.getLogger("huntarr.webui")
 
 ART_CLIENT = http_client.PoliteClient(
-    component="huntarr-art", timeout=10.0, min_interval=0.0
+    component="huntarr-art", timeout=10.0, limiter=http_client.RateLimiter(0.0)
 )
 
 

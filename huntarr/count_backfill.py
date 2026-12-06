@@ -67,7 +67,7 @@ class CountBackfill:
     @staticmethod
     def _fetch(cfg: HuntarrConfig, key: str, rgid: str) -> None:
         try:
-            tracks = mb.rg_track_count(rgid)
+            tracks = mb.rg_track_count(rgid, cfg=cfg)
         except (mb.MBUnavailable, requests.RequestException, ValueError) as exc:
             log.debug("count backfill skipped for %s: %s", rgid, exc)
             return

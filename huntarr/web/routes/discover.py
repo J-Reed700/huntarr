@@ -37,7 +37,7 @@ def search(ctx: Ctx):
     if kind not in ("album", "artist", "song"):
         return ctx.error(400, "bad kind")
     try:
-        page = mb.search_page(kind, q, ctx.qi("offset", 0, 0))
+        page = mb.search_page(kind, q, ctx.qi("offset", 0, 0), cfg=ctx.cfg)
         if kind != "artist":
             page["results"] = common.annotate_owned(ctx.cfg, page["results"])
         return ctx.json(200, page)
@@ -54,7 +54,7 @@ def artist_albums(ctx: Ctx):
     if not artist_id:
         return ctx.error(400, "id required")
     try:
-        albums = mb.artist_release_groups(artist_id)
+        albums = mb.artist_release_groups(artist_id, cfg=ctx.cfg)
         for a in albums:
             a["artist"] = name
         albums = common.annotate_owned(ctx.cfg, albums)

@@ -11,6 +11,7 @@ from unittest import mock
 from huntarr import mb, pipeline
 from huntarr.config import HuntarrConfig
 from huntarr.state import HuntarrState
+from tests.support.configs import make_cfg
 
 MBID = "a74b1b7f-71a5-4011-9441-d0b5e4122711"
 
@@ -86,7 +87,7 @@ class SinglesPaginationTests(unittest.TestCase):
             return {"release-groups": pool[params["offset"]:params["offset"] + params["limit"]]}
 
         with mock.patch.object(mb, "mb_get", side_effect=browse):
-            found = {rg["rgid"] for rg in mb.artist_release_groups(MBID, ("album", "ep", "single"))}
+            found = {rg["rgid"] for rg in mb.artist_release_groups(MBID, ("album", "ep", "single"), cfg=make_cfg())}
         albums_found = sorted(rgid for rgid in found if rgid.startswith("rg-a"))
         self.assertEqual(albums_found, ["rg-a0", "rg-a1", "rg-a2"], "D-20: singles pushed the albums past the cap")
         self.assertIn("rg-s0", found)
