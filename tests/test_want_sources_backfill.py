@@ -116,7 +116,7 @@ class LegacySourceBackfillTest(unittest.TestCase):
         reset_schema_cache()
         self.st = HuntarrState(self.cfg.state_db)
         for p in (
-            mock.patch.object(common, "spawn_pass"),
+            mock.patch.object(common, "request_pass"),
             mock.patch("huntarr.library.get_cached_library", return_value=None),
         ):
             p.start()
@@ -420,7 +420,8 @@ class LegacySourceBackfillTest(unittest.TestCase):
         spelled = keys["Rock & Roll"].rsplit(":", 1)[1]  # its key's title part, as typed
         self.assertNotEqual(self._ask(st, "Band R", spelled)[1], "Rock & Roll", "R4-1: a title reached the duplicate")
         self.assertEqual(st.get_want(dup).status, "skipped", "R4-1: asking by name brought back the dropped duplicate")
-        self.assertEqual(self._post(wants_routes.retry, {"id": dup}, cfg), {"retried": 1})
+        self.assertEqual(self._post(wants_routes.retry, {"id": dup}, cfg),
+                         {"retried": 1, "pass_request": "queued"})
         self.assertEqual(st.get_want(dup).status, "wanted")
 
     def test_a_title_behind_two_spellings_of_one_edition_is_keyed_by_its_title(self) -> None:

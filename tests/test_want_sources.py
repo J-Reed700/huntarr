@@ -42,7 +42,7 @@ class WantSourcesTest(unittest.TestCase):
         self.st = HuntarrState(self.cfg.state_db)
         patches = (
             mock.patch("huntarr.library.get_cached_library", return_value=None),
-            mock.patch.object(common, "spawn_pass"),
+            mock.patch.object(common, "request_pass"),
         )
         for p in patches:
             p.start()
