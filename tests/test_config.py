@@ -74,11 +74,8 @@ class ConfigTests(unittest.TestCase):
             self.assertFalse(cfg.spotify_configured)
 
     def test_pair_consistent_spotify_creds(self):
-        save_spotify_app(
-            HuntarrConfig.from_env() if False else type("C", (), {"state_dir": self.state_dir})(),
-            "file_id",
-            "file_secret",
-        )
+        with self._env():
+            save_spotify_app(HuntarrConfig.from_env(), "file_id", "file_secret")
         # Incomplete env pair must NOT mix env id with file secret
         with self._env(SPOTIFY_CLIENT_ID="env_only_id"):
             cfg = HuntarrConfig.from_env()

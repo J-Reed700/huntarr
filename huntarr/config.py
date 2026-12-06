@@ -18,6 +18,8 @@ import math
 import os
 import shlex
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, ClassVar
@@ -157,6 +159,25 @@ def _read_spotify_app(state_dir: Path) -> tuple[str, str]:
     return "", ""
 
 
+def _env_spotify_app() -> tuple[str, str]:
+    """The SPOTIFY_CLIENT_ID/SPOTIFY_CLIENT_SECRET pair, or ("", "") unless
+    both are set."""
+    env_id = _env_str("SPOTIFY_CLIENT_ID", "")
+    env_secret = _env_str("SPOTIFY_CLIENT_SECRET", "")
+    if env_id and env_secret:
+        return env_id, env_secret
+    if env_id or env_secret:
+        log.warning("Ignoring incomplete SPOTIFY_CLIENT_ID/SPOTIFY_CLIENT_SECRET env pair")
+    return "", ""
+
+
+def _grant_owner(token: dict[str, Any], active_client_id: str) -> str:
+    """The client id of the app the stored OAuth refresh token was issued to.
+    A token stored before huntarr recorded it belongs to the active app."""
+    owner = token.get("client_id")
+    return owner if isinstance(owner, str) and owner else active_client_id
+
+
 def _stat_sig(path: Path) -> tuple[int, int, int] | None:
     try:
         st = path.stat()
@@ -239,18 +260,47 @@ def save_apply_override(cfg: "HuntarrConfig", enabled: bool) -> None:
         clear_config_cache()
 
 
+@contextmanager
+def _token_file_lock(token_path: Path) -> Iterator[None]:
+    """The in-process and cross-process locks every write to the Spotify
+    token file holds, so web UI and CLI/pass writes never clobber each other."""
+    with _WRITE_LOCK, lock.hold(token_path.parent / f".{token_path.name}.lock", blocking=True):
+        yield
+
+
+def _hand_grant_to(cfg: "HuntarrConfig", client_id: str) -> None:
+    """Keep the stored OAuth refresh token only if it was issued to the app
+    *client_id* (the app pair about to become active), stamping it with that
+    app. Spotify refreshes a token only for the app that obtained it, so one
+    issued to another app is dropped; the sp_dc cookie belongs to no app and
+    stays. Caller holds ``_token_file_lock``."""
+    token = _read_json_dict(cfg.token_file)
+    if not token.get("refresh_token"):
+        return
+    if _grant_owner(token, cfg.spotify_client_id) != client_id:
+        rest = {k: v for k, v in token.items() if k not in ("refresh_token", "client_id")}
+        if rest:
+            atomic_write_json(cfg.token_file, rest, mode=0o600, indent=2)
+        else:
+            cfg.token_file.unlink(missing_ok=True)
+    elif client_id and token.get("client_id") != client_id:
+        atomic_write_json(cfg.token_file, {**token, "client_id": client_id}, mode=0o600, indent=2)
+
+
 def save_spotify_app(
     cfg: "HuntarrConfig",
     client_id: str,
     client_secret: str,
 ) -> None:
-    """Atomically persist ``spotify_app.json`` with ``0o600`` permissions."""
+    """Atomically persist ``spotify_app.json`` with ``0o600`` permissions,
+    dropping a stored OAuth refresh token issued to another app."""
     cid = (client_id or "").strip()
     sec = (client_secret or "").strip()
     if not cid or not sec:
         raise ValueError("client_id and client_secret must be non-empty")
     target = cfg.state_dir / "spotify_app.json"
-    with _WRITE_LOCK:
+    with _token_file_lock(cfg.token_file):
+        _hand_grant_to(cfg, cid)
         atomic_write_json(
             target,
             {"client_id": cid, "client_secret": sec},
@@ -261,8 +311,10 @@ def save_spotify_app(
 
 
 def delete_spotify_app(cfg: "HuntarrConfig") -> None:
-    """Remove the UI-saved ``spotify_app.json``, so the env pair (if any) applies."""
-    with _WRITE_LOCK:
+    """Remove the UI-saved ``spotify_app.json``, so the env pair (if any)
+    applies, dropping a stored OAuth refresh token the env app did not obtain."""
+    with _token_file_lock(cfg.token_file):
+        _hand_grant_to(cfg, _env_spotify_app()[0])
         try:
             (cfg.state_dir / "spotify_app.json").unlink()
         except FileNotFoundError:
@@ -278,8 +330,7 @@ def save_spotify_token(
     under a cross-process flock so ``sp_dc`` and ``refresh_token`` never clobber
     each other across web UI and CLI/pass processes."""
     token_path = target.token_file if isinstance(target, HuntarrConfig) else Path(target)
-    lock_path = token_path.parent / f".{token_path.name}.lock"
-    with _WRITE_LOCK, lock.hold(lock_path, blocking=True):
+    with _token_file_lock(token_path):
         current = _read_json_dict(token_path)
         merged = {**current, **updates}
         atomic_write_json(token_path, merged, mode=0o600, indent=2)
@@ -287,11 +338,20 @@ def save_spotify_token(
         return merged
 
 
+def save_spotify_grant(
+    target: "Path | HuntarrConfig",
+    refresh_token: str,
+    client_id: str,
+) -> dict[str, Any]:
+    """Store an OAuth refresh token with the client id of the app it was
+    issued to, the only app that can refresh it."""
+    return save_spotify_token(target, {"refresh_token": refresh_token, "client_id": client_id})
+
+
 def delete_spotify_token(target: "Path | HuntarrConfig") -> None:
     """Remove ``spotify_token.json`` under the same cross-process flock."""
     token_path = target.token_file if isinstance(target, HuntarrConfig) else Path(target)
-    lock_path = token_path.parent / f".{token_path.name}.lock"
-    with _WRITE_LOCK, lock.hold(lock_path, blocking=True):
+    with _token_file_lock(token_path):
         try:
             token_path.unlink()
         except FileNotFoundError:
@@ -518,21 +578,15 @@ class HuntarrConfig:
         # (spotify_app.json) wins, else the env pair; never mixed across the
         # two sources.
         sp_id, sp_secret = _read_spotify_app(state_dir)
-        env_id = _env_str("SPOTIFY_CLIENT_ID", "")
-        env_secret = _env_str("SPOTIFY_CLIENT_SECRET", "")
-        if sp_id and env_id and env_secret:
+        env_id, env_secret = _env_spotify_app()
+        if sp_id and env_id:
             log.info(
                 "Spotify app credentials: using the pair saved in the UI (%s), "
                 "not SPOTIFY_CLIENT_ID/SPOTIFY_CLIENT_SECRET",
                 state_dir / "spotify_app.json",
             )
         elif not sp_id:
-            if env_id and env_secret:
-                sp_id, sp_secret = env_id, env_secret
-            elif env_id or env_secret:
-                log.warning(
-                    "Ignoring incomplete SPOTIFY_CLIENT_ID/SPOTIFY_CLIENT_SECRET env pair"
-                )
+            sp_id, sp_secret = env_id, env_secret
 
         raw_sources = [
             s.strip()
@@ -755,7 +809,8 @@ class HuntarrConfig:
     @property
     def spotify_api_ready(self) -> bool:
         """True when the Spotify Web API (link lookups) can be called: an
-        sp_dc cookie, or the app-creds + OAuth refresh-token pair."""
+        sp_dc cookie, or the app creds plus an OAuth refresh token issued to
+        that app."""
         state = _read_json_dict(self.token_file)
         if state.get("sp_dc"):
             return True
@@ -763,6 +818,7 @@ class HuntarrConfig:
             state.get("refresh_token")
             and self.spotify_client_id
             and self.spotify_client_secret
+            and _grant_owner(state, self.spotify_client_id) == self.spotify_client_id
         )
 
     @property
@@ -798,6 +854,7 @@ __all__ = [
     "parse_tunable",
     "save_apply_override",
     "save_spotify_app",
+    "save_spotify_grant",
     "save_spotify_token",
     "save_tunables",
 ]

@@ -490,9 +490,11 @@ def creds(ctx: Ctx):
 
 @post("/api/spotify/creds/clear")
 def clear_creds(ctx: Ctx):
-    """Forget the app credentials saved in the UI; the env pair, if set, applies."""
+    """Forget the app credentials saved in the UI; the env pair, if set,
+    applies. Reports the Spotify readiness flags, as the refresh token goes
+    with the app that obtained it."""
     config_mod.delete_spotify_app(ctx.cfg)
-    return ctx.json(200, {"cleared": True})
+    return ctx.json(200, ctx.cfg.spotify_readiness)
 
 
 @get("/api/spotify/auth_url", role="operator")
@@ -526,7 +528,7 @@ def exchange(ctx: Ctx):
     refresh_token = tok.get("refresh_token") if isinstance(tok, dict) else ""
     if not refresh_token:
         return ctx.error(502, "no refresh_token returned")
-    config_mod.save_spotify_token(cfg, {"refresh_token": refresh_token})
+    config_mod.save_spotify_grant(cfg, refresh_token, cfg.spotify_client_id)
     if ctx.user:
         with ctx.auth() as a:
             a.audit(ctx.user, "POST /api/spotify/exchange", "oauth", "", ctx.ip)

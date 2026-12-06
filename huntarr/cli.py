@@ -238,7 +238,7 @@ def cmd_auth(cfg: HuntarrConfig, _args: argparse.Namespace) -> int:
         print(f"no refresh_token in response: {tok}")
         return 1
 
-    config.save_spotify_token(cfg.token_file, {"refresh_token": refresh_token})
+    config.save_spotify_grant(cfg.token_file, refresh_token, cfg.spotify_client_id)
     print(f"\nrefresh token saved → {cfg.token_file}")
     print("passes will sync Spotify from here on. Done.")
     return 0
