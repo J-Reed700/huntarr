@@ -173,7 +173,7 @@ def slskd_download(ctx: Ctx):
             slskd.enqueue(username, files)
 
     leaf = domain.dir_leaf(dir_) or "download"
-    key = f"browse:{username}:{leaf[:80]}"
+    key = domain.browse_key(username, leaf)
     with common.state(cfg) as st:
         # Tracked as a want claimed before the enqueue, so a grab already in flight is
         # never overwritten and a refused enqueue hands the want back (DATA-8).
