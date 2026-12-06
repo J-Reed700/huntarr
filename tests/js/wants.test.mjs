@@ -85,10 +85,10 @@ test("X4: until status names the open statuses, actions that need the answer are
 test("X4: a view drawn before status names the open statuses is drawn again once it does, and only then", async () => {
   setStatus({ ...STATUS, open_statuses: undefined });
   rows = [want(20, "wanted")];
-  let n = b.calls("/api/wants").length;
-  await b.navigate("#/queue?t=x4d", () => b.calls("/api/wants").length > n && rowOf(20));
-  assert.ok(!buttonTitled(rowOf(20), "drop"), "no open list yet, so no drop");
-  n = b.calls("/api/wants").length;
+  const n = b.calls("/api/wants").length;
+  await b.navigate("#/queue?t=x4d", () => /waiting for status…/.test(b.$("#view").textContent));
+  await tick(5);
+  assert.equal(b.calls("/api/wants").length, n, "R3-6: the queue's default filter is the open list, so it waits for it instead of listing every status");
   setStatus(STATUS);
   b.app.store.emit();                            // the next status answer names them
   await tick(20);
@@ -166,10 +166,11 @@ test("X5: a row whose drop dropped nothing stays, reloaded, instead of vanishing
 });
 
 test("X9: YouTube Music is offered by the server's lossless_only, not by the source label", async () => {
-  await showQueue([want(12, "wanted", { source: "upgrade" }), want(13, "wanted", { source: "request", lossless_only: true })], "x9");
+  await showQueue([want(12, "wanted", { source: "upgrade" }), want(13, "wanted", { source: "request", lossless_only: true }), want(14, "wanted", { lossless_only: undefined })], "x9");
   assert.ok(buttonTitled(rowOf(12), "search YouTube Music"), "X9: an upgrade-labelled want the server lets take lossy audio offers YouTube Music");
   assert.ok(!buttonTitled(rowOf(13), "search YouTube Music"), "X9: a lossless-only want hides it, whatever its first link says");
-  for (const [id, offered] of [[12, true], [13, false]]) {
+  assert.ok(!buttonTitled(rowOf(14), "search YouTube Music"), "R3-6: a want that doesn't say it takes lossy audio is not offered YouTube Music");
+  for (const [id, offered] of [[12, true], [13, false], [14, false]]) {
     rowOf(id).click();
     const drawer = await until(() => b.$("#drawer-host .drawer")?.textContent.includes(`Album ${id}`) && b.$("#drawer-host .drawer"), { what: `the drawer of want ${id}` });
     assert.equal(!!b.button("YouTube Music…", drawer), offered, `X9: the drawer of want ${id} must ${offered ? "offer" : "hide"} YouTube Music`);

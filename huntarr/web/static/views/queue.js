@@ -6,7 +6,10 @@ const STATUSES = ["wanted", "grabbed", "exhausted", "done", "skipped"];
 export default {
   async render(root, r, scope) {
     const op = can("operator");
-    let status = r.q.status || (openStatuses() || []).join(","), source = r.q.source || "", q = r.q.q || "", sort = r.q.sort || "updated", offset = 0, rows = [], total = 0, loadGen = 0;
+    // The default filter is the server's open list: until a status answer
+    // names it, wait (the view is drawn again once one does).
+    if (!r.q.status && !openStatuses()) { mount(root, h("div", { class: "hint" }, "waiting for status…")); return; }
+    let status = r.q.status || openStatuses().join(","), source = r.q.source || "", q = r.q.q || "", sort = r.q.sort || "updated", offset = 0, rows = [], total = 0, loadGen = 0;
     const input = debouncedInput(scope, { placeholder: "filter artist / album", value: q, delay: 350, onInput: (v) => { q = v; setQuery({ q }); load(); } });
     const chips = h("div", { class: "chips" });
     const srcSel = h("select", { class: "select sm" });
@@ -73,7 +76,7 @@ export default {
         h("td", {}, op ? h("div", { class: "actions" },
           isOpen(w.status) ? h("button", { class: "btn xs", title: "retry now", onClick: action(null, async (e) => { e.stopPropagation(); passToast("Retrying", await api("/api/retry", { id: w.id })); }) }, "↻") : null,
           h("button", { class: "btn xs", title: "pick a source", onClick: (e) => { e.stopPropagation(); pickCandidates(w.id, { title: `${w.artist} — ${w.album}`, tracks: w.track_count, onChange: load }); } }, "Pick"),
-          !w.lossless_only && isOpen(w.status) && w.status !== "grabbed" ? h("button", { class: "btn xs", title: "search YouTube Music", onClick: (e) => { e.stopPropagation(); pickYtMusic(w.id, { title: `${w.artist} — ${w.album}`, artist: w.artist, album: w.album }); } }, "YT") : null,
+          w.lossless_only === false && isOpen(w.status) && w.status !== "grabbed" ? h("button", { class: "btn xs", title: "search YouTube Music", onClick: (e) => { e.stopPropagation(); pickYtMusic(w.id, { title: `${w.artist} — ${w.album}`, artist: w.artist, album: w.album }); } }, "YT") : null,
           isOpen(w.status) ? h("button", { class: "btn xs danger", title: "drop", onClick: action(null, async (e) => { e.stopPropagation(); const r = await api("/api/drop", { id: w.id }); if (!r.dropped) { load(); return; } sel.set(w.id, w, false); rows = rows.filter(x => x.id !== w.id); total = Math.max(0, total - 1); paint(); refreshStatusSoon(); }) }, "✕") : null) : null));
       return tr;
     }
