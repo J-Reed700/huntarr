@@ -26,6 +26,7 @@ from huntarr.spotify import (
     _album_from_json,
 )
 from huntarr.state import HuntarrState
+from tests.support.clients import client_cfg
 
 
 def _make_cfg(tmp: Path, *, want_sources=("saved_albums", "playlists")) -> HuntarrConfig:
@@ -108,9 +109,9 @@ class TestSpotifyClient(unittest.TestCase):
             tok_file.write_text(json.dumps({"sp_dc": "cookie123"}), encoding="utf-8")
 
             with patch.dict(os.environ, {"SPOTIFY_PROXY": "http://env-proxy:1234"}):
-                with SpotifyClient("id", "sec", tok_file, proxy="") as sp:
+                with SpotifyClient("id", "sec", tok_file, cfg=client_cfg()) as sp:
                     self.assertEqual(sp.proxies, {})
-                with SpotifyClient("id", "sec", tok_file, proxy="http://cfg-proxy:8888") as sp:
+                with SpotifyClient("id", "sec", tok_file, cfg=client_cfg(spotify_proxy="http://cfg-proxy:8888")) as sp:
                     self.assertEqual(sp.proxies["https"], "http://cfg-proxy:8888")
 
                     reasons: list[str] = []
@@ -144,7 +145,7 @@ class TestSpotifyClient(unittest.TestCase):
             tok_file = tmp / "spotify_token.json"
             tok_file.write_text(json.dumps({"refresh_token": "rt1"}), encoding="utf-8")
 
-            with SpotifyClient("cid", "csec", tok_file, proxy="") as sp:
+            with SpotifyClient("cid", "csec", tok_file, cfg=client_cfg()) as sp:
                 sp._access_token = "tok0"
                 sp._expires_at = time.monotonic() + 3600
 
@@ -173,7 +174,7 @@ class TestSpotifyClient(unittest.TestCase):
             tok_file = tmp / "spotify_token.json"
             tok_file.write_text(json.dumps({"refresh_token": "rt1"}), encoding="utf-8")
 
-            with SpotifyClient("cid", "csec", tok_file, proxy="") as sp:
+            with SpotifyClient("cid", "csec", tok_file, cfg=client_cfg()) as sp:
                 sp._RL_ATTEMPTS = 3
                 sp._access_token = "tok0"
                 sp._expires_at = time.monotonic() + 3600
@@ -207,7 +208,7 @@ class TestSpotifyClient(unittest.TestCase):
                 encoding="utf-8",
             )
             clear_config_cache()
-            with SpotifyClient("cid", "csec", tok_file, proxy="") as sp:
+            with SpotifyClient("cid", "csec", tok_file, cfg=client_cfg()) as sp:
                 with patch.object(
                     sp._http,
                     "post",
@@ -236,7 +237,7 @@ class TestSpotifyClient(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as d:
             tok_file = Path(d) / "tok.json"
-            with SpotifyClient("cid", "csec", tok_file, proxy="") as sp:
+            with SpotifyClient("cid", "csec", tok_file, cfg=client_cfg()) as sp:
                 with patch.object(
                     sp,
                     "_paginate",
@@ -280,7 +281,7 @@ class RefreshRecordsGrantTests(unittest.TestCase):
             self.assertTrue(writer.is_alive(), "a token write ran in the middle of a refresh")
             return _resp(200, body)
 
-        with SpotifyClient("cid", "csec", self.token_file, proxy="") as sp, \
+        with SpotifyClient("cid", "csec", self.token_file, cfg=client_cfg()) as sp, \
                 patch.object(sp._http, "post", side_effect=post):
             sp._refresh()
         if writer.ident is not None:
@@ -320,7 +321,7 @@ class RefreshRecordsGrantTests(unittest.TestCase):
             with self.subTest(answer=label):
                 self.token_file.write_text(json.dumps({"refresh_token": "rt"}), encoding="utf-8")
                 before = self.token_file.read_bytes()
-                with SpotifyClient("cid", "csec", self.token_file, proxy="") as sp, \
+                with SpotifyClient("cid", "csec", self.token_file, cfg=client_cfg()) as sp, \
                         patch.object(sp._http, "post", return_value=answer), \
                         self.assertRaises(SpotifyError):
                     sp._refresh()

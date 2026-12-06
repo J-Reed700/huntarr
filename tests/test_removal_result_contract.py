@@ -186,7 +186,7 @@ class RemovalResultContractTests(unittest.TestCase):
                "exit_code": 0, "log": str(log), "started_ts": int(time.time()),
                "meta": {"op": "undo", "removal": run_id, "requested_by": "t"}}
 
-        libops.on_library_job(SimpleNamespace(cfg=self.cfg), job)
+        libops.on_library_job(FakeJobs(self.cfg), job)
 
         with HuntarrState(self.cfg.state_db) as st:
             (restored,) = [r["detail"] for r in st.events(20) if r["kind"] == "restored"]
@@ -227,7 +227,7 @@ class RemovalResultContractTests(unittest.TestCase):
                "exit_code": 1, "log": str(log), "started_ts": int(time.time()),
                "meta": {"op": "undo", "removal": run_dir.name, "requested_by": "t"}}
         try:
-            libops.on_library_job(SimpleNamespace(cfg=self.cfg), job)
+            libops.on_library_job(FakeJobs(self.cfg), job)
         except UnicodeEncodeError as exc:
             self.fail(f"OPS-7: the undo finalizer could not record the helper's RESULT: {exc}")
         with HuntarrState(self.cfg.state_db) as st:

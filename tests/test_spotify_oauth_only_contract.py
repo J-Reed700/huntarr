@@ -15,6 +15,7 @@ from huntarr.config import HuntarrConfig
 from huntarr.spotify import SpAlbum
 from huntarr.state import HuntarrState
 from huntarr.web.context import Ctx
+from huntarr.web.routes import core as core_routes
 from huntarr.web.routes import wants as wants_routes
 
 
@@ -47,7 +48,21 @@ class SpotifyOAuthOnlyContractTests(unittest.TestCase):
         """ACQ-8: the Spotify overview shows "not connected" for OAuth-only."""
         self._token(refresh_token="rt")
         with HuntarrState(self.cfg.state_db) as st:
-            self.assertFalse(spsync.overview(st, self.cfg)["connected"], "ACQ-8: OAuth-only shown as connected")
+            self.assertFalse(spsync.overview(st, self.cfg)["sync_ready"], "ACQ-8: OAuth-only shown as connected")
+
+    def test_spotify_readiness_has_no_connected_alias(self) -> None:
+        """Spotify readiness is ``sync_ready``; ``connected`` was a copy of it.
+        (YouTube Music's own ``connected``, its cookie state, stays.)"""
+        self._token(sp_dc="cookie")
+        with HuntarrState(self.cfg.state_db) as st:
+            overview = spsync.overview(st, self.cfg)
+        resp = core_routes.settings(Ctx(None, self.cfg, "GET", "/api/settings", {}, {}))
+        settings = json.loads(resp.body)
+        for name, answer in (("overview", overview), ("settings.spotify", settings["spotify"])):
+            with self.subTest(answer=name):
+                self.assertTrue(answer["sync_ready"])
+                self.assertNotIn("connected", answer, f"{name} still sends the connected alias")
+        self.assertIn("connected", settings["ytmusic"])
 
     def test_oauth_only_sync_does_not_record_an_error_job(self) -> None:
         """ACQ-8: a sync attempt with OAuth only explains sp_dc is needed and

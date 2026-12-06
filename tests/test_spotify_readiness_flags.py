@@ -224,7 +224,7 @@ class AppPairGrantTests(_SpotifyRouteCase):
         cfg = self._cfg(**env)
         ok = mock.Mock(status_code=200)
         ok.json.return_value = {"access_token": "acc", "expires_in": 3600}
-        with SpotifyClient(cfg.spotify_client_id, cfg.spotify_client_secret, cfg.token_file, proxy="") as sp, \
+        with SpotifyClient(cfg.spotify_client_id, cfg.spotify_client_secret, cfg.token_file, cfg=cfg) as sp, \
                 mock.patch.object(sp._http, "post", return_value=ok) as post:
             sp._refresh()
         self.assertEqual(post.call_args.kwargs["auth"], (cfg.spotify_client_id, cfg.spotify_client_secret))

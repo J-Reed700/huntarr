@@ -35,8 +35,9 @@ def _detect_kind(url: str) -> str:
 
 
 class Notifier:
-    def __init__(self, webhook_url: str, min_interval: int, state_dir: Path):
+    def __init__(self, webhook_url: str, min_interval: int, state_dir: Path, *, user_agent: str):
         self.url = (webhook_url or "").strip()
+        self._user_agent = user_agent
         self.min_interval = max(0, int(min_interval))
         self._state_dir = Path(state_dir)
         self._stamp = self._state_dir / "last_notify.txt"
@@ -76,7 +77,7 @@ class Notifier:
 
     def _post(self, message: str, *, title: str, tags: list[str] | None, priority: int) -> None:
         kind = _detect_kind(self.url)
-        with HttpSession(timeout=HTTP_TIMEOUT) as session:
+        with HttpSession(timeout=HTTP_TIMEOUT, user_agent=self._user_agent) as session:
             if kind == "discord":
                 session.post(
                     self.url,

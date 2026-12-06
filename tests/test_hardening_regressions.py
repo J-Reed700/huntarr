@@ -34,6 +34,7 @@ from huntarr import (
 from huntarr.web import common, start_ui
 from huntarr.web.routes import beets as beets_routes
 from huntarr.web.routes import library as library_routes
+from tests.library_fixture import FakeJobs
 from tests.support.bundles import seed_bundles
 from tests.support.mountinfo import ROOT_ONLY_MOUNTINFO, hermetic_from_env
 
@@ -421,7 +422,7 @@ class JobsAndLibopsRegressions(unittest.TestCase):
                 st.park_wants(["BlockMe"], [], note)
                 with mock.patch.object(libops, "job_result", return_value={"ok": False, "error": "disk full"}):
                     libops._finish_removal(
-                        cfg,
+                        FakeJobs(cfg),
                         {"id": "j_fail", "status": "ok", "exit_code": 0},
                         {"op": "remove", "artists": ["BlockMe"], "block": True, "side": {"drop_wants": True, "artists": ["BlockMe"]}},
                     )

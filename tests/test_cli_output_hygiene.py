@@ -1,7 +1,8 @@
 """CLI output hygiene: the daily log file (account names, services, library
 paths and their errors) is private to the service user, a verbose run logs no
-secret from a request URL, and `huntarr user` reports password problems on
-stderr (R1 A-15, A-25; G1)."""
+secret from a request URL, no log line quotes one (the CLI's and the
+service's), and `huntarr user` reports password problems on stderr (R1 A-15,
+A-25; G1, G5)."""
 from __future__ import annotations
 
 import datetime as dt
@@ -18,7 +19,11 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-from huntarr import cli
+import requests
+from urllib3.exceptions import HeaderParsingError, ProtocolError
+from urllib3.util.retry import Retry
+
+from huntarr import cli, scheduler
 from huntarr.config import HuntarrConfig, clear_config_cache
 from huntarr.db import reset_schema_cache
 from huntarr.http_client import HttpError, HttpSession
@@ -193,7 +198,7 @@ class VerboseLogTests(_CliCase):
             redirect_stdout(out),
         ):
             cli._setup_logging(HuntarrConfig.from_env(), verbose=True)
-            with HttpSession() as session:
+            with HttpSession(user_agent="huntarr-tests") as session:
                 session.request(
                     "GET",
                     f"http://127.0.0.1:{target.server_address[1]}/rest/ping.view"
@@ -201,7 +206,7 @@ class VerboseLogTests(_CliCase):
                     retries=0,
                 )
             with (
-                HttpSession(proxy="http://proxyuser:4321/zz@proxy.invalid:3128") as session,
+                HttpSession(user_agent="huntarr-tests", proxy="http://proxyuser:4321/zz@proxy.invalid:3128") as session,
                 self.assertRaises(HttpError),
             ):
                 session.request("GET", "http://lidarr:8686/api", retries=0, timeout=2)
@@ -213,6 +218,83 @@ class VerboseLogTests(_CliCase):
         for where, text in (("log file", logged), ("stdout", out.getvalue())):
             leaked = [s for s in ("TokEn5ecret", "5altSecret", "proxyuser", "4321") if s in text]
             self.assertEqual(leaked, [], f"G1: a verbose run's {where} quotes {leaked}")
+
+
+_SECRET_URL = "http://alice:s3cr3t@navidrome:4533/rest/ping.view?u=alice&t=TokEn5ecret&s=5altSecret"
+# What urllib3 quotes as the request target when no proxy is in between.
+_SECRET_TARGET = "/rest/ping.view?u=alice&t=TokEn5ecret&s=5altSecret"
+_URL_SECRETS = ("alice", "s3cr3t", "TokEn5ecret", "5altSecret")
+
+
+class _Stop(Exception):
+    pass
+
+
+class LogRedactionTests(_CliCase):
+    """G5: urllib3 quotes whole URLs at INFO and WARNING (connection:643,
+    connectionpool:874 through an HTTP proxy, poolmanager:507), or the bare
+    request target without a proxy, and a traceback of a failed request
+    quotes its path and query. The handlers reduce every URL in a record as
+    error text does."""
+
+    def _log_url_secrets(self) -> None:
+        try:
+            raise HeaderParsingError(defects=[], unparsed_data="x")
+        except HeaderParsingError as hpe:
+            logging.getLogger("urllib3.connection").warning(
+                "Failed to parse headers (url=%s): %s", _SECRET_URL, hpe, exc_info=True
+            )
+        logging.getLogger("urllib3.connectionpool").warning(
+            "Retrying (%r) after connection broken by '%r': %s",
+            Retry(total=2),
+            ProtocolError("Connection aborted."),
+            _SECRET_URL,
+        )
+        logging.getLogger("urllib3.connectionpool").warning(
+            "Retrying (%r) after connection broken by '%r': %s",
+            Retry(total=1),
+            ProtocolError("Connection aborted."),
+            _SECRET_TARGET,
+        )
+        logging.getLogger("urllib3.poolmanager").info("Redirecting %s -> %s", _SECRET_URL, _SECRET_URL)
+        try:
+            raise requests.exceptions.ConnectionError(
+                "HTTPConnectionPool(host='navidrome', port=4533): Max retries exceeded with"
+                " url: /rest/ping.view?u=alice&t=TokEn5ecret&s=5altSecret"
+            )
+        except requests.exceptions.ConnectionError:
+            logging.getLogger("huntarr.pipeline").exception("G5 traceback probe")
+        for h in logging.getLogger().handlers:
+            h.flush()
+
+    def _assert_redacted(self, where: str, text: str) -> None:
+        for line in ("Failed to parse headers", "Retrying (", "Redirecting", "G5 traceback probe"):
+            self.assertIn(line, text, f"G5: the {where} lost a line")
+        self.assertIn("http://navidrome:4533/…", text, f"G5: the {where} lost the URL's host")
+        leaked = [s for s in _URL_SECRETS if s in text]
+        self.assertEqual(leaked, [], f"G5: the {where} quotes {leaked}:\n{text}")
+
+    def test_the_cli_logs_no_url_secrets(self) -> None:
+        out = io.StringIO()
+        with redirect_stdout(out):
+            cli._setup_logging(HuntarrConfig.from_env(), verbose=False)
+            self._log_url_secrets()
+        logged = (self.state_dir / "logs" / f"huntarr_{dt.datetime.now():%Y%m%d}.log").read_text()
+        self._assert_redacted("log file", logged)
+        self._assert_redacted("stdout", out.getvalue())
+
+    def test_the_service_logs_no_url_secrets(self) -> None:
+        logging.getLogger().handlers[:] = []  # a fresh process: basicConfig configures
+        out = io.StringIO()
+        with (
+            redirect_stdout(out),
+            mock.patch.object(scheduler.signal, "signal"),
+            mock.patch.object(scheduler.HuntarrConfig, "from_env", side_effect=_Stop),
+        ):
+            with self.assertRaises(_Stop):
+                scheduler.run_forever()
+            self._log_url_secrets()
+        self._assert_redacted("service's stdout", out.getvalue())
 
 
 class PasswordErrorStreamTests(_CliCase):
