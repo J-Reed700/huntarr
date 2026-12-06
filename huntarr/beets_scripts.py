@@ -377,7 +377,6 @@ def load_schedule(cfg: HuntarrConfig) -> list[dict]:
 
 __all__ = [
     "SCRIPTS",
-    "_exec_argv",
     "count_matches",
     "guard_mutation",
     "import_dir",

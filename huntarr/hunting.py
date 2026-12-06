@@ -14,7 +14,6 @@ from huntarr import domain, matching, slskd_client
 from huntarr.config import HuntarrConfig
 from huntarr.ports import IndexerClient, TransferClient
 from huntarr.prowlarr import ProwlarrError, rank as rank_releases
-from huntarr.reconcile import _backoff
 from huntarr.refusal import Refusal, Refused
 from huntarr.slskd_client import Candidate, SlskdError, lossless_folder, rank_candidates
 from huntarr.state import HuntarrState, Want
@@ -649,7 +648,10 @@ def hunt(
         if not ranked:
             state.bump_backoff(
                 want,
-                _backoff(cfg, domain.counted_misses(want.search_misses, want.window_misses) + 1),
+                domain.backoff_delay(
+                    cfg.backoff_seconds,
+                    domain.counted_misses(want.search_misses, want.window_misses) + 1,
+                ),
                 count_attempt=apply and not yt_untried,
             )
             stats["no_candidate"] += 1
@@ -707,7 +709,7 @@ def hunt(
         else:
             state.bump_backoff(
                 want,
-                _backoff(cfg, want.attempts + 1),
+                domain.backoff_delay(cfg.backoff_seconds, want.attempts + 1),
                 count_attempt=False,
             )
             stats["enqueue_error"] += 1
@@ -717,9 +719,6 @@ def hunt(
 
 __all__ = [
     "HuntHistory",
-    "_prowlarr_fallback",
-    "_ytmusic_fallback",
-    "_ytmusic_grab_dir",
     "grab_on_demand",
     "hunt",
     "hunt_history",

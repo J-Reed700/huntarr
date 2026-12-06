@@ -18,8 +18,6 @@ from huntarr import db, domain, storage
 from huntarr.config import HuntarrConfig
 from huntarr.http_client import default_user_agent, redact_text
 from huntarr.hunting import (
-    _prowlarr_fallback,
-    _ytmusic_fallback,
     hunt,
     search_texts_for_want,
     ytmusic_grab_wants,
@@ -29,13 +27,7 @@ from huntarr.lock import LockBusy, hold, is_locked
 from huntarr.notify import Notifier
 from huntarr.ports import LibraryOracle
 from huntarr.prowlarr import ProwlarrClient
-from huntarr.reconcile import (
-    _backoff,
-    _is_fast_fail,
-    _quarantine_index,
-    _recovery_files_present,
-    reconcile,
-)
+from huntarr.reconcile import reconcile
 from huntarr.seeding import (
     apply_play_weights,
     auto_reseed,
@@ -489,12 +481,6 @@ def run_pass(
 
 __all__ = [
     "FAILURE_ALERT_AFTER",
-    "_backoff",
-    "_is_fast_fail",
-    "_prowlarr_fallback",
-    "_quarantine_index",
-    "_recovery_files_present",
-    "_ytmusic_fallback",
     "apply_play_weights",
     "auto_reseed",
     "gap_rows",

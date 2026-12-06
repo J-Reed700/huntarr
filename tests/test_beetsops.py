@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest import mock
 
 from huntarr import beetsops
+from huntarr.ttl_cache import TTLCache
 from tests.support.configs import make_cfg
 
 
@@ -78,7 +79,7 @@ class BeetsOpsTests(unittest.TestCase):
         )
 
     def test_cache_single_flight_never_caches_failures_and_source_dirs_key(self) -> None:
-        c = beetsops._Cache()
+        c = TTLCache()
         calls = 0
 
         def fail_once():
@@ -200,7 +201,7 @@ class BeetsOpsTests(unittest.TestCase):
         )
 
     def test_cache_evicts_expired_and_oldest_entries_above_max_keys(self) -> None:
-        c = beetsops._Cache(max_keys=5)
+        c = TTLCache(max_keys=5)
         for i in range(12):
             val = c.get(f"k{i}", 60, lambda i=i: {"ok": True, "i": i})
             self.assertEqual(val["i"], i)
@@ -210,7 +211,7 @@ class BeetsOpsTests(unittest.TestCase):
         self.assertEqual(set(c._d.keys()), {"k7", "k8", "k9", "k10", "k11"})
 
         # Expired entries are evicted first before live entries
-        c2 = beetsops._Cache(max_keys=3)
+        c2 = TTLCache(max_keys=3)
         c2.get("exp1", 0.0, lambda: {"ok": True, "v": 1})
         c2.get("live1", 60.0, lambda: {"ok": True, "v": 2})
         c2.get("live2", 60.0, lambda: {"ok": True, "v": 3})

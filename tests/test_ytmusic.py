@@ -12,6 +12,7 @@ from pathlib import Path
 from unittest import mock
 
 from huntarr import (
+    hunting,
     pipeline,
     ytmusic_account,
     ytmusic_cookies,
@@ -272,7 +273,7 @@ class YtMusicTests(unittest.TestCase):
                 pl_id = pl_want.id
 
                 # 1. Lossless upgrade MUST never use YouTube Music
-                self.assertIsNone(pipeline._ytmusic_fallback(cfg, st, upg_want, apply=True, tried=set(), deadline=time.time() + 3600))
+                self.assertIsNone(hunting._ytmusic_fallback(cfg, st, upg_want, apply=True, tried=set(), deadline=time.time() + 3600))
 
                 cand = ytmusic_search.YtAlbumCandidate(
                     browse_id="MPREb_1",
@@ -288,7 +289,7 @@ class YtMusicTests(unittest.TestCase):
                 with mock.patch("huntarr.ytmusic_search.search_albums", return_value=[cand]):
                     # 2. Shadow mode returns would_grab and never calls download_album
                     with mock.patch("huntarr.ytmusic_download.download_album") as dl_mock:
-                        out = pipeline._ytmusic_fallback(cfg, st, pl_want, apply=False, tried=set(), deadline=time.time() + 3600)
+                        out = hunting._ytmusic_fallback(cfg, st, pl_want, apply=False, tried=set(), deadline=time.time() + 3600)
                         self.assertEqual(out, "would_grab")
                         dl_mock.assert_not_called()
 
@@ -304,7 +305,7 @@ class YtMusicTests(unittest.TestCase):
                         format_note="256k AAC (Premium format 141)",
                     )
                     with mock.patch("huntarr.ytmusic_download.download_album", return_value=fake_res):
-                        out2 = pipeline._ytmusic_fallback(cfg, st, pl_want, apply=True, tried=set(), deadline=time.time() + 3600)
+                        out2 = hunting._ytmusic_fallback(cfg, st, pl_want, apply=True, tried=set(), deadline=time.time() + 3600)
                         self.assertEqual(out2, "grabbed")
                         refreshed = st.want_row(pl_id)
                         assert refreshed is not None
