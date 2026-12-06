@@ -39,6 +39,9 @@ _PROXY_FAILURES = (requests.exceptions.InvalidURL, requests.exceptions.ProxyErro
 # own connect, and a URL's credentials or a header value that does not encode
 # as Latin-1. Each quotes the part it choked on.
 _UNWRAPPED_FAILURES = (LocationValueError, UnicodeError)
+# http.client's text for a proxy that answered CONNECT with an error: the
+# status line the proxy sent, which never holds the proxy URL.
+_TUNNEL_REFUSED_RE = re.compile(r"Tunnel connection failed: (\d{3}[ A-Za-z-]{0,60})")
 
 
 def redact_url(url: str) -> str:
@@ -88,6 +91,32 @@ def _is_plain_authority(parts: SplitResult) -> bool:
         return True
     labels = name.removesuffix(".").split(".")
     return all(_HOST_LABEL_RE.fullmatch(label) for label in labels)
+
+
+def _cause_of(exc: BaseException) -> BaseException | None:
+    """The exception *exc* wraps, where requests and urllib3 keep it:
+    urllib3's ProxyError ``original_error``, MaxRetryError ``reason``, and
+    the first argument of requests' own exceptions."""
+    for link in (getattr(exc, "original_error", None), getattr(exc, "reason", None), *exc.args[:1]):
+        if isinstance(link, BaseException):
+            return link
+    return None
+
+
+def _type_and_reason(exc: BaseException) -> str:
+    """*exc*'s type, and in brackets what its innermost cause says without
+    quoting anything: a refused tunnel's status (``407 Proxy Authentication
+    Required``), else that cause's type (``NewConnectionError``)."""
+    inner = exc
+    for _ in range(8):  # requests → MaxRetryError → urllib3 ProxyError → cause
+        cause = _cause_of(inner)
+        if cause is None:
+            break
+        inner = cause
+    refused = _TUNNEL_REFUSED_RE.match(str(inner))
+    reason = refused.group(1).rstrip() if refused else type(inner).__name__
+    name = type(exc).__name__
+    return name if reason == name else f"{name} ({reason})"
 
 
 def _redact_text(text: str) -> str:
@@ -336,7 +365,8 @@ class HttpSession:
                 # trimmed, out of the URL pattern's reach, and an invalid header's
                 # value (an API key?); urllib3 names the host and port it split
                 # from the target URL or a proxy's, which for a malformed one
-                # may be userinfo. The raw exception is not chained.
+                # may be userinfo, so those are told by type and reason only.
+                # The raw exception is not chained.
                 echoed = url.strip()
                 if isinstance(exc, requests.exceptions.InvalidHeader):
                     detail = "invalid header value"
@@ -344,7 +374,7 @@ class HttpSession:
                     shown.endswith("://…")
                     or isinstance(exc, _PROXY_FAILURES + _UNWRAPPED_FAILURES)
                 ):
-                    detail = type(exc).__name__
+                    detail = _type_and_reason(exc)
                 elif echoed:
                     detail = str(exc).replace(echoed, redact_url(echoed))
                 else:
