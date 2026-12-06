@@ -111,9 +111,11 @@ class AlbumIdentityMergeTest(unittest.TestCase):
                              f"R2-3: {a} and {b} differ only by an apostrophe")
 
     def test_a_title_track_single_and_its_album_stay_apart(self) -> None:
-        """ACQ-3 (R2-1): 'Lover' the single (1 track) and 'Lover' the album (18), in the
-        same year, are two albums, whichever is wanted first; so are an EP and an album."""
-        cases = {"single first": (1, 18), "album first": (18, 1), "EP and album": (6, 14)}
+        """ACQ-3 (R2-1, R2r-5): 'Lover' the single (1 track) and 'Lover' the album (18), in
+        the same year, are two albums, whichever is wanted first; so are an EP and an
+        album, and a maxi-single (the title track and its remixes) and its album."""
+        cases = {"single first": (1, 18), "album first": (18, 1), "EP and album": (6, 14),
+                 "maxi-single and album": (6, 11)}
         for n, (name, sizes) in enumerate(cases.items()):
             with self.subTest(name):
                 keys = [f"sp-{n}-{tracks}" for tracks in sizes]
@@ -134,12 +136,13 @@ class AlbumIdentityMergeTest(unittest.TestCase):
         self.assertIn("sp-album", due, "R2-1: the album was held back by its single's grab")
 
     def test_comparable_or_unknown_sizes_still_merge(self) -> None:
-        """ACQ-3 (R2-1): one album listed with 12 tracks in one place and 13 in another, or
-        with its size unknown, is one want."""
+        """ACQ-3 (R2-1, R2r-5): one album listed with 10 tracks in one place and 12 or 13
+        in others (bonus tracks), or with its size unknown, is one want."""
         self.st.upsert_want("sp-12", "Artist Z", "New Record", 2026, 12, "saved_albums")
         self.st.upsert_want("sp-13", "Artist Z", "New Record", 2026, 13, "saved_albums")
+        self.st.upsert_want("sp-10", "Artist Z", "New Record", 2026, 10, "saved_albums")
         self.st.upsert_want("sp-unknown", "Artist Z", "New Record", 2026, None, "saved_albums")
-        ids = {self.st.want_by_key(k).id for k in ("sp-12", "sp-13", "sp-unknown")}
+        ids = {self.st.want_by_key(k).id for k in ("sp-12", "sp-13", "sp-10", "sp-unknown")}
         self.assertEqual(len(ids), 1, "R2-1: one album's listings were kept apart")
 
     def test_same_album_same_year_still_merges(self) -> None:
