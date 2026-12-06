@@ -122,7 +122,8 @@ def _type_and_reason(exc: BaseException) -> str:
     return name if reason == name else f"{name} ({reason})"
 
 
-def _redact_text(text: str) -> str:
+def redact_text(text: str) -> str:
+    """*text* with every URL in it reduced by :func:`redact_url`."""
     text = _URL_IN_TEXT_RE.sub(lambda m: redact_url(m.group(0)), text)
     return _URLLIB3_TARGET_RE.sub(r"\1…", text)
 
@@ -141,7 +142,7 @@ class HttpError(RuntimeError):
         status: int | None = None,
         retry_after: float | None = None,
     ):
-        super().__init__(_redact_text(message))
+        super().__init__(redact_text(message))
         self.status = status
         self.retry_after = retry_after
 
@@ -538,5 +539,6 @@ __all__ = [
     "build_requests_session",
     "default_user_agent",
     "parse_retry_after",
+    "redact_text",
     "redact_url",
 ]

@@ -5,6 +5,7 @@ import json
 import re
 import sqlite3
 import time
+from typing import Any
 
 import requests
 
@@ -86,6 +87,23 @@ def status(ctx: Ctx):
     )
 
 
+def _without_error_text(value: Any) -> Any:
+    """*value* with every ``error`` text reduced to "error": a viewer sees
+    that a stage failed, not what it said, which may name hosts and paths."""
+    if isinstance(value, dict):
+        return {k: "error" if k == "error" and v else _without_error_text(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_without_error_text(v) for v in value]
+    return value
+
+
+def _passes_for(ctx: Ctx, passes: list[dict]) -> list[dict]:
+    """The pass history as *ctx*'s user may see it: operators get it whole."""
+    if ctx.user and ctx.user.can("operator"):
+        return passes
+    return [{**p, "stats": _without_error_text(p.get("stats"))} for p in passes]
+
+
 @get("/api/pulse")
 def pulse(ctx: Ctx):
     """Everything the dashboard needs in one read."""
@@ -94,7 +112,7 @@ def pulse(ctx: Ctx):
     with common.state(cfg) as st:
         counts = st.counts()
         sc = st.source_counts()
-        passes = st.recent_passes_parsed(12)
+        passes = _passes_for(ctx, st.recent_passes_parsed(12))
         events = [dict(r) for r in st.events(limit=12)]
         recent_done = [
             dict(r)
@@ -172,7 +190,7 @@ def transfers(ctx: Ctx):
 @get("/api/pass_history")
 def pass_history(ctx: Ctx):
     with common.state(ctx.cfg) as st:
-        rows = st.recent_passes_parsed(ctx.qi("limit", 40, 1, 200))
+        rows = _passes_for(ctx, st.recent_passes_parsed(ctx.qi("limit", 40, 1, 200)))
     return ctx.json(200, {"passes": rows})
 
 
