@@ -9,19 +9,32 @@
    A sheet closed while another sits above it cannot pop its own entry
    without taking the upper sheet's with it, so it is retired: torn down at
    once, kept in the stack until Back reaches its entry, and stepped over
-   then, so no Back press lands on a sheet that is already gone. */
+   then, so no Back press lands on a sheet that is already gone.
+
+   A Back this module asked for lands later. Until it has, and until every
+   step-over it leads to has too, history is not settled: a new sheet's entry
+   waits (the Back would otherwise pop it), and so does every closed promise
+   (a caller's next sheet would otherwise race the step-over). */
 
 // The open sheets, bottom to top: one stack per page, like the session
 // history it mirrors.
 const overlays = [];
 let seq = 0;
+// a Back is on its way; what waits for history to settle runs after it
+let traversing = false;
+const afterTraverse = [];
+const settled = (fn) => { if (traversing) afterTraverse.push(fn); else fn(); };
+function traverseBack() { traversing = true; history.back(); }
 
 export function overlayOpen(destroy) {
   let resolveClosed;
   const closed = new Promise((res) => { resolveClosed = res; });
-  const ctl = { id: ++seq, destroy, closed, resolveClosed, box: null, opener: null, closing: false, retired: false };
+  const ctl = { id: ++seq, destroy, closed, resolveClosed, box: null, opener: null, pushed: false, closing: false, retired: false };
   overlays.push(ctl);
-  try { history.pushState({ ...(history.state || {}), ovl: ctl.id }, "", location.href); } catch {}
+  settled(() => {
+    if (!overlays.includes(ctl)) return;          // closed before it got its entry
+    try { history.pushState({ ...(history.state || {}), ovl: ctl.id }, "", location.href); ctl.pushed = true; } catch {}
+  });
   return ctl;
 }
 
@@ -35,21 +48,22 @@ function overlayDestroy(ctl) {
   if (ctl.retired) return;                      // already torn down when it was retired
   teardown(ctl);
   if (ctl.box) handBackFocus(ctl.opener);
-  ctl.resolveClosed();
+  settled(ctl.resolveClosed);
 }
 
 function retire(ctl) {
   ctl.retired = true;
   teardown(ctl);
-  ctl.resolveClosed();
+  settled(ctl.resolveClosed);
 }
 
 // Idempotent: a second close while the first one's Back is pending must not
-// pop the entry under the sheet as well.
+// pop the entry under the sheet as well. A sheet without an entry yet has
+// nothing to pop or step over.
 export function overlayClose(ctl) {
   if (!overlays.includes(ctl) || ctl.retired || ctl.closing) return ctl.closed;
-  if (history.state?.ovl === ctl.id) { ctl.closing = true; history.back(); }   // popstate → overlayDestroy
-  else if (ctl === overlays.at(-1)) overlayDestroy(ctl);
+  if (ctl.pushed && history.state?.ovl === ctl.id) { ctl.closing = true; traverseBack(); }   // popstate → overlayDestroy
+  else if (ctl === overlays.at(-1) || !ctl.pushed) overlayDestroy(ctl);
   else retire(ctl);
   return ctl.closed;
 }
@@ -62,12 +76,15 @@ export function closeAllOverlays() { [...overlays].reverse().forEach(overlayDest
 
 window.addEventListener("popstate", () => {
   const cur = history.state?.ovl || 0;
-  for (const ctl of [...overlays].reverse()) if (ctl.id > cur) overlayDestroy(ctl);
-  // a sheet still here was not what this Back closed (a newer sheet took its
-  // place first), so it can be closed again
+  traversing = true;                            // what this Back settles waits for any step-over below
+  for (const ctl of [...overlays].reverse()) if (ctl.pushed && ctl.id > cur) overlayDestroy(ctl);
+  // a sheet still here was not what this Back closed (a page entry, not a
+  // sheet's, was popped first), so it can be closed again
   for (const ctl of overlays) ctl.closing = false;
   const top = overlays.at(-1);
-  if (top?.retired && top.id === cur) history.back();   // step over the retired sheet's entry
+  if (top?.retired && top.id === cur) return void history.back();   // step over the retired sheet's entry
+  traversing = false;
+  while (!traversing && afterTraverse.length) afterTraverse.shift()();
 });
 
 // ---------- focus ----------
