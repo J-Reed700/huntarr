@@ -1,5 +1,5 @@
 import { api, h, mount, fmt, toast, action, busy, sel, setQuery, setCrumbs, navigate, link, cover, artUrl, qs, confirm, refreshStatusSoon, setTopActions, promptText, ls, can, store, route, passToast } from "../app.js";
-import { openAlbum, openTrack, qualityBadge, covBar, wantBadge, modifyDialog, openJob, openMbArtist, removeDialog, blockButton, openRemoval, confirmUndoRemoval, undoRemoval, queueDownload, createTabs, scopedLoader, statCard, debouncedInput, confirmBeetsRun, runBeetAction, coverArtUrl } from "./_shared.js";
+import { openAlbum, openTrack, qualityBadge, covBar, wantBadge, modifyDialog, openJob, openMbArtist, removeDialog, blockButton, openRemoval, confirmUndoRemoval, undoRemoval, queueDownload, createTabs, scopedLoader, statCard, debouncedInput, confirmBeetsRun, startLibraryJob, coverArtUrl } from "./_shared.js";
 import { libraryArtists, followedRoster } from "./artists.js";
 import { facetBar, facetParams, groupView, applyGroupPick, selectAllButton, FACET_KEYS } from "./_filters.js";
 
@@ -82,7 +82,7 @@ export default {
       if (!scope.alive()) return;
       const op = can("operator");
       const card = (title, n, blurb, href, actions) => h("div", { class: "card" + (n ? " warn" : "") }, h("h3", {}, title, h("span", { class: "right" }, fmt.num(n))), h("div", { class: "hint mb" }, blurb), h("div", { class: "row" }, h("a", { class: "btn sm", href }, "Browse"), ...(op && actions ? actions : [])));
-      const script = (id, label, apply = false) => h("button", { class: "btn sm", onClick: action(null, async () => { const r = await api("/api/beets/scripts/run", { id, apply }); if (r.ok) openJob(r.job.id); else toast(r.error, "bad"); }) }, label);
+      const script = (id, label, apply = false) => h("button", { class: "btn sm", onClick: action(null, async () => { const r = await startLibraryJob("/api/beets/scripts/run", { id, apply }); if (r.ok) openJob(r.job.id); else toast(r.error, "bad"); }) }, label);
       const huntarrProg = (prog, label) => h("button", { class: "btn sm primary", onClick: action(null, async () => { if (await confirm({ title: `Seed ${prog} wants?`, body: "Creates one want per matching album. Pause/clear anytime in Settings → Automation.", ok: "Seed" })) { const r = await api("/api/automation/program", { program: prog, action: "seed" }); toast(`${r.seeded} new wants`, "ok"); refreshStatusSoon(); } }) }, label);
       mount(out, h("div", { class: "grid c2" },
         card("Incomplete albums", o.incomplete_albums, "Fewer tracks than the album's tracktotal. Complete one from its page, or seed them all as gap-fill wants.", "#/library?tab=albums&filter=incomplete&sort=coverage", [huntarrProg("gapfill", "Seed gap-fill")]),
@@ -260,7 +260,7 @@ async function junkView(scope, out) {
   const j = await api("/api/library/junk");
   if (!scope.alive()) return;
   const op = can("operator");
-  const script = (id, label, apply = false) => h("button", { class: "btn xs", onClick: action(null, async (e) => { e.stopPropagation(); const r = await api("/api/beets/scripts/run", { id, apply }); if (r.ok) openJob(r.job.id); else toast(r.error, "bad"); }) }, label);
+  const script = (id, label, apply = false) => h("button", { class: "btn xs", onClick: action(null, async (e) => { e.stopPropagation(); const r = await startLibraryJob("/api/beets/scripts/run", { id, apply }); if (r.ok) openJob(r.job.id); else toast(r.error, "bad"); }) }, label);
   const card = (title, n, blurb, href, extra) => h("div", {
     class: "card tight junk-card" + (n ? " warn" : ""),
     onClick: (e) => { if (!e.target.closest("button, a")) navigate(href); },
@@ -329,7 +329,7 @@ function artistShelf(scope, root, name) {
         h("div", { class: "actions" },
           a.followed ? h("span", { class: "badge ok" }, "followed") : (op ? h("button", { class: "btn sm", onClick: action(null, async () => { const r = await api("/api/follow_by_name", { name }); toast(r.added ? `Following ${r.name}` : "Already following", "ok"); reload(); }) }, "Follow") : null),
           h("button", { class: "btn sm", onClick: () => a.mbid ? openMbArtist(a.mbid, name) : navigate(link("discover", { q: name, kind: "artist" })) }, "Discography (MB)"),
-          op ? h("button", { class: "btn sm", onClick: action(null, async () => { const r = await runBeetAction({ action: "fetchart", artist: name }); if (r.ok) openJob(r.job.id); else toast(r.error, "bad"); }) }, "Fetch missing art") : null,
+          op ? h("button", { class: "btn sm", onClick: action(null, async () => { const r = await startLibraryJob("/api/library/beet", { action: "fetchart", artist: name }); if (r.ok) openJob(r.job.id); else toast(r.error, "bad"); }) }, "Fetch missing art") : null,
           op ? h("button", { class: "btn sm", onClick: () => modifyDialog({ scope, query: artistQuery, album: true, current: { albumartist: name }, after: () => reload() }) }, "Rename artist…") : null,
           op ? h("a", { class: "btn sm ghost", href: link("beets", { tab: "console", cmd: "list", query: artistQuery }) }, "Console") : null,
           h("button", { class: "btn sm", title: "every file by this artist as one zip", onClick: action(null, async () => { await queueDownload({ title: name, artists: [name] }); }) }, "Download all"),

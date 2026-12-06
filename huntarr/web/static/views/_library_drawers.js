@@ -1,6 +1,6 @@
 /* Library drawers & guarded dialogs: album, track, modify tags, remove, block, removal manifest. */
 import { api, h, mount, fmt, toast, busy, action, drawer, modal, confirm, cover, artUrl, libArtUrl, navigate, link, refreshStatusSoon, store, can, loadError, passToast } from "../app.js";
-import { statusBadge, covBar, qualityBadge, queueDownload, libraryJobDone, runBeetAction } from "./_primitives.js";
+import { statusBadge, covBar, qualityBadge, queueDownload, libraryJobDone, startLibraryJob } from "./_primitives.js";
 import { openJob } from "./_jobs_drawer.js";
 import { wantBadge } from "./_want_drawer.js";
 
@@ -10,7 +10,7 @@ export async function openAlbum(albumId) {
   const d = drawer({ title: "Album", wide: true, body: h("div", { class: "skel" }, h("div"), h("div"), h("div")) });
   let a;
   const load = async () => { a = await api(`/api/library/album?id=${encodeURIComponent(albumId)}`); if (d.scope.alive()) render(); };
-  const beet = async (btn, act, extra = {}) => { const r = await busy(btn, runBeetAction({ action: act, album_id: albumId, ...extra })); if (r.ok) { toast(`${act} started`, "ok"); openJob(r.job.id); } else toast(r.error, "bad"); };
+  const beet = async (btn, act, extra = {}) => { const r = await busy(btn, startLibraryJob("/api/library/beet", { action: act, album_id: albumId, ...extra })); if (r.ok) { toast(`${act} started`, "ok"); openJob(r.job.id); } else toast(r.error, "bad"); };
   const op = can("operator");
   const render = () => {
     d.setTitle(`${a.artist} — ${a.album}`);
@@ -81,8 +81,8 @@ export function openTrack(itemId) {
     mount(d.body,
       h("div", { class: "row mb" },
         op ? h("button", { class: "btn sm primary", onClick: () => modifyDialog({ scope: d.scope, itemIds: [itemId], current: { title: t.title, artist: t.artist, genre: t.genre, track: t.track, bpm: t.bpm }, after: load }) }, "Edit tags…") : null,
-        op ? h("button", { class: "btn sm", onClick: action(null, async () => { const r = await runBeetAction({ action: "write", item_id: itemId }); if (r.ok) openJob(r.job.id); else toast(r.error, "bad"); }) }, "Write") : null,
-        op ? h("button", { class: "btn sm", onClick: action(null, async () => { const r = await runBeetAction({ action: "fingerprint", item_id: itemId }); if (r.ok) openJob(r.job.id); else toast(r.error, "bad"); }) }, "Fingerprint") : null,
+        op ? h("button", { class: "btn sm", onClick: action(null, async () => { const r = await startLibraryJob("/api/library/beet", { action: "write", item_id: itemId }); if (r.ok) openJob(r.job.id); else toast(r.error, "bad"); }) }, "Write") : null,
+        op ? h("button", { class: "btn sm", onClick: action(null, async () => { const r = await startLibraryJob("/api/library/beet", { action: "fingerprint", item_id: itemId }); if (r.ok) openJob(r.job.id); else toast(r.error, "bad"); }) }, "Fingerprint") : null,
         h("a", { class: "btn sm", href: `/api/dl/track?id=${encodeURIComponent(itemId)}`, download: "" }, "Download"),
         h("button", { class: "btn sm ghost", onClick: () => d.close().then(() => openAlbum(t.album_id)) }, "Album"),
         op ? h("button", { class: "btn sm danger ml-auto", onClick: () => removeDialog({ scope: d.scope, itemIds: [itemId], title: `${t.artist} — ${t.title}`, after: () => d.close() }) }, "Remove…") : null),
@@ -230,8 +230,7 @@ export function confirmUndoRemoval(tracks) {
 
 // Starts undoing a removal and resolves its job id.
 export async function undoRemoval(id) {
-  const j = await api("/api/library/removal/undo", { id }); if (!j.ok) throw new Error(j.error);
-  libraryJobDone(j.job.id);
+  const j = await startLibraryJob("/api/library/removal/undo", { id }); if (!j.ok) throw new Error(j.error);
   toast("Undo started", "ok");
   return j.job.id;
 }

@@ -1,7 +1,7 @@
 /* Library drawers (views/_library_drawers.js) and drawer history handling. */
 import { test, before, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { bootApp, until, tick, deferred } from "./support/browser.mjs";
+import { bootApp, until, tick, deferred, facetFetchesAround } from "./support/browser.mjs";
 
 const TRACK = { title: "Roygbiv", artist: "Boards of Canada", album_id: 3, exists: true, length: 151 };
 const ALBUM = { id: 3, artist: "Boards of Canada", album: "Music Has the Right to Children", year: 1998, tracks: 1, tracktotal: 1, lossless_share: 1, formats: "FLAC", length: 151, has_art: 0, dirs: ["/music/boc"], items: [], wants: {}, mb_albumid: "x" };
@@ -199,27 +199,29 @@ test("R2-5: Run for real from a dry-run beet job refreshes the facet cache once 
   assert.equal(b.calls("/api/library/genres").length, fetched + 1, "R2-5: an applied beet run must invalidate the genre/type facet cache once it is done");
 });
 
-// Starts a library-changing job with `start`, lets it finish, and counts the
-// genre/type facet fetches while it runs and after it is done.
-async function facetFetchesAround(start) {
-  const result = deferred();
-  b.route("/api/library/job_result", () => result.promise);
-  const facets = await b.import("_filters.js");
-  await facets.genreOptions();
-  const fetches = () => b.calls("/api/library/genres").length;
-  await start();
-  await facets.genreOptions();                   // a view drawn while the job runs
-  const during = fetches();
-  result.resolve({ job: { status: "done", exit_code: 0 }, result: null });
-  await tick(20);
-  await facets.genreOptions();
-  return { during, after: fetches() };
-}
+const SCRIPT_DRY_RUN = { id: "sdry1", title: "Prune orphan rows", status: "done", mode: "dry-run", kind: "script", runner: "docker", argv: ["sh", "prune_orphan_rows.sh"],
+  meta: { script: "prune_orphan_rows", date: null, limit: null }, started_ts: 0, duration: 1, exit_code: 0, command: "prune_orphan_rows.sh" };
+
+test("R2-5: Run for real from a script's dry-run refreshes the facets once the real run is done", async () => {
+  b.route("/api/jobs/tail", (url) => {
+    const id = url.searchParams.get("id");
+    return { job: id === SCRIPT_DRY_RUN.id ? SCRIPT_DRY_RUN : { id, title: "job", status: "running", argv: [] }, text: "", progress: {} };
+  });
+  b.route("/api/beets/scripts/run", () => ({ ok: true, job: { id: "sreal1", mode: "apply" } }));
+  const { openJob } = await b.import("_jobs_drawer.js");
+  const n = await facetFetchesAround(b, async () => {
+    openJob(SCRIPT_DRY_RUN.id);
+    (await until(() => b.button("Run for real", b.$("#drawer-host")), { what: "the dry-run job drawer" })).click();
+    await until(() => b.calls("/api/jobs/tail").some((c) => c.url.searchParams.get("id") === "sreal1"), { what: "the real run's job drawer" });
+  });
+  assert.equal(b.calls("/api/beets/scripts/run").at(-1).body.apply, true);
+  assert.equal(n.after, n.during + 1, "R2-5: rows a script removes must leave the genre/type facets once it is done");
+});
 
 test("R2-5: a beets action from the album drawer refreshes the facet cache once its job is done", async () => {
-  b.route("/api/library/beet", () => ({ ok: true, job: { id: "lg1" } }));
+  b.route("/api/library/beet", () => ({ ok: true, job: { id: "lg1", mode: "apply" } }));
   const since = b.requests.length;
-  const n = await facetFetchesAround(async () => {
+  const n = await facetFetchesAround(b, async () => {
     drawers.openAlbum(3);
     (await until(() => b.button("Genre", b.$("#drawer-host")), { what: "the album drawer's beets actions" })).click();
     await until(() => b.calls("/api/library/beet", since).length, { what: "the beets action" });
@@ -230,9 +232,9 @@ test("R2-5: a beets action from the album drawer refreshes the facet cache once 
 
 test("R2-5: a beets action from the track drawer refreshes the facet cache once its job is done", async () => {
   b.route("/api/library/track", () => TRACK);
-  b.route("/api/library/beet", () => ({ ok: true, job: { id: "fp1" } }));
+  b.route("/api/library/beet", () => ({ ok: true, job: { id: "fp1", mode: "apply" } }));
   const since = b.requests.length;
-  const n = await facetFetchesAround(async () => {
+  const n = await facetFetchesAround(b, async () => {
     drawers.openTrack(7);
     (await until(() => b.button("Fingerprint", b.$("#drawer-host")), { what: "the track drawer's beets actions" })).click();
     await until(() => b.calls("/api/library/beet", since).length, { what: "the beets action" });

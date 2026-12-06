@@ -84,10 +84,12 @@ export function createTabs(scope, defs, initialTab, onSwitch) {
 // open. Resolves like waitForJob, for as long as the session lasts.
 export const libraryJobDone = (id) => waitForJob(sessionScope(), id).then((res) => { if (res) invalidateFacetCache(); return res; });
 
-// A beets action on one album, track or artist. The server always applies it.
-export async function runBeetAction(body) {
-  const r = await api("/api/library/beet", body);
-  if (r.ok) libraryJobDone(r.job.id);
+// Starts a job that can change the library: a beets action, an import,
+// maintenance, a script, an undo. The server says whether this run applies
+// (job.mode); one that does refreshes the facets once it is done.
+export async function startLibraryJob(route, body) {
+  const r = await api(route, body);
+  if (r.ok && r.job.mode === "apply") libraryJobDone(r.job.id);
   return r;
 }
 
