@@ -173,7 +173,9 @@ export function toast(msg, kind = "", ms = 3200) {
 export function errToast(e) { toast(e?.message || String(e), "bad", 5000); }
 
 // Every route that can ask the hunt loop for a pass answers pass_request:
-// "queued", "failed" (the request could not be recorded) or "not_needed".
+// "queued", "failed" (the request could not be recorded), "not_needed", or
+// "started" (the route ran the pass itself as the job it returns, whose drawer
+// is the feedback, so the toast adds nothing about passes).
 // `done` says what the action did ("" when the pass is all it asked for) and
 // shows in `kind`; `r` is the response, or the responses of a batch sent one
 // request at a time, whose worst answer stands for the batch.
