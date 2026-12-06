@@ -18,6 +18,7 @@ from library_fixture import BeetsLibrary
 
 _WHOLE_ROW = re.compile(r"SELECT\s+\*\s+FROM\s+(items|albums)\b", re.IGNORECASE)
 _BY_ID = re.compile(r"SELECT \* FROM (items|albums) WHERE id=\S+$")
+_COLUMNS = re.compile(r"SELECT (.+?) FROM (?:items|albums) WHERE")
 _TABLES = ("items", "albums", "item_attributes", "album_attributes")
 
 
@@ -63,6 +64,18 @@ class RowReadTests(unittest.TestCase):
         self.assertEqual((plan["tracks"], plan["lossless"], plan["est_bytes"]), (2, 2, 2 * 180 * 900_000 // 8))
         self.assertEqual((album["artist"], album["album"], album["year"], album["rgid"], album["has_art"]),
                          ("A", "Alb", 2020, "rg-1", True))
+
+    def test_the_preview_asks_for_each_column_once(self) -> None:
+        """R4-n3: the plan names every column it reads, and resolving reads
+        some of them for itself; each is fetched once."""
+        traced, statements = self._traced(libquery_ops.connect)
+
+        with mock.patch.object(libquery_ops, "connect", traced):
+            libops.removal_plan(self.lib.cfg(), ["A"], [], [])
+
+        selected = [m.group(1).split(", ") for s in statements if (m := _COLUMNS.match(s))]
+        self.assertTrue(selected, "the trace saw no select")
+        self.assertEqual([c for c in selected if len(set(c)) != len(c)], [], "R4-n3: a column was fetched twice")
 
     def test_resolving_a_removal_reads_no_row_whole(self) -> None:
         conn = sqlite3.connect(self.lib.db)

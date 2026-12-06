@@ -100,13 +100,19 @@ def _invalidate_library() -> None:
         fn()
 
 
+# What removal_plan reads of each track and album a removal touches.
+_PLAN_ITEM_COLUMNS = ("album_id", "albumartist", "artist", "album", "length", "bitrate", "format")
+_PLAN_ALBUM_COLUMNS = ("albumartist", "album", "year")
+
+
 def removal_plan(cfg: HuntarrConfig, artists: list[str], album_ids: list[int],
                  item_ids: list[int], *, sample: int = 40) -> dict:
     """What a removal would touch. Pure read (mode=ro). Sizes are estimated
     from bitrate x length — a stat() per file over remote or FUSE storage would
     make a 2000-track artist plan take seconds; the job reports real bytes."""
     request = _removal_request(artists, album_ids, item_ids)
-    targets = libquery.removal_targets(cfg, request.artists, request.album_ids, request.item_ids)
+    targets = libquery.removal_targets(cfg, request.artists, request.album_ids, request.item_ids,
+                                       item_columns=_PLAN_ITEM_COLUMNS, album_columns=_PLAN_ALBUM_COLUMNS)
     items, full = targets.items, targets.full
     rows = _album_rows(targets)
     artist_names = sorted({str(a["artist"]) for a in rows if a["artist"]} | set(request.artists),

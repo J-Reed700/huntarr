@@ -6,7 +6,7 @@ Layer 2 — eliminates raw SQL leaks from Layer 4 modules.
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from typing import Any
 
 from huntarr.config import HuntarrConfig
@@ -29,10 +29,8 @@ def album_item_paths(cfg: HuntarrConfig, album_id: int) -> list[Any]:
         conn.close()
 
 
-# What a removal's preview shows of its tracks and albums, besides what
-# resolving the removal reads.
-_PREVIEW_ITEM_COLUMNS = ("artist", "album", "length", "bitrate", "format")
-_PREVIEW_ALBUM_COLUMNS = ("album", "year", "mb_releasegroupid", "artpath")
+# What removal_targets reads of each album to give it rgid and has_art.
+_RELEASE_GROUP_AND_ART = ("mb_releasegroupid", "artpath")
 
 
 def removal_targets(
@@ -40,14 +38,18 @@ def removal_targets(
     artists_list: list[str],
     album_ids_list: list[int],
     item_ids_list: list[int],
+    *,
+    item_columns: Sequence[str],
+    album_columns: Sequence[str],
 ) -> Targets:
     """Resolve a removal request with the removal helper's own resolver, so
     the plan fingerprints exactly what the job will remove. Rows come back as
-    dicts; albums gain ``rgid`` (release group) and ``has_art``."""
+    dicts that hold *item_columns* and *album_columns*; albums gain ``rgid``
+    (release group) and ``has_art``."""
     conn = connect(cfg)
     try:
-        t = resolve_targets(conn, artists_list, album_ids_list, item_ids_list,
-                            item_columns=_PREVIEW_ITEM_COLUMNS, album_columns=_PREVIEW_ALBUM_COLUMNS)
+        t = resolve_targets(conn, artists_list, album_ids_list, item_ids_list, item_columns=item_columns,
+                            album_columns=(*album_columns, *_RELEASE_GROUP_AND_ART))
     finally:
         conn.close()
     return t._replace(
