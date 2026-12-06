@@ -17,15 +17,9 @@ These carry over from the audit work.
 - **Lint:** ruff and mypy must show nothing new on files you touch. There is no ruff config yet; until item 17 lands, use `ruff check --select E,F,W,I,B,SIM,RUF,UP --ignore E501`.
 - **Spend:** keep it proportional. The app is about 28.6k lines. Do at most about 2 review rounds per area, then one final review.
 
-## Unfinished work on side branches
+## Side branches
 
-None of these are merged. Each has a red test or a partial change from a paused agent. Use them as a starting point, or discard them.
-
-| Branch | Contents | Item |
-|---|---|---|
-| `wip/migration-runner` | A red test for one migration runner; `db.py` partly changed | 2 |
-| `wip/proc-registry` | Red tests for process groups, plus a `tests/support/processes.py` helper | 3 |
-| `wip/g5-log-redaction` | A red test for redacting urllib3 log records. It is based on the pre-merge WP-A branch, so cherry-pick the test only. | 7 |
+`wip/migration-runner`, `wip/proc-registry` and `wip/g5-log-redaction` are superseded by `fix/backend-followups`, which took their tests. They can be deleted.
 
 ## From the second review of PR #4
 
@@ -90,114 +84,49 @@ Another agent reviewed PR #4. Its claims were checked against the code.
 - **Downloads registry:** move it into SQLite.
 - **Spotify unsave:** drop the source link and keep downloaded files.
 
-## P1: correctness and robustness
+## P1 and P2: done on `fix/backend-followups`
 
-1. **One finalization ledger (M2).**
-   - **Now:** `libops._claim_finalization` writes `library_job_finalized:{job_id}` meta rows (`huntarr/libops.py`, about lines 330-446). This is a second "done" ledger beside the Jobs outbox (`jobs.finalize_state` and `job_finalizers`).
-   - **Change:** have Jobs hand the finalizer a `complete(job)` context manager:
-     - On entry, it opens `BEGIN IMMEDIATE`, and the hook writes its effects on that connection.
-     - On exit, it runs `UPDATE jobs SET finalize_state='done' WHERE id=? AND finalize_attempts=? AND finalize_state='pending'`. If `rowcount != 1`, roll back, because it's a duplicate. Otherwise commit.
-     - A hook that never calls `complete` is still marked done by the outbox.
-     - The blocklist add stays before the transaction, because it is idempotent.
-     - Cache invalidation goes after the commit.
-     - Add a migration step that deletes leftover `library_job_finalized:%` rows.
-   - **Tests:**
-     - A crash after commit causes no double effects.
-     - A hook that raises leaves the row pending with no partial effects.
-     - Two concurrent reconcilers produce one effect.
-   - Check the real column and state names in `jobs.py` and `db.py` first.
-   - **Reported traps (check first):**
-     - The hook must write on the same connection Jobs holds the transaction on. A second `HuntarrState` connection would wait on the write lock until "database is locked".
-     - State writes are autocommit now, so they join the transaction only inside `transaction()`.
-     - Backfill `jobs.finalize_state='done'` for finalized jobs before deleting the `library_job_finalized:%` rows. Otherwise those finalizers run again.
+Each of these has its own commit and a test that failed first.
 
-2. **One migration runner.**
-   - **Now:** `db.py` has WP-C's `_migrate_columns` / `_COLUMN_BACKFILLS` (a double-checked `BEGIN IMMEDIATE`) and WP-E's `_migrate_want_sources`. The want-sources migration takes a backup to `<db>.pre-want-sources`, backfills legacy links, runs `_rekey_by_title` and `DROP COLUMN source`, and guards on SQLite ≥ 3.35. The merge glued the two into one transaction as a stopgap.
-   - **Change:** make one ordered list of steps, each with a cheap "needed?" check and an apply. The runner:
-     - takes no write lock when no step is needed;
-     - otherwise takes `BEGIN IMMEDIATE`, re-checks, applies the steps in order, and commits once;
-     - takes the backup before any destructive step.
-   - **Tests:**
-     - Opening a current DB succeeds while another connection holds `BEGIN IMMEDIATE`.
-     - A base-era DB runs every step exactly once, and reopening it is a no-op.
-     - `os._exit` inside each step, followed by a reopen, ends in the same state as a clean run.
+- **Item 1, one finalization ledger.** `Jobs.complete(job)` hands a library finalizer a `HuntarrState` in `BEGIN IMMEDIATE`. The job's `finalize_state='done'` mark commits with the hook's effects, under a compare-and-set on its attempt. A duplicate run rolls back and gets `FinalizationSuperseded`. libops' `library_job_finalized:*` ledger is gone. A migration step marks the jobs it finalized as done, then deletes its rows.
+- **Item 2, one migration runner.** `db._MIGRATIONS` lists the steps in order (`tables`, `columns`, `indexes`, `want-sources`, `finalization-ledger`). Each step has a `needed` check and an apply.
+  - An up-to-date DB takes no lock.
+  - Otherwise the runner does everything in one `BEGIN IMMEDIATE` and checks each step again under the lock. It backs up before the destructive step and commits once.
+- **Item 3, process groups.** `proc_registry` is the one place that spawns a child in its own process group, signals one, or kills a group on timeout or interrupt (`spawn_group`, `signal_group`, `run_group`). yt-dlp and jobs both go through it. PDEATHSIG is set only while the process has one thread; the reasoning is in the commit.
+- **Item 4.** Playlist ownership is recorded in `state.transaction()`. `nd_playlists.lock` is gone.
+- **Item 5, busy DB.** `db.is_busy` (SQLITE_BUSY only; LOCKED is a bug a retry repeats) makes the router answer 503 with `Retry-After` for any route. The recovery route's own handling is gone.
+- **Item 7, HTTP clients.**
+  - Clients take their User-Agent and the Spotify proxy from `cfg` only.
+  - The playlist-mirror error and ytmusic's proxy go through `http_client` redaction (`redact_text`, `redact_known_url`).
+  - `http_client.RedactingLogFilter` is attached to the log handlers in the CLI and in PID 1.
+- **Item 8.** `domain.fold_and` is the one `&` / `+` / `and` rule. `identity_name` and `matching` use it. A table test pins `identity_name`, `norm_artist`, `norm_album` and `manual_key`; no stored key changed.
+- **Item 11.** Recovery's storage check that ignored the mount table was dead code (`quarantine_dir` is required), so it is deleted.
+- **Item 12.** The library cache is dropped once per finished job, by the finalizer registry.
+- **Item 14.** Spotify's `connected` aliases are gone; readers use `sync_ready`.
+- **Item 15.** A route that returns anything but a `Response` is a logged 500.
+- **Item 16.**
+  - The want drawer looks up ownership by the want's stored `ident_rgid`.
+  - The smart_merge re-run claim no longer holds on the current re-run path, so nothing changed.
 
-3. **`proc_registry` owns process groups and timeouts.**
-   - **Now:** `ytmusic._run_ytdlp` (about `huntarr/ytmusic.py:512`) does its own session spawn, `killpg` on timeout or interrupt, and unregister-in-finally. It also passes `preexec_fn=_die_with_parent_hook()` (PDEATHSIG) for downloads. `preexec_fn` can deadlock in a multi-threaded process.
-   - **Change:**
-     - Move spawn-in-new-session, group kill on timeout or `BaseException`, and always-unregister into `proc_registry`.
-     - Migrate every `subprocess.` / `os.kill` / `killpg` site in `huntarr/`. `huntarr/helpers/` is exempt, because it runs inside the beets container.
-     - Decide on PDEATHSIG with evidence. Is the pass/job process multi-threaded (heartbeat threads)? Then pick one: keep it only where provably single-threaded; exec through a tiny wrapper that sets PDEATHSIG; or drop it and rely on the group kill.
-   - **Tests:**
-     - On timeout, a grandchild doesn't survive.
-     - On `KeyboardInterrupt` / `SystemExit`, the group dies and the child is unregistered.
-     - A Linux-only live race test (`skipUnless` linux with `os.waitid`): the scheduler's PID-1 zombie reaper must not steal the yt-dlp probe's return code.
-
-4. **D-18: `nd_playlists.lock` side file.**
-   - **Now:** `huntarr/playlist_sync.py:192` uses `hold(state_dir / "nd_playlists.lock")`.
-   - **Change:** replace it with `state.transaction()` (`BEGIN IMMEDIATE`) around the `get_meta`/`set_meta` it protects. Keep the existing race test, and make sure it fails if the transaction is removed.
-
-5. **Central BUSY/LOCKED → 503.**
-   - **Now:** only `huntarr/web/routes/recovery.py` (about line 118) classifies `sqlite3.OperationalError` itself.
-   - **Change:** add a `db.is_busy(exc)` predicate. The router maps BUSY/LOCKED to 503 with `Retry-After` for every route. Then delete the per-route handling and its `sqlite3` import. Test it through the router.
+## Still open
 
 6. **Linux verification.**
-   - CI runs Linux, but the audit was run on macOS. The 1 skipped test, and the Linux-only paths (mountinfo, PDEATHSIG, the reaper), need a run on Linux.
-   - Build the Docker image (`python:3.12-alpine`). Run it as `PUID`/`PGID` and check the HEALTHCHECK. Run the full suite inside a Linux container.
-   - Confirm the declared-dependencies test passes there (the `urllib3>=2.0` declaration).
-
-## P2: architecture and duplication
-
-7. **One HTTP client and one redaction.**
-   - `huntarr/http_client.py:204` re-reads `HUNTARR_APP_NAME` from the env; take it from `cfg.app_name` only.
-   - `huntarr/spotify.py:292` re-reads `SPOTIFY_PROXY` from the env; take it from cfg.
-   - `huntarr/pipeline.py:422` hand-strips query strings with a regex. Use `http_client`'s central redaction.
-   - `ytmusic._redact_proxy` (about line 433) is another redaction rule. Fold it into the central one, or justify it.
-   - **G5:** add one redacting `logging.Filter`, attached to huntarr's handlers in `_setup_logging`. A filter on the `"urllib3"` logger doesn't see child-logger records. It redacts the message and args of every record. Lines that carry URLs:
-     - `urllib3.connection` "Failed to parse headers (url=…)"
-     - `urllib3.connectionpool` "Retrying … "
-     - `urllib3.poolmanager` "Redirecting … "
-   - Test with real records that have Subsonic `t`/`s` params and userinfo in the URL.
-   - **Reported traps (check first):**
-     - The container's PID 1 (the scheduler, which also hosts the web UI) may never call `_setup_logging`, so attach the filter where PID 1 sets up logging too.
-     - urllib3 logs relative URLs (`/rest/search3?u=…&t=…`), which `http_client._redact_text` may not match.
-     - Some HTTP clients may not pass `cfg` yet, so removing the env read could drop a custom User-Agent.
-
-8. **One `&` / `and` / `+` fold.**
-   - `matching._key` (used by `artist_matches` / `credit_match`) and `domain.identity_name` / `norm_artist` / `norm_album` each fold these their own way.
-   - Make one Layer-0 helper in `domain.py` and use it in both.
-   - Stored want keys were rekeyed through `identity_name`, so **don't change `identity_name`'s output**. Have `matching` reuse the domain helper. If that turns out impossible, stop and plan a data migration.
-   - Pin it first with a table test over these names:
-     - "Hall & Oates", "Simon and Garfunkel", "Earth, Wind & Fire"
-     - "Rock & Roll" / "Rock and Roll", "Florence + the Machine"
-     - "AC/DC", "Guns N' Roses", "Beyoncé", "Sigur Rós"
-     - names with a real "and" in them: "Band of Horses", "Andrew Bird", "Sandra"
-   - Matcher regression tests must not get worse.
-   - **Traps:**
-     - `norm_artist` feeds `manual_key`, so its output is a stored key too. Changing it needs a rekey migration.
-     - `matching` reads the haystack through `domain.normalize`, which drops `&`. If a name folds `&` to the word "and", "Hall & Oates" stops matching a "Hall & Oates - Album" folder. Fold the name and the haystack the same way.
-     - Ownership (`BeetsLibrary`, keyed by `norm_artist`) still tells "Florence + the Machine" from "Florence and the Machine", and "R.E.M." from "REM".
+   - CI runs Linux, but this work was done on macOS. These tests are Linux-only and skipped here, so they need a Linux run:
+     - the reaper race test (`tests/test_pid1_reaper.py`);
+     - the PDEATHSIG thread-count test;
+     - the mountinfo and Btrfs paths.
+   - Build the Docker image (`python:3.12-alpine`). Run it as `PUID`/`PGID` and check the HEALTHCHECK.
+   - Run the full suite inside a Linux container. Confirm the declared-dependencies test passes there (`urllib3>=2.0`).
 
 9. **Config-access sweep.**
-   - There are 24 `getattr(cfg, "<field>", default)` reads of real `HuntarrConfig` fields, for example `huntarr/libops.py:73` (`storage_fstype`) and `:486` (`beets_container`). Each default duplicates the dataclass default. Replace them with plain attribute reads.
-   - **D-11:** in `huntarr/mb.py`, `mb_get` (`cfg` optional), `rg_track_count`, `search` and `artist_release_groups` should take a required `cfg`.
+   - There are 24 `getattr(cfg, "<field>", default)` reads of real `HuntarrConfig` fields, for example in `huntarr/libops.py` (`storage_fstype`, `beets_container`). Each default duplicates the dataclass default. Replace them with plain attribute reads.
+   - **D-11:** in `huntarr/mb.py`, `mb_get`, `rg_track_count`, `search` and `artist_release_groups` should take a required `cfg`.
      - About 12 callers: `pipeline.py`, `web/common.py`, `web/routes/{discover,wants,artists}.py`.
-     - Delete the `from_env` fallback in `mb._limiter` / `_session`.
+     - Delete the `cfg or HuntarrConfig.from_env()` fallbacks in `mb.py` (`_user_agent`, `_session`, `_limiter`) and `listenbrainz.py`.
      - `PoliteClient` gets an injected limiter.
      - Add a test that production callers pass `cfg`.
    - **G-12:** in `huntarr/blocklist.py`, every public function takes `cfg: Any = None`. Make `cfg` required, delete `_settings`, and resolve the path once in `snapshot()`. Do the same for `repos/wants.upsert_want`.
    - Add one `make_cfg(**overrides)` test factory to replace the `SimpleNamespace` fakes.
-
-10. **Done on `fix/review-defects`.** The default roots are gone. A path option with no roots is refused, and the roots come from `beetcmd.allowed_roots(cfg)`. The library routes build no path options. Making `allowed_roots` required, as first planned, would have broken those routes' calls.
-
-11. **`huntarr/recovery.py:75`** calls `storage.probe(cfg.music_root)` without `mountinfo=cfg.mountinfo`.
-    - Pass it, or prove the branch is dead and delete it.
-    - Test that it uses the configured mount table.
-
-12. **Library cache invalidated twice (NIT-2).**
-    - Both `job_finalizers._library_job` and `libops._invalidate_library()` invalidate. Keep only the finalizer's call; first check that libops' finish functions have no other caller.
-    - Fix the stale libops docstring, which says "Wired into Jobs from Layer 5 composition roots". The registry is L4 `job_finalizers`, and finalizers are retried, so they must be idempotent.
-    - Test: one invalidation per finished job.
 
 13. **Finish splitting `auth.py` (A-38).** It is 765 lines and mixes concerns.
     - Move the cookie helpers (`SESSION_COOKIE`, the legacy cookie name, `parse_cookies`, `session_token`, `session_cookie`, `clear_cookie`) to `huntarr/web/cookies.py` (L5). Make `parse_cookies` private (G6).
@@ -213,22 +142,15 @@ Another agent reviewed PR #4. Its claims were checked against the code.
       - Test-only names (`FAIL_DELAY`, `HASH_WAIT_S`) shouldn't be exported for tests.
     - Update `LAYER_MAP`.
 
-14. **Spotify alias keys.**
-    - `huntarr/web/routes/core.py:356` (`settings.spotify.connected`) and `huntarr/spsync.py:723` (`overview.connected`) duplicate `sync_ready`.
-    - Grep the JS for readers. Then switch them to `sync_ready` and delete the aliases.
-    - `tests/test_spotify_oauth_only_contract.py` switches to `sync_ready`.
-    - Keep YouTube's and Navidrome's own `configured`/`connected` keys; those are not aliases.
-
-15. **Route return contract.** A route returns a `Response`. Check whether the server/router still handles a dict or `None` route return. It was 0 of 389 routes at audit time; if that handling is still there, delete it.
-
-16. **Small leftovers.**
-    - `huntarr/web/routes/wants.py` (about line 49) derives the release group with `domain.extract_rgid_from_key`; use `Want.rgid`.
-    - The `smart_merge` re-run path (`web/routes/beets.py:95` → `beetsops.smart_merge`) was flagged as calling `scripts/run` without a directory. Reproduce it first, then fix it.
-
 17. **Lint gate.**
-    - Add `[tool.ruff]` to `pyproject.toml` (E, F, W, I, B, SIM, UP, RUF; ignore E501), and fix every finding. There were about 145.
+    - Add `[tool.ruff]` to `pyproject.toml` (E, F, W, I, B, SIM, UP, RUF; ignore E501) and fix every finding.
     - Add a CI lint job with ruff pinned.
-    - mypy must show nothing new; about 53-66 errors are pre-existing.
+    - mypy must show nothing new; 65 errors are pre-existing.
+
+18. **Small leftovers found in review.**
+    - libops' `blocklist.invalidate()` calls look redundant: `blocklist_edit` already invalidates, and an undo never touches the blocklist.
+    - A browse download for a blocked artist records `record_peer_grab` after the slskd enqueue. If that write meets a busy DB, the client gets a 503 asking for a retry, and a retry enqueues again. Tracked wants are safe, because their claim is committed before the enqueue.
+    - `proc_registry.run_group` kills the group on an interrupt even when `communicate()` has already reaped the child. The PGID stays reserved while any grandchild lives, so this only matters once the whole group is gone and a new group leader has taken the PID.
 
 ## P3: front end (WP-F round-3 review): done on `fix/ui-bugs`
 
