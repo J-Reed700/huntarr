@@ -14,7 +14,6 @@ import hashlib
 import hmac
 import json
 import logging
-import os
 import struct
 import tempfile
 import time

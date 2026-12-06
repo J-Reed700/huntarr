@@ -14,8 +14,8 @@ from unittest.mock import MagicMock, patch
 
 import requests
 
-from huntarr import spgql, spotify_creds, spsync
 from huntarr import library as lib_mod
+from huntarr import spgql, spotify_creds, spsync
 from huntarr.config import HuntarrConfig, clear_config_cache
 from huntarr.db import reset_schema_cache
 from huntarr.http_client import HttpError
@@ -561,6 +561,7 @@ class TestSpSync(unittest.TestCase):
 
     def test_owned_gate_reflects_live_beets_library_and_lock_busy(self) -> None:
         import sqlite3
+
         from huntarr.lock import hold
 
         with tempfile.TemporaryDirectory() as d:

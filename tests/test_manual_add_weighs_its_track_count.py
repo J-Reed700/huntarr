@@ -14,7 +14,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+from huntarr.audit import RefusalTally
 from huntarr.db import reset_schema_cache
+from huntarr.throttle import Throttle
 from huntarr.web import common
 from huntarr.web.context import Ctx
 from huntarr.web.routes import wants as wants_routes
@@ -41,7 +43,7 @@ class ManualAddWeighsItsTrackCount(unittest.TestCase):
                                      return_value=_EightTrackLibrary()))
 
     def _add(self, **body: object) -> dict:
-        resp = wants_routes.add(Ctx(None, self.cfg, "POST", "/api/add", {}, body))
+        resp = wants_routes.add(Ctx(None, self.cfg, "POST", "/api/add", {}, body, throttle=Throttle(), refusals=RefusalTally()))
         self.assertEqual(resp.code, 200, resp.body)
         return json.loads(resp.body)
 
