@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import config, hunting, reconcile, ytmusic
+from huntarr import config, hunting, reconcile, ytdlp, ytmusic_download, ytmusic_errors
 from huntarr.audit import RefusalTally
 from huntarr.db import reset_schema_cache
 from huntarr.slskd_client import SlskdClient, SlskdError
@@ -41,7 +41,7 @@ class OnDemandGrabsTest(unittest.TestCase):
         self.st = HuntarrState(self.cfg.state_db)
         self.st.upsert_want("request:u2-war", "U2", "War", 1983, 2, "request", cfg=self.cfg)
         self.wid = self.st.want_id_by_key("request:u2-war")
-        avail = mock.patch.object(ytmusic, "ytdlp_available", return_value=True)
+        avail = mock.patch.object(ytdlp, "ytdlp_available", return_value=True)
         avail.start()
         self.addCleanup(avail.stop)
 
@@ -55,7 +55,7 @@ class OnDemandGrabsTest(unittest.TestCase):
         return mock.Mock(dir_path=str(self.drop / "U2 - War"), track_count=2, format_note="opus")
 
     def _yt_grab(self, download) -> int:
-        with mock.patch.object(ytmusic, "download_album", side_effect=download) as dl:
+        with mock.patch.object(ytmusic_download, "download_album", side_effect=download) as dl:
             rc = hunting.ytmusic_grab_wants(self.cfg, [self.wid], playlist_id="pl-yt")
         self.download_calls = dl.call_count
         return rc
@@ -90,7 +90,7 @@ class OnDemandGrabsTest(unittest.TestCase):
         """DATA-8 (R1-E8): a failed or interrupted download releases the claim to the want's
         earlier status."""
         self.st.set_status(self.wid, "done", "", from_statuses=("wanted",))
-        self.assertEqual(self._yt_grab(ytmusic.YtMusicError("no stream")), 1)
+        self.assertEqual(self._yt_grab(ytmusic_errors.YtMusicError("no stream")), 1)
         self.assertEqual(self.st.get_want(self.wid).status, "done", "R1-E8: a failed download kept the claim")
         with self.assertRaises(KeyboardInterrupt):
             self._yt_grab(KeyboardInterrupt)

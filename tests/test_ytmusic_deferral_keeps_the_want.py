@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import hunting, ytmusic
+from huntarr import hunting, ytmusic_download, ytmusic_errors, ytmusic_search
 from huntarr.db import reset_schema_cache
 from huntarr.state import HuntarrState
 from tests.scheduler_harness import make_cfg
@@ -17,8 +17,8 @@ from tests.scheduler_harness import make_cfg
 PLAYLIST_ID = "OLAK5uy_deferred01"
 
 
-def _candidate() -> ytmusic.YtAlbumCandidate:
-    return ytmusic.YtAlbumCandidate(
+def _candidate() -> ytmusic_search.YtAlbumCandidate:
+    return ytmusic_search.YtAlbumCandidate(
         browse_id="MPREb_d",
         playlist_id=PLAYLIST_ID,
         title="War",
@@ -43,7 +43,7 @@ class YtMusicDeferralKeepsTheWant(unittest.TestCase):
         self.st.upsert_want("request:u2-war", "U2", "War", 1983, 2, "request", cfg=self.cfg)
         self.wid = self.st.want_id_by_key("request:u2-war")
 
-    def _fallback_raising(self, exc: ytmusic.YtMusicError) -> tuple[str | None, list[str]]:
+    def _fallback_raising(self, exc: ytmusic_errors.YtMusicError) -> tuple[str | None, list[str]]:
         """Run the fallback with a download that raises *exc*; return its result and
         the want's status while the download ran."""
         during: list[str] = []
@@ -54,8 +54,8 @@ class YtMusicDeferralKeepsTheWant(unittest.TestCase):
 
         want = self.st.get_want(self.wid)
         with (
-            mock.patch.object(ytmusic, "search_albums", return_value=[_candidate()]),
-            mock.patch.object(ytmusic, "download_album", side_effect=download),
+            mock.patch.object(ytmusic_search, "search_albums", return_value=[_candidate()]),
+            mock.patch.object(ytmusic_download, "download_album", side_effect=download),
         ):
             out = hunting._ytmusic_fallback(
                 self.cfg, self.st, want, True, set(), deadline=time.time() + 3600
@@ -70,13 +70,13 @@ class YtMusicDeferralKeepsTheWant(unittest.TestCase):
                          f"D-6: a {label} download blamed the playlist")
 
     def test_a_deferred_download_hands_the_want_back(self) -> None:
-        out, during = self._fallback_raising(ytmusic.YtMusicDeferred("pass deadline too close"))
+        out, during = self._fallback_raising(ytmusic_errors.YtMusicDeferred("pass deadline too close"))
         self.assertEqual(during, ["grabbed"], "the download ran without a claim")
         self.assertEqual(out, "deferred")
         self._assert_handed_back("deferred")
 
     def test_an_unavailable_download_hands_the_want_back(self) -> None:
-        out, during = self._fallback_raising(ytmusic.YtMusicUnavailable("yt-dlp is missing"))
+        out, during = self._fallback_raising(ytmusic_errors.YtMusicUnavailable("yt-dlp is missing"))
         self.assertEqual(during, ["grabbed"], "the download ran without a claim")
         self.assertEqual(out, "unavailable")
         self._assert_handed_back("unavailable")

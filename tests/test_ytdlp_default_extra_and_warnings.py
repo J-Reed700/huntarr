@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import ytmusic
+from huntarr import ytmusic_download, ytmusic_search
 from huntarr.config import HuntarrConfig
 from tests.fake_ytdlp import WRITE_ONE_TRACK, install_fake_ytdlp
 
@@ -72,7 +72,7 @@ class YtDlpPackagingAndWarningsTests(unittest.TestCase):
                 clear=True,
             ):
                 cfg = HuntarrConfig.from_env()
-            cand = ytmusic.YtAlbumCandidate(
+            cand = ytmusic_search.YtAlbumCandidate(
                 browse_id="MPREb_w",
                 playlist_id="OLAK5uy_warn01",
                 title="Album",
@@ -88,7 +88,7 @@ class YtDlpPackagingAndWarningsTests(unittest.TestCase):
                 "FAKE_YTDLP_RECORD": str(record),
             }
             with mock.patch.dict(os.environ, env), self.assertLogs("huntarr.ytmusic", "WARNING") as logs:
-                ytmusic.download_album(cfg, cand)
+                ytmusic_download.download_album(cfg, cand)
             return json.loads(record.read_text()), logs.output
 
     def test_ytdlp_warnings_are_logged_not_suppressed(self) -> None:

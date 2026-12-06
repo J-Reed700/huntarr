@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import config, hunting, prowlarr, ytmusic
+from huntarr import config, hunting, prowlarr, ytdlp, ytmusic_search
 from huntarr.audit import RefusalTally
 from huntarr.db import reset_schema_cache
 from huntarr.slskd_client import SlskdClient
@@ -64,7 +64,7 @@ class LosslessOnlyTest(unittest.TestCase):
         drop = Path(self._tmp.name) / "yt"
         drop.mkdir()
         self.cfg = dataclasses.replace(self.cfg, ytmusic_fallback=True, ytmusic_drop_dir=drop, ytmusic_after_misses=1)
-        avail = mock.patch.object(ytmusic, "ytdlp_available", return_value=True)
+        avail = mock.patch.object(ytdlp, "ytdlp_available", return_value=True)
         avail.start()
         self.addCleanup(avail.stop)
 
@@ -120,7 +120,7 @@ class LosslessOnlyTest(unittest.TestCase):
         self._with_youtube_music()
         self.slskd.search.return_value = []
         self._wants()
-        with mock.patch.object(ytmusic, "search_albums", return_value=[]) as search:
+        with mock.patch.object(ytmusic_search, "search_albums", return_value=[]) as search:
             self._hunt()
         self.assertEqual({c.args[1:3] for c in search.call_args_list}, {("Band", "Other")}, "R2-lossless")
 
@@ -128,7 +128,7 @@ class LosslessOnlyTest(unittest.TestCase):
         """R2-lossless: yt-grab skips an upgrade want, and searches for an ordinary one."""
         self._with_youtube_music()
         upgrade, other = self._wants()
-        with mock.patch.object(ytmusic, "search_albums", return_value=[]) as search:
+        with mock.patch.object(ytmusic_search, "search_albums", return_value=[]) as search:
             hunting.ytmusic_grab_wants(self.cfg, [upgrade, other])
         self.assertEqual({c.args[1:3] for c in search.call_args_list}, {("Band", "Other")}, "R2-lossless")
 
@@ -187,7 +187,7 @@ class LosslessOnlyTest(unittest.TestCase):
         def code(handler, body: dict) -> int:
             return handler(Ctx(mock.Mock(), self.cfg, "POST", "/", {}, body, throttle=Throttle(), refusals=RefusalTally())).code
 
-        with mock.patch.object(ytmusic, "search_albums", return_value=[]), mock.patch.object(common, "jobs") as jobs:
+        with mock.patch.object(ytmusic_search, "search_albums", return_value=[]), mock.patch.object(common, "jobs") as jobs:
             jobs.return_value.start_local.return_value = {"ok": True}
             for handler in (ytmusic_routes.ytmusic_search, ytmusic_routes.ytmusic_grab):
                 with self.subTest(handler.__name__):

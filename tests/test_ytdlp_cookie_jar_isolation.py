@@ -20,7 +20,13 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import ytmusic
+from huntarr import (
+    ytdlp,
+    ytmusic_account,
+    ytmusic_cookies,
+    ytmusic_download,
+    ytmusic_search,
+)
 from huntarr.config import HuntarrConfig
 from tests.fake_ytdlp import WRITE_ONE_TRACK, install_fake_ytdlp
 
@@ -66,8 +72,8 @@ def _age(copy: Path) -> None:
         os.utime(path, (old, old))
 
 
-def _candidate() -> ytmusic.YtAlbumCandidate:
-    return ytmusic.YtAlbumCandidate(
+def _candidate() -> ytmusic_search.YtAlbumCandidate:
+    return ytmusic_search.YtAlbumCandidate(
         browse_id="MPREb_c",
         playlist_id="OLAK5uy_cookie01",
         title="Album",
@@ -96,7 +102,7 @@ class YtDlpCookieJarIsolationTests(unittest.TestCase):
             self.cfg = HuntarrConfig.from_env()
         self.jar = self.cfg.ytmusic_cookies_file
         assert self.jar is not None
-        ytmusic.save_cookies(self.jar, OLD_JAR)
+        ytmusic_cookies.save_cookies(self.jar, OLD_JAR)
         self.env = {
             **install_fake_ytdlp(self.tmp / "bin", REAL_JAR_ROUNDTRIP),
             "FAKE_YTDLP_RECORD": str(self.record),
@@ -109,14 +115,14 @@ class YtDlpCookieJarIsolationTests(unittest.TestCase):
         """DATA-9: a download never rewrites the canonical jar's bytes or mode."""
         before = (self.jar.read_bytes(), stat.S_IMODE(self.jar.stat().st_mode))
         with mock.patch.dict(os.environ, self.env):
-            ytmusic.download_album(self.cfg, _candidate())
+            ytmusic_download.download_album(self.cfg, _candidate())
         after = (self.jar.read_bytes(), stat.S_IMODE(self.jar.stat().st_mode))
         self.assertEqual(after, before, "DATA-9: yt-dlp rewrote the canonical cookie file")
 
     def test_each_run_uses_a_private_0600_copy_that_is_deleted(self) -> None:
         """DATA-9: yt-dlp gets a 0600 temp copy, removed once the run ends."""
         with mock.patch.dict(os.environ, self.env):
-            ytmusic.probe_account(self.cfg)
+            ytmusic_account.probe_account(self.cfg)
         seen = json.loads(self.record.read_text())
         self.assertNotEqual(Path(seen["jar"]), self.jar, "DATA-9: yt-dlp got the canonical jar")
         self.assertEqual(seen["mode"], 0o600)
@@ -135,16 +141,16 @@ class YtDlpCookieJarIsolationTests(unittest.TestCase):
         """DATA-9: the copy lives beside the canonical jar, so a leftover
         never sits in the world-shared temp dir."""
         with mock.patch.dict(os.environ, self.env):
-            ytmusic.probe_account(self.cfg)
+            ytmusic_account.probe_account(self.cfg)
         jar = Path(json.loads(self.record.read_text())["jar"]).resolve()
         self.assertIn(self.cfg.state_dir.resolve(), jar.parents, "DATA-9: cookie copy left the state dir")
 
     def _orphan_a_cookie_copy(self) -> Path:
         """SIGKILL a probe job mid-run and return the cookie copy it left behind."""
         script = (
-            "from huntarr import ytmusic\n"
+            "from huntarr import ytmusic_account\n"
             "from huntarr.config import HuntarrConfig\n"
-            "ytmusic.probe_account(HuntarrConfig.from_env())\n"
+            "ytmusic_account.probe_account(HuntarrConfig.from_env())\n"
         )
         env = {
             **self.base_env,
@@ -176,7 +182,7 @@ class YtDlpCookieJarIsolationTests(unittest.TestCase):
         """DATA-9: disconnecting YouTube Music deletes every cookie copy, so
         credentials never outlive the disconnect on the state volume."""
         orphan = self._orphan_a_cookie_copy()
-        ytmusic.delete_cookies(self.jar)
+        ytmusic_cookies.delete_cookies(self.jar)
         self.assertFalse(orphan.exists(), "DATA-9: a cookie copy outlived the disconnect")
 
     def test_cookie_copy_orphaned_by_a_killed_run_is_swept(self) -> None:
@@ -185,7 +191,7 @@ class YtDlpCookieJarIsolationTests(unittest.TestCase):
         orphan = self._orphan_a_cookie_copy()
         _age(orphan)
         with mock.patch.dict(os.environ, self.env):
-            ytmusic.probe_account(self.cfg)
+            ytmusic_account.probe_account(self.cfg)
         self.assertFalse(orphan.exists(), "DATA-9: a cookie copy orphaned by a killed run was never swept")
 
     def test_orphaned_copy_is_swept_even_without_a_canonical_jar(self) -> None:
@@ -195,24 +201,24 @@ class YtDlpCookieJarIsolationTests(unittest.TestCase):
         _age(orphan)
         self.jar.unlink()
         with mock.patch.dict(os.environ, self.env):
-            ytmusic.probe_account(self.cfg)
+            ytmusic_account.probe_account(self.cfg)
         self.assertFalse(orphan.exists(), "D-17: an orphaned cookie copy outlived the canonical jar")
 
     def test_cookie_copy_folder_is_private(self) -> None:
         """Review D-17: the folder holding the copies is 0700."""
         with mock.patch.dict(os.environ, self.env):
-            ytmusic.probe_account(self.cfg)
-        copies = ytmusic._cookie_copy_dir(self.jar)
+            ytmusic_account.probe_account(self.cfg)
+        copies = ytmusic_cookies.cookie_copy_dir(self.jar)
         self.assertEqual(stat.S_IMODE(copies.stat().st_mode), 0o700, "D-17: cookie copy folder is not 0700")
 
     def test_live_cookie_copy_survives_a_sweep_after_a_clock_jump(self) -> None:
         """Review D-10: a run's cookie copy that merely looks old (a wall-clock
         jump) is still in use, so another run's sweep keeps it."""
-        with ytmusic._private_cookie_jar(self.jar) as live:
+        with ytdlp._private_cookie_jar(self.jar) as live:
             assert live is not None
             _age(live)
             with mock.patch.dict(os.environ, self.env):
-                ytmusic.probe_account(self.cfg)
+                ytmusic_account.probe_account(self.cfg)
             self.assertTrue(live.exists(), "D-10: a sweep deleted a live run's cookie copy")
         self.assertFalse(live.exists())
 
@@ -223,7 +229,7 @@ class YtDlpCookieJarIsolationTests(unittest.TestCase):
 
         def run() -> None:
             try:
-                ytmusic.download_album(self.cfg, _candidate())
+                ytmusic_download.download_album(self.cfg, _candidate())
             except BaseException as exc:  # noqa: BLE001
                 errors.append(exc)
 
@@ -233,7 +239,7 @@ class YtDlpCookieJarIsolationTests(unittest.TestCase):
             end = time.monotonic() + 10
             while not self.record.exists() and time.monotonic() < end:
                 time.sleep(0.01)
-            ytmusic.save_cookies(self.jar, NEW_HEADER)
+            ytmusic_cookies.save_cookies(self.jar, NEW_HEADER)
             go.write_text("go")
             worker.join(timeout=20)
         self.assertEqual(errors, [])
