@@ -31,7 +31,7 @@ import sys
 import threading
 import time
 import urllib.parse
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -679,7 +679,7 @@ def _has_unwanted_junk(want_album: str, cand_title: str) -> bool:
 def score_album_match(
     want_artist: str,
     want_album: str,
-    cand_credits: Sequence[str],
+    cand_credits: tuple[str, ...],
     cand_title: str,
     *,
     want_year: int | None = None,
