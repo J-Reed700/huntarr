@@ -83,6 +83,34 @@ class Pid1Reaper(unittest.TestCase):
             ytmusic.probe_account(self.cfg)
         self.assertEqual(locked_at_spawn, [True], "OPS-10: probe child spawned untracked")
 
+    @unittest.skipUnless(sys.platform.startswith("linux") and hasattr(os, "waitid"),
+                         "the reaper peeks with os.waitid, which Linux has")
+    def test_a_live_reaper_never_takes_the_probes_exit_status(self) -> None:
+        """OPS-10, D-5: PID 1's reaper sweeps without pause while the yt-dlp
+        probe runs and exits, and the probe still reads yt-dlp's own exit
+        status. A stolen status reads as 0 (Popen's answer to ECHILD), and the
+        probe then fails on empty JSON instead of reporting yt-dlp's error."""
+        stop = threading.Event()
+
+        def sweep() -> None:
+            while not stop.is_set():
+                scheduler._reap_zombies()
+                time.sleep(0.0005)
+
+        reaper = threading.Thread(target=sweep, daemon=True)
+        reaper.start()
+        self.addCleanup(reaper.join)
+        self.addCleanup(stop.set)
+        fails = ["sh", "-c", "echo 'ERROR: no such video' >&2; exit 3", "yt-dlp"]
+        with mock.patch.object(ytmusic, "ytdlp_available", return_value=True), \
+             mock.patch.object(ytmusic, "_base_ytdlp_cmd", return_value=fails):
+            for attempt in range(200):
+                try:
+                    res = ytmusic.probe_account(self.cfg)
+                except ytmusic.YtMusicError as exc:
+                    self.fail(f"OPS-10: attempt {attempt}: the reaper took yt-dlp's exit status: {exc}")
+                self.assertEqual(res["error"], "ERROR: no such video", f"attempt {attempt}")
+
 
 if __name__ == "__main__":
     unittest.main()
