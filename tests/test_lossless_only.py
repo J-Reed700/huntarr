@@ -153,9 +153,10 @@ class LosslessOnlyTest(unittest.TestCase):
                 self.assertEqual({c["username"] for c in listed}, peers, "E-n1: a lossy copy offered for an upgrade")
 
     def test_grab_refuses_a_lossy_copy_for_an_upgrade(self) -> None:
-        """E-n1: /api/grab sends nothing for an upgrade want offered a lossy folder, or one
-        with a lossy track, and leaves the want wanted; it sends a lossless folder for it,
-        and a lossy folder for an ordinary want."""
+        """E-n1, R4-2: /api/grab sends nothing for an upgrade want offered a lossy folder,
+        one with a lossy track, or files with no audio at all, and leaves the want wanted;
+        it sends a lossless folder for it, its art, cue sheet and rip log alongside, and a
+        lossy folder for an ordinary want."""
         self._with_slskd_routes()
         upgrade, other = self._wants()
 
@@ -164,12 +165,14 @@ class LosslessOnlyTest(unittest.TestCase):
             return wants_routes.grab(Ctx(mock.Mock(), self.cfg, "POST", "/", {}, body)).code
 
         mixed = self._folder(".flac")[:9] + self._folder(".mp3")[9:]
-        for name, files in (("lossy", self._folder(".mp3")), ("one lossy track", mixed)):
+        extras = [{"filename": f"Band/Record/{name}", "size": 100_000} for name in ("cover.jpg", "Record.cue", "Record.log")]
+        for name, files in (("lossy", self._folder(".mp3")), ("one lossy track", mixed), ("no audio", extras[:2])):
             with self.subTest(name):
-                self.assertEqual(grab(upgrade, "p1", files), 400, "E-n1: an upgrade grabbed a lossy copy")
+                self.assertEqual(grab(upgrade, "p1", files), 400, "E-n1/R4-2: an upgrade grabbed a copy that is not lossless")
                 self.slskd.enqueue.assert_not_called()
                 self.assertEqual(self.st.get_want(upgrade).status, "wanted")
-        self.assertEqual(grab(upgrade, "p2", self._folder(".flac")), 200)
+        self.assertEqual(grab(upgrade, "p2", self._folder(".flac") + extras), 200,
+                         "R4-2: an upgrade refused a lossless folder for its art, cue sheet or log")
         self.assertEqual(grab(other, "p1", self._folder(".mp3")), 200)
         self.assertEqual([c.args[0] for c in self.slskd.enqueue.call_args_list], ["p2", "p1"])
 
