@@ -464,8 +464,8 @@ def _migrate_want_sources(conn: sqlite3.Connection) -> None:
         [(kind, int(time.time())) for kind in sorted(legacy.paused_programs)],
     )
     wants = conn.execute(
-        "SELECT id, spotify_album_id, artist, album, year, source, status, note,"
-        " parked_prev_status, priority FROM wants ORDER BY id"
+        "SELECT id, spotify_album_id, artist, album, year, track_count, source, status,"
+        " note, parked_prev_status, priority FROM wants ORDER BY id"
     ).fetchall()
     revive: list[int] = []
     keep_hunting: list[int] = []
@@ -477,7 +477,8 @@ def _migrate_want_sources(conn: sqlite3.Connection) -> None:
             [(want["id"], *link) for link in links],
         )
         ident = domain.AlbumIdentity.of(
-            want["spotify_album_id"], want["artist"], want["album"], want["year"]
+            want["spotify_album_id"], want["artist"], want["album"], want["year"],
+            want["track_count"],
         )
         conn.execute(
             "UPDATE wants SET ident_rgid = ?, ident_names = ? WHERE id = ?",

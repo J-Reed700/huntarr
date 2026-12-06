@@ -369,28 +369,40 @@ def split_source_label(label: str) -> tuple[str, str]:
 class AlbumIdentity:
     """Canonical identity of a wanted album across its want keys: the MusicBrainz
     release group (``rgid``), or artist + title (``names``, see ``identity_name``) and
-    ``year``. Empty fields and year 0 are unknown. A compilation, a name that normalises
-    to nothing and a bound key have no name identity; a bound key matches nothing."""
+    ``year``, at a size (``tracks``). Empty fields, year 0 and 0 tracks are unknown. A
+    compilation, a name that normalises to nothing and a bound key have no name identity;
+    a bound key matches nothing.
+
+    Two keys merge into one want only when they surely name one album: duplicates are
+    safe, wrong merges aren't. A title-track single and its album share artist, title and
+    year, so names match only at comparable sizes."""
 
     rgid: str
     names: str
     year: int
+    tracks: int
 
     @classmethod
-    def of(cls, key: str, artist: str, album: str, year: int) -> AlbumIdentity:
+    def of(cls, key: str, artist: str, album: str, year: int, tracks: int | None) -> AlbumIdentity:
         if key.startswith(_BOUND_KEY_PREFIXES):
-            return cls("", "", 0)
+            return cls("", "", 0, 0)
         a = identity_name(_FEAT_RE.sub("", artist or ""))
         b = identity_name(album)
         named = a and b and a not in _COMPILATION_ARTISTS
-        return cls(extract_rgid_from_key(key) or "", f"{a}|{b}" if named else "", year or 0)
+        return cls(extract_rgid_from_key(key) or "", f"{a}|{b}" if named else "", year or 0, tracks or 0)
 
     def matches(self, other: AlbumIdentity) -> bool:
         """The same album: the same release group when both know theirs, else the same
-        names in the same known year."""
+        names in the same known year where neither size is under half the other."""
         if self.rgid and other.rgid:
             return self.rgid == other.rgid
-        return bool(self.names) and self.names == other.names and 0 != self.year == other.year
+        small, large = sorted((self.tracks, other.tracks))
+        return (
+            bool(self.names)
+            and self.names == other.names
+            and 0 != self.year == other.year
+            and not (small and 2 * small < large)
+        )
 
 
 def grab_provider(username: str | None) -> str:
