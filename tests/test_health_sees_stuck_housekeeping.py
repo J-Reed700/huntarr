@@ -86,6 +86,31 @@ class HousekeepingStamp(_StateDir):
         self.assertEqual(self._supervisor(), {"status": "running", "housekeeping_ts": 3600},
                          "the cycle write did not carry the newest stamp")
 
+    def test_a_failed_write_does_not_count_as_stored(self) -> None:
+        """R4-5: a stamp write that fails leaves the stored stamp as it was,
+        so the next run writes its stamp rather than waiting out the throttle."""
+        wall = {"t": 0.0}
+        real_write = domain.atomic_write_json
+        failures = [OSError("disk full")]
+
+        def write(*args: object, **kwargs: object) -> None:
+            if failures:
+                raise failures.pop()
+            real_write(*args, **kwargs)
+
+        with mock.patch("huntarr.scheduler.time.time", side_effect=lambda: wall["t"]):
+            supervisor = scheduler._SupervisorFile(self.cfg)
+            supervisor.set_cycle({"status": "running"})
+            with mock.patch("huntarr.scheduler.domain.atomic_write_json", side_effect=write), \
+                 self.assertLogs("huntarr.scheduler", "WARNING"):
+                wall["t"] = float(scheduler.HOUSEKEEPING_STAMP_EVERY_S)
+                supervisor.housekeeping_done()          # due; its write fails
+                wall["t"] += 5
+                supervisor.housekeeping_done()          # the next run
+        self.assertEqual(failures, [], "the first stamp write was never attempted")
+        self.assertEqual(self._supervisor().get("housekeeping_ts"), int(wall["t"]),
+                         "R4-5: a failed stamp write counted as stored")
+
     def test_the_boot_write_already_has_a_stamp(self) -> None:
         """R3 NIT-1: a first housekeeping run that never ends still shows,
         since the stamp starts at boot. Health reads a missing stamp as
@@ -105,9 +130,13 @@ class HousekeepingStamp(_StateDir):
         for thread in threading.enumerate():
             if thread.name == "housekeeping":   # the released run may stamp supervisor.json
                 thread.join(5)
-        self.assertEqual(seen["mid_pass"].get("status"), "starting")
-        self.assertIsInstance(seen["mid_pass"].get("housekeeping_ts"), int,
+        mid = seen["mid_pass"]
+        self.assertEqual(mid.get("status"), "starting")
+        self.assertIsInstance(mid.get("housekeeping_ts"), int,
                               "R3 NIT-1: the boot write has no housekeeping stamp")
+        self.assertEqual(mid["starting_until"] - mid["ts"],
+                         int(scheduler._pass_budget_s(self.cfg)),
+                         "R4-5: a boot is not given the whole pass budget to start")
 
 
 class HealthFlagsStaleHousekeeping(_StateDir):
