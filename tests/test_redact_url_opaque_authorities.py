@@ -1,7 +1,7 @@
 """redact_url keeps a URL's authority only when it is a plain host: other
 schemes (Apprise-style, whose "host" may be a bot token or a topic) and http(s)
 authorities that do not parse as host[:port] become ``scheme://…``, and a
-transport error about such a URL quotes none of it (R1 A-14)."""
+transport error about such a URL quotes none of it (R1 A-14, G2)."""
 from __future__ import annotations
 
 import socket
@@ -68,6 +68,19 @@ class OpaqueAuthorityRedactionTests(unittest.TestCase):
 
 
 class TransportErrorTextTests(unittest.TestCase):
+    def test_a_colon_after_a_url_is_not_part_of_it(self) -> None:
+        """G2: errors read "GET <url>: <detail>"; the colon ends the URL, so one
+        with a port and no path keeps its host, and one with a path keeps the
+        colon."""
+        for text, expected in (
+            ("GET http://slskd_1:5030: refused", "GET http://slskd_1:5030: refused"),
+            ("GET http://[2001:db8::1]:8080: refused", "GET http://[2001:db8::1]:8080: refused"),
+            ("GET https://lidarr:8686/api?apikey=x: refused", "GET https://lidarr:8686/…: refused"),
+            ("GET http://admin:1234/abcd@lidarr:8686/api: refused", "GET http://…: refused"),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(str(HttpError(text)), expected, "G2: the colon after a URL was misread")
+
     def test_a_transport_error_quotes_no_part_of_a_withheld_authority(self) -> None:
         """A-14: urllib3 splits these URLs at the '/', '?' or '\\' in the
         password, so its error names user and password as host and port; the
