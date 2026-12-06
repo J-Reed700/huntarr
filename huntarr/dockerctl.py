@@ -224,4 +224,4 @@ class DockerClient:
             return {"running": False, "exit_code": None, "invalid": True}
 
 
-__all__ = ["DockerClient", "DockerError", "MAX_RESPONSE_BYTES"]
+__all__ = ["MAX_RESPONSE_BYTES", "DockerClient", "DockerError"]

@@ -37,7 +37,7 @@ class SubsonicClient:
             user_agent=default_user_agent(cfg, component="subsonic"),
         )
 
-    def __enter__(self) -> "SubsonicClient":
+    def __enter__(self) -> SubsonicClient:
         return self
 
     def __exit__(self, *_exc: object) -> None:

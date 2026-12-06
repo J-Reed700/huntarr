@@ -111,6 +111,7 @@ class TestScheduler(unittest.TestCase):
 
     def test_reap_zombies_preserves_tracked_local_job_exit_codes(self) -> None:
         from types import SimpleNamespace
+
         from huntarr import proc_registry
 
         child = MagicMock(spec=subprocess.Popen, pid=4242, returncode=None)

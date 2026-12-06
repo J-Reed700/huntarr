@@ -645,7 +645,7 @@ def continue_sync(
             job["pace"] = gql.pace
             job["status"] = "error"
             log.error("spotify sync failed: %s", exc)
-        except Exception as exc:                       # noqa: BLE001
+        except Exception as exc:
             job["detail"] = f"unexpected error: {exc}"[:300]
             job["pace"] = gql.pace
             job["status"] = "error"
@@ -676,23 +676,22 @@ def run_sync_job(
             job["status"] = "cooldown"
             return job
         try:
-            with hold(cfg.state_dir / "sp_sync.lock"):
-                with SpotifyClient(
-                    cfg.spotify_client_id,
-                    cfg.spotify_client_secret,
-                    cfg.token_file,
-                    cfg=cfg,
-                ) as spotify:
-                    job = ensure_job(state, scope, playlist_id)
-                    return continue_sync(
-                        cfg,
-                        state,
-                        spotify,
-                        job,
-                        budget_s,
-                        max_requests,
-                        ignore_cooldown=ignore_cooldown,
-                    )
+            with hold(cfg.state_dir / "sp_sync.lock"), SpotifyClient(
+                cfg.spotify_client_id,
+                cfg.spotify_client_secret,
+                cfg.token_file,
+                cfg=cfg,
+            ) as spotify:
+                job = ensure_job(state, scope, playlist_id)
+                return continue_sync(
+                    cfg,
+                    state,
+                    spotify,
+                    job,
+                    budget_s,
+                    max_requests,
+                    ignore_cooldown=ignore_cooldown,
+                )
         except LockBusy:
             job = get_job(state) or {"status": "running", "requests": 0}
             job["status"] = "running"

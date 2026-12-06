@@ -6,8 +6,6 @@ import errno
 import json
 import os
 import stat
-import subprocess
-import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -181,9 +179,8 @@ class LockTests(unittest.TestCase):
                 self.assertTrue(lock.is_locked(lf))
                 holder = lock.read_holder(lf)
                 self.assertIn(f"pid={os.getpid()}", holder)
-                with self.assertRaises(lock.LockBusy):
-                    with lock.hold(lf):
-                        pass
+                with self.assertRaises(lock.LockBusy), lock.hold(lf):
+                    pass
                 # Failed second hold must NOT have truncated the lockfile!
                 self.assertIn(f"pid={os.getpid()}", lock.read_holder(lf))
             self.assertFalse(lock.is_locked(lf))

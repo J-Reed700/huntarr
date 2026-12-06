@@ -329,7 +329,7 @@ class HuntarrConfig:
     parse_tunable = staticmethod(parse_tunable)
 
     @classmethod
-    def from_env(cls) -> "HuntarrConfig":
+    def from_env(cls) -> HuntarrConfig:
         global _CONFIG_CACHE
         state_dir = Path(envparse.env_str("HUNTARR_STATE_DIR", "/state"))
         settings_path = state_dir / SETTINGS_FILE
@@ -371,7 +371,7 @@ class HuntarrConfig:
         state_dir: Path,
         settings_path: Path,
         quarantine: tuple[Path, bool],
-    ) -> "HuntarrConfig":
+    ) -> HuntarrConfig:
         ov = domain.read_json_dict(settings_path)
 
         def ovi(key: str, default: int) -> int:

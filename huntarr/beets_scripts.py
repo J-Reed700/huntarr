@@ -7,7 +7,8 @@ from __future__ import annotations
 import json
 import re
 
-from huntarr import beetcmd, config as huntarr_config
+from huntarr import beetcmd
+from huntarr import config as huntarr_config
 from huntarr.beets_watcher import resolve_source_dir
 from huntarr.config import HuntarrConfig
 from huntarr.dockerctl import DockerClient, DockerError

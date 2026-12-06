@@ -85,7 +85,7 @@ def _setup_logging(cfg: HuntarrConfig, verbose: bool) -> None:
         h.setFormatter(fmt)
         h.addFilter(RedactingLogFilter())
         root.addHandler(h)
-    setattr(root, "_huntarr_configured", True)
+    root._huntarr_configured = True
 
     cutoff = time.time() - cfg.log_keep_days * 86_400
     for pattern in ("huntarr_*.log", "hunter_*.log"):

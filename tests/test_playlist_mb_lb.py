@@ -14,7 +14,7 @@ import requests
 from huntarr import listenbrainz as lb
 from huntarr import mb
 from huntarr.db import reset_schema_cache
-from huntarr.http_client import HttpError, default_user_agent
+from huntarr.http_client import HttpError
 from huntarr.playlist_sync import (
     SubsonicClient,
     SubsonicError,

@@ -98,7 +98,7 @@ class SpotifyGQL:
         self._pace = 0.8
         self._rl_attempts = 6
 
-    def __enter__(self) -> "SpotifyGQL":
+    def __enter__(self) -> SpotifyGQL:
         return self
 
     def __exit__(self, *_exc: object) -> None:

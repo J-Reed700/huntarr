@@ -42,7 +42,7 @@ class LiveServer:
         self._hermetic = hermetic_from_env()
         self.server = None
 
-    def __enter__(self) -> "LiveServer":
+    def __enter__(self) -> LiveServer:
         self._env.start()
         self._hermetic.start()
         db.reset_schema_cache()

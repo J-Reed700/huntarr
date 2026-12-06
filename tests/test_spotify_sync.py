@@ -8,7 +8,6 @@ import threading
 import time
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from typing import ClassVar
 from unittest.mock import MagicMock, patch
 
@@ -18,7 +17,6 @@ from huntarr import library as lib_mod
 from huntarr import spgql, spotify_creds, spsync
 from huntarr.config import HuntarrConfig, clear_config_cache
 from huntarr.db import reset_schema_cache
-from huntarr.http_client import HttpError
 from huntarr.spotify import (
     SpotifyClient,
     SpotifyError,

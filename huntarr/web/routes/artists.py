@@ -5,8 +5,8 @@ import requests
 
 from huntarr import domain, mb
 from huntarr.web import common
-from huntarr.web.router import get, post
 from huntarr.web.context import Ctx
+from huntarr.web.router import get, post
 
 log = common.log
 _ALLOWED_WANT_TYPES = frozenset({"album", "ep", "single", "live"})

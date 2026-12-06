@@ -9,8 +9,8 @@ import time
 from huntarr import db, domain, ui_settings
 from huntarr.config import HuntarrConfig
 from huntarr.web import common
-from huntarr.web.router import get, post
 from huntarr.web.context import Ctx
+from huntarr.web.router import get, post
 
 log = common.log
 _BACKUP_LOCK = threading.Lock()
