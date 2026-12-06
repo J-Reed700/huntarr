@@ -52,6 +52,10 @@ def beet_argv(cfg: Any = None) -> list[str]:
 SOFT_MAX = 200          # above this, apply needs confirm_count
 HARD_MAX = 20_000       # never from the UI without --allow-all + typed count
 
+# The one Jobs exclusivity key every job that writes the beets library takes
+# (removal, undo, apply-mode beet commands, imports), so they run one at a time.
+LIBRARY_MUTATE = "library:mutate"
+
 
 @dataclass(frozen=True)
 class Flag:
@@ -152,8 +156,7 @@ COMMANDS: dict[str, Cmd] = {c.name: c for c in (
     Cmd("lastgenre", "Fetch genres", "mutate", "Last.fm genres for matching albums/items.",
         flags=(_ALBUM, _FORCE, Flag("-s", "Source", arg="artist|album|track")), group="metadata"),
     Cmd("lyrics", "Fetch lyrics", "mutate", "Fetch lyrics for matching items (network; scope it).",
-        flags=(Flag("-p", "Print only", help="print, don't write"), _FORCE),
-        pretend=("-p",), group="metadata"),
+        flags=(Flag("-p", "Print", help="print them too — they are still stored"), _FORCE), group="metadata"),
     Cmd("replaygain", "ReplayGain", "mutate", "Analyze loudness and store gain tags.",
         flags=(_ALBUM, _FORCE, Flag("-w", "Write tags"), Flag("-W", "Don't write")), group="metadata"),
     Cmd("fingerprint", "Fingerprint", "mutate", "Compute AcoustID fingerprints for items missing one (fpcalc).", group="metadata"),
@@ -218,11 +221,29 @@ class PolicyError(ValueError):
     pass
 
 
-_MOD_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:=.*|!)$")
+_MOD_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)(?:=.*|!)$")
+# Fields `modify` may never set or delete: row identity, and every file
+# location (`*path` — beets stores a path as given, and a later move or
+# removal then acts on whatever file it names).
+_PROTECTED_MODIFY_FIELDS = frozenset({"id", "album_id"})
 
 
 def _is_modify_assignment(tok: str) -> bool:
     return bool(_MOD_RE.match(tok))
+
+
+def _check_modify_fields(cmd: Cmd, argv: list[str]) -> None:
+    """beets reads every `field=value` / `field!` token of a modify as a
+    change, wherever it sits — so check them all, query position included."""
+    if cmd.name != "modify":
+        return
+    for tok in argv[1:]:
+        m = _MOD_RE.match(tok)
+        if not m:
+            continue
+        name = m.group(1).lower()
+        if name in _PROTECTED_MODIFY_FIELDS or name.endswith("path"):
+            raise PolicyError(f"modify may not change {m.group(1)!r}: ids and file paths are beets-managed")
 
 
 def _looks_like_flag(tok: str) -> bool:
@@ -409,6 +430,7 @@ def build(name: str, *, query: str = "", options: dict | None = None,
             raise PolicyError(f"{cmd.name} takes at most one positional argument")
     argv += q_tokens
     argv += pos_tokens
+    _check_modify_fields(cmd, argv)
     return argv
 
 
@@ -468,6 +490,7 @@ def build_raw(raw: str, apply: bool = False, *, for_preview: bool = False,
         i += 1
     if cmd.query == "required" and not query_seen:
         raise PolicyError(f"{cmd.name} needs a query — an empty query would touch the whole library")
+    _check_modify_fields(cmd, argv)
     if not for_preview:
         _apply_mode_flags(cmd, argv, apply)
     return argv
@@ -519,6 +542,6 @@ def needs_confirm(cmd: Cmd, query_tokens: list[str], count: int,
         return False
     flags = _present_flags(cmd, argv)
     if "-p" in flags and cmd.name in ("write", "update", "mbsync", "move",
-                                      "convert", "lyrics"):
+                                      "convert"):
         return False          # pretend modes change nothing
     return not query_tokens or count > SOFT_MAX

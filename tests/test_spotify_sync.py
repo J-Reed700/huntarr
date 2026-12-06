@@ -8,12 +8,13 @@ import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from typing import ClassVar
 from unittest.mock import MagicMock, patch
 
 import requests
 
+from huntarr import config, spgql, spsync
 from huntarr import library as lib_mod
-from huntarr import spgql, spsync
 from huntarr.config import HuntarrConfig, clear_config_cache
 from huntarr.db import reset_schema_cache
 from huntarr.http_client import HttpError
@@ -31,6 +32,7 @@ def _make_cfg(tmp: Path, *, want_sources=("saved_albums", "playlists")) -> Hunta
     return HuntarrConfig(
         spotify_client_id="cid",
         spotify_client_secret="csec",
+        spotify_creds_saved=False,
         token_file=tmp / "spotify_token.json",
         want_sources=tuple(want_sources),
         playlist_exclude="",
@@ -223,6 +225,7 @@ class TestSpotifyClient(unittest.TestCase):
                 saved = json.loads(tok_file.read_text(encoding="utf-8"))
                 self.assertEqual(saved["sp_dc"], "keep_me")
                 self.assertEqual(saved["refresh_token"], "rt_new")
+                self.assertEqual(saved["client_id"], "cid", "D-31: a rotated token lost its app")
                 self.assertEqual(tok_file.stat().st_mode & 0o777, 0o600)
 
     def test_null_safe_parsers(self) -> None:
@@ -244,6 +247,74 @@ class TestSpotifyClient(unittest.TestCase):
                     tracks = sp.playlist_tracks("pl1")
                 self.assertEqual(len(tracks), 1)
                 self.assertEqual(tracks[0].artist, "")
+
+
+class RefreshRecordsGrantTests(unittest.TestCase):
+    """What a successful OAuth refresh writes to the token file (D-33): the
+    app that refreshed, and a rotated token, but never over a change another
+    writer made while the refresh was in flight (Review D-34)."""
+
+    NO_ROTATION: ClassVar[dict[str, object]] = {"access_token": "acc", "expires_in": 3600}
+    ROTATION: ClassVar[dict[str, object]] = {**NO_ROTATION, "refresh_token": "R2-this-process"}
+
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.addCleanup(self._td.cleanup)
+        self.addCleanup(clear_config_cache)
+        self.token_file = Path(self._td.name) / "spotify_token.json"
+
+    def _refresh_while(self, start: dict, other_writer, body: dict) -> dict | None:
+        """Refresh with app "cid"; *other_writer* changes the token file while
+        Spotify is answering. Returns the token file afterwards (None if gone)."""
+        self.token_file.write_text(json.dumps(start), encoding="utf-8")
+
+        def post(*_args, **_kwargs):
+            other_writer(self.token_file)
+            return _resp(200, body)
+
+        with SpotifyClient("cid", "csec", self.token_file, proxy="") as sp, \
+                patch.object(sp._http, "post", side_effect=post):
+            sp._refresh()
+        return json.loads(self.token_file.read_text(encoding="utf-8")) if self.token_file.exists() else None
+
+    def test_a_change_made_during_the_refresh_survives_it(self) -> None:
+        """D-34: the refresh records its grant only over the token it refreshed."""
+        others = {
+            "disconnect": (config.delete_spotify_token, None),
+            "rotated or relinked elsewhere": (
+                lambda f: config.save_spotify_grant(f, "R1", "cid"),
+                {"refresh_token": "R1", "client_id": "cid"},
+            ),
+        }
+        for rotation, body in (("no rotation", self.NO_ROTATION), ("rotation", self.ROTATION)):
+            for other, (write, survivor) in others.items():
+                with self.subTest(other=other, here=rotation):
+                    after = self._refresh_while({"refresh_token": "R0"}, write, body)
+                    self.assertEqual(after, survivor, f"D-34: the refresh undid a {other}")
+
+    def test_an_undisturbed_refresh_records_its_app_and_rotation(self) -> None:
+        for body, token in ((self.NO_ROTATION, "R0"), (self.ROTATION, "R2-this-process")):
+            with self.subTest(token=token):
+                after = self._refresh_while({"refresh_token": "R0", "sp_dc": ""}, lambda f: None, body)
+                self.assertEqual(after, {"refresh_token": token, "client_id": "cid", "sp_dc": ""})
+
+    def test_a_failed_refresh_records_nothing(self) -> None:
+        """Review D-36: a refresh Spotify refuses proves nothing about the
+        token's app, so the file stays exactly as it was. Recording the app
+        here would hand a token of unknown app to the wrong one (D-33)."""
+        answers = {
+            "400 invalid_client": _resp(400, {"error": "invalid_client"}, text='{"error":"invalid_client"}'),
+            "200 without access_token": _resp(200, {"expires_in": 3600}),
+        }
+        for label, answer in answers.items():
+            with self.subTest(answer=label):
+                self.token_file.write_text(json.dumps({"refresh_token": "rt"}), encoding="utf-8")
+                before = self.token_file.read_bytes()
+                with SpotifyClient("cid", "csec", self.token_file, proxy="") as sp, \
+                        patch.object(sp._http, "post", return_value=answer), \
+                        self.assertRaises(SpotifyError):
+                    sp._refresh()
+                self.assertEqual(self.token_file.read_bytes(), before, f"D-36: a refresh answered {label} recorded a grant")
 
 
 class TestSpotifyGQL(unittest.TestCase):
@@ -473,7 +544,7 @@ class TestSpSync(unittest.TestCase):
             with HuntarrState(cfg.state_db) as st:
                 w = st.want_by_key("alb1")
                 self.assertIsNotNone(w)
-                self.assertEqual(w.source, "saved_albums")
+                self.assertEqual(st.want_row(w.id)["source"], "saved_albums")
                 ov = spsync.overview(st, cfg)
                 self.assertFalse(ov["busy"])
 

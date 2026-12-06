@@ -16,6 +16,7 @@ import argparse
 import getpass
 import json
 import logging
+import os
 import sys
 import time
 from datetime import datetime
@@ -29,17 +30,54 @@ from huntarr.state import HuntarrState
 log = logging.getLogger("huntarr")
 
 
+class _PrivateFileHandler(logging.FileHandler):
+    """A log file only the service user can read: its lines name accounts,
+    services and library paths and quote their errors. Created 0600 whatever
+    the umask, and tightened if it already exists with wider permissions.
+    Where that is refused (another user's file we may write, a filesystem
+    that keeps no modes) it is logged to as it is, and stderr says so, if
+    stderr can still be written."""
+
+    def _open(self):
+        fd = os.open(self.baseFilename, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        try:
+            self._make_private(fd)
+            return os.fdopen(fd, "a", encoding=self.encoding, errors=self.errors)
+        except BaseException:
+            os.close(fd)
+            raise
+
+    def _make_private(self, fd: int) -> None:
+        try:
+            os.fchmod(fd, 0o600)
+        except OSError as exc:
+            # sys.stderr is None in a process started without one; print()
+            # would then write the warning to stdout.
+            if os.fstat(fd).st_mode & 0o077 and sys.stderr is not None:
+                try:
+                    print(
+                        f"warning: log file {self.baseFilename} stays open to other users: {exc}",
+                        file=sys.stderr,
+                    )
+                except (ValueError, OSError):  # stderr closed, or a broken pipe
+                    pass
+
+
 def _setup_logging(cfg: HuntarrConfig, verbose: bool) -> None:
     """stdout + daily file under /state/logs, self-pruned and deduplicated."""
     cfg.log_dir.mkdir(parents=True, exist_ok=True)
     root = logging.getLogger()
     root.setLevel(logging.DEBUG if verbose else logging.INFO)
+    # urllib3's DEBUG lines quote each request's path and query (Subsonic's
+    # t and s) and the host:port it connects to, which for a malformed proxy
+    # URL is its user name and password: -v stops short of them.
+    logging.getLogger("urllib3").setLevel(logging.INFO)
     if getattr(root, "_huntarr_configured", False):
         return
     fmt = logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
     for h in (
         logging.StreamHandler(sys.stdout),
-        logging.FileHandler(cfg.log_dir / f"huntarr_{datetime.now():%Y%m%d}.log"),
+        _PrivateFileHandler(cfg.log_dir / f"huntarr_{datetime.now():%Y%m%d}.log"),
     ):
         h.setFormatter(fmt)
         root.addHandler(h)
@@ -90,7 +128,7 @@ def cmd_add(cfg: HuntarrConfig, args: argparse.Namespace) -> int:
         except Exception as exc:                   # noqa: BLE001
             log.debug("owned-gate skipped (%s)", exc)
 
-    key = f"manual:{domain.norm_artist(args.artist)}:{domain.norm_album(args.album)}"
+    key = domain.manual_key(args.artist, args.album)
     with HuntarrState(cfg.state_db) as state:
         is_new = state.upsert_want(
             key, args.artist, args.album, 0, None, "manual", resurrect=True, cfg=cfg
@@ -238,7 +276,7 @@ def cmd_auth(cfg: HuntarrConfig, _args: argparse.Namespace) -> int:
         print(f"no refresh_token in response: {tok}")
         return 1
 
-    config.save_spotify_token(cfg.token_file, {"refresh_token": refresh_token})
+    config.save_spotify_grant(cfg.token_file, refresh_token, cfg.spotify_client_id)
     print(f"\nrefresh token saved → {cfg.token_file}")
     print("passes will sync Spotify from here on. Done.")
     return 0
@@ -247,20 +285,25 @@ def cmd_auth(cfg: HuntarrConfig, _args: argparse.Namespace) -> int:
 def cmd_user(cfg: HuntarrConfig, args: argparse.Namespace) -> int:
     """Account recovery + management from the shell."""
     def read_pw() -> str:
-        if getattr(args, "password", None):
-            return args.password
+        # Never from argv: the command line is visible to every local user.
+        if args.password_stdin:
+            return sys.stdin.readline().rstrip("\r\n")
         if sys.stdin.isatty():
             a = getpass.getpass("password: ")
             b = getpass.getpass("again: ")
             if a != b:
-                print("passwords differ")
+                print("passwords differ", file=sys.stderr)
                 raise SystemExit(2)
             return a
-        return sys.stdin.readline().rstrip("\n")
+        print(
+            "no terminal to prompt on; pipe the password in with --password-stdin",
+            file=sys.stderr,
+        )
+        raise SystemExit(2)
 
     sub = args.user_cmd
     name = getattr(args, "username", "") or ""
-    with Auth(cfg.state_db) as a:
+    with Auth(cfg.state_db, session_lifetime=cfg.session_lifetime) as a:
         try:
             if sub == "list":
                 rows = a.users()
@@ -280,12 +323,12 @@ def cmd_user(cfg: HuntarrConfig, args: argparse.Namespace) -> int:
             if sub == "add":
                 role = args.role or ("admin" if a.setup_required else "viewer")
                 u = a.create_user(name, read_pw(), role, created_by="cli")
-                a.audit(None, "cli.user.add", u["username"], f"role={u['role']}", "cli")
+                a.audit.record(None, "cli.user.add", u["username"], f"role={u['role']}", "cli")
                 print(f"created {u['username']} ({u['role']})")
                 return 0
             u = a.user_by_name(name)
             if not u:
-                print(f"no such user {name!r}")
+                print(f"no such user {name!r}", file=sys.stderr)
                 return 1
             if sub == "passwd":
                 a.set_password(u["id"], read_pw())
@@ -293,7 +336,7 @@ def cmd_user(cfg: HuntarrConfig, args: argparse.Namespace) -> int:
             elif sub == "role":
                 role = args.role_flag or args.role_pos
                 if role not in ROLES:
-                    print(f"role must be one of {', '.join(ROLES)}")
+                    print(f"role must be one of {', '.join(ROLES)}", file=sys.stderr)
                     return 2
                 a.update_user(u["id"], role=role)
                 print(f"{name} is now {role}")
@@ -309,17 +352,46 @@ def cmd_user(cfg: HuntarrConfig, args: argparse.Namespace) -> int:
             elif sub == "revoke":
                 n = a.revoke_all(u["id"])
                 print(f"{n} session(s) revoked for {name}")
-            a.audit(None, f"cli.user.{sub}", name, "via huntarr CLI", "cli")
+            a.audit.record(None, f"cli.user.{sub}", name, "via huntarr CLI", "cli")
         except AuthError as exc:
-            print(f"error: {exc}")
+            print(f"error: {exc}", file=sys.stderr)
             return 1
     return 0
 
 
+# Housekeeping starts a run every 5 s and a run normally takes well under a
+# second; the slowest legitimate one (docker calls at their 30 s timeout, a
+# backlog of finalizers) takes a few minutes. The stamp read here can also
+# lag the last finished run by up to a minute, as the scheduler stores it at
+# most that often (scheduler.HOUSEKEEPING_STAMP_EVERY_S). 15 minutes without
+# a newer stamp means it is stuck, not slow.
+HOUSEKEEPING_STALE_S = 900
+
+
 def cmd_health(cfg: HuntarrConfig) -> int:
-    """Compose healthcheck (`huntarr health`). Runs BEFORE logging setup."""
+    """Compose healthcheck (`huntarr health`). Runs BEFORE logging setup.
+
+    Grace window: a freshly booted scheduler records ``status: "starting"``
+    with ``starting_until`` (boot + pass deadline + kill/timeout grace, i.e.
+    the longest its first pass may take). Until then the heartbeat age is not
+    a problem, as there is no fresh heartbeat before the first pass ends;
+    every other check still applies. One of them is housekeeping: unhealthy
+    when no run has finished for ``HOUSEKEEPING_STALE_S``.
+    """
     problems: list[str] = []
     now = time.time()
+    try:
+        sup = json.loads((cfg.state_dir / "supervisor.json").read_text(encoding="utf-8"))
+        if not isinstance(sup, dict):
+            sup = {}
+    except (OSError, ValueError):
+        sup = {}
+    try:
+        starting_until = float(sup.get("starting_until") or 0)
+    except (TypeError, ValueError):
+        starting_until = 0.0
+    starting = sup.get("status") == "starting" and now <= starting_until
+
     try:
         hb = json.loads((cfg.state_dir / "heartbeat.json").read_text(encoding="utf-8"))
         if not isinstance(hb, dict):
@@ -332,17 +404,11 @@ def cmd_health(cfg: HuntarrConfig) -> int:
     except (TypeError, ValueError):
         hb_ts = 0.0
     age = now - hb_ts
-    if age > limit:
+    if age > limit and not starting:
         problems.append(f"heartbeat {int(age)}s old (limit {limit}s)")
     if hb.get("status") == "crashed":
         problems.append(f"last pass crashed: {hb.get('error', 'unknown')}")
 
-    try:
-        sup = json.loads((cfg.state_dir / "supervisor.json").read_text(encoding="utf-8"))
-        if not isinstance(sup, dict):
-            sup = {}
-    except (OSError, ValueError):
-        sup = {}
     try:
         failures = int(sup.get("consecutive_failures") or 0)
     except (TypeError, ValueError):
@@ -355,6 +421,14 @@ def cmd_health(cfg: HuntarrConfig) -> int:
         problems.append(f"{failures} consecutive pass failures (last rc={sup.get('rc')})")
     if busy_streak >= pipeline.FAILURE_ALERT_AFTER + 1:
         problems.append(f"pass lock busy for {busy_streak} consecutive cycles")
+    try:
+        housekeeping_age = int(now - float(sup["housekeeping_ts"]))
+    except (KeyError, TypeError, ValueError):
+        # A file from before stamps existed: the scheduler stamps from boot on.
+        housekeeping_age = None
+    if housekeeping_age is not None and housekeeping_age > HOUSEKEEPING_STALE_S:
+        problems.append(f"housekeeping last finished {housekeeping_age}s ago "
+                        f"(limit {HOUSEKEEPING_STALE_S}s)")
 
     st = storage.summary(cfg)
     if not st["ok"]:
@@ -365,8 +439,10 @@ def cmd_health(cfg: HuntarrConfig) -> int:
             "ok": not problems,
             "problems": problems,
             "heartbeat_age_s": int(age),
+            "starting": starting,
             "consecutive_failures": failures,
             "lock_busy_streak": busy_streak,
+            "housekeeping_age_s": housekeeping_age,
             "storage": {
                 k: v.get("live")
                 for k, v in st.items()
@@ -445,10 +521,14 @@ def _build_parser() -> argparse.ArgumentParser:
     u_add = usub.add_parser("add")
     u_add.add_argument("username")
     u_add.add_argument("--role", choices=ROLES, default=None)
-    u_add.add_argument("--password", default=None)
     u_pw = usub.add_parser("passwd")
     u_pw.add_argument("username")
-    u_pw.add_argument("--password", default=None)
+    for u_cmd in (u_add, u_pw):
+        u_cmd.add_argument(
+            "--password-stdin",
+            action="store_true",
+            help="read the password from the first line of stdin (default: prompt)",
+        )
     u_role = usub.add_parser("role")
     u_role.add_argument("username")
     u_role.add_argument("role_pos", nargs="?", choices=ROLES, default=None)

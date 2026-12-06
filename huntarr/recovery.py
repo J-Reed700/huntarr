@@ -355,7 +355,8 @@ def verify(cfg: HuntarrConfig, item_ids: list[int]) -> list[dict]:
 
 
 def requeue_albums(cfg: HuntarrConfig, state, still_gone: list[dict]) -> tuple[int, int]:
-    """Transactionally queue missing albums for recovery at operator priority.
+    """Transactionally queue missing albums for recovery at operator priority:
+    all of them, or — when any fails — none (the error propagates).
 
     Returns ``(added, skipped)``.
     """
@@ -364,28 +365,24 @@ def requeue_albums(cfg: HuntarrConfig, state, still_gone: list[dict]) -> tuple[i
         for alb in albums_of(still_gone):
             key = f"recovery:{alb['key']}"
             track_total = alb.get("album_track_total") or alb.get("tracks") or None
-            try:
-                if state.upsert_want(
-                    key,
+            if state.upsert_want(
+                key,
+                alb["artist"],
+                alb["album"],
+                alb.get("year") or 0,
+                track_total,
+                "recovery",
+                resurrect=True,
+                cfg=cfg,
+            ):
+                state.set_priority(key, domain.PRIORITY_OPERATOR)
+                state.log_event(
+                    "request",
                     alb["artist"],
                     alb["album"],
-                    alb.get("year") or 0,
-                    track_total,
-                    "recovery",
-                    resurrect=True,
-                    cfg=cfg,
-                ):
-                    state.set_priority(key, domain.PRIORITY_OPERATOR)
-                    state.log_event(
-                        "request",
-                        alb["artist"],
-                        alb["album"],
-                        f"recovery: {alb['tracks']} track(s) missing from disk",
-                    )
-                    added += 1
-                else:
-                    skipped += 1
-            except Exception as exc:                      # noqa: BLE001
-                log.warning("recovery requeue failed for %s — %s", key, exc)
+                    f"recovery: {alb['tracks']} track(s) missing from disk",
+                )
+                added += 1
+            else:
                 skipped += 1
     return added, skipped

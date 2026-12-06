@@ -4,6 +4,7 @@ Layer 4 — advances open wants to ``done``, ``wanted`` (with backoff), or ``exh
 """
 from __future__ import annotations
 
+import dataclasses
 import errno
 import logging
 import os
@@ -13,10 +14,12 @@ import time
 
 from huntarr import domain, libquery
 from huntarr.config import HuntarrConfig
+from huntarr.helpers.library_remove import PRUNE_SUBDIR
 from huntarr.notify import Notifier
 from huntarr.ports import LibraryOracle, TransferClient
 from huntarr.slskd_client import SlskdError, norm_dir
 from huntarr.state import HuntarrState, Want
+from huntarr.ytmusic import MAX_DOWNLOAD_SECONDS
 
 log = logging.getLogger("huntarr.pipeline")
 
@@ -24,6 +27,18 @@ log = logging.getLogger("huntarr.pipeline")
 def _backoff(cfg: HuntarrConfig, attempts: int) -> int:
     idx = min(max(attempts - 1, 0), len(cfg.backoff_seconds) - 1)
     return cfg.backoff_seconds[idx]
+
+
+def unsent_claim_seconds(cfg: HuntarrConfig) -> int:
+    """How old a claim must be before reconcile may treat it as never sent (DATA-8).
+
+    A process holds a claim from ``claim_grab`` until the grab is recorded: a pass for at
+    most its deadline plus one last download (the scheduler kills it ``KILL_GRACE``
+    seconds past the deadline, and the longest download is ``MAX_DOWNLOAD_SECONDS``); an
+    on-demand grab for one download or one enqueue. Twice the longest of these is past
+    any live sender, so an older claim with nothing recorded and nothing in slskd was
+    left by a process that died before sending."""
+    return 2 * (cfg.pass_deadline + MAX_DOWNLOAD_SECONDS)
 
 
 def _quarantine_index(cfg: HuntarrConfig) -> dict[str, str]:
@@ -35,7 +50,7 @@ def _quarantine_index(cfg: HuntarrConfig) -> dict[str, str]:
         "blocked_artist",
         "recovery",
         "superseded",
-        "library_prune",
+        PRUNE_SUBDIR,
     )
     max_dirs = 60
     max_entries = 200_000
@@ -147,8 +162,12 @@ def reconcile(
         "exhausted": 0,
         "failed_fast": 0,
         "quarantined": 0,
+        "unsent": 0,
     }
     now_ts = time.time() if now is None else float(now)
+    unsent_after = unsent_claim_seconds(cfg)
+    # Never sooner than a claim can be known unsent: a sender may still hold it.
+    stale_after = max(cfg.grab_stale_seconds, unsent_after)
 
     dl_states: dict[tuple[str, str], dict] | None = None
     if slskd is not None:
@@ -183,7 +202,22 @@ def reconcile(
         except SlskdError as exc:
             log.debug("orphan cancel failed: %s", exc)
 
+    def claim_age(want: Want) -> float:
+        """Seconds since the want was claimed (0 when it is not)."""
+        return now_ts - want.grabbed_ts if want.grabbed_ts else 0.0
+
     def fail_grab(want: Want, *, fast: bool, q_reason: str | None = None) -> None:
+        user = want.grabbed_username
+        if (
+            user
+            and claim_age(want) > unsent_after
+            and state.record_sent_claim(want.id, user, want.grabbed_dir, want.grabbed_ts)
+        ):
+            # Sent, past any live sender, with no grab recorded: its process died between
+            # the send and the record. Count the grab now, so it fails like any grab,
+            # spending an attempt on a folder that is not sent again.
+            state.record_peer_grab(user)
+            want = dataclasses.replace(want, attempts=want.attempts + 1)
         if fast:
             state.log_event(
                 "download_failed",
@@ -206,14 +240,31 @@ def reconcile(
                 if fast
                 else (f"quarantined by beets: {q_reason}" if q_reason else "never landed")
             )
-            state.set_status(want.id, "exhausted", f"{want.attempts} attempts, {why}")
-            stats["exhausted"] += 1
-        elif fast:
-            state.revert_to_wanted(want.id, 0)
-            stats["failed_fast"] += 1
+            outcome = "exhausted"
+            moved = state.set_status(
+                want.id,
+                "exhausted",
+                f"{want.attempts} attempts, {why}",
+                from_statuses=("grabbed",),
+                grabbed_by=(want.grabbed_username, want.grabbed_dir),
+            )
         else:
-            state.revert_to_wanted(want.id, _backoff(cfg, want.attempts))
-            stats["reverted"] += 1
+            outcome = "failed_fast" if fast else "reverted"
+            moved = state.release_grab(
+                want.id,
+                want.grabbed_username,
+                want.grabbed_dir,
+                retry_in=0 if fast else _backoff(cfg, want.attempts),
+            )
+        if moved:
+            stats[outcome] += 1
+
+    def no_transfer(want: Want) -> bool:
+        """slskd shows no transfer for the claim (an external grab has none to show)."""
+        if domain.is_external_grab(want.grabbed_username):
+            return True
+        key = (want.grabbed_username or "", norm_dir(want.grabbed_dir or ""))
+        return dl_states is not None and key not in dl_states
 
     def reconcile_grab_or_misses(
         want: Want, miss_reason: str, *, log_unfindable: bool = False
@@ -225,19 +276,41 @@ def reconcile(
         ):
             dl = dl_states.get((want.grabbed_username or "", norm_dir(want.grabbed_dir or "")))
             if _is_fast_fail(dl, want.track_count, cfg.owned_coverage):
-                fail_grab(want, fast=True)
+                # Failed while its sender may still record the grab: wait for that record,
+                # or for the bound past any sender, so the failure is counted once.
+                if claim_age(want) > unsent_after or state.grab_recorded(
+                    want.id, want.grabbed_username, want.grabbed_dir, want.grabbed_ts
+                ):
+                    fail_grab(want, fast=True)
                 return
         if (
             want.status == "grabbed"
-            and want.grabbed_ts
-            and now_ts - want.grabbed_ts > cfg.grab_stale_seconds
+            and claim_age(want) > unsent_after
+            and (no_transfer(want) or (dl_states is None and claim_age(want) > stale_after))
+            and state.release_unsent_claim(
+                want.id, want.grabbed_username, want.grabbed_dir, want.grabbed_ts
+            )
         ):
+            if dl_states is None:
+                # slskd could not show whether a sender that died after enqueueing left
+                # a transfer: cancel any.
+                abandon(want)
+            stats["unsent"] += 1
+            log.info("released a claim with no grab recorded: %s — %s", want.artist, want.album)
+            return
+        if want.status == "grabbed" and claim_age(want) > stale_after:
             leaf = domain.dir_leaf(want.grabbed_dir or "")
             q_reason = get_qindex().get(leaf) if leaf else None
             fail_grab(want, fast=False, q_reason=q_reason)
             return
-        if want.status == "wanted" and want.search_misses >= cfg.search_miss_cap:
-            state.set_status(want.id, "exhausted", miss_reason)
+        if want.status == "wanted" and domain.misses_exhausted(
+            want.search_misses,
+            want.window_misses,
+            in_drop_window=want.in_drop_window(now_ts),
+            cap=cfg.search_miss_cap,
+        ):
+            if not state.set_status(want.id, "exhausted", miss_reason, from_statuses=("wanted",)):
+                return
             stats["exhausted"] += 1
             if log_unfindable:
                 log.warning(
@@ -249,28 +322,37 @@ def reconcile(
 
     for want in state.all_open():
         # --- Upgrade wants ---------------------------------------------------
-        if want.source == "upgrade" and want.spotify_album_id.startswith("upgrade:beets:"):
+        if want.spotify_album_id.startswith("upgrade:beets:"):
             try:
                 album_id = int(want.spotify_album_id.rsplit(":", 1)[1])
             except ValueError:
-                state.set_status(want.id, "exhausted", "invalid upgrade album key")
-                stats["exhausted"] += 1
+                if state.set_status(
+                    want.id,
+                    "exhausted",
+                    "invalid upgrade album key",
+                    from_statuses=("wanted", "grabbed"),
+                ):
+                    stats["exhausted"] += 1
                 continue
 
             ac = lib.album_coverage(album_id, want.track_count, cfg.owned_coverage)
             if ac is None:
-                state.set_status(
+                if state.set_status(
                     want.id,
                     "done",
                     f"beets album {album_id} removed or merged",
-                )
-                stats["done"] += 1
+                    from_statuses=(want.status,),
+                ):
+                    stats["done"] += 1
                 continue
 
             lossless = lib.lossless_count(album_id)
             target = max(1, int((want.track_count or ac.expected or 1) * cfg.owned_coverage))
             if lossless >= target:
-                state.set_status(want.id, "done", f"upgraded: {lossless} lossless tracks")
+                if not state.set_status(
+                    want.id, "done", f"upgraded: {lossless} lossless tracks", from_statuses=(want.status,)
+                ):
+                    continue
                 if want.status == "grabbed" and want.grabbed_username:
                     state.record_peer_outcome(want.grabbed_username, True)
                 stats["done"] += 1
@@ -283,7 +365,7 @@ def reconcile(
             continue
 
         # --- Gap-fill wants --------------------------------------------------
-        if want.source == "gapfill" and want.spotify_album_id.startswith("gapfill:beets:"):
+        if want.spotify_album_id.startswith("gapfill:beets:"):
             try:
                 aid = int(want.spotify_album_id.rsplit(":", 1)[1])
             except ValueError:
@@ -291,19 +373,22 @@ def reconcile(
             if aid is not None:
                 ac = lib.album_coverage(aid, want.track_count, cfg.owned_coverage)
                 if ac is None:
-                    state.set_status(
+                    if state.set_status(
                         want.id,
                         "done",
                         f"beets album {aid} removed or merged",
-                    )
-                    stats["done"] += 1
+                        from_statuses=(want.status,),
+                    ):
+                        stats["done"] += 1
                     continue
                 if ac.owned:
-                    state.set_status(
+                    if not state.set_status(
                         want.id,
                         "done",
                         f"gap filled: {ac.item_count}/{ac.expected} ({ac.coverage:.0%})",
-                    )
+                        from_statuses=(want.status,),
+                    ):
+                        continue
                     if want.status == "grabbed" and want.grabbed_username:
                         state.record_peer_outcome(want.grabbed_username, True)
                     stats["done"] += 1
@@ -318,24 +403,25 @@ def reconcile(
                     continue
 
         # --- Standard & recovery wants --------------------------------------
-        rgid = domain.extract_rgid_from_key(want.spotify_album_id)
         result = lib.lookup_owned(
             want.artist,
             want.album,
-            rgid=rgid,
+            rgid=want.rgid or None,
             expected_tracks=want.track_count,
             min_coverage=cfg.owned_coverage,
         )
         if result.owned:
             disk_ok = True
-            if want.source == "recovery" and result.album_id is not None:
+            if want.bound_kind == "recovery" and result.album_id is not None:
                 disk_ok = _recovery_files_present(cfg, result.album_id, want.track_count)
             if disk_ok:
-                state.set_status(
+                if not state.set_status(
                     want.id,
                     "done",
                     f"beets album {result.album_id} ({result.item_count} items)",
-                )
+                    from_statuses=(want.status,),
+                ):
+                    continue
                 if want.status == "grabbed" and want.grabbed_username:
                     state.record_peer_outcome(want.grabbed_username, True)
                 stats["done"] += 1
@@ -371,4 +457,5 @@ __all__ = [
     "_quarantine_index",
     "_recovery_files_present",
     "reconcile",
+    "unsent_claim_seconds",
 ]

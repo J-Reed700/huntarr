@@ -1,23 +1,25 @@
 """Shared helpers for route modules: the owned-oracle cache, state/DB
-context managers, zombie-free pass spawning, and async MB track-count backfill.
+context managers, and pass requests.
+
+Request paths only read job state; the scheduler settles and finalizes jobs
+and spawns every pass.
 """
 from __future__ import annotations
 
+import enum
+import functools
+import json
 import logging
-import sqlite3
-import subprocess
-import sys
-import threading
+from collections.abc import Callable
 from contextlib import contextmanager
 from typing import Any
 
-import requests
-
-from huntarr import domain, http_client, libops, library as library_mod, mb, proc_registry
+from huntarr import domain, http_client, library as library_mod, pass_trigger
 from huntarr.config import HuntarrConfig
 from huntarr.jobs import Jobs
 from huntarr.library import BeetsLibrary
 from huntarr.state import HuntarrState
+from huntarr.web.context import Ctx, Response
 
 log = logging.getLogger("huntarr.webui")
 
@@ -25,38 +27,9 @@ ART_CLIENT = http_client.PoliteClient(
     component="huntarr-art", timeout=10.0, min_interval=0.0
 )
 
-_JOB_FINALIZERS = {"library": libops.on_library_job}
-
-
-class _ChildrenSetView:
-    """Backwards-compatible set view over ``proc_registry``."""
-
-    def add(self, proc: Any) -> None:
-        proc_registry._procs.setdefault(proc, None)
-
-    def discard(self, proc: Any) -> None:
-        proc_registry._procs.pop(proc, None)
-
-    def __iter__(self):
-        return iter(proc_registry._procs)
-
-    def __len__(self) -> int:
-        return len(proc_registry._procs)
-
-    def __contains__(self, proc: Any) -> bool:
-        return proc in proc_registry._procs
-
-
-_children_lock = proc_registry._lock
-_children = _ChildrenSetView()
-
 
 def library(cfg: HuntarrConfig) -> BeetsLibrary | None:
     return library_mod.get_cached_library(cfg)
-
-
-def invalidate_library() -> None:
-    library_mod.invalidate_library_cache()
 
 
 def already_have(
@@ -165,67 +138,76 @@ def state(cfg: HuntarrConfig):
 
 
 def jobs(cfg: HuntarrConfig) -> Jobs:
-    return Jobs(cfg, finalizers=_JOB_FINALIZERS)
+    """A read-and-launch view of the jobs table (never reconciles)."""
+    return Jobs(cfg)
 
 
-def _reap_proc(proc: subprocess.Popen) -> None:
-    try:
-        proc.wait()
-    except (OSError, subprocess.SubprocessError) as exc:
-        log.debug("pass child wait failed: %s", exc)
-    finally:
-        proc_registry.unregister(proc)
+def request_pass(cfg: HuntarrConfig) -> bool:
+    """Ask the scheduler for a pass: it starts one promptly, or right after
+    the one in flight. Requests coalesce; False if it could not be recorded.
+    Routes ask through ``PassAsker``, so that their responses say so."""
+    return pass_trigger.request(cfg.state_dir)
 
 
-def tracked_child_pids() -> set[int]:
-    """PIDs of live tracked child subprocesses."""
-    return proc_registry.tracked_pids()
+class PassRequest(enum.StrEnum):
+    """What a route did about a pass: its responses' ``pass_request``.
+
+    The field is absent from a response the route did not make: one the
+    server sends when the route never ran (an auth or CSRF rejection, a bad
+    body), or its 500 when the route crashed."""
+
+    QUEUED = "queued"          # it asked for one, and the request is recorded
+    FAILED = "failed"          # it asked for one, and the request could not be recorded
+    NOT_NEEDED = "not_needed"  # it did not ask: nothing changed that a pass acts on
+    STARTED = "started"        # it ran a pass itself, as the job in this response
 
 
-def reap_children() -> int:
-    """Poll tracked spawned child processes and discard exited ones."""
-    return proc_registry.reap_exited()
+class PassAsker:
+    """Asks for a pass on behalf of one request to a route, and keeps what
+    came of it for that request's response."""
+
+    def __init__(self, cfg: HuntarrConfig) -> None:
+        self._cfg = cfg
+        self.outcome = PassRequest.NOT_NEEDED
+
+    def __call__(self) -> PassRequest:
+        self.outcome = PassRequest.QUEUED if request_pass(self._cfg) else PassRequest.FAILED
+        return self.outcome
+
+    def started(self) -> PassRequest:
+        """The route ran a pass itself, as a job, so it asks for none."""
+        self.outcome = PassRequest.STARTED
+        return self.outcome
 
 
-def spawn_pass(*extra: str) -> subprocess.Popen | None:
-    key = ("web_pass", tuple(extra))
-    existing = proc_registry.find_active_by_tag(key)
-    if existing is not None:
-        return existing
-    try:
-        proc = subprocess.Popen(
-            [sys.executable, "-m", "huntarr.cli", "pass", *extra]
-        )
-    except OSError as exc:
-        log.warning("failed to spawn pass: %s", exc)
+def reports_pass_request(route: Callable[[Ctx, PassAsker], Response]) -> Callable[[Ctx], Response]:
+    """Decorate a route that may ask for a pass. The route is handed a
+    ``PassAsker``, and every response it returns, errors and early returns
+    included, gets a ``pass_request`` field with the asker's outcome. The
+    field is added to the response the route built, so no return in the
+    route can leave it out; each must be a JSON object, or it is refused."""
+
+    @functools.wraps(route)
+    def handler(ctx: Ctx) -> Response:
+        ask_for_pass = PassAsker(ctx.cfg)
+        resp = route(ctx, ask_for_pass)
+        payload = _json_object(resp)
+        if payload is None:
+            raise TypeError(
+                f"{route.__qualname__}: reports_pass_request needs a JSON object response")
+        payload["pass_request"] = ask_for_pass.outcome
+        return Ctx.json(resp.code, payload, resp.headers)
+
+    return handler
+
+
+def _json_object(resp: object) -> dict[str, Any] | None:
+    """The body of a whole (not streamed) JSON response, if it is an object."""
+    if (not isinstance(resp, Response) or resp.stream is not None
+            or resp.ctype.partition(";")[0].strip() != "application/json"):
         return None
-    proc_registry.register(proc, tag=key)
-    threading.Thread(
-        target=_reap_proc, args=(proc,), daemon=True, name="pass-reaper"
-    ).start()
-    return proc
-
-
-def fetch_counts_async(
-    cfg: HuntarrConfig, pairs: list[tuple[str, str]]
-) -> None:
-    """Backfill MB track counts after responding without blocking the request."""
-    mb_exc = getattr(mb, "MBUnavailable", RuntimeError)
-
-    def work() -> None:
-        for key, rgid in pairs:
-            try:
-                tracks = mb.rg_track_count(rgid)
-            except (mb_exc, requests.RequestException, ValueError) as exc:
-                log.debug("count backfill skipped for %s: %s", rgid, exc)
-                continue
-            if tracks:
-                try:
-                    with state(cfg) as st:
-                        st.update_track_count(key, tracks)
-                except (sqlite3.Error, OSError) as exc:
-                    log.debug("count backfill save failed for %s: %s", key, exc)
-
-    threading.Thread(
-        target=work, daemon=True, name="count-backfill"
-    ).start()
+    try:
+        payload = json.loads(resp.body)
+    except ValueError:
+        return None
+    return payload if isinstance(payload, dict) else None

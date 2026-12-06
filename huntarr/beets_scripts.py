@@ -43,12 +43,11 @@ SCRIPTS: dict[str, dict] = {
         "title": "Nightly maintenance (now)",
         "blurb": "DB backup → duplicates report → corrupt check → missing report → orphan prune → move → write → rescans → prune logs. flock-guarded; hours long.",
         "script": "maintenance.sh", "apply_flag": None, "tier": "maint",
-        "exclusive": "maintenance",
     },
     "daily_summary": {
         "title": "Push daily summary",
         "blurb": "Send the daily library stats notification now.",
-        "script": "daily_summary.sh", "apply_flag": None, "tier": "safe",
+        "script": "daily_summary.sh", "apply_flag": None, "tier": "safe", "read_only": True,
     },
     "sweep_empty_dirs": {
         "title": "Sweep empty album dirs",
@@ -123,7 +122,6 @@ SCRIPTS: dict[str, dict] = {
         "title": "ReplayGain backfill",
         "blurb": "Compute ReplayGain for items still missing it (the nightly job, on demand).",
         "script": "rg_backfill.sh", "apply_flag": None, "tier": "heavy",
-        "exclusive": "rg_backfill",
     },
     "resilient_import": {
         "title": "Import a download dir",
@@ -206,10 +204,11 @@ def start_script(
     if apply and spec["apply_flag"]:
         argv.append(spec["apply_flag"])
     mode = "apply" if (apply or not spec["apply_flag"]) else "dry-run"
+    writes_library = mode == "apply" and not spec.get("read_only")
     return jobs.start_beets(
         kind="script", title=spec["title"], argv=argv,
         mode=mode, env=env or None,
-        exclusive=spec.get("exclusive") or f"script:{script_id}",
+        exclusive=beetcmd.LIBRARY_MUTATE if writes_library else f"script:{script_id}",
         meta={"script": script_id, "date": date, "limit": limit},
     )
 
@@ -226,7 +225,7 @@ def import_dir(
     argv = _exec_argv(spec["script"], cfg) + [c_path, "--mode", src["mode"], "--name", src["name"]]
     return jobs.start_beets(
         kind="script", title=f"Import {dirname}", argv=argv,
-        mode="apply", exclusive=f"import:{c_path}",
+        mode="apply", exclusive=beetcmd.LIBRARY_MUTATE,
         meta={"script": "resilient_import", "dir": c_path},
     )
 
@@ -239,7 +238,7 @@ def smart_merge(
     return jobs.start_beets(
         kind="script", title=f"Smart-merge {Path(c_path).name}",
         argv=argv, mode="apply" if apply else "dry-run",
-        exclusive=f"merge:{c_path}",
+        exclusive=beetcmd.LIBRARY_MUTATE if apply else f"merge:{c_path}",
         meta={"script": "smart_merge", "dir": c_path},
     )
 

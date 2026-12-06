@@ -8,7 +8,7 @@ from typing import Any
 from urllib.parse import quote
 
 from huntarr.auth import Auth, Principal
-from huntarr.config import HuntarrConfig
+from huntarr.config import FALSE_WORDS, TRUE_WORDS, HuntarrConfig
 
 
 class Response:
@@ -115,9 +115,9 @@ class Ctx:
             return bool(v)
         if isinstance(v, str):
             s = v.strip().lower()
-            if s in ("1", "true", "yes", "on"):
+            if s in TRUE_WORDS:
                 return True
-            if s in ("0", "false", "no", "off", ""):
+            if s in FALSE_WORDS or not s:
                 return False
             return default
         return bool(v)
@@ -143,7 +143,7 @@ class Ctx:
         return self.user.username if self.user else "anonymous"
 
     def auth(self) -> Auth:
-        return Auth(self.cfg.state_db)
+        return Auth(self.cfg.state_db, session_lifetime=self.cfg.session_lifetime)
 
     # ---- output -------------------------------------------------------------
 

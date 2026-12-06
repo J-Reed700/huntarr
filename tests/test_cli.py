@@ -18,6 +18,7 @@ from huntarr.auth import Auth
 from huntarr.config import HuntarrConfig, clear_config_cache
 from huntarr.db import reset_schema_cache
 from huntarr.state import HuntarrState
+from tests.support.mountinfo import hermetic_from_env
 
 
 def _env_for(tmp: Path) -> dict[str, str]:
@@ -72,7 +73,7 @@ class TestCli(unittest.TestCase):
                 json.dumps({"consecutive_failures": 0, "lock_busy_streak": 0}),
                 encoding="utf-8",
             )
-            with patch.dict(os.environ, _env_for(tmp), clear=False):
+            with patch.dict(os.environ, _env_for(tmp), clear=False), hermetic_from_env():
                 clear_config_cache()
                 buf = io.StringIO()
                 with redirect_stdout(buf):
@@ -152,6 +153,7 @@ class TestCli(unittest.TestCase):
             tok = json.loads((tmp / "spotify_token.json").read_text(encoding="utf-8"))
             self.assertEqual(tok["sp_dc"], "keep_cookie")
             self.assertEqual(tok["refresh_token"], "rt_new")
+            self.assertEqual(tok["client_id"], "cid", "D-31: huntarr auth did not record the token's app")
 
     def test_add_blocklisted_artist_rejected_before_logging_and_seed_gaps_coverage_default(self) -> None:
         with tempfile.TemporaryDirectory() as d:
@@ -181,16 +183,17 @@ class TestCli(unittest.TestCase):
             tmp = Path(d)
             with patch.dict(os.environ, _env_for(tmp), clear=False):
                 clear_config_cache()
-                self.assertEqual(
-                    cli.main(["user", "add", "alice", "--role", "viewer", "--password", "Passw0rd123!"]),
-                    0,
-                )
+                with patch("sys.stdin", io.StringIO("Passw0rd123!\n")):
+                    self.assertEqual(
+                        cli.main(["user", "add", "alice", "--role", "viewer", "--password-stdin"]),
+                        0,
+                    )
                 self.assertEqual(cli.main(["user", "role", "alice", "operator"]), 0)
                 self.assertEqual(cli.main(["user", "role", "alice", "--role", "admin"]), 0)
                 with Auth(tmp / "huntarr.db") as a:
                     u = a.user_by_name("alice")
                     self.assertEqual(u["role"], "admin")
-                    aud = a.audit_rows(limit=10)["rows"]
+                    aud = a.audit.rows(limit=10)["rows"]
                     actions = [r["action"] for r in aud]
                     self.assertIn("cli.user.add", actions)
                     self.assertIn("cli.user.role", actions)

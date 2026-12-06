@@ -5,7 +5,7 @@ Layer 3 — imports Layer 0-1 only (config, domain, http_client).
 Design invariants:
   * Searches YouTube Music official Albums & Singles (never arbitrary YouTube
     videos) and verifies normalized artist + album + track-count fit.
-  * Never satisfies lossless upgrade wants (callers enforce `source != "upgrade"`).
+  * Never satisfies lossless upgrade wants (callers enforce `Want.lossless_only`).
   * Supports optional YouTube Premium sign-in via Netscape `cookies.txt` or a
     pasted `Cookie:` header from `music.youtube.com` (stored `0600` in
     `/state/yt_cookies.txt`, never logged or echoed back).
@@ -18,25 +18,34 @@ Design invariants:
 """
 from __future__ import annotations
 
+import ctypes
 import json
 import logging
 import os
 import re
 import secrets
 import shutil
+import signal
 import subprocess
+import sys
 import threading
 import time
+import urllib.parse
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-from huntarr import domain, http_client, lock
+from huntarr import domain, http_client, lock, matching, proc_registry
 from huntarr.config import HuntarrConfig
 
 log = logging.getLogger("huntarr.ytmusic")
 
 _COOKIES_LOCK = threading.Lock()
+
+# The longest one album download may run (the yt-dlp timeout).
+MAX_DOWNLOAD_SECONDS = 900
 
 # Reliable, always-available official YouTube Music audio track used ONLY for
 # read-only format-availability probing (detects whether Premium format 141 is unlocked).
@@ -63,11 +72,53 @@ _JUNK_WORDS = frozenset({
     "backing",
 })
 
+# Artist points of an album match: the wanted artist alone, or among the
+# credited artists of a collaboration (``matching.credit_match``).
+_CREDIT_SCORES = {"same": 40.0, "collab": 32.0}
+
 _SAFE_NAME_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
+
+# A pass-driven download must end this long before the pass deadline so the
+# rest of the pass (sync, artist watch, mirror) still runs.
+_DEADLINE_MARGIN_S = 60.0
+_STAGING_PREFIX = ".huntarr_yt_"
+# Private cookie-jar copies live in this folder beside the canonical jar.
+_COOKIE_COPY_DIR = "yt_cookie_copies"
+_COOKIE_COPY_PREFIX = "huntarr_ytcookies_"
+# A run's private folder (staging, cookie copy) holds this lock file while
+# the run lasts; the orphan sweep removes only folders whose lock it can take.
+_RUN_LOCK = ".lock"
+# A second guard: a folder younger than this is kept even when unlocked, as
+# its run may not hold the lock yet. Far beyond the longest yt-dlp run (900 s).
+_ORPHAN_AGE_S = 3600.0
+# yt-dlp reads its proxy from the environment, which (unlike argv) other
+# processes cannot see. An inherited bypass list would let traffic skip it.
+_PROXY_ENV_VARS = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy")
+_NO_PROXY_ENV_VARS = ("NO_PROXY", "no_proxy")
+_PR_SET_PDEATHSIG = 1  # <linux/prctl.h>
+# A proxy password shorter than this is hidden in yt-dlp output only where it
+# sits in a URL, since on its own it matches too much other text.
+_MIN_BARE_PASSWORD_LEN = 6
+
+# yt-dlp says this for every music.youtube.com playlist. The URL stays on
+# music.youtube.com regardless: that host picks the music clients, which are
+# what offer the Premium 256k AAC format 141.
+_BENIGN_YTDLP_WARNINGS = ("YouTube Music is not directly supported. Redirecting to",)
 
 
 class YtMusicError(RuntimeError):
     """Raised when YouTube Music search, probe, or download fails."""
+
+
+class YtMusicDeferred(YtMusicError):
+    """No verdict on the candidate (the pass deadline cut the download short,
+    or yt-dlp could not be run): retry later without marking it tried."""
+
+
+class YtMusicUnavailable(YtMusicDeferred):
+    """Downloads cannot work here at all (yt-dlp missing or not executable,
+    no writable drop folder): no candidate is to blame, and no other
+    download would fare better until the setup is fixed."""
 
 
 @dataclass(frozen=True)
@@ -75,7 +126,7 @@ class YtAlbumCandidate:
     browse_id: str
     playlist_id: str
     title: str
-    artist: str
+    credits: tuple[str, ...]  # one entry per credited artist, as YouTube Music lists them
     year: int | None
     track_count: int
     kind: str  # "album" | "single" | "ep"
@@ -84,8 +135,13 @@ class YtAlbumCandidate:
     thumbnail: str = ""
     tracks: tuple[str, ...] = ()
 
+    @property
+    def artist(self) -> str:
+        """The credits as one display name ("Tony Bennett, Lady Gaga")."""
+        return ", ".join(self.credits)
+
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        return {**asdict(self), "artist": self.artist}
 
 
 @dataclass(frozen=True)
@@ -241,15 +297,21 @@ def save_cookies(cookies_path: Path, raw: str, probe_cache: Path | None = None) 
 
 
 def delete_cookies(cookies_path: Path | None, probe_cache: Path | None = None) -> None:
+    """Remove the cookie jar, every private copy of it (live runs have
+    already loaded theirs) and the probe cache."""
     if cookies_path is not None:
         cp = Path(cookies_path)
         if cp.parent.is_dir():
             lock_path = cp.parent / f".{cp.name}.lock"
             with _COOKIES_LOCK, lock.hold(lock_path, blocking=True):
-                try:
-                    cp.unlink(missing_ok=True)
-                except OSError:
-                    pass
+                for path in (cp, *_cookie_copy_dir(cp).glob(f"{_COOKIE_COPY_PREFIX}*")):
+                    try:
+                        if path.is_dir() and not path.is_symlink():
+                            shutil.rmtree(path)
+                        else:
+                            path.unlink(missing_ok=True)
+                    except OSError:
+                        pass
                 if probe_cache is not None:
                     try:
                         probe_cache.unlink(missing_ok=True)
@@ -289,17 +351,207 @@ def ytdlp_available() -> bool:
     return shutil.which("yt-dlp") is not None
 
 
-def _base_ytdlp_cmd(cfg: HuntarrConfig) -> list[str]:
-    cmd = ["yt-dlp", "--no-warnings", "--no-progress"]
+def _base_ytdlp_cmd() -> list[str]:
+    cmd = ["yt-dlp", "--no-progress"]
     if shutil.which("node"):
         cmd.extend(["--js-runtimes", "node"])
     elif shutil.which("deno"):
         cmd.extend(["--js-runtimes", "deno"])
-    if cfg.ytmusic_cookies_file and cfg.ytmusic_cookies_file.is_file():
-        cmd.extend(["--cookies", str(cfg.ytmusic_cookies_file)])
-    if cfg.ytmusic_proxy:
-        cmd.extend(["--proxy", cfg.ytmusic_proxy])
     return cmd
+
+
+def _sweep_orphans(parent: Path, pattern: str) -> None:
+    """Remove *pattern* entries of *parent* left behind by a process killed
+    mid-run. A live run holds its folder's ``_RUN_LOCK``, so a folder goes
+    only once that lock can be taken: age alone is no proof, as the wall
+    clock can jump. Anything younger than ``_ORPHAN_AGE_S`` stays too, as
+    its run may not hold the lock yet; on a filesystem that cannot lock,
+    that age check is the only guard. Plain files predate the run locks."""
+    cutoff = time.time() - _ORPHAN_AGE_S
+    for path in parent.glob(pattern):
+        try:
+            if path.lstat().st_mtime >= cutoff:
+                continue
+            if path.is_dir() and not path.is_symlink():
+                with lock.hold_advisory(path / _RUN_LOCK):
+                    shutil.rmtree(path)
+            else:
+                path.unlink()
+        except (OSError, lock.LockBusy):
+            continue
+        log.info("removed orphaned yt-dlp leftover %s", path)
+
+
+@contextmanager
+def _run_folder(parent: Path, prefix: str, *, mode: int) -> Iterator[Path]:
+    """A new folder *prefix*<random> in *parent* for one run, holding its
+    ``_RUN_LOCK`` until the run ends so no sweep takes it for an orphan
+    (where the filesystem can lock), and removed then unless the run has
+    moved it away."""
+    path = parent / f"{prefix}{secrets.token_hex(6)}"
+    path.mkdir(mode=mode)
+    try:
+        with lock.hold_advisory(path / _RUN_LOCK):
+            yield path
+    finally:
+        shutil.rmtree(path, ignore_errors=True)
+
+
+def _cookie_copy_dir(cookies_path: Path) -> Path:
+    return cookies_path.parent / _COOKIE_COPY_DIR
+
+
+@contextmanager
+def _private_cookie_jar(cookies_path: Path | None) -> Iterator[Path | None]:
+    """yt-dlp rewrites its ``--cookies`` jar on exit, so each run gets a
+    private 0600 copy in its own run folder, inside a 0700 folder beside the
+    canonical jar, deleted afterwards (or swept by a later run, jar or not,
+    if this process is killed first). ``save_cookies`` replaces the
+    canonical file atomically, so a plain read is consistent."""
+    if cookies_path is None:
+        yield None
+        return
+    copies = _cookie_copy_dir(cookies_path)
+    if copies.is_dir():
+        _sweep_orphans(copies, f"{_COOKIE_COPY_PREFIX}*")
+    data: bytes | None = None
+    try:
+        data = cookies_path.read_bytes()
+    except (FileNotFoundError, IsADirectoryError):
+        pass
+    if data is None:
+        yield None
+        return
+    copies.mkdir(mode=0o700, exist_ok=True)
+    with _run_folder(copies, _COOKIE_COPY_PREFIX, mode=0o700) as run:
+        copy = run / "cookies.txt"
+        with os.fdopen(os.open(copy, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as fh:
+            fh.write(data)
+        yield copy
+
+
+def _redact_proxy(cfg: HuntarrConfig, text: str) -> str:
+    """Hide the proxy URL (it may embed credentials) in yt-dlp output, and
+    its password, plain or %-encoded, wherever it sits in a URL
+    (":<password>@"). A password of ``_MIN_BARE_PASSWORD_LEN`` or more
+    characters is hidden on its own too; a shorter one would hide every word
+    that happens to contain it."""
+    proxy = cfg.ytmusic_proxy
+    if not proxy:
+        return text
+    hidden = {proxy: "<proxy>"}
+    try:
+        password = urllib.parse.urlsplit(proxy).password
+    except ValueError:
+        password = None
+    if password:
+        plain = urllib.parse.unquote(password)
+        for form in (password, plain, urllib.parse.quote(plain), urllib.parse.quote(plain, safe="")):
+            hidden.setdefault(f":{form}@", ":<redacted>@")
+            if len(plain) >= _MIN_BARE_PASSWORD_LEN:
+                hidden.setdefault(form, "<redacted>")
+    for secret in sorted(hidden, key=len, reverse=True):
+        text = text.replace(secret, hidden[secret])
+    return text
+
+
+def _log_ytdlp_warnings(stderr: str) -> None:
+    """Log each distinct yt-dlp warning once (e.g. a missing JS runtime),
+    except the ones every grab prints and nobody needs to act on."""
+    for line in dict.fromkeys(raw.strip() for raw in stderr.splitlines()):
+        if line.startswith("WARNING:") and not any(b in line for b in _BENIGN_YTDLP_WARNINGS):
+            log.warning("yt-dlp %s", line)
+
+
+def _die_with_parent_hook() -> Callable[[], None] | None:
+    """A pre-exec hook (Linux only) that has the kernel SIGKILL yt-dlp when
+    the thread that started it dies; ``_run_ytdlp`` blocks that thread until
+    yt-dlp exits, so in effect when this process dies. yt-dlp runs in its own
+    session, so a force cancel (SIGKILL to the job's process group) or any
+    exit that skips cleanup would otherwise leave it running. yt-dlp's own
+    children (ffmpeg, the JS runtime) are not covered; they end within
+    seconds once yt-dlp is gone.
+
+    Best effort: a failed ``prctl`` (e.g. under a seccomp filter) is ignored
+    rather than blocking downloads. The hook only calls ``prctl`` and
+    ``getppid`` and takes no lock another thread could hold at fork time, so
+    the stdlib's warning about ``preexec_fn`` with threads does not bite."""
+    if not sys.platform.startswith("linux"):
+        return None
+    prctl = ctypes.CDLL(None).prctl
+    option, sig = ctypes.c_int(_PR_SET_PDEATHSIG), ctypes.c_ulong(signal.SIGKILL)
+    parent = os.getpid()
+
+    def _hook() -> None:
+        prctl(option, sig)
+        if os.getppid() != parent:  # the parent died before prctl took effect
+            os._exit(1)
+
+    return _hook
+
+
+@contextmanager
+def _sigterm_raises_exit() -> Iterator[None]:
+    """While yt-dlp runs in its own session, turn SIGTERM (job cancel,
+    scheduler deadline kill) into ``SystemExit`` so callers' cleanup kills
+    yt-dlp and removes staging. Handlers can only be set on the main thread."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def _exit(signum: int, _frame: object) -> None:
+        raise SystemExit(128 + signum)
+
+    previous = signal.signal(signal.SIGTERM, _exit)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, signal.SIG_DFL if previous is None else previous)
+
+
+def _run_ytdlp(
+    cfg: HuntarrConfig, args: list[str], *, timeout: float, die_with_parent: bool
+) -> subprocess.CompletedProcess[str]:
+    """Run yt-dlp in its own session, tracked in ``proc_registry`` from spawn
+    until its exit status is collected, so the PID-1 reaper never takes it. On
+    timeout or interruption the whole process group (ffmpeg, JS runtime) is
+    killed before the exception propagates. With *die_with_parent* (Linux)
+    yt-dlp also dies with this process: for a pass or job subprocess. PID 1
+    (the web UI) passes False: its death ends the container anyway, and its
+    threaded server should not run a pre-exec hook. The proxy is passed
+    through the environment, never argv, and redacted from the output;
+    cookies go through a private copy of the jar."""
+    env = dict(os.environ)
+    if cfg.ytmusic_proxy:
+        env.update(dict.fromkeys(_PROXY_ENV_VARS, cfg.ytmusic_proxy))
+        for var in _NO_PROXY_ENV_VARS:
+            env.pop(var, None)
+    with _sigterm_raises_exit(), _private_cookie_jar(cfg.ytmusic_cookies_file) as jar:
+        cmd = _base_ytdlp_cmd() + (["--cookies", str(jar)] if jar else []) + args
+        proc = proc_registry.spawn(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=env,
+            start_new_session=True,
+            preexec_fn=_die_with_parent_hook() if die_with_parent else None,
+        )
+        try:
+            with proc:
+                try:
+                    out, err = proc.communicate(timeout=timeout)
+                except BaseException:
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    raise
+        finally:
+            proc_registry.unregister(proc)
+    out, err = _redact_proxy(cfg, out), _redact_proxy(cfg, err)
+    _log_ytdlp_warnings(err)
+    return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
 
 
 def _make_ytm_client(cfg: HuntarrConfig):
@@ -338,22 +590,19 @@ def probe_account(cfg: HuntarrConfig, *, test_url: str = _PROBE_TRACK_URL) -> di
     if not ytdlp_available():
         return _probe_fail(cfg, "yt-dlp binary is not installed in this container", signed_in)
 
-    cmd = _base_ytdlp_cmd(cfg) + [
+    args = [
         "--dump-single-json",
         "--no-download",
         "--no-playlist",
         test_url,
     ]
     try:
-        proc = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            timeout=45,
-            check=False,
-        )
+        # Runs inside PID 1 (the web UI).
+        proc = _run_ytdlp(cfg, args, timeout=45, die_with_parent=False)
     except subprocess.TimeoutExpired:
         return _probe_fail(cfg, "yt-dlp probe timed out (45s)", signed_in)
+    except OSError as exc:
+        return _probe_fail(cfg, f"could not run yt-dlp: {exc}", signed_in)
 
     if proc.returncode != 0:
         err = (proc.stderr or proc.stdout or "yt-dlp probe failed").strip().splitlines()
@@ -444,7 +693,7 @@ def _has_unwanted_junk(want_album: str, cand_title: str) -> bool:
 def score_album_match(
     want_artist: str,
     want_album: str,
-    cand_artist: str,
+    cand_credits: tuple[str, ...],
     cand_title: str,
     *,
     want_year: int | None = None,
@@ -452,26 +701,16 @@ def score_album_match(
     expected_tracks: int | None = None,
     cand_tracks: int | None = None,
 ) -> float:
-    """Pure deterministic match score in [0.0, 100.0]; returns 0.0 for mismatches."""
+    """Pure deterministic match score in [0.0, 100.0]; returns 0.0 for
+    mismatches. *cand_credits* are the album's credited artists, one entry
+    each (see ``matching.credit_match``)."""
     if _has_unwanted_junk(want_album, cand_title):
         return 0.0
 
-    wa = domain.norm_artist(want_artist)
-    ca = domain.norm_artist(cand_artist)
-    if not wa or not ca:
+    credit = matching.credit_match(want_artist, cand_credits)
+    if credit is None:
         return 0.0
-
-    if wa == ca:
-        artist_score = 40.0
-    elif wa in ca or ca in wa:
-        artist_score = 32.0
-    else:
-        wa_toks = set(wa.split())
-        ca_toks = set(ca.split())
-        overlap = len(wa_toks & ca_toks) / max(len(wa_toks), 1)
-        if overlap < 0.6:
-            return 0.0
-        artist_score = 26.0 * overlap
+    artist_score = _CREDIT_SCORES[credit]
 
     walb = domain.norm_album(want_album)
     calb = domain.norm_album(cand_title)
@@ -513,10 +752,16 @@ def score_album_match(
     return round(max(0.0, min(100.0, artist_score + album_score + bonus)), 2)
 
 
-def _extract_artists(entry: dict[str, Any]) -> str:
+def _extract_artists(entry: dict[str, Any]) -> tuple[str, ...]:
+    """The credited artists of a ytmusicapi result, one entry each. A result
+    with no ``artists`` list but an ``artist`` string is credited to that
+    whole string."""
     arts = entry.get("artists") or []
-    names = [str(a.get("name") or "").strip() for a in arts if isinstance(a, dict) and a.get("name")]
-    return ", ".join(names)
+    names = tuple(str(a.get("name") or "").strip() for a in arts if isinstance(a, dict) and a.get("name"))
+    whole = entry.get("artist")
+    if not names and isinstance(whole, str) and whole.strip():
+        return (whole.strip(),)
+    return names
 
 
 def _extract_year(raw: Any) -> int | None:
@@ -581,12 +826,12 @@ def search_albums(
     prelim: list[tuple[float, str, dict[str, Any]]] = []
     for filt, item in raw_hits:
         c_title = str(item.get("title") or "").strip()
-        c_artist = _extract_artists(item)
+        c_credits = _extract_artists(item)
         c_year = _extract_year(item.get("year"))
         sc = score_album_match(
             artist,
             album,
-            c_artist,
+            c_credits,
             c_title,
             want_year=year,
             cand_year=c_year,
@@ -607,7 +852,7 @@ def search_albums(
         if not pl_id:
             continue
         c_title = str(detail.get("title") or item.get("title") or "").strip()
-        c_artist = _extract_artists(detail) or _extract_artists(item)
+        c_credits = _extract_artists(detail) or _extract_artists(item)
         c_year = _extract_year(detail.get("year") or item.get("year"))
         tracks_raw = detail.get("tracks") or []
         track_titles = tuple(str(t.get("title") or "").strip() for t in tracks_raw if t.get("title"))
@@ -615,7 +860,7 @@ def search_albums(
         final_score = score_album_match(
             artist,
             album,
-            c_artist,
+            c_credits,
             c_title,
             want_year=year,
             cand_year=c_year,
@@ -632,7 +877,7 @@ def search_albums(
                 browse_id=bid,
                 playlist_id=pl_id,
                 title=c_title,
-                artist=c_artist,
+                credits=c_credits,
                 year=c_year,
                 track_count=track_count,
                 kind=kind,
@@ -651,9 +896,17 @@ def search_albums(
 
 
 def _safe_folder_component(text: str, fallback: str) -> str:
+    """*text* made safe as part of a folder name, at most 90 UTF-8 bytes so
+    the whole name stays under the usual 255-byte NAME_MAX."""
     cleaned = _SAFE_NAME_RE.sub(" ", (text or "").strip())
     cleaned = re.sub(r"\s+", " ", cleaned).strip(" .")
-    return cleaned[:90] if cleaned else fallback
+    return cleaned.encode()[:90].decode(errors="ignore") if cleaned else fallback
+
+
+def _download_timeout_s(track_count: int) -> float:
+    """yt-dlp's own time limit for an album: 45 s a track, from 3 minutes up to
+    ``MAX_DOWNLOAD_SECONDS``."""
+    return float(min(MAX_DOWNLOAD_SECONDS, max(180, max(track_count, 1) * 45)))
 
 
 def download_album(
@@ -663,22 +916,30 @@ def download_album(
     artist_override: str | None = None,
     album_override: str | None = None,
     dry_run: bool = False,
+    deadline: float | None = None,
 ) -> YtGrabResult:
     """Download a verified YouTube Music album/single into `cfg.ytmusic_drop_dir` atomically.
 
     Downloads into a dot-prefixed temp folder first so external beets watchers
     cannot pick up half-finished albums; renames into place once complete.
+    With a pass *deadline* (epoch seconds) the download is capped to end
+    ``_DEADLINE_MARGIN_S`` before it; a cut-short or never-started download
+    raises ``YtMusicDeferred``, as does a local failure before the download
+    (no staging folder, yt-dlp cannot start). ``YtMusicUnavailable`` (a
+    deferral) means no download can work until the setup is fixed. A local
+    failure after the download is a ``YtMusicError``, so the album is not
+    downloaded again on every pass.
     """
     if not ytdlp_available():
-        raise YtMusicError("yt-dlp is not installed in this container")
+        raise YtMusicUnavailable("yt-dlp is not installed in this container")
     drop = cfg.ytmusic_drop_dir
     if drop is None or not drop.is_dir():
-        raise YtMusicError(
+        raise YtMusicUnavailable(
             "HUNTARR_YTMUSIC_DROP_DIR is not configured or not mounted — "
             "mount your beets incoming downloads folder to enable YouTube Music grabs"
         )
     if not os.access(str(drop), os.W_OK):
-        raise YtMusicError(f"drop directory {drop} is not writable")
+        raise YtMusicUnavailable(f"drop directory {drop} is not writable")
 
     eff_artist = (artist_override or candidate.artist or "Unknown Artist").strip()
     eff_album = (album_override or candidate.title or "Unknown Album").strip()
@@ -700,15 +961,27 @@ def download_album(
             format_note="dry-run",
         )
 
-    staging = drop / f".huntarr_yt_{secrets.token_hex(6)}"
-    staging.mkdir(parents=True, exist_ok=False)
+    timeout_s = _download_timeout_s(candidate.track_count)
+    capped = False
+    if deadline is not None:
+        budget = deadline - time.time() - _DEADLINE_MARGIN_S
+        if budget <= 0:
+            raise YtMusicDeferred("too close to the pass deadline to start a YouTube Music download")
+        if budget < timeout_s:
+            timeout_s, capped = budget, True
 
-    timeout_s = min(900, max(180, max(candidate.track_count, 1) * 45))
+    _sweep_orphans(drop, f"{_STAGING_PREFIX}*")
+    staging_folder = ExitStack()
+    try:
+        staging = staging_folder.enter_context(_run_folder(drop, _STAGING_PREFIX, mode=0o777))
+    except (OSError, lock.LockBusy) as exc:
+        raise YtMusicDeferred(f"could not create a staging folder in {drop}: {exc}") from exc
+
     sleep_s = max(0.0, float(cfg.ytmusic_sleep_seconds))
 
     # Prefer 141 (YouTube Premium 256k AAC native m4a) -> 251 (160k Opus) -> 140 (128k AAC) -> bestaudio.
     # Extract audio with `--audio-format best` so native m4a/opus are kept without lossy transcoding!
-    cmd = _base_ytdlp_cmd(cfg) + [
+    args = [
         "-f", "141/251/140/bestaudio[ext=m4a]/bestaudio",
         "--extract-audio",
         "--audio-format", "best",
@@ -722,17 +995,22 @@ def download_album(
         "-o", str(staging / "%(playlist_index)02d - %(title).120B.%(ext)s"),
     ]
     if sleep_s > 0:
-        cmd.extend(["--sleep-interval", f"{sleep_s:.1f}", "--max-sleep-interval", f"{sleep_s + 2.0:.1f}"])
-    cmd.append(candidate.url)
+        args.extend(["--sleep-interval", f"{sleep_s:.1f}", "--max-sleep-interval", f"{sleep_s + 2.0:.1f}"])
+    args.append(candidate.url)
 
     try:
-        proc = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            timeout=timeout_s,
-            check=False,
-        )
+        try:
+            proc = _run_ytdlp(cfg, args, timeout=timeout_s, die_with_parent=True)
+        except subprocess.TimeoutExpired as exc:
+            if capped:
+                raise YtMusicDeferred(
+                    f"yt-dlp stopped after {timeout_s:.0f}s to honour the pass deadline"
+                ) from exc
+            raise YtMusicError(f"yt-dlp timed out after {timeout_s:.0f}s") from exc
+        except (FileNotFoundError, PermissionError) as exc:
+            raise YtMusicUnavailable(f"could not run yt-dlp: {exc}") from exc
+        except OSError as exc:
+            raise YtMusicDeferred(f"could not run yt-dlp: {exc}") from exc
         audio_files = sorted(
             p.name
             for p in staging.iterdir()
@@ -764,6 +1042,12 @@ def download_album(
             else f"formats={','.join(sorted(fmt_ids)) or ','.join(sorted(exts)) or 'bestaudio'}"
         )
 
+        # Drop the run lock before the rename, so a process killed in between
+        # never leaves it in the album folder. The unlink refreshes the staging
+        # folder's mtime, so the sweep's age guard covers the moment it is
+        # unlocked.
+        with suppress(OSError):
+            (staging / _RUN_LOCK).unlink()
         # Atomically expose the finished album folder to beets' watcher
         os.replace(str(staging), str(final_dir))
         return YtGrabResult(
@@ -776,6 +1060,7 @@ def download_album(
             premium_audio=premium,
             format_note=fmt_note,
         )
-    except Exception:
-        shutil.rmtree(staging, ignore_errors=True)
-        raise
+    except OSError as exc:
+        raise YtMusicError(f"could not finish the downloaded album locally: {exc}") from exc
+    finally:
+        staging_folder.close()

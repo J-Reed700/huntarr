@@ -1,10 +1,10 @@
-import { api, h, mount, fmt, toast, action, poll, link, cover, artUrl, setTopActions, refreshStatusSoon, can } from "../app.js";
+import { api, h, mount, fmt, action, link, cover, artUrl, setTopActions, refreshStatusSoon, can, passToast, openCount } from "../app.js";
 import { openWant, openJob, statusBadge, statCard } from "./_shared.js";
 
 export default {
-  async render(root) {
+  async render(root, r, scope) {
     const op = can("operator");
-    if (op) setTopActions(h("button", { class: "btn sm primary", onClick: action(null, async () => { const r = await api("/api/pass", {}); toast(r.detail); refreshStatusSoon(); }) }, "Run pass"));
+    if (op) setTopActions(h("button", { class: "btn sm primary", onClick: action(null, async () => { passToast("", await api("/api/pass", {})); refreshStatusSoon(); }) }, "Run pass"));
     const stats = h("div", { class: "stats mb" });
     const left = h("div", { class: "stack" }), right = h("div", { class: "stack" });
     mount(root, stats, h("div", { class: "spread" }, left, right));
@@ -15,10 +15,10 @@ export default {
         api("/api/transfers").catch(() => null),
         op ? api("/api/services").catch(() => null) : Promise.resolve(null),
       ]);
-      if (!root.isConnected) return;
+      if (!scope.alive()) return;
       const c = p.counts || {};
       mount(stats,
-        statCard("Wanted", fmt.num(c.wanted || 0), "hunting on next pass", "#/queue?status=wanted"),
+        statCard("Wanted", fmt.num(c.wanted || 0), "not found yet", "#/queue?status=wanted"),
         statCard("Downloading", fmt.num(c.grabbed || 0), t?.slskd_ok ? `${t.queue_active} files active in slskd` : "slskd unreachable", "#/queue?status=grabbed"),
         statCard("Done", fmt.num(c.done || 0), "landed in beets", "#/queue?status=done"),
         statCard("Exhausted", fmt.num(c.exhausted || 0), "need a manual pick", "#/queue?status=exhausted", c.exhausted ? "warn" : ""),
@@ -42,7 +42,7 @@ export default {
       const doneCard = h("div", { class: "card" }, h("h3", {}, "Recently landed", h("a", { class: "right", href: "#/queue?status=done" }, "all →")),
         p.recent_done.length ? h("div", { class: "list" }, ...p.recent_done.map(w => {
           const rg = w.spotify_album_id?.startsWith?.("request:rg:") || w.spotify_album_id?.startsWith?.("release:rg:") ? w.spotify_album_id.slice(11) : "";
-          return h("div", { class: "item click", onClick: () => openWant(w.id) }, cover(rg ? artUrl(rg) : "", { size: "" }), h("div", { class: "main" }, h("div", { class: "t" }, `${w.artist} — ${w.album}`), h("div", { class: "s" }, w.source, " · ", fmt.agoStr(w.upd))), h("div", { class: "end" }, h("span", { class: "badge ok" }, "done")));
+          return h("div", { class: "item click", onClick: () => openWant(w.id) }, cover(rg ? artUrl(rg) : "", { size: "" }), h("div", { class: "main" }, h("div", { class: "t" }, `${w.artist} — ${w.album}`), h("div", { class: "s" }, w.source ? `${w.source} · ` : "", fmt.agoStr(w.upd))), h("div", { class: "end" }, h("span", { class: "badge ok" }, "done")));
         })) : h("div", { class: "empty small" }, "Nothing yet."));
 
       // activity
@@ -57,12 +57,14 @@ export default {
       // sources breakdown
       const src = p.sources || {};
       const srcCard = h("div", { class: "card" }, h("h3", {}, "Programs", op ? h("a", { class: "right", href: "#/settings?tab=automation" }, "manage →") : null),
-        h("div", { class: "bars" }, ...Object.entries(src).sort((a, b) => sum(b[1]) - sum(a[1])).map(([name, st]) => { const open = (st.wanted || 0) + (st.grabbed || 0); const tot = sum(st); return h("div", { class: "bar" }, h("a", { class: "lbl", href: link("queue", { source: name }) }, name), h("div", { class: "progress info" }, h("div", { style: { width: (tot ? 100 * (st.done || 0) / tot : 0) + "%" } })), h("span", { class: "n", title: `${open} open · ${st.done || 0} done · ${st.skipped || 0} parked` }, `${open}/${tot}`)); })));
+        h("div", { class: "bars" }, ...Object.entries(src).sort((a, b) => sum(b[1]) - sum(a[1])).map(([name, st]) => { const open = openCount(st) ?? "—"; const tot = sum(st); return h("div", { class: "bar" }, h("a", { class: "lbl", href: link("queue", { source: name }) }, name), h("div", { class: "progress info" }, h("div", { style: { width: (tot ? 100 * (st.done || 0) / tot : 0) + "%" } })), h("span", { class: "n", title: `${open} open · ${st.done || 0} done · ${st.skipped || 0} skipped` }, `${open}/${tot}`)); })));
 
       mount(left, dlCard, passCard, doneCard);
       mount(right, jobsCard, srcCard, actCard, svcCard);
     };
-    poll(paint, 15000);
+    // a failed first load is the view's error, with a Retry; later polls report to the banner
+    await paint();
+    scope.poll(paint, 15000, { immediate: false });
   },
 };
 const sum = (o) => Object.values(o || {}).reduce((a, b) => a + b, 0);

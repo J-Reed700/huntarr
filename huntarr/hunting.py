@@ -7,13 +7,15 @@ from __future__ import annotations
 import logging
 import os
 import time
+from contextlib import nullcontext
+from dataclasses import dataclass
 
-from huntarr import domain
+from huntarr import domain, matching
 from huntarr.config import HuntarrConfig
 from huntarr.ports import IndexerClient, TransferClient
 from huntarr.prowlarr import ProwlarrError, rank as rank_releases
 from huntarr.reconcile import _backoff
-from huntarr.slskd_client import SlskdError, rank_candidates
+from huntarr.slskd_client import Candidate, SlskdError, rank_candidates
 from huntarr.state import HuntarrState, Want
 
 log = logging.getLogger("huntarr.pipeline")
@@ -35,6 +37,74 @@ def search_texts_for_want(want: Want) -> list[tuple[str, bool]]:
             seen.add(cleaned.casefold())
             out.append((cleaned, has_artist))
     return out
+
+
+@dataclass(frozen=True)
+class CandidateSearch:
+    """Outcome of one want's slskd search: the ranked candidates of the first
+    tier that produced any, the last query sent, the transport error that
+    stopped the search, if any, and the last query slskd rejected (4xx) when
+    slskd answered no query at all."""
+
+    candidates: list[Candidate]
+    query: str
+    transport_error: SlskdError | None = None
+    rejected: SlskdError | None = None
+
+
+def find_candidates(
+    cfg: HuntarrConfig,
+    slskd: TransferClient,
+    want: Want,
+    *,
+    tried: set[tuple[str, str]],
+    banned: set[str],
+    reputation: dict[str, float],
+    timeout: int,
+    text: str | None = None,
+) -> CandidateSearch:
+    """Search slskd for *want*, tightest tier first (or only the custom *text*).
+
+    A tier query without the artist keeps only folders by the wanted artist;
+    the operator's custom *text* is trusted as is, so an alias finds the
+    folder. A want only a lossless copy satisfies keeps only lossless
+    folders. A 4xx rejects just that query; a transport error stops the
+    search.
+    """
+    # Custom text counts as naming the artist: the operator chose it.
+    tiers = [(text, True)] if text else search_texts_for_want(want)
+    ranked: list[Candidate] = []
+    query = ""
+    rejected: SlskdError | None = None
+    answered = False
+    for query, has_artist in tiers:
+        try:
+            responses = slskd.search(query, timeout)
+            answered = True
+        except SlskdError as exc:
+            if exc.status is not None and 400 <= exc.status < 500:
+                log.warning("slskd rejected query %r (%s) — trying next tier", query, exc)
+                rejected = exc
+                continue
+            log.error("slskd search failed for %r: %s", query, exc)
+            return CandidateSearch([], query, exc, rejected)
+        ranked = rank_candidates(
+            responses,
+            want.track_count,
+            cfg.min_candidate_ratio,
+            cfg.max_candidate_ratio,
+            cfg.prefer_lossless,
+            tried,
+            min_bitrate=cfg.min_bitrate,
+            banned=banned,
+            reputation=reputation,
+            lossless_only=want.lossless_only,
+        )
+        if not has_artist:
+            ranked = [c for c in ranked if matching.artist_matches(want.artist, c.dir)]
+        if ranked:
+            break
+    return CandidateSearch(ranked, query, rejected=None if answered else rejected)
 
 
 def _ytmusic_already_tried(tried: set[tuple[str, str]], playlist_id: str) -> bool:
@@ -61,9 +131,9 @@ def _prowlarr_fallback(
 ) -> str | None:
     """Ask Prowlarr indexers after repeated Soulseek misses.
 
-    Returns ``"grabbed"``, ``"would_grab"``, or ``None``.
+    Returns ``"grabbed"``, ``"would_grab"``, ``"changed"`` (the want changed during the
+    search, so nothing was sent), or ``None``.
     """
-    lossless_only = want.source == "upgrade"
     for text, has_artist in search_texts_for_want(want):
         if not has_artist:
             continue
@@ -77,7 +147,7 @@ def _prowlarr_fallback(
             want.artist,
             want.album,
             prefer_lossless=cfg.prefer_lossless,
-            lossless_only=lossless_only,
+            lossless_only=want.lossless_only,
             tried=tried,
         )
         if not ranked:
@@ -97,14 +167,18 @@ def _prowlarr_fallback(
             state.bump_backoff(want.id, max(cfg.interval * 2, 3600), count_attempt=False)
             return "would_grab"
         for rel in ranked[:2]:
+            if not state.claim_hunted(want.id, *rel.key):
+                log.info("%s — %s changed during the search — not grabbing", want.artist, want.album)
+                return "changed"
             try:
-                prowlarr.grab(rel)
+                with state.claim_held(want.id, *rel.key):
+                    prowlarr.grab(rel)
             except ProwlarrError as exc:
                 log.warning("prowlarr grab failed on %s: %s — trying next", rel.indexer, exc)
                 state.note_tried(want.id, *rel.key)
                 tried.add(rel.key)
                 continue
-            state.mark_grabbed(want.id, *rel.key)
+            state.record_grab(want.id, *rel.key)
             log.info(
                 "GRABBED %s — %s via prowlarr/%s (%s, %d MB, lossless=%s): %s",
                 want.artist,
@@ -125,13 +199,18 @@ def _ytmusic_fallback(
     want: Want,
     apply: bool,
     tried: set[tuple[str, str]],
+    *,
+    deadline: float,
 ) -> str | None:
     """Last-resort official YouTube Music album/single fallback after repeated misses.
 
-    Never fires for lossless upgrade wants (`source == "upgrade"`).
-    Returns ``"grabbed"``, ``"would_grab"``, or ``None``.
+    Never fires for lossless upgrade wants. The download is capped by the pass
+    *deadline*.
+    Returns ``"grabbed"``, ``"would_grab"``, ``"changed"`` (the want changed during the
+    search or the download, so the download is not tracked), ``"unavailable"`` (no
+    download can work this pass: skip the tier from now on), or ``None``.
     """
-    if want.source == "upgrade":
+    if want.lossless_only:
         return None
     from huntarr import ytmusic
 
@@ -166,13 +245,28 @@ def _ytmusic_fallback(
         state.bump_backoff(want.id, max(cfg.interval * 2, 3600), count_attempt=False)
         return "would_grab"
 
+    # Claimed under the playlist id; the landed folder is known only after the download.
+    claimed_dir = best.playlist_id
+    if not state.claim_hunted(want.id, "ytmusic", claimed_dir):
+        log.info("%s — %s changed during the search — not downloading", want.artist, want.album)
+        return "changed"
+    # claim_held hands the claim back on any exception, a deferral included, so a
+    # deferred or unavailable download leaves the want wanted and untried.
     try:
-        res = ytmusic.download_album(
-            cfg,
-            best,
-            artist_override=want.artist,
-            album_override=want.album,
-        )
+        with state.claim_held(want.id, "ytmusic", claimed_dir):
+            res = ytmusic.download_album(
+                cfg,
+                best,
+                artist_override=want.artist,
+                album_override=want.album,
+                deadline=deadline,
+            )
+    except ytmusic.YtMusicUnavailable as exc:
+        log.warning("ytmusic downloads unavailable, skipping YouTube Music for the rest of this pass: %s", exc)
+        return "unavailable"
+    except ytmusic.YtMusicDeferred as exc:
+        log.info("ytmusic download deferred for %s — %s (%s): %s", want.artist, want.album, best.playlist_id, exc)
+        return None
     except ytmusic.YtMusicError as exc:
         log.warning("ytmusic download failed for %s — %s (%s): %s", want.artist, want.album, best.playlist_id, exc)
         state.note_tried(want.id, "ytmusic", best.playlist_id)
@@ -180,7 +274,10 @@ def _ytmusic_fallback(
         return None
 
     grab_dir = _ytmusic_grab_dir(best.playlist_id, res.dir_path)
-    state.mark_grabbed(want.id, "ytmusic", grab_dir)
+    if not state.set_grab_dir(want.id, "ytmusic", claimed_dir, grab_dir):
+        log.info("%s — %s changed during the download — not tracking it", want.artist, want.album)
+        return "changed"
+    state.record_grab(want.id, "ytmusic", grab_dir)
     state.log_event(
         "ytmusic",
         want.artist,
@@ -205,7 +302,11 @@ def ytmusic_grab_wants(
     playlist_id: str | None = None,
     dry_run: bool = False,
 ) -> int:
-    """On-demand YouTube Music grab for one or more wants (called via CLI / Jobs)."""
+    """On-demand YouTube Music grab for one or more wants (called via CLI / Jobs).
+
+    Each want is claimed before its download, so the hunter leaves it alone meanwhile,
+    and handed back to its earlier status if the download fails (DATA-8). A want already
+    grabbed is refused: Retry releases its grab first."""
     from huntarr import ytmusic
 
     if not cfg.ytmusic_configured:
@@ -224,8 +325,18 @@ def ytmusic_grab_wants(
                 log.warning("want #%d not found — skipping", wid)
                 failed += 1
                 continue
-            if want.source == "upgrade":
+            if want.lossless_only:
                 log.warning("want #%d (%s — %s) is a lossless upgrade — YouTube Music skipped", wid, want.artist, want.album)
+                failed += 1
+                continue
+            if want.status == "grabbed":
+                log.warning(
+                    "want #%d (%s — %s) is already grabbed from %s — Retry it to release the grab first",
+                    wid,
+                    want.artist,
+                    want.album,
+                    want.grabbed_username,
+                )
                 failed += 1
                 continue
             cand = None
@@ -234,7 +345,7 @@ def ytmusic_grab_wants(
                     browse_id="",
                     playlist_id=playlist_id,
                     title=want.album,
-                    artist=want.artist,
+                    credits=(want.artist,),
                     year=want.year,
                     track_count=want.track_count or 0,
                     kind="album",
@@ -270,14 +381,27 @@ def ytmusic_grab_wants(
                 cand.track_count,
                 cand.score,
             )
+            claimed_dir = cand.playlist_id
+            if not dry_run and not state.claim_grab(
+                wid, "ytmusic", claimed_dir, from_statuses=(want.status,)
+            ):
+                log.warning("want #%d (%s — %s) changed meanwhile — not downloading", wid, want.artist, want.album)
+                failed += 1
+                continue
+            held = (
+                nullcontext()
+                if dry_run
+                else state.claim_held(wid, "ytmusic", claimed_dir, to_status=want.status)
+            )
             try:
-                res = ytmusic.download_album(
-                    cfg,
-                    cand,
-                    artist_override=want.artist,
-                    album_override=want.album,
-                    dry_run=dry_run,
-                )
+                with held:
+                    res = ytmusic.download_album(
+                        cfg,
+                        cand,
+                        artist_override=want.artist,
+                        album_override=want.album,
+                        dry_run=dry_run,
+                    )
             except ytmusic.YtMusicError as exc:
                 log.error("download failed for #%d (%s — %s): %s", wid, want.artist, want.album, exc)
                 failed += 1
@@ -285,7 +409,11 @@ def ytmusic_grab_wants(
 
             if not dry_run:
                 grab_dir = _ytmusic_grab_dir(cand.playlist_id, res.dir_path)
-                state.mark_grabbed(wid, "ytmusic", grab_dir)
+                if not state.set_grab_dir(wid, "ytmusic", claimed_dir, grab_dir):
+                    log.warning("want #%d (%s — %s) changed during the download — not tracking it", wid, want.artist, want.album)
+                    failed += 1
+                    continue
+                state.record_grab(wid, "ytmusic", grab_dir)
                 state.log_event(
                     "ytmusic",
                     want.artist,
@@ -351,67 +479,35 @@ def hunt(
 
         stats["searched"] += 1
         tried = state.tried_candidates(want.id)
-        artist_tokens = domain.extract_match_tokens(domain.norm_artist(want.artist))
-        ranked: list = []
-        transport_failed = False
-
-        for text, has_artist in search_texts_for_want(want):
-            try:
-                responses = slskd.search(text, cfg.search_timeout)
-            except SlskdError as exc:
-                if exc.status is not None and 400 <= exc.status < 500:
-                    log.warning("slskd rejected query %r (%s) — trying next tier", text, exc)
-                    consecutive_transport_failures = 0
-                    continue
-                log.error("slskd search failed for %r: %s", text, exc)
-                transport_failed = True
-                break
-
-            consecutive_transport_failures = 0
-            ranked = rank_candidates(
-                responses,
-                want.track_count,
-                cfg.min_candidate_ratio,
-                cfg.max_candidate_ratio,
-                cfg.prefer_lossless,
-                tried,
-                min_bitrate=cfg.min_bitrate,
-                banned=banned,
-                reputation=reputation,
+        search = find_candidates(
+            cfg,
+            slskd,
+            want,
+            tried=tried,
+            banned=banned,
+            reputation=reputation,
+            timeout=cfg.search_timeout,
+        )
+        ranked = search.candidates
+        if ranked:
+            best = ranked[0]
+            log.info(
+                "%d candidate(s) for %s — %s via %r; best: %s:%s "
+                "(%d files, lossless=%s, ~%dkbps, slot=%s, queue=%d)",
+                len(ranked),
+                want.artist,
+                want.album,
+                search.query,
+                best.username,
+                domain.dir_leaf(best.dir),
+                best.audio_count,
+                best.lossless,
+                best.avg_bitrate,
+                best.has_free_slot,
+                best.queue_length,
             )
-            if not has_artist:
-                if not artist_tokens:
-                    ranked = []
-                else:
-                    ranked = [
-                        c
-                        for c in ranked
-                        if domain.tokens_match_path(
-                            artist_tokens, domain.normalize(c.dir), require_all=False
-                        )
-                    ]
-            if want.source == "upgrade":
-                ranked = [c for c in ranked if c.lossless]
-            if ranked:
-                best = ranked[0]
-                log.info(
-                    "%d candidate(s) for %s — %s via %r; best: %s:%s "
-                    "(%d files, lossless=%s, ~%dkbps, slot=%s, queue=%d)",
-                    len(ranked),
-                    want.artist,
-                    want.album,
-                    text,
-                    best.username,
-                    domain.dir_leaf(best.dir),
-                    best.audio_count,
-                    best.lossless,
-                    best.avg_bitrate,
-                    best.has_free_slot,
-                    best.queue_length,
-                )
-                break
 
-        if transport_failed and not ranked:
+        if search.transport_error is not None:
             stats["transport_error"] += 1
             consecutive_transport_failures += 1
             log.warning(
@@ -426,7 +522,11 @@ def hunt(
                 )
                 break
             continue
+        consecutive_transport_failures = 0
 
+        # The fallbacks count every miss, drop-window misses included, so a fresh
+        # release reaches them on schedule; the cap and the backoff count only the
+        # misses outside a window (domain.counted_misses).
         if (
             not ranked
             and prowlarr is not None
@@ -439,27 +539,32 @@ def hunt(
             if pw == "would_grab":
                 stats["prowlarr_would_grab"] += 1
                 continue
+            if pw == "changed":
+                continue
 
         yt_used = stats["ytmusic"] if apply else stats["ytmusic_would_grab"]
         if (
             not ranked
             and yt_ready
-            and want.source != "upgrade"
             and want.search_misses + 1 >= cfg.ytmusic_after_misses
             and yt_used < cfg.ytmusic_max_per_pass
         ):
-            yt = _ytmusic_fallback(cfg, state, want, apply, tried)
+            yt = _ytmusic_fallback(cfg, state, want, apply, tried, deadline=deadline)
+            if yt == "unavailable":
+                yt_ready = False
             if yt == "grabbed":
                 stats["ytmusic"] += 1
                 continue
             if yt == "would_grab":
                 stats["ytmusic_would_grab"] += 1
                 continue
+            if yt == "changed":
+                continue
 
         if not ranked:
             state.bump_backoff(
                 want.id,
-                _backoff(cfg, want.search_misses + 1),
+                _backoff(cfg, domain.counted_misses(want.search_misses, want.window_misses) + 1),
                 count_attempt=apply,
             )
             stats["no_candidate"] += 1
@@ -485,8 +590,12 @@ def hunt(
             continue
 
         for cand in ranked[:3]:
+            if not state.claim_hunted(want.id, cand.username, cand.dir):
+                log.info("%s — %s changed during the search — not grabbing", want.artist, want.album)
+                break
             try:
-                slskd.enqueue(cand.username, list(cand.files))
+                with state.claim_held(want.id, cand.username, cand.dir):
+                    slskd.enqueue(cand.username, list(cand.files))
             except (SlskdError, KeyError) as exc:
                 log.warning(
                     "enqueue failed %s/%s: %s — trying next candidate",
@@ -497,7 +606,7 @@ def hunt(
                 state.note_tried(want.id, cand.username, cand.dir)
                 tried.add((cand.username, cand.dir))
                 continue
-            state.mark_grabbed(want.id, cand.username, cand.dir)
+            state.record_grab(want.id, cand.username, cand.dir)
             state.record_peer_grab(cand.username)
             stats["grabbed"] += 1
             log.info(

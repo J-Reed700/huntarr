@@ -1,23 +1,130 @@
 name: CI
 
+# One workflow so the image job can depend on the tests: an image is only built
+# (and, outside pull requests, published) after every test job has passed.
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
     branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}
 
 jobs:
   test:
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
-        python-version: ["3.11", "3.12"]
+        python-version: ["3.11", "3.12", "3.13", "3.14"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
       - name: Install dependencies
         run: pip install -r requirements.txt
+      - name: Lint the container's shell scripts
+        run: shellcheck -s sh docker/entrypoint.sh docker/huntarr-cli.sh
       - name: Run test suite
-        run: python -m unittest discover -s tests -v
+        env:
+          HUNTARR_REQUIRE_NODE: "1"
+        run: python -m unittest discover -s tests -t . -v
+
+  image:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      # Smoke-test the image before anything is published (pull requests too).
+      - name: Build the image for the smoke test
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          tags: huntarr:smoke
+          cache-from: type=gha
+
+      - name: Smoke-test the privilege drop and the healthcheck
+        run: |
+          set -eu
+          img=huntarr:smoke
+          state="$RUNNER_TEMP/state"
+          music="$RUNNER_TEMP/music"
+          mkdir -p "$state" "$music"
+          # Seeded now: once the container hands $state to 1234:1234 the runner cannot write it.
+          printf '{"ts": %s, "status": "ok"}\n' "$(date +%s)" > "$state/heartbeat.json"
+
+          # PUID/PGID: the app runs as 1234:1234 and the state dir is handed to it.
+          got="$(docker run --rm -e PUID=1234 -e PGID=1234 -v "$state:/state" "$img" \
+            sh -c 'id -u; id -g; stat -c %u:%g /state' | tr '\n' ' ')"
+          test "$got" = "1234 1234 1234:1234 " || { echo "privilege drop: got '$got'"; exit 1; }
+
+          # The Docker socket's gid and a compose group_add gid survive the drop.
+          sock_gid="$(stat -c %g /var/run/docker.sock)"
+          groups="$(docker run --rm -e PUID=1234 -e PGID=1234 --group-add 4242 \
+            -v /var/run/docker.sock:/var/run/docker.sock "$img" id -G)"
+          for gid in "$sock_gid" 4242; do
+            case " $groups " in *" $gid "*) ;; *) echo "gid $gid missing from: $groups"; exit 1 ;; esac
+          done
+
+          # `docker exec` starts as root, like the HEALTHCHECK: the `huntarr` wrapper must
+          # drop to PUID:PGID itself. The entrypoint execs `sleep` as huntarr to keep the
+          # container up. Nothing under the state dir may end up owned by root.
+          cid="$(docker run -d -e PUID=1234 -e PGID=1234 -v "$state:/state" -v "$music:/music:ro" \
+            "$img" sleep 300)"
+          docker exec "$cid" huntarr health                # root -> wrapper -> su-exec, as HEALTHCHECK runs it
+          docker exec "$cid" huntarr user list >/dev/null  # writes huntarr.db and logs/ under /state
+          docker rm -f "$cid" >/dev/null
+          test -z "$(sudo find "$state" -user 0)" || { echo "root-owned files under the state dir"; exit 1; }
+
+      - name: Log in to GitHub Container Registry
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=sha,prefix=sha-
+
+      - name: Build and push multi-arch image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
