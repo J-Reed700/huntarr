@@ -10,6 +10,7 @@ from unittest import mock
 from huntarr import downloads
 from tests.http_harness import LiveServer
 from tests.scheduler_harness import make_cfg, run_scheduler
+from tests.support.bundles import seed_bundles
 
 
 def _ready_bundle(cfg, bid: str, *, expires_ts: int) -> dict:
@@ -19,7 +20,7 @@ def _ready_bundle(cfg, bid: str, *, expires_ts: int) -> dict:
     b = {"id": bid, "title": "T", "requested_by": "harness-admin", "created_ts": 1,
          "status": "ready", "files": 1, "bytes_total": 22, "bytes_done": 22,
          "path": str(zip_path), "error": "", "expires_ts": expires_ts, "served": 0}
-    downloads._save(cfg, [b])
+    seed_bundles(cfg, [b])
     return b
 
 

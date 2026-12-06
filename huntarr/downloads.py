@@ -1,8 +1,9 @@
 """Download bundles — take music out of the library as files.
 
 A *bundle* is a ZIP built in the background from a selection (track ids,
-album ids, artist names — any mix). The registry lives in
-``<state_dir>/downloads/index.json``; the archives in ``<state_dir>/downloads/<id>.zip``.
+album ids, artist names — any mix). The registry is the state DB's
+``download_bundles`` table, edited in write transactions so no process loses
+another's change; the archives are in ``<state_dir>/downloads/<id>.zip``.
 The UI's Downloads view polls the registry for progress and serves the
 finished archive with HTTP Range support (server.py), so a 20 GB discography
 resumes after a dropped connection.
@@ -30,10 +31,13 @@ import threading
 import time
 import uuid
 import zipfile
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from huntarr import domain, libquery
 from huntarr.config import HuntarrConfig
+from huntarr.state import HuntarrState
 
 log = logging.getLogger(__name__)
 
@@ -89,21 +93,48 @@ def _dir(cfg: HuntarrConfig) -> Path:
     return d
 
 
-def _index_path(cfg: HuntarrConfig) -> Path:
-    return _dir(cfg) / "index.json"
+def _bundles(cfg: HuntarrConfig) -> list[dict]:
+    with HuntarrState(cfg.state_db) as st:
+        return st.bundles.all()
 
 
-def _load(cfg: HuntarrConfig) -> list[dict]:
+@contextmanager
+def _registry(cfg: HuntarrConfig) -> Iterator[list[dict]]:
+    """The bundles, for the caller to change in place, written back in the same
+    write transaction: another process's edit waits for this one, and this one
+    for it. A raise writes nothing."""
+    with _lock, HuntarrState(cfg.state_db) as st, st.transaction():
+        items = st.bundles.all()
+        before = {b["id"]: json.dumps(b, sort_keys=True) for b in items}
+        yield items
+        for bid in before.keys() - {b["id"] for b in items}:
+            st.bundles.delete(bid)
+        for b in items:
+            if before.get(b["id"]) != json.dumps(b, sort_keys=True):
+                st.bundles.put(b)
+
+
+def _import_legacy_index(cfg: HuntarrConfig) -> None:
+    """Move bundles from the pre-SQLite ``downloads/index.json`` into the registry once."""
+    legacy = _dir(cfg) / "index.json"
     try:
-        with open(_index_path(cfg), encoding="utf-8") as f:
-            data = json.load(f)
-            return data if isinstance(data, list) else []
-    except (OSError, json.JSONDecodeError):
-        return []
-
-
-def _save(cfg: HuntarrConfig, items: list[dict]) -> None:
-    domain.atomic_write_json(_index_path(cfg), items, indent=1)
+        data = json.loads(legacy.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        log.warning("download registry: cannot read %s, left for the next start: %s", legacy, exc)
+        return
+    except ValueError:
+        log.warning("download registry: %s is not JSON; its bundles are dropped", legacy)
+        data = []
+    with HuntarrState(cfg.state_db) as st, st.transaction():
+        for b in data if isinstance(data, list) else []:
+            if isinstance(b, dict) and isinstance(b.get("id"), str) and b["id"]:
+                st.bundles.add_missing(b)
+    try:
+        legacy.unlink()
+    except OSError as exc:
+        log.warning("download registry: imported %s but cannot remove it: %s", legacy, exc)
 
 
 def _safe(name: str) -> str:
@@ -185,8 +216,7 @@ def resolve(cfg: HuntarrConfig, *, item_ids: list[int] = (), album_ids: list[int
 
 def summary(cfg: HuntarrConfig) -> dict:
     max_bundle_bytes, keep_bytes, ttl_s, _ = _limits(cfg)
-    with _lock:
-        items = _load(cfg)
+    items = _bundles(cfg)
     used = sum(b.get("bytes_done", 0) for b in items if b.get("status") in ("ready", "building"))
     return {"total": len(items), "building": sum(1 for b in items if b.get("status") in ("queued", "building")),
             "ready": sum(1 for b in items if b.get("status") == "ready"), "used_bytes": used,
@@ -194,17 +224,12 @@ def summary(cfg: HuntarrConfig) -> dict:
 
 
 def list_bundles(cfg: HuntarrConfig) -> list[dict]:
-    with _lock:
-        items = _load(cfg)
-    return sorted(items, key=lambda b: b.get("created_ts", 0), reverse=True)
+    return sorted(_bundles(cfg), key=lambda b: b.get("created_ts", 0), reverse=True)
 
 
 def get(cfg: HuntarrConfig, bid: str) -> dict | None:
-    with _lock:
-        for b in _load(cfg):
-            if b["id"] == bid:
-                return b
-    return None
+    with HuntarrState(cfg.state_db) as st:
+        return st.bundles.get(bid)
 
 
 def _unlink_artifacts(cfg: HuntarrConfig, bid: str, suffixes: tuple[str, ...] = (".zip", ".zip.part", ".files.json")) -> None:
@@ -265,8 +290,7 @@ def create(cfg: HuntarrConfig, *, title: str, requested_by: str, item_ids=(), al
          "path": str(dl_dir / f"{bid}.zip"), "error": "", "expires_ts": now + ttl_s,
          "served": 0, "selection": {"item_ids": list(item_ids)[:200], "album_ids": list(album_ids)[:200],
                                     "artists": list(artists)[:50]}}
-    with _lock:
-        items = _load(cfg)
+    with _registry(cfg) as items:
         try:
             stv = os.statvfs(dl_dir)
             free_bytes = stv.f_bavail * stv.f_frsize
@@ -306,9 +330,8 @@ def create(cfg: HuntarrConfig, *, title: str, requested_by: str, item_ids=(), al
         # Write manifest BEFORE saving registry row so a disk-full failure leaves no orphan row.
         _write_manifest(cfg, bid, sel["files"])
         items.append(b)
-        _save(cfg, items)
-        _ensure_worker(cfg)
-        _wake.set()
+    _ensure_worker(cfg)
+    _wake.set()
     return b
 
 
@@ -321,21 +344,18 @@ def recover_on_startup(cfg: HuntarrConfig) -> dict:
     dl_dir = _dir(cfg)
     recovered_failed = 0
     removed_files = 0
+    _import_legacy_index(cfg)
     with _lock:
-        items = _load(cfg)
-        for b in items:
-            if b.get("status") == "building":
-                b["status"] = "failed"
-                b["error"] = "interrupted by restart"
-                recovered_failed += 1
-        if recovered_failed:
-            _save(cfg, items)
-        known_ids = {b["id"] for b in items if b.get("id")}
-        queued_ids = {b["id"] for b in items if b.get("status") == "queued" and b.get("id")}
+        with _registry(cfg) as items:
+            for b in items:
+                if b.get("status") == "building":
+                    b["status"] = "failed"
+                    b["error"] = "interrupted by restart"
+                    recovered_failed += 1
+            known_ids = {b["id"] for b in items if b.get("id")}
+            queued_ids = {b["id"] for b in items if b.get("status") == "queued" and b.get("id")}
         for p in list(dl_dir.iterdir()):
             name = p.name
-            if name == "index.json":
-                continue
             if name.endswith(".zip.part"):
                 try:
                     p.unlink()
@@ -366,8 +386,7 @@ def recover_on_startup(cfg: HuntarrConfig) -> dict:
 
 def cancel(cfg: HuntarrConfig, bid: str) -> dict:
     unlink_manifest = False
-    with _lock:
-        items = _load(cfg)
+    with _registry(cfg) as items:
         b = next((x for x in items if x["id"] == bid), None)
         if not b:
             return {"ok": False, "error": "unknown bundle"}
@@ -375,7 +394,6 @@ def cancel(cfg: HuntarrConfig, bid: str) -> dict:
             _cancel.add(bid)
         elif b["status"] == "queued":
             b["status"] = "cancelled"
-            _save(cfg, items)
             unlink_manifest = True
         status = b["status"]
     if unlink_manifest:
@@ -384,27 +402,19 @@ def cancel(cfg: HuntarrConfig, bid: str) -> dict:
 
 
 def delete(cfg: HuntarrConfig, bid: str) -> dict:
-    with _lock:
-        items = _load(cfg)
+    with _registry(cfg) as items:
         b = next((x for x in items if x["id"] == bid), None)
         if not b:
             return {"ok": False, "error": "unknown bundle"}
         if b["status"] == "building":
             _cancel.add(bid)
-        items = [x for x in items if x["id"] != bid]
-        _save(cfg, items)
+        items[:] = [x for x in items if x["id"] != bid]
     _unlink_artifacts(cfg, bid)
     return {"ok": True}
 
 
 def mark_served(cfg: HuntarrConfig, bid: str) -> None:
-    with _lock:
-        items = _load(cfg)
-        for b in items:
-            if b["id"] == bid:
-                b["served"] = b.get("served", 0) + 1
-                b["last_served_ts"] = int(time.time())
-        _save(cfg, items)
+    _update(cfg, bid, lambda b: {"served": b.get("served", 0) + 1, "last_served_ts": int(time.time())})
 
 
 def sweep(cfg: HuntarrConfig) -> dict:
@@ -412,8 +422,7 @@ def sweep(cfg: HuntarrConfig) -> dict:
     _max_b, keep_bytes, _ttl_s, _max_f = _limits(cfg)
     now = time.time()
     removed = 0
-    with _lock:
-        items = _load(cfg)
+    with _registry(cfg) as items:
         keep = []
         for b in items:
             if _expired(b, now):
@@ -432,8 +441,7 @@ def sweep(cfg: HuntarrConfig) -> dict:
             used -= victim.get("bytes_done", 0)
             removed += 1
         gone = {b["id"] for b in items} - {b["id"] for b in keep}
-        if gone:
-            _save(cfg, keep)
+        items[:] = keep
     for bid in gone:
         _unlink_artifacts(cfg, bid)
     return {"removed": removed}
@@ -460,24 +468,27 @@ def _loop() -> None:
         if cfg is None:
             continue
         while True:
-            with _lock:
-                items = _load(cfg)
+            with _registry(cfg) as items:
                 b = next((x for x in items if x["status"] == "queued"), None)
-                if not b:
-                    break
-                b["status"] = "building"
-                b["started_ts"] = int(time.time())
-                _save(cfg, items)
+                if b:
+                    b["status"] = "building"
+                    b["started_ts"] = int(time.time())
+            if not b:
+                break
             _build(cfg, b["id"])
 
 
-def _update(cfg: HuntarrConfig, bid: str, **fields) -> None:
-    with _lock:
-        items = _load(cfg)
-        for b in items:
-            if b["id"] == bid:
-                b.update(fields)
-        _save(cfg, items)
+def _update(cfg: HuntarrConfig, bid: str, change: Callable[[dict], dict] | None = None, **fields) -> None:
+    """Set *fields* on one bundle, plus what ``change(bundle)`` returns, in one write
+    transaction. An unknown bundle is left alone."""
+    with _lock, HuntarrState(cfg.state_db) as st, st.transaction():
+        b = st.bundles.get(bid)
+        if b is None:
+            return
+        b.update(fields)
+        if change is not None:
+            b.update(change(b))
+        st.bundles.put(b)
 
 
 def _is_cancelled(bid: str) -> bool:
@@ -532,8 +543,7 @@ def _build(cfg: HuntarrConfig, bid: str) -> None:
                                         files_skipped=skipped_n)
                                 last = time.time()
                 done_n += 1
-        with _lock:
-            items = _load(cfg)
+        with _registry(cfg) as items:
             exists = any(b["id"] == bid for b in items)
             if not exists or bid in _cancel:
                 raise _Cancelled()
@@ -544,7 +554,6 @@ def _build(cfg: HuntarrConfig, bid: str) -> None:
                     b.update(status="ready", bytes_done=done_b, files_done=done_n,
                              files_skipped=skipped_n, finished_ts=now,
                              expires_ts=now + ttl_s, bytes_total=max(done_b, 1))
-            _save(cfg, items)
         log.info("download bundle %s ready: %d files (%d skipped), %.1f MB",
                  bid, done_n, skipped_n, done_b / 1e6)
     except _Cancelled:
