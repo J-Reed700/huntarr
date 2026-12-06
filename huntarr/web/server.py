@@ -250,8 +250,9 @@ class _Handler(BaseHTTPRequestHandler):
     ) -> tuple[Principal | None, Response | None]:
         """The caller and, when the request is refused, the refusal: UI-token
         lockout, cross-origin POST, setup or sign-in required, role, or a
-        required password change."""
-        action, target = f"{method} {path}", _sanitize_path(self.path)
+        required password change. A refusal is counted, not written as a row:
+        it costs the sender nothing to repeat."""
+        action = f"{method} {path}"
         cookies = authmod.parse_cookies(self.headers.get("Cookie", ""))
         with Auth(cfg.state_db, session_lifetime=cfg.session_lifetime) as auth:
             user, tok_locked = self._principal(
@@ -269,9 +270,7 @@ class _Handler(BaseHTTPRequestHandler):
                     if user is None:
                         auth.audit.note_refusal("cross-origin refused")
                     else:
-                        auth.audit.record(
-                            user, action, target, "cross-origin refused", who.client_ip, ok=False
-                        )
+                        auth.audit.note_refusal(f"{user.username} {action} cross-origin refused")
                     return user, Ctx.error(403, "cross-origin request refused")
             if perm.is_public:
                 return user, None
@@ -280,7 +279,7 @@ class _Handler(BaseHTTPRequestHandler):
             if user is None:
                 return None, Ctx.json(401, {"error": "sign in required", "setup_required": False})
             if not user.can(perm.role):
-                auth.audit.record(user, action, target, f"needs {perm.role}", who.client_ip, ok=False)
+                auth.audit.note_refusal(f"{user.username} {action} needs {perm.role}")
                 return user, Ctx.error(
                     403,
                     f"this action needs the {perm.role} role (you are {user.role})",

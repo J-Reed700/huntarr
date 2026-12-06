@@ -33,6 +33,7 @@ _AUDIT_KEEP = 20_000            # rows kept, anonymous failures aside
 _AUDIT_KEEP_ANONYMOUS = 5_000   # anonymous failed rows (failed sign-ins) kept
 _ANONYMOUS_FAILURE = "user='anonymous' AND ok=0"
 _REFUSAL_WINDOW_S = 300         # refusals are summed into one audit row per window
+_MAX_REFUSAL_REASONS = 100      # distinct reasons per window; the rest count as "other"
 
 
 class Actor(Protocol):
@@ -53,7 +54,11 @@ class Actor(Protocol):
 class _RefusalTally:
     """Counts, by reason, refusals that cost the sender nothing to repeat:
     sign-ins refused for anything but a wrong password (malformed, throttled
-    or busy), anonymous cross-origin POSTs and locked-out UI tokens.
+    or busy), cross-origin POSTs, locked-out UI tokens, and a signed-in
+    user's requests refused for their role. A signed-in user's are counted
+    under who, what and why ("<user> <method> <path> <reason>"); a prefix
+    route leaves the path open, so past _MAX_REFUSAL_REASONS distinct
+    reasons the rest count as "other".
 
     A row each would let a flood push the real trail out of the audit table,
     so they are counted here and written as one summary row per window
@@ -76,6 +81,8 @@ class _RefusalTally:
         with self._lock:
             if self._opened is None:
                 self._opened, self._since = now, int(time.time())
+            if reason not in self._counts and len(self._counts) >= _MAX_REFUSAL_REASONS:
+                reason = "other"
             self._counts[reason] = self._counts.get(reason, 0) + 1
 
     def take_closed(self, now: float) -> tuple[int, str] | None:
