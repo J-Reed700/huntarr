@@ -384,10 +384,9 @@ class _LegacySources:
         ):
             self.holding.setdefault(album_id, set()).add(pid)
 
-    def links(self, want: sqlite3.Row, kind: str, name: str) -> list[tuple[str, str, str]]:
-        """``(kind, ref, name)`` links for a want's legacy label, plus every hunted
-        playlist holding the album (the label kept only the first). A label naming no
-        current source keeps ref '', which no source matches."""
+    def label_links(self, want: sqlite3.Row, kind: str, name: str) -> list[tuple[str, str, str]]:
+        """``(kind, ref, name)`` links for the source a want's legacy label names. A label
+        naming no current source keeps ref '', which no source matches."""
         holding = self.holding.get(want["spotify_album_id"], set())
         refs = [("", name)]
         if kind == "playlist":
@@ -401,15 +400,21 @@ class _LegacySources:
         elif kind in domain.ARTIST_SOURCE_KINDS:
             artist = name if kind == "release" else want["artist"]
             refs = [(mbid, name) for mbid in self.artists.get(artist, [])] or refs
-        hunted = [
+        return [(kind, ref, ref_name) for ref, ref_name in refs]
+
+    def hunted_holders(self, want: sqlite3.Row) -> list[tuple[str, str, str]]:
+        """Playlist links for every hunted playlist holding the album: the label kept
+        only the first source that wanted it."""
+        holding = self.holding.get(want["spotify_album_id"], set())
+        return [
             ("playlist", p["spotify_id"], p["name"])
             for p in self.playlists
             if p["spotify_id"] in self.hunted and p["spotify_id"] in holding
         ]
-        return [(kind, ref, ref_name) for ref, ref_name in refs] + hunted
 
-    def hunts_playlist_named(self, name: str) -> bool:
-        return any(p["hunt"] and p["name"] == name for p in self.playlists)
+    def hunts_any(self, links: list[tuple[str, str, str]]) -> bool:
+        """Whether one of ``links`` is a playlist that hunts."""
+        return any(ref in self.hunted for _, ref, _ in links)
 
 
 # Notes the old code gave explicit skips (user drops, blocklist). A skipped want without
@@ -471,7 +476,8 @@ def _migrate_want_sources(conn: sqlite3.Connection) -> None:
     keep_hunting: list[int] = []
     for want in wants:
         kind, name = domain.split_source_label(want["source"])
-        links = legacy.links(want, kind, name)
+        own = legacy.label_links(want, kind, name)
+        links = own + legacy.hunted_holders(want)
         conn.executemany(
             "INSERT OR IGNORE INTO want_sources (want_id, kind, ref, name) VALUES (?,?,?,?)",
             [(want["id"], *link) for link in links],
@@ -488,8 +494,10 @@ def _migrate_want_sources(conn: sqlite3.Connection) -> None:
             revivable = kind in legacy.paused_programs
             keep = revivable and _asked_for_by_user(want)
         elif kind == "playlist":
-            keep = not any(ref in legacy.hunted for _, ref, _ in links)
-            revivable = not legacy.hunts_playlist_named(name)
+            # Hunt off parked only the wants of the playlist turned off: a skip on a
+            # playlist of its own that still hunts was a Clear or a drop.
+            keep = not legacy.hunts_any(links)
+            revivable = not legacy.hunts_any(own)
         else:
             continue
         if keep and want["status"] == "wanted":
