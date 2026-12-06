@@ -42,7 +42,6 @@ _GRAB_RECORDED = (
 # What a hunt spends on a want; forgetting it hunts the want afresh.
 _HUNT_COUNTERS = ("attempts", "search_misses", "window_misses")
 _EXHAUSTED = "status='exhausted'"
-_NOT_WANTED = "status != 'wanted'"
 _ID_BY_KEY = (
     "SELECT id FROM wants WHERE spotify_album_id = ?"
     " UNION ALL SELECT want_id FROM want_aliases WHERE key = ? LIMIT 1"
@@ -51,8 +50,8 @@ _ID_BY_KEY = (
 
 def _hunt_afresh(when: str = "") -> str:
     """SET terms forgetting a want's spent hunt (``_HUNT_COUNTERS``), only where ``when``
-    holds if given: the one reset for a re-request, a Retry, a reopened drop window and
-    an on-demand grab."""
+    holds if given: the one reset for a re-request (by name or by an on-demand grab), a
+    Retry and a reopened drop window."""
     if not when:
         return ", ".join(f"{col}=0" for col in _HUNT_COUNTERS)
     return ", ".join(f"{col}=CASE WHEN {when} THEN 0 ELSE {col} END" for col in _HUNT_COUNTERS)
@@ -449,9 +448,7 @@ class WantsRepo:
     ) -> bool:
         """Reserve the want for a grab from ``username``/``dir_`` before it is sent:
         compare-and-set ``from_statuses`` → grabbed. False means the want changed
-        (dropped, retried, grabbed elsewhere) and the grab must not be sent. A claim from
-        any status but wanted (an on-demand grab of a dropped, exhausted or finished
-        want) is a re-request: the want is hunted afresh."""
+        (dropped, retried, grabbed elsewhere) and the grab must not be sent."""
         where, expected = _status_in(from_statuses)
         return self._claim(want_id, username, dir_, where, expected)
 
@@ -466,9 +463,7 @@ class WantsRepo:
         now = int(time.time())
         cur = self._db.execute(
             "UPDATE wants SET status='grabbed',"
-            " grabbed_ts=?, grabbed_username=?, grabbed_dir=?, updated_ts=?,"
-            f" {_hunt_afresh(_NOT_WANTED)},"
-            f" note=CASE WHEN {_NOT_WANTED} THEN 're-requested' ELSE note END"
+            " grabbed_ts=?, grabbed_username=?, grabbed_dir=?, updated_ts=?"
             f" WHERE id=? AND {where}",
             (now, username, dir_, now, want_id, *expected),
         )
@@ -527,12 +522,28 @@ class WantsRepo:
         self, want_id: int, username: str, dir_: str, *, to_status: str = "wanted"
     ) -> Iterator[None]:
         """Send the grab a claim reserves: any failure before the send completes hands
-        the claim back (to ``to_status``) and propagates (DATA-8)."""
+        the claim back (to ``to_status``, the status it was claimed from) and propagates
+        (DATA-8). A send that completes a claim from any status but wanted (an on-demand
+        grab of a dropped, exhausted or finished want) is a re-request."""
         try:
             yield
         except BaseException:
             self.release_grab(want_id, username, dir_, to_status)
             raise
+        if to_status != "wanted":
+            self._rerequest_claimed(want_id, username, dir_)
+
+    def _rerequest_claimed(self, want_id: int, username: str, dir_: str) -> None:
+        """The user asked for the want again, while still under that claim: it is hunted
+        afresh, and is the user's own (a manual link) if no source wants it, as by Retry."""
+        with self._db.transaction():
+            cur = self._db.execute(
+                f"UPDATE wants SET {_hunt_afresh()}, note='re-requested', updated_ts=?"
+                f" WHERE id=? AND {_CLAIMED_BY}",
+                (int(time.time()), want_id, username, dir_),
+            )
+            if cur.rowcount:
+                self._sources.link_manual_if_idle(want_id)
 
     def release_unsent_claim(
         self, want_id: int, username: str | None, dir_: str | None, claimed_ts: int
