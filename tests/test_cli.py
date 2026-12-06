@@ -183,16 +183,17 @@ class TestCli(unittest.TestCase):
             tmp = Path(d)
             with patch.dict(os.environ, _env_for(tmp), clear=False):
                 clear_config_cache()
-                self.assertEqual(
-                    cli.main(["user", "add", "alice", "--role", "viewer", "--password", "Passw0rd123!"]),
-                    0,
-                )
+                with patch("sys.stdin", io.StringIO("Passw0rd123!\n")):
+                    self.assertEqual(
+                        cli.main(["user", "add", "alice", "--role", "viewer", "--password-stdin"]),
+                        0,
+                    )
                 self.assertEqual(cli.main(["user", "role", "alice", "operator"]), 0)
                 self.assertEqual(cli.main(["user", "role", "alice", "--role", "admin"]), 0)
                 with Auth(tmp / "huntarr.db") as a:
                     u = a.user_by_name("alice")
                     self.assertEqual(u["role"], "admin")
-                    aud = a.audit_rows(limit=10)["rows"]
+                    aud = a.audit.rows(limit=10)["rows"]
                     actions = [r["action"] for r in aud]
                     self.assertIn("cli.user.add", actions)
                     self.assertIn("cli.user.role", actions)

@@ -57,7 +57,7 @@ Huntarr mounts your library read-only and never deletes or modifies media files 
    ```
 
 4. **Open the Web UI** at `http://<host>:8080`.
-   - On first visit, Huntarr starts in **setup mode** and prompts you to create the initial `admin` account.
+   - On first visit, Huntarr starts in **setup mode** and prompts you to create the initial `admin` account. The form asks for a one-time **setup token**: it is printed in the container log at startup (`docker logs huntarr`) and stored in `<state>/setup-token` (mode `0600`), and is deleted once the admin exists.
    - Connect Spotify from **Settings → Spotify** (either via `sp_dc` browser cookie or OAuth developer app) if you want playlist/album sync.
    - Flip the **SHADOW ⇄ LIVE** switch in the top bar (or set `HUNTARR_APPLY=1` in `.env`) when you are ready to enqueue real downloads.
 
@@ -96,18 +96,18 @@ This release replaces each want's single `source` label with links to every sour
 
 Huntarr is organized into strict, acyclic layers under `huntarr/` (the authoritative map is `LAYER_MAP` in `huntarr/__init__.py`, enforced by `tests/test_architecture.py`):
 
-1. **Layer 0 — Domain & Settings (`domain.py`, `ports.py`, `config.py`, `storage.py`, `lock.py`, `matching.py`, `proc_identity.py`, `pass_trigger.py`):**
-   Pure normalization and path-confinement helpers, interfaces, env/override configuration (`HuntarrConfig`), mount and filesystem health probes, `flock` concurrency locks, the one artist-matching rule every acquisition source (slskd, Prowlarr, YouTube Music) applies to candidates, process identity (boot id + start time) so a recycled PID is never mistaken for a live job, and the coalesced, durable "run a pass now" request marker the scheduler consumes.
-2. **Layer 1 — Infrastructure (`db.py`, `http_client.py`, `dockerctl.py`, `notify.py`, `proc_registry.py`, `ttl_cache.py`):**
-   SQLite schema/WAL helpers, bounded-timeout HTTP sessions, Docker socket client, rate-limited webhook alerts, child-process registry, and TTL caches.
-3. **Layer 2 — Data & Auth (`repos/`, `state.py`, `auth.py`, `library.py`, `blocklist.py`, `libquery.py`, `libquery_common.py`, `libquery_browse.py`, `libquery_hygiene.py`, `libquery_ops.py`, `libquery_stats.py`, `helpers/`):**
-   `huntarr.db` wants/peers/artists/events/Spotify-cache repositories and store, scrypt password hashing + cookie/token RBAC, read-only beets library queries (`mode=ro`), faceted album/artist/track filtering, duplicate detection, the artist blocklist, and the standalone removal helper (`helpers/library_remove.py`) that resolves, journals and undoes library removals inside the beets container.
+1. **Layer 0 — Domain & Settings (`domain.py`, `ports.py`, `config.py`, `storage.py`, `lock.py`, `matching.py`, `proc_identity.py`, `pass_trigger.py`, `netaddr.py`):**
+   Pure normalization and path-confinement helpers, interfaces, env/override configuration (`HuntarrConfig`), client-address and host-name normalization, mount and filesystem health probes, `flock` concurrency locks, the one artist-matching rule every acquisition source (slskd, Prowlarr, YouTube Music) applies to candidates, process identity (boot id + start time) so a recycled PID is never mistaken for a live job, and the coalesced, durable "run a pass now" request marker the scheduler consumes.
+2. **Layer 1 — Infrastructure (`db.py`, `http_client.py`, `dockerctl.py`, `notify.py`, `proc_registry.py`, `ttl_cache.py`, `throttle.py`):**
+   SQLite schema/WAL helpers, bounded-timeout HTTP sessions, Docker socket client, rate-limited webhook alerts, child-process registry, TTL caches, and the shared sign-in failure throttle.
+3. **Layer 2 — Data & Auth (`repos/`, `state.py`, `auth.py`, `audit.py`, `library.py`, `blocklist.py`, `libquery.py`, `libquery_common.py`, `libquery_browse.py`, `libquery_hygiene.py`, `libquery_ops.py`, `libquery_stats.py`, `helpers/`):**
+   `huntarr.db` wants/peers/artists/events/Spotify-cache repositories and store, scrypt password hashing + cookie/token RBAC, the audit log, read-only beets library queries (`mode=ro`), faceted album/artist/track filtering, duplicate detection, the artist blocklist, and the standalone removal helper (`helpers/library_remove.py`) that resolves, journals and undoes library removals inside the beets container.
 4. **Layer 3 — External Clients (`slskd_client.py`, `prowlarr.py`, `ytmusic.py`, `spotify.py`, `spgql.py`, `subsonic.py`, `mb.py`, `listenbrainz.py`):**
    Integrations for Soulseek (`slskd`), Prowlarr fallback search, YouTube Music Tier-3 official album/single fallback (with optional YouTube Premium cookie sign-in for 256 kbps AAC format `141`), Spotify (OAuth Web API + cookie GraphQL), Subsonic/Navidrome, MusicBrainz metadata/cover art, and ListenBrainz popularity data.
 5. **Layer 4 — Operations & Pipelines (`spsync.py`, `playlist_sync.py`, `seeding.py`, `reconcile.py`, `hunting.py`, `pipeline.py`, `beetcmd.py`, `beets_watcher.py`, `beets_quarantine.py`, `beets_scripts.py`, `beetsops.py`, `jobs.py`, `job_finalizers.py`, `libops.py`, `downloads.py`, `recovery.py`, `count_backfill.py`):**
    Resumable Spotify sync and playlist mirroring, want seeding, the reconcile and hunt stages of the orchestration pass (`sync` → `reconcile` → `hunt` → `mirror`), allowlisted `beet` command builder with blast-radius previews, beets watcher/quarantine/script runners, background job tracker with its one registry of at-least-once job finalizers, journaled undoable library removals, streaming ZIP bundle builder, quarantine recovery, and the bounded MusicBrainz track-count backfill.
 6. **Layer 5 — Entrypoints (`__main__.py`, `cli.py`, `scheduler.py`, `web/`):**
-   Supervisor PID 1 (`scheduler.py`) spawning bounded `huntarr pass` subprocesses, the `huntarr` operator CLI, and the threaded stdlib HTTP server (`context.py`, `router.py`, `common.py`, `server.py`, `routes/`) + zero-build ES-module SPA (`huntarr/web/static/`).
+   Supervisor PID 1 (`scheduler.py`) spawning bounded `huntarr pass` subprocesses, the `huntarr` operator CLI, and the threaded stdlib HTTP server (`context.py`, `router.py`, `common.py`, `server.py`, `framing.py`, `admission.py`, `identity.py`, `routes/`) + zero-build ES-module SPA (`huntarr/web/static/`).
 
 ### Key Design Guarantees
 - **beets DB is the single owned-oracle:** Opened strictly read-only (`mode=ro`) to avoid dual-truth re-grab loops.
@@ -162,8 +162,10 @@ Key variables include:
 | Variable | Default | Description |
 |---|---|---|
 | `HUNTARR_UI_PORT` | `8080` | Web UI listen port (`0` disables the HTTP server) |
-| `HUNTARR_UI_TOKEN` | *(empty)* | Optional static admin API token (`X-Huntarr-Token` header) for scripts/automation |
-| `HUNTARR_TRUSTED_PROXIES` | `127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16` | Trusted reverse-proxy CIDRs for `X-Forwarded-For`, `X-Forwarded-Proto`, and `X-Forwarded-Host` |
+| `HUNTARR_UI_TOKEN` | *(empty)* | Optional static admin API token (`X-Huntarr-Token` header) for scripts/automation; use at least 32 random characters (`openssl rand -hex 32`); a shorter token is warned about at startup, and wrong guesses at it from all clients count toward one lockout that also refuses the right token |
+| `HUNTARR_TRUSTED_PROXIES` | `127.0.0.1/32,::1/128` | Trusted reverse-proxy CIDRs for `X-Forwarded-For`, `X-Forwarded-Proto`, and `X-Forwarded-Host` (loopback only; add your proxy's address or subnet, never a whole LAN: startup warns about networks that broad) |
+| `HUNTARR_ALLOWED_HOSTS` | *(empty)* | Comma-separated `host[:port]` names the UI answers to (an entry without a port allows any port). The `Host` header and, from a trusted proxy, every `X-Forwarded-Host` value must each match, so also list the `Host` your proxy sends upstream (or have it pass the public one); anything else gets `400`. Empty allows any host |
+| `HUNTARR_SESSION_LIFETIME_DAYS` | `30` | Absolute sign-in session lifetime in days (`1`–`365`); activity never extends a session past it |
 | `DOCKER_SOCK` | `/var/run/docker.sock` | Unix socket of the Docker API (or of a socket proxy) for container health checks and the Beets console; see [Docker Socket](#docker-socket) |
 | `HUNTARR_SERVICES` | *(empty)* | Comma-separated container names to monitor on Dashboard/Settings; empty auto-discovers core containers (`huntarr`, `beets`, `slskd`, `navidrome`, `prowlarr`) |
 | `BEETS_CONTAINER` | `beets` | Target beets container name for `docker exec` |
@@ -229,7 +231,8 @@ Recommended: put a **socket proxy** between Huntarr and Docker that allows only 
 
 Huntarr's built-in HTTP server supports running behind any reverse proxy (Nginx, Caddy, Traefik, Apache, etc.):
 
-- **Forwarded headers:** Huntarr evaluates `X-Forwarded-For` right-to-left and only trusts `X-Forwarded-Proto` / `X-Forwarded-Host` when the TCP peer is inside `HUNTARR_TRUSTED_PROXIES`. If your proxy runs on a non-RFC1918 IP or custom bridge subnet, add its CIDR to `HUNTARR_TRUSTED_PROXIES`.
+- **Forwarded headers:** Huntarr evaluates `X-Forwarded-For` right-to-left and only trusts `X-Forwarded-Proto` / `X-Forwarded-Host` when the TCP peer is inside `HUNTARR_TRUSTED_PROXIES`, which defaults to loopback only. If your proxy reaches Huntarr from another host or a Docker network, add its address or subnet (e.g. `HUNTARR_TRUSTED_PROXIES=127.0.0.1/32,::1/128,172.18.0.0/16`); trust no wider range than the proxy needs, since any trusted peer can set these headers. Until then every request appears to come from the proxy's address, so the per-IP sign-in lockout applies to all users together, and HTTPS sign-ins through the proxy are refused as cross-origin (`403`); the log names any peer whose `X-Forwarded-*` headers are ignored. Request caps count each client (an IPv6 client by its `/64`) at the address a trusted proxy forwards, so users behind one proxy do not share them; a trusted proxy is exempt from the per-peer connection cap, though its connections count toward the server's total. If you also browse on the machine running Huntarr (bare metal or `network_mode: host`), set `HUNTARR_ALLOWED_HOSTS`: a DNS-rebinding page in that browser connects from loopback, which is trusted as a proxy, and the allowlist is what refuses it.
+- **Upgrading:** startup now logs a WARNING when `HUNTARR_TRUSTED_PROXIES` lists a network as broad as a whole private range (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`) or wider than a `/16` (IPv6 `/48`): every host in it could choose the client address that sign-in throttling and the audit trail record. Narrow it to your proxy's address (e.g. `172.18.0.2/32`) or its Docker network (e.g. `172.18.0.0/16`).
 - **HTTPS & cookies:** When `X-Forwarded-Proto: https` is present from a trusted proxy, Huntarr sets `Secure` on session cookies and emits `Strict-Transport-Security`.
 - **CSRF protection:** State-changing `POST` requests authenticated via cookies verify `Sec-Fetch-Site` and `Origin`/`Referer` against the effective `Host` (including trusted `X-Forwarded-Host`). Ensure your reverse proxy preserves the public `Host` or forwards `X-Forwarded-Host`.
 - **Streaming & timeouts:** ZIP bundle downloads (`/api/dl/...`) support HTTP `Range` requests and can be large; disable proxy response buffering if needed and allow generous read timeouts for `/api/candidates` (up to ~45s).
@@ -254,8 +257,8 @@ huntarr health                                   # JSON healthcheck output (used
 ### User Management (`huntarr user`)
 ```sh
 huntarr user list
-huntarr user add <username> [--role viewer|operator|admin]
-huntarr user passwd <username>
+huntarr user add <username> [--role viewer|operator|admin] [--password-stdin]
+huntarr user passwd <username> [--password-stdin]   # prompts on a TTY; never takes the password from argv
 huntarr user role <username> <viewer|operator|admin>
 huntarr user enable|disable|delete|revoke <username>
 ```

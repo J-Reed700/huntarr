@@ -12,11 +12,13 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+from huntarr import audit, throttle
 from huntarr import auth as authmod
 from huntarr.auth import Auth
 from huntarr.config import HuntarrConfig, clear_config_cache
 from huntarr.db import reset_schema_cache
-from huntarr.web import common, router, server as server_mod
+from huntarr.web import common, router
+from huntarr.web.identity import RequestIdentity
 from huntarr.web.server import STATIC_DIR, Ctx, start_ui
 
 
@@ -48,8 +50,8 @@ class WebSecurityTests(unittest.TestCase):
         self.state_dir = Path(self.tmp.name)
         reset_schema_cache()
         clear_config_cache()
-        with authmod._fails_lock:
-            authmod._fails.clear()
+        with throttle._fails_lock:
+            throttle._fails.clear()
 
         self.env_patch = mock.patch.dict(
             os.environ,
@@ -73,16 +75,21 @@ class WebSecurityTests(unittest.TestCase):
         self.env_patch.stop()
         clear_config_cache()
         reset_schema_cache()
-        with authmod._fails_lock:
-            authmod._fails.clear()
+        with throttle._fails_lock:
+            throttle._fails.clear()
         self.tmp.cleanup()
+
+    def _setup_token(self) -> str:
+        return (self.state_dir / authmod.SetupToken.FILENAME).read_text(encoding="utf-8").strip()
 
     def _setup_admin(self, username: str = "admin", password: str = "correct-horse-99") -> str:
         status, hdrs, data = _http_req(
             self.port,
             "POST",
             "/api/auth/setup",
-            body=json.dumps({"username": username, "password": password}).encode(),
+            body=json.dumps(
+                {"username": username, "password": password, "setup_token": self._setup_token()}
+            ).encode(),
             headers={"Content-Type": "application/json"},
         )
         self.assertEqual(status, 200, data)
@@ -94,13 +101,16 @@ class WebSecurityTests(unittest.TestCase):
         Auth(self.cfg.state_db).close()
         results: list[int] = []
         lock = threading.Lock()
+        setup_token = self._setup_token()
 
         def try_setup(i: int):
             st, _h, _d = _http_req(
                 self.port,
                 "POST",
                 "/api/auth/setup",
-                body=json.dumps({"username": f"admin{i}", "password": "correct-horse-99"}).encode(),
+                body=json.dumps(
+                    {"username": f"admin{i}", "password": "correct-horse-99", "setup_token": setup_token}
+                ).encode(),
                 headers={"Content-Type": "application/json"},
             )
             with lock:
@@ -130,7 +140,7 @@ class WebSecurityTests(unittest.TestCase):
         )
         self.assertEqual(status, 401)
         with Auth(self.cfg.state_db) as a:
-            row = a.audit_rows(action="auth.login", limit=1)["rows"][0]
+            row = a.audit.rows(action="auth.login", limit=1)["rows"][0]
             self.assertEqual(row["ip"], "203.0.113.55")
 
         # Untrusted peer: clear trusted_proxies so 127.0.0.1 is NOT trusted -> ignores XFF & XFP
@@ -156,7 +166,9 @@ class WebSecurityTests(unittest.TestCase):
             self.port,
             "POST",
             "/api/auth/setup",
-            body=json.dumps({"username": "admin", "password": "correct-horse-99"}).encode(),
+            body=json.dumps(
+                {"username": "admin", "password": "correct-horse-99", "setup_token": self._setup_token()}
+            ).encode(),
             headers={
                 "Content-Type": "application/json",
                 "X-Forwarded-Proto": "https",
@@ -247,6 +259,43 @@ class WebSecurityTests(unittest.TestCase):
         )
         self.assertEqual(st6, 200)
 
+    def test_a_session_cookie_of_either_name_denies_a_sign_in_without_origin(self):
+        """G4: a sign-in POST without Origin or Sec-Fetch-Site passes only
+        when it carries no session cookie (a script, not a browser). The
+        pre-rename hunter_session cookie is still a session cookie, so a
+        stale one denies that pass as a stale huntarr_session does."""
+        self._setup_admin()
+        login = json.dumps({"username": "admin", "password": "correct-horse-99"}).encode()
+        for cookie, want in (
+            (None, 200),
+            ("huntarr_session=stale-token", 403),
+            ("hunter_session=stale-token", 403),
+        ):
+            with self.subTest(cookie=cookie):
+                headers = {"Content-Type": "application/json"}
+                if cookie:
+                    headers["Cookie"] = cookie
+                st, _h, _d = _http_req(self.port, "POST", "/api/auth/login", body=login, headers=headers)
+                self.assertEqual(st, want, f"G4: a sign-in with cookie {cookie} and no Origin")
+
+    def test_origin_on_another_port_is_cross_origin(self):
+        """A-29: an Origin naming this host on another port (another app on
+        the NAS) is refused; without Sec-Fetch-Site the port is the only
+        thing that tells them apart."""
+        cookie = self._setup_admin()
+        st, _h, _d = _http_req(
+            self.port,
+            "POST",
+            "/api/auth/logout_all",
+            body=b"{}",
+            headers={
+                "Content-Type": "application/json",
+                "Cookie": cookie,
+                "Origin": f"http://127.0.0.1:{self.port + 1}",
+            },
+        )
+        self.assertEqual(st, 403, "A-29: an Origin on another port passed as same-origin")
+
     def test_must_change_pw_blocks_get_and_post_except_allowlist(self):
         admin_cookie = self._setup_admin()
         st, _h, _d = _http_req(
@@ -319,7 +368,9 @@ class WebSecurityTests(unittest.TestCase):
             self.port,
             "POST",
             "/api/auth/setup",
-            body=json.dumps({"username": "admin", "password": "  padded-pw  "}).encode(),
+            body=json.dumps(
+                {"username": "admin", "password": "  padded-pw  ", "setup_token": self._setup_token()}
+            ).encode(),
             headers={"Content-Type": "application/json"},
         )
         self.assertEqual(st_bad, 400)
@@ -403,7 +454,7 @@ class WebSecurityTests(unittest.TestCase):
         )
         self.assertEqual(st_qtok, 401)
 
-        for _ in range(authmod.LOCKOUT_AFTER):
+        for _ in range(throttle.LOCKOUT_AFTER):
             _http_req(
                 self.port,
                 "GET",
@@ -510,13 +561,13 @@ class WebSecurityTests(unittest.TestCase):
         self.assertEqual(st_xfh, 200)
 
         # All-private X-Forwarded-For hops fall back to actual peer IP, not spoofed leftmost private hop
-        handler = object.__new__(server_mod._Handler)
-        handler.client_address = ("172.18.0.5", 12345)
-        handler.headers = {"X-Forwarded-For": "10.99.99.99, 172.18.0.2"}
-        self.assertEqual(handler._client_ip(self.cfg), "172.18.0.5")
+        headers = http.client.HTTPMessage()
+        headers["X-Forwarded-For"] = "10.99.99.99, 172.18.0.2"
+        who = RequestIdentity.resolve(headers, "172.18.0.5", tls=False, cfg=self.cfg)
+        self.assertEqual(who.client_ip, "172.18.0.5")
 
         # Nested secret redaction in audit body summary
-        summary = authmod.summarize_body({"nested": {"api_token": "secret123", "ok": 1}})
+        summary = audit.summarize_body({"nested": {"api_token": "secret123", "ok": 1}})
         self.assertNotIn("secret123", summary)
         self.assertIn("•••", summary)
 
