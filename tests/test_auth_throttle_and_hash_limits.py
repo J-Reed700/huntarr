@@ -144,7 +144,7 @@ class ThrottleTests(_AuthCase):
 
     def test_ipv6_clients_are_throttled_per_64(self) -> None:
         """SEC-2: one host rotating through its IPv6 /64 is still one client."""
-        with mock.patch.object(auth_mod, "IP_LOCKOUT_AFTER", 3, create=True), Auth(self.db_path) as a:
+        with mock.patch.object(auth_mod, "IP_LOCKOUT_AFTER", 3), Auth(self.db_path) as a:
             for i in range(3):
                 self._codes(a.authenticate, f"ghost{i}", "wrong-pass", ip=f"2001:db8:1:2::{i + 1:x}")
             self.assertEqual(
@@ -246,7 +246,7 @@ class HashLimitTests(_AuthCase):
         n_threads = 8
         with (
             mock.patch("huntarr.auth.hashlib.scrypt", side_effect=blocking_scrypt),
-            mock.patch.object(auth_mod, "HASH_WAIT_S", 0.05, create=True),
+            mock.patch.object(auth_mod, "HASH_WAIT_S", 0.05),
         ):
             threads = [threading.Thread(target=hash_one) for _ in range(n_threads)]
             for t in threads:
@@ -288,7 +288,7 @@ class HashLimitTests(_AuthCase):
         n_holders = 4
         with (
             mock.patch("huntarr.auth.hashlib.scrypt", side_effect=scrypt),
-            mock.patch.object(auth_mod, "HASH_WAIT_S", 0.02, create=True),
+            mock.patch.object(auth_mod, "HASH_WAIT_S", 0.02),
         ):
             holders = [threading.Thread(target=hold, name=f"holder{i}") for i in range(n_holders)]
             for t in holders:

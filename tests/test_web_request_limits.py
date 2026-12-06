@@ -16,6 +16,7 @@ from huntarr.auth import Perm
 from huntarr.web import router
 from huntarr.web import server as server_mod
 from huntarr.web.context import Response
+from huntarr.web.framing import RequestReader
 from tests.test_web_request_gating import _WithUsers
 
 
@@ -35,15 +36,6 @@ def _exchange(port: int, raw: bytes, *, wait: float = 2.0) -> tuple[bytes, bool]
         except ConnectionResetError:
             return got, True
     return got, True
-
-
-def _request_reader_class() -> type:
-    """The server's buffered request reader (``web.framing`` after A-18)."""
-    try:
-        from huntarr.web import framing
-    except ImportError:
-        return server_mod._RequestReader
-    return framing.RequestReader
 
 
 class _Records(logging.Handler):
@@ -230,7 +222,6 @@ class RefusedUploadTests(_WithUsers):
     def test_refused_body_is_drained_in_bounded_chunks(self) -> None:
         """A-21: the drain after a refusal reads at most 64 KiB at a time."""
         body = json.dumps({"x": "a" * 500_000}).encode()
-        reader_cls = _request_reader_class()
         real_read = io.BufferedReader.read
         sizes: list[int] = []
 
@@ -238,7 +229,7 @@ class RefusedUploadTests(_WithUsers):
             sizes.append(n)
             return real_read(reader, n)
 
-        with mock.patch.object(reader_cls, "read", recording):
+        with mock.patch.object(RequestReader, "read", recording):
             got, _closed = _exchange(
                 self.port,
                 b"POST /api/apply HTTP/1.1\r\nHost: 127.0.0.1\r\n"
