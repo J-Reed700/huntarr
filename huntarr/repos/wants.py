@@ -35,13 +35,10 @@ _UNSET = object()
 class WantsRepo:
     """Persistence for ``wants`` rows and ``want_aliases``: creation, lookup, edits."""
 
-    def __init__(
-        self, db: StateDB, events: EventsRepo, sources: SourcesRepo, *, owner: Any = None
-    ) -> None:
+    def __init__(self, db: StateDB, events: EventsRepo, sources: SourcesRepo) -> None:
         self._db = db
         self._events = events
         self._sources = sources
-        self._owner = owner
 
     def upsert_want(
         self,
@@ -66,8 +63,7 @@ class WantsRepo:
         Only an explicit request resurrects: an automatic source leaves a closed want
         closed."""
         if _blocklist.is_blocked(artist, cfg):
-            has_want_fn = getattr(self._owner, "has_want", self.has_want)
-            if not has_want_fn(spotify_album_id):
+            if not self.has_want(spotify_album_id):
                 self._events.log_event(
                     "blocked",
                     artist,
