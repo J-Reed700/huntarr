@@ -28,8 +28,8 @@ class _RemovalOfA(unittest.TestCase):
         self.paths = [self.lib.add_item(album_id, "A", "Alb", f"0{i}")[1] for i in (1, 2)]
         self.cfg = self.lib.cfg()
         with HuntarrState(self.cfg.state_db) as st:
-            st.follow_artist("mbid-a", "A")
-            st.upsert_want("k1", "A", "Wanted", 2020, 10, "manual", cfg=self.cfg)
+            st.artists.follow_artist("mbid-a", "A")
+            st.wants.upsert_want("k1", "A", "Wanted", 2020, 10, "manual", cfg=self.cfg)
         blocklist.invalidate()
         self.addCleanup(blocklist.invalidate)
 
@@ -52,8 +52,8 @@ class _RemovalOfA(unittest.TestCase):
 
     def _assert_compensated(self) -> None:
         with HuntarrState(self.cfg.state_db) as st:
-            kinds = {e["kind"]: e["detail"] for e in st.events(20)}
-            followed = [r["name"] for r in st.followed_artists()]
+            kinds = {e["kind"]: e["detail"] for e in st.events.events(20)}
+            followed = [r["name"] for r in st.artists.followed_artists()]
             want = st._conn.execute("SELECT status FROM wants WHERE spotify_album_id='k1'").fetchone()[0]
         self.assertNotIn("removed", kinds, f"m4: a removal that moved nothing was logged as removed: {kinds}")
         self.assertIn("removal_failed", kinds, kinds)
@@ -84,7 +84,7 @@ class ConfirmsOnlyRealChangesTests(_RemovalOfA):
 
         self._assert_compensated()
         with HuntarrState(self.cfg.state_db) as st:
-            (detail,) = [e["detail"] for e in st.events(20) if e["kind"] == "removal_failed"]
+            (detail,) = [e["detail"] for e in st.events.events(20) if e["kind"] == "removal_failed"]
         self.assertIn("0 tracks → quarantine", detail)
         self.assertIn("2 missing files kept in beets", detail)
 
@@ -145,8 +145,8 @@ class KilledRunTests(_RemovalOfA):
         self._finalize(started, "killed", -9, None)
 
         with HuntarrState(self.cfg.state_db) as st:
-            kinds = {e["kind"] for e in st.events(20)}
-            followed = [r["name"] for r in st.followed_artists()]
+            kinds = {e["kind"] for e in st.events.events(20)}
+            followed = [r["name"] for r in st.artists.followed_artists()]
             want = st._conn.execute("SELECT status FROM wants WHERE spotify_album_id='k1'").fetchone()[0]
         self.assertLessEqual({"removed", "removal_incomplete"}, kinds,
                              f"SR1: a killed run that removed a track was not confirmed: {kinds}")

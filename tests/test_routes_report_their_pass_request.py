@@ -191,7 +191,7 @@ class RoutesReportTheirPassRequest(unittest.TestCase):
     def test_a_playlist_asks_for_a_pass_only_when_its_hunt_is_turned_on(self) -> None:
         st = state.HuntarrState(self.srv.cfg.state_db)
         try:
-            st.upsert_playlist("pl1", "Mix", 1)
+            st.spotify.upsert_playlist("pl1", "Mix", 1)
         finally:
             st.close()
         for hunt, pass_request in ((False, "not_needed"), (True, "queued")):

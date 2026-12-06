@@ -382,14 +382,14 @@ class PipelineAndRecoveryRegressions(unittest.TestCase):
             cfg = _cfg(state_dir=root / "state")
             st = state.HuntarrState(cfg.state_db)
             try:
-                st.follow_artist("mb-1", "Artist One")
+                st.artists.follow_artist("mb-1", "Artist One")
                 fake_lib = mock.MagicMock()
                 fake_lib.lookup_owned.return_value = (False, 0, 0)
                 with mock.patch("huntarr.mb.artist_release_groups") as m_mb:
                     with mock.patch.object(pipeline.time, "monotonic", side_effect=[100.0, 101.0]):
                         pipeline.watch_artists(cfg, st, fake_lib, deadline=0.1)
                     m_mb.assert_not_called()
-                row = st.followed_artists()[0]
+                row = st.artists.followed_artists()[0]
                 self.assertFalse(row["last_check_ts"])
             finally:
                 st.close()
@@ -420,16 +420,16 @@ class JobsAndLibopsRegressions(unittest.TestCase):
 
             st = state.HuntarrState(cfg.state_db)
             try:
-                st.upsert_want("k1", "BlockMe", "Alb", 2020, 8, "manual", cfg=cfg)
+                st.wants.upsert_want("k1", "BlockMe", "Alb", 2020, 8, "manual", cfg=cfg)
                 note = removal_saga._park_note("j_fail")
-                st.park_wants(["BlockMe"], [], note)
+                st.want_status.park_wants(["BlockMe"], [], note)
                 with mock.patch.object(removal_helper, "job_result", return_value={"ok": False, "error": "disk full"}):
                     removal_saga._finish_removal(
                         FakeJobs(cfg),
                         {"id": "j_fail", "status": "ok", "exit_code": 0},
                         {"op": "remove", "artists": ["BlockMe"], "block": True, "side": {"drop_wants": True, "artists": ["BlockMe"]}},
                     )
-                w = st.get_want(1)
+                w = st.wants.get_want(1)
                 self.assertEqual(w.status, "wanted")
             finally:
                 st.close()
@@ -464,8 +464,8 @@ class SpotifySyncRegressions(unittest.TestCase):
             db_path = Path(td) / "huntarr.db"
             st = state.HuntarrState(db_path)
             try:
-                st.upsert_playlist("pl1", "Mix", 1)
-                st.sp_upsert_track(
+                st.spotify.upsert_playlist("pl1", "Mix", 1)
+                st.spotify.sp_upsert_track(
                     "t1",
                     "Song",
                     "Feat Artist",
@@ -476,8 +476,8 @@ class SpotifySyncRegressions(unittest.TestCase):
                     10,
                     album_artist="Primary Artist",
                 )
-                st.sp_link_track("pl1", "t1", 0, 1)
-                rows = st.sp_playlist_album_rows("pl1")
+                st.spotify.sp_link_track("pl1", "t1", 0, 1)
+                rows = st.spotify.sp_playlist_album_rows("pl1")
                 self.assertEqual(len(rows), 1)
                 self.assertEqual(rows[0]["artist"], "Primary Artist")
             finally:

@@ -127,8 +127,8 @@ class TestCli(unittest.TestCase):
                 self.assertEqual(rc2, 0)
                 self.assertIn("added:", out2.getvalue())
                 with HuntarrState(tmp / "huntarr.db") as st:
-                    self.assertIsNotNone(st.want_by_key("manual:portishead:dummy"))
-                    evs = st.events(limit=5)
+                    self.assertIsNotNone(st.wants.want_by_key("manual:portishead:dummy"))
+                    evs = st.events.events(limit=5)
                     self.assertTrue(any(e["kind"] == "request" for e in evs))
 
     def test_auth_preserves_sp_dc_and_uses_proxy(self) -> None:
@@ -172,7 +172,7 @@ class TestCli(unittest.TestCase):
                 self.assertIn("blocked by artist blocklist", out.getvalue())
                 if (tmp / "huntarr.db").exists():
                     with HuntarrState(tmp / "huntarr.db") as st:
-                        self.assertEqual(st.events(limit=10), [])
+                        self.assertEqual(st.events.events(limit=10), [])
 
                 # seed-gaps --coverage defaults to None (falls back to cfg.owned_coverage)
                 ap = cli._build_parser()

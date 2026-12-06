@@ -26,21 +26,21 @@ class RerequestTest(unittest.TestCase):
 
     def _want(self, status: str, source: str = "request") -> int:
         key = "request:rg:rg-1"
-        self.assertTrue(self.st.upsert_want(key, "Air", "Talkie Walkie", 2004, 11, source, cfg=CFG))
-        want = self.st.want_by_key(key)
-        self.assertTrue(self.st.set_status(want.id, status, from_statuses=("wanted",)))
+        self.assertTrue(self.st.wants.upsert_want(key, "Air", "Talkie Walkie", 2004, 11, source, cfg=CFG))
+        want = self.st.wants.want_by_key(key)
+        self.assertTrue(self.st.want_status.set_status(want.id, status, from_statuses=("wanted",)))
         return want.id
 
     def test_an_explicit_request_reopens_a_done_want(self) -> None:
         wid = self._want("done")
-        added = self.st.upsert_want("request:rg:rg-1", "Air", "Talkie Walkie", 2004, 11, "request", resurrect=True, cfg=CFG)
+        added = self.st.wants.upsert_want("request:rg:rg-1", "Air", "Talkie Walkie", 2004, 11, "request", resurrect=True, cfg=CFG)
         self.assertTrue(added, "re-requesting a done album queued nothing")
-        self.assertEqual(self.st.get_want(wid).status, "wanted")
+        self.assertEqual(self.st.wants.get_want(wid).status, "wanted")
 
     def test_an_automatic_source_leaves_a_done_want_closed(self) -> None:
         wid = self._want("done", source="playlist:Gym")
-        self.assertFalse(self.st.upsert_want("request:rg:rg-1", "Air", "Talkie Walkie", 2004, 11, "playlist:Run", cfg=CFG))
-        self.assertEqual(self.st.get_want(wid).status, "done")
+        self.assertFalse(self.st.wants.upsert_want("request:rg:rg-1", "Air", "Talkie Walkie", 2004, 11, "playlist:Run", cfg=CFG))
+        self.assertEqual(self.st.wants.get_want(wid).status, "done")
 
 
 if __name__ == "__main__":

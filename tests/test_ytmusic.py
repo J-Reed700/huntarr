@@ -260,15 +260,15 @@ class YtMusicTests(unittest.TestCase):
             drop.mkdir()
             cfg = _make_cfg(tmp, fallback=True, drop_dir=drop)
             with HuntarrState(cfg.state_db) as st:
-                st.upsert_want("upgrade:1", "Artist", "Album", 2020, 10, "upgrade", cfg=cfg)
-                st.upsert_playlist("pl-rr", "Release Radar", 1)
-                st.set_playlist_flag("pl-rr", "hunt", True)
-                st.upsert_want(
+                st.wants.upsert_want("upgrade:1", "Artist", "Album", 2020, 10, "upgrade", cfg=cfg)
+                st.spotify.upsert_playlist("pl-rr", "Release Radar", 1)
+                st.spotify.set_playlist_flag("pl-rr", "hunt", True)
+                st.wants.upsert_want(
                     "sp:alb:1", "Eidola", "Damballah", 2025, 2, "playlist:Release Radar", source_ref="pl-rr",
                     cfg=cfg
                 )
-                upg_want = st.want_by_key("upgrade:1")
-                pl_want = st.want_by_key("sp:alb:1")
+                upg_want = st.wants.want_by_key("upgrade:1")
+                pl_want = st.wants.want_by_key("sp:alb:1")
                 assert upg_want is not None and pl_want is not None
                 pl_id = pl_want.id
 
@@ -307,7 +307,7 @@ class YtMusicTests(unittest.TestCase):
                     with mock.patch("huntarr.ytmusic_download.download_album", return_value=fake_res):
                         out2 = hunting._ytmusic_fallback(cfg, st, pl_want, apply=True, tried=set(), deadline=time.time() + 3600)
                         self.assertEqual(out2, "grabbed")
-                        refreshed = st.want_row(pl_id)
+                        refreshed = st.want_queries.want_row(pl_id)
                         assert refreshed is not None
                         self.assertEqual(refreshed["status"], "grabbed")
                         self.assertEqual(refreshed["grabbed_username"], "ytmusic")
@@ -345,12 +345,12 @@ class YtMusicTests(unittest.TestCase):
 
             with HuntarrState(cfg.state_db) as st:
                 # 1. PeersRepo ignores "ytmusic" completely for grabs, outcomes, and autoban
-                st.record_peer_grab("ytmusic")
-                st.record_peer_outcome("ytmusic", False)
-                st.record_peer_outcome("ytmusic", False)
-                st.record_peer_outcome("ytmusic", False)
-                self.assertEqual(st.peer_stat_rows(), [])
-                self.assertEqual(st.peers_to_autoban(1), [])
+                st.peers.record_peer_grab("ytmusic")
+                st.peers.record_peer_outcome("ytmusic", False)
+                st.peers.record_peer_outcome("ytmusic", False)
+                st.peers.record_peer_outcome("ytmusic", False)
+                self.assertEqual(st.peers.peer_stat_rows(), [])
+                self.assertEqual(st.peers.peers_to_autoban(1), [])
 
                 # Even if a legacy DB row exists for "ytmusic", peers_to_autoban must NEVER return it
                 st._conn.execute(
@@ -358,15 +358,15 @@ class YtMusicTests(unittest.TestCase):
                     " VALUES ('ytmusic', 5, 0, 5, 1000)"
                 )
                 st._conn.commit()
-                self.assertEqual(st.peers_to_autoban(3), [])
+                self.assertEqual(st.peers.peers_to_autoban(3), [])
 
                 # 2. Stale "ytmusic" grab in reconcile():
                 #    - NEVER calls slskd.cancel_dir()
                 #    - DOES detect beets quarantine via folder basename
-                st.upsert_want("sp:alb:q", "Eidola", "Damballah", 2025, 2, "saved_albums", cfg=cfg)
-                w = st.want_by_key("sp:alb:q")
+                st.wants.upsert_want("sp:alb:q", "Eidola", "Damballah", 2025, 2, "saved_albums", cfg=cfg)
+                w = st.wants.want_by_key("sp:alb:q")
                 assert w is not None
-                st.mark_grabbed(w.id, "ytmusic", f"OLAK5uy_eidola01/{folder_name}")
+                st.grabs.mark_grabbed(w.id, "ytmusic", f"OLAK5uy_eidola01/{folder_name}")
                 st._conn.execute("UPDATE wants SET grabbed_ts=1000 WHERE id=?", (w.id,))
                 st._conn.commit()
 
@@ -379,7 +379,7 @@ class YtMusicTests(unittest.TestCase):
                 fake_slskd.cancel_dir.assert_not_called()
                 self.assertEqual(stats["quarantined"], 1)
                 self.assertEqual(stats["reverted"], 1)
-                evts = st.want_events("Eidola", "Damballah")
+                evts = st.events.want_events("Eidola", "Damballah")
                 self.assertTrue(any(e["kind"] == "import_failed" for e in evts))
 
     def test_hunt_skips_ytmusic_search_when_ytdlp_missing(self) -> None:
@@ -389,8 +389,8 @@ class YtMusicTests(unittest.TestCase):
             drop.mkdir()
             cfg = _make_cfg(tmp, fallback=True, drop_dir=drop)
             with HuntarrState(cfg.state_db) as st:
-                st.upsert_want("sp:alb:2", "Artist", "Album", 2024, 5, "saved_albums", cfg=cfg)
-                w = st.want_by_key("sp:alb:2")
+                st.wants.upsert_want("sp:alb:2", "Artist", "Album", 2024, 5, "saved_albums", cfg=cfg)
+                w = st.wants.want_by_key("sp:alb:2")
                 assert w is not None
                 # Put want at 4 misses so search_misses + 1 >= ytmusic_after_misses (4)
                 st._conn.execute("UPDATE wants SET search_misses=4 WHERE id=?", (w.id,))
@@ -406,7 +406,7 @@ class YtMusicTests(unittest.TestCase):
                     )
                 mock_search.assert_not_called()
                 self.assertEqual(stats["ytmusic"], 0)
-                self.assertEqual(st.tried_candidates(w.id), set())
+                self.assertEqual(st.grabs.tried_candidates(w.id), set())
 
     def test_save_cookies_uses_lock_and_make_client_uses_timeout_session(self) -> None:
         with tempfile.TemporaryDirectory() as td:

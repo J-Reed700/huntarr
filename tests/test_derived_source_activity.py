@@ -71,8 +71,8 @@ class DerivedSourceActivityTest(unittest.TestCase):
 
     def _playlist(self, pid: str, name: str, album_ids: list[str]) -> None:
         """A synced, hunted Spotify playlist that has queued its albums."""
-        self.st.upsert_playlist(pid, name, len(album_ids))
-        self.st.set_playlist_flag(pid, "hunt", True)
+        self.st.spotify.upsert_playlist(pid, name, len(album_ids))
+        self.st.spotify.set_playlist_flag(pid, "hunt", True)
         for pos, album_id in enumerate(album_ids):
             tid = f"{pid}:{album_id}"
             self.st._conn.execute(
@@ -94,25 +94,25 @@ class DerivedSourceActivityTest(unittest.TestCase):
         return self._post(automation_routes.program, {"program": prog, "action": action})
 
     def _id(self, key: str) -> int:
-        return self.st.want_id_by_key(key)
+        return self.st.wants.want_id_by_key(key)
 
     def _status(self, key: str) -> str:
-        return self.st.want_by_key(key).status
+        return self.st.wants.want_by_key(key).status
 
     def _hunted(self, key: str) -> bool:
         """Whether the hunter would search for the album now, backoff aside."""
         self.st._conn.execute("UPDATE wants SET next_attempt_ts=0 WHERE id=?", (self._id(key),))
         self.st._conn.commit()
-        return self._id(key) in {w.id for w in self.st.eligible_for_hunt(1000)}
+        return self._id(key) in {w.id for w in self.st.hunt_queue.eligible_for_hunt(1000)}
 
     def _grab_goes_stale(self, key: str) -> None:
         wid = self._id(key)
-        self.assertTrue(self.st.mark_grabbed(wid, "p1", f"dir/{key}"))
+        self.assertTrue(self.st.grabs.mark_grabbed(wid, "p1", f"dir/{key}"))
         self.st._conn.execute("UPDATE wants SET grabbed_ts=? WHERE id=?", (int(time.time()) - 7200, wid))
         self.st._conn.commit()
 
     def _release(self, mbid: str, rgid: str) -> None:
-        self.st.upsert_want(f"release:rg:{rgid}", "Band", rgid, 2026, 10, "release:Band", source_ref=mbid, cfg=self.cfg)
+        self.st.wants.upsert_want(f"release:rg:{rgid}", "Band", rgid, 2026, 10, "release:Band", source_ref=mbid, cfg=self.cfg)
 
     # --- E4: Clear, Drop and program pause reach every want --------------------------
 
@@ -128,7 +128,7 @@ class DerivedSourceActivityTest(unittest.TestCase):
     def test_resume_does_not_revive_a_cleared_program(self) -> None:
         """ACQ-3 (R1-E4): pause, clear, resume leaves the cleared program's wants alone."""
         for i in (1, 2):
-            self.st.upsert_want(f"gapfill:beets:{i}", "G", f"G{i}", 2000, 10, "gapfill", cfg=self.cfg)
+            self.st.wants.upsert_want(f"gapfill:beets:{i}", "G", f"G{i}", 2000, 10, "gapfill", cfg=self.cfg)
         self._program("gapfill", "pause")
         self._program("gapfill", "clear")
         self._program("gapfill", "resume")
@@ -139,7 +139,7 @@ class DerivedSourceActivityTest(unittest.TestCase):
     def test_paused_programs_failed_grab_is_not_hunted(self) -> None:
         """ACQ-3 (R1-E4): a grab in flight when its program is paused fails into a want the
         paused program does not hunt."""
-        self.st.upsert_want("gapfill:beets:9", "G", "G9", 2000, 10, "gapfill", cfg=self.cfg)
+        self.st.wants.upsert_want("gapfill:beets:9", "G", "G9", 2000, 10, "gapfill", cfg=self.cfg)
         self._grab_goes_stale("gapfill:beets:9")
         self._program("gapfill", "pause")
         reconcile.reconcile(self.cfg, self.st, self.lib, None, now=time.time())
@@ -149,8 +149,8 @@ class DerivedSourceActivityTest(unittest.TestCase):
 
     def test_paused_program_is_not_reseeded(self) -> None:
         """ACQ-3 (R1-E4): the weekly re-seed skips a paused program, even with a grab in flight."""
-        self.st.upsert_want("gapfill:beets:9", "G", "G9", 2000, 10, "gapfill", cfg=self.cfg)
-        self.st.mark_grabbed(self._id("gapfill:beets:9"), "p1", "G/G9")
+        self.st.wants.upsert_want("gapfill:beets:9", "G", "G9", 2000, 10, "gapfill", cfg=self.cfg)
+        self.st.grabs.mark_grabbed(self._id("gapfill:beets:9"), "p1", "G/G9")
         self._program("gapfill", "pause")
         with mock.patch.object(seeding, "seed_gaps", return_value=0) as seed_gaps, \
              mock.patch.object(seeding, "seed_upgrades", return_value=0):
@@ -159,7 +159,7 @@ class DerivedSourceActivityTest(unittest.TestCase):
 
     def test_running_program_is_reseeded(self) -> None:
         """ACQ-3 (R1-E4): the weekly re-seed still runs a started, unpaused program."""
-        self.st.upsert_want("gapfill:beets:9", "G", "G9", 2000, 10, "gapfill", cfg=self.cfg)
+        self.st.wants.upsert_want("gapfill:beets:9", "G", "G9", 2000, 10, "gapfill", cfg=self.cfg)
         with mock.patch.object(seeding, "seed_gaps", return_value=0) as seed_gaps, \
              mock.patch.object(seeding, "seed_upgrades", return_value=0) as seed_upgrades:
             seeding.auto_reseed(self.cfg, self.st)
@@ -169,7 +169,7 @@ class DerivedSourceActivityTest(unittest.TestCase):
     def test_retry_survives_a_failed_grab_of_an_unfollowed_release(self) -> None:
         """ACQ-10 (R1-E4): a user's Retry of an unfollowed artist's release keeps it hunted
         after its grab fails."""
-        self.st.follow_artist("mbid-band", "Band")
+        self.st.artists.follow_artist("mbid-band", "Band")
         self._release("mbid-band", "rg-1")
         self._post(artists_routes.unfollow, {"id": "mbid-band"})
         self.assertFalse(self._hunted("release:rg:rg-1"))
@@ -180,19 +180,19 @@ class DerivedSourceActivityTest(unittest.TestCase):
 
     def test_retry_during_a_failed_grabs_release_is_kept(self) -> None:
         """ACQ-10 (R1-E4): a Retry landing just after reconcile releases a failed grab stays."""
-        self.st.follow_artist("mbid-band", "Band")
+        self.st.artists.follow_artist("mbid-band", "Band")
         self._release("mbid-band", "rg-1")
         self._post(artists_routes.unfollow, {"id": "mbid-band"})
         self._grab_goes_stale("release:rg:rg-1")
-        release = self.st.release_grab
+        release = self.st.grabs.release_grab
 
         def release_then_retry(*args, **kwargs):
             moved = release(*args, **kwargs)
             with HuntarrState(self.cfg.state_db) as ui:
-                ui.retry_now(self._id("release:rg:rg-1"))
+                ui.want_status.retry_now(self._id("release:rg:rg-1"))
             return moved
 
-        with mock.patch.object(self.st, "release_grab", side_effect=release_then_retry):
+        with mock.patch.object(self.st.grabs, "release_grab", side_effect=release_then_retry):
             reconcile.reconcile(self.cfg, self.st, self.lib, None, now=time.time())
         self.assertTrue(self._hunted("release:rg:rg-1"), "R1-E4: reconcile undid a Retry made meanwhile")
 
@@ -202,7 +202,7 @@ class DerivedSourceActivityTest(unittest.TestCase):
         self._playlist("pl-gym", "Gym", ["alb-y"])
         self.st._conn.execute("UPDATE playlists SET gen=7 WHERE spotify_id='pl-gym'")
         self.st._conn.commit()
-        self.st.sp_sweep_playlists(7)
+        self.st.spotify.sp_sweep_playlists(7)
         self.assertFalse(self._hunted("alb-x"), "R1-E4: a swept playlist's album is still hunted")
         self.assertTrue(self._hunted("alb-y"))
 
@@ -257,7 +257,7 @@ class DerivedSourceActivityTest(unittest.TestCase):
                         lossless=True, title="Album alb-x")
         prowlarr = mock.MagicMock()
         prowlarr.search.side_effect = turned_off([rel])
-        want = self.st.want_by_key("alb-x")
+        want = self.st.wants.want_by_key("alb-x")
         with mock.patch.object(hunting, "rank_releases", return_value=[rel]):
             out = hunting._prowlarr_fallback(self.cfg, prowlarr, self.st, want, True, set())
         self.assertEqual(out, "changed")
@@ -265,7 +265,7 @@ class DerivedSourceActivityTest(unittest.TestCase):
         self.assertEqual(self._status("alb-x"), "wanted", "R2-3: Prowlarr grabbed an album no source wants any more")
 
         self._toggle_hunt("pl-road", True)
-        want = self.st.want_by_key("alb-x")
+        want = self.st.wants.want_by_key("alb-x")
         cand = mock.Mock(playlist_id="OLAK-1", title="Album alb-x", track_count=10, score=1.0)
         with (
             mock.patch.object(ytmusic_search, "search_albums", side_effect=turned_off([cand])),
@@ -279,7 +279,7 @@ class DerivedSourceActivityTest(unittest.TestCase):
     def test_library_request_is_hunted_while_its_program_is_paused(self) -> None:
         """ACQ-3 (R1-E4): completing or upgrading one library album is the user's own
         request: hunted while its program is paused, and kept when the program is cleared."""
-        self.st.upsert_want("gapfill:beets:7", "G", "G7", 2000, 10, "gapfill", cfg=self.cfg)
+        self.st.wants.upsert_want("gapfill:beets:7", "G", "G7", 2000, 10, "gapfill", cfg=self.cfg)
         self._program("gapfill", "pause")
         for album_id in (7, 8):
             album = {"artist": "G", "album": f"G{album_id}", "year": 2000, "tracks": 3, "tracktotal": 10}
@@ -301,7 +301,7 @@ class DerivedSourceActivityTest(unittest.TestCase):
         self.assertEqual(out["dropped"], 1)
         self.assertTrue(self._hunted("alb-y"), "R1-E10: Clear skipped an album 'Gym' still wants")
         self.assertEqual(self._status("alb-x"), "skipped")
-        self.assertEqual(self.st.want_by_key("alb-x").note, "cleared: playlist:Road Trip")
+        self.assertEqual(self.st.wants.want_by_key("alb-x").note, "cleared: playlist:Road Trip")
         self._toggle_hunt("pl-gym", False)
         self._toggle_hunt("pl-gym", True)
         self.assertTrue(self._hunted("alb-y"))
@@ -310,8 +310,8 @@ class DerivedSourceActivityTest(unittest.TestCase):
         """ACQ-3 (R3-4): Clear ends the program: a done want stays done, an open one is
         skipped, and the program's links to both go, so it no longer counts either."""
         for i, status in ((1, "done"), (2, "wanted")):
-            self.st.upsert_want(f"gapfill:beets:{i}", "G", f"G{i}", 2000, 10, "gapfill", cfg=self.cfg)
-            self.st.set_status(self._id(f"gapfill:beets:{i}"), status, "", from_statuses=("wanted",))
+            self.st.wants.upsert_want(f"gapfill:beets:{i}", "G", f"G{i}", 2000, 10, "gapfill", cfg=self.cfg)
+            self.st.want_status.set_status(self._id(f"gapfill:beets:{i}"), status, "", from_statuses=("wanted",))
         self._program("gapfill", "clear")
         self.assertEqual((self._status("gapfill:beets:1"), self._status("gapfill:beets:2")), ("done", "skipped"))
         links = self.st._conn.execute(
@@ -333,12 +333,12 @@ class DerivedSourceActivityTest(unittest.TestCase):
     def test_a_drop_link_without_an_artist_is_idle(self) -> None:
         """ACQ-10 (R1-E3): a release-watch link with no artist id belongs to no followed
         artist, so it hunts nothing."""
-        self.st.upsert_want("release:rg:orphan", "Band", "Orphan", 2026, 10, "drop", cfg=self.cfg)
+        self.st.wants.upsert_want("release:rg:orphan", "Band", "Orphan", 2026, 10, "drop", cfg=self.cfg)
         self.assertFalse(self._hunted("release:rg:orphan"), "R1-E3: a ref-less drop link is hunted")
 
     def test_a_playlist_link_without_a_playlist_is_idle(self) -> None:
         """ACQ-3 (R1-E3): a playlist link with no playlist id hunts nothing."""
-        self.st.upsert_want("alb-z", "Z", "Album Z", 2024, 10, "playlist:Somewhere", cfg=self.cfg)
+        self.st.wants.upsert_want("alb-z", "Z", "Album Z", 2024, 10, "playlist:Somewhere", cfg=self.cfg)
         self.assertFalse(self._hunted("alb-z"), "R1-E3: a ref-less playlist link is hunted")
 
     def test_a_pick_from_a_playlist_is_a_request(self) -> None:

@@ -49,8 +49,8 @@ class OnDemandGrabsTest(unittest.TestCase):
                 slskd_api_key="k",
             )
         self.st = HuntarrState(self.cfg.state_db)
-        self.st.upsert_want("request:u2-war", "U2", "War", 1983, 2, "request", cfg=self.cfg)
-        self.wid = self.st.want_id_by_key("request:u2-war")
+        self.st.wants.upsert_want("request:u2-war", "U2", "War", 1983, 2, "request", cfg=self.cfg)
+        self.wid = self.st.wants.want_id_by_key("request:u2-war")
         avail = mock.patch.object(ytdlp, "ytdlp_available", return_value=True)
         avail.start()
         self.addCleanup(avail.stop)
@@ -80,58 +80,58 @@ class OnDemandGrabsTest(unittest.TestCase):
 
         def download(*_a, **_k):
             with HuntarrState(self.cfg.state_db) as hunter:
-                hunter_claims.append(hunter.claim_hunted(self.wid, "p1", "U2/War"))
+                hunter_claims.append(hunter.grabs.claim_hunted(self.wid, "p1", "U2/War"))
             return self._landed()
 
         self.assertEqual(self._yt_grab(download), 0)
         self.assertEqual(hunter_claims, [False], "R1-E8: the hunter grabbed a want being downloaded")
-        w = self.st.get_want(self.wid)
+        w = self.st.wants.get_want(self.wid)
         self.assertEqual((w.status, w.grabbed_username, w.attempts), ("grabbed", "ytmusic", 1))
         self.assertTrue(w.grabbed_dir.endswith("U2 - War"), "R1-E8: the landed folder was not recorded")
 
     def test_yt_grab_refuses_a_want_already_grabbed(self) -> None:
         """DATA-8 (R1-E8): a YouTube Music job leaves a grab in flight alone."""
-        self.assertTrue(self.st.mark_grabbed(self.wid, "p1", "U2/War"))
+        self.assertTrue(self.st.grabs.mark_grabbed(self.wid, "p1", "U2/War"))
         self.assertEqual(self._yt_grab(lambda *_a, **_k: self._landed()), 1)
         self.assertEqual(self.download_calls, 0, "R1-E8: downloaded a want already grabbed")
-        self.assertEqual(self.st.get_want(self.wid).grabbed_username, "p1", "R1-E8: overwrote a grab in flight")
+        self.assertEqual(self.st.wants.get_want(self.wid).grabbed_username, "p1", "R1-E8: overwrote a grab in flight")
 
     def test_yt_grab_failure_hands_the_want_back(self) -> None:
         """DATA-8 (R1-E8): a failed or interrupted download releases the claim to the want's
         earlier status."""
-        self.st.set_status(self.wid, "done", "", from_statuses=("wanted",))
+        self.st.want_status.set_status(self.wid, "done", "", from_statuses=("wanted",))
         self.assertEqual(self._yt_grab(ytmusic_errors.YtMusicError("no stream")), 1)
-        self.assertEqual(self.st.get_want(self.wid).status, "done", "R1-E8: a failed download kept the claim")
+        self.assertEqual(self.st.wants.get_want(self.wid).status, "done", "R1-E8: a failed download kept the claim")
         with self.assertRaises(KeyboardInterrupt):
             self._yt_grab(KeyboardInterrupt)
-        w = self.st.get_want(self.wid)
+        w = self.st.wants.get_want(self.wid)
         self.assertEqual((w.status, w.grabbed_username), ("done", None), "R1-E8: an interrupted download kept the claim")
 
     def test_browse_download_refuses_a_want_already_grabbed(self) -> None:
         """DATA-8 (R1-E8, R1-E15): a browse download of a folder already being grabbed is
         refused before anything is sent, saying how to proceed."""
         key = "browse:p1:War"
-        self.st.upsert_want(key, "p1", "War", 0, 2, "browse", cfg=self.cfg)
-        self.assertTrue(self.st.mark_grabbed(self.st.want_id_by_key(key), "p1", "U2/War"))
+        self.st.wants.upsert_want(key, "p1", "War", 0, 2, "browse", cfg=self.cfg)
+        self.assertTrue(self.st.grabs.mark_grabbed(self.st.wants.want_id_by_key(key), "p1", "U2/War"))
         body = {"username": "p1", "dir": "U2/War", "label": "p1", "files": [{"filename": "U2/War/01.flac"}]}
         with mock.patch("huntarr.slskd_client.SlskdClient") as client:
             code, out = self._post(discover_routes.slskd_download, body)
         self.assertEqual(code, 409, "R1-E8: a browse download overwrote a grab in flight")
         self.assertIn("Retry", out["error"])
         client.return_value.__enter__.return_value.enqueue.assert_not_called()
-        self.assertEqual(self.st.want_by_key(key).grabbed_username, "p1")
+        self.assertEqual(self.st.wants.want_by_key(key).grabbed_username, "p1")
 
     def test_browse_download_holds_off_the_hunter_during_its_enqueue(self) -> None:
         """DATA-8 (R2-3): a browse download claims its want before it enqueues, so the
         hunter cannot grab the album meanwhile."""
         key = "browse:p1:War"
-        self.st.upsert_want(key, "p1", "War", 0, 2, "browse", cfg=self.cfg)
-        wid = self.st.want_id_by_key(key)
+        self.st.wants.upsert_want(key, "p1", "War", 0, 2, "browse", cfg=self.cfg)
+        wid = self.st.wants.want_id_by_key(key)
         hunter_claims: list[bool] = []
 
         def enqueue(*_a, **_k):
             with HuntarrState(self.cfg.state_db) as hunter:
-                hunter_claims.append(hunter.claim_hunted(wid, "p2", "Other/War"))
+                hunter_claims.append(hunter.grabs.claim_hunted(wid, "p2", "Other/War"))
 
         body = {"username": "p1", "dir": "U2/War", "label": "p1", "files": [{"filename": "U2/War/01.flac"}]}
         with mock.patch("huntarr.slskd_client.SlskdClient") as client:
@@ -139,19 +139,19 @@ class OnDemandGrabsTest(unittest.TestCase):
             code, _ = self._post(discover_routes.slskd_download, body)
         self.assertEqual(code, 200)
         self.assertEqual(hunter_claims, [False], "R2-3: the hunter grabbed a want a browse download was sending")
-        self.assertEqual(self.st.get_want(wid).grabbed_username, "p1")
+        self.assertEqual(self.st.wants.get_want(wid).grabbed_username, "p1")
 
     def test_browse_download_failure_hands_the_want_back(self) -> None:
         """DATA-8 (R1-E8): a browse download slskd refuses releases its claim."""
         key = "browse:p1:War"
-        self.st.upsert_want(key, "p1", "War", 0, 2, "browse", cfg=self.cfg)
-        self.st.set_status(self.st.want_id_by_key(key), "skipped", "dropped via ui", from_statuses=("wanted",))
+        self.st.wants.upsert_want(key, "p1", "War", 0, 2, "browse", cfg=self.cfg)
+        self.st.want_status.set_status(self.st.wants.want_id_by_key(key), "skipped", "dropped via ui", from_statuses=("wanted",))
         body = {"username": "p1", "dir": "U2/War", "label": "p1", "files": [{"filename": "U2/War/01.flac"}]}
         with mock.patch("huntarr.slskd_client.SlskdClient") as client:
             client.return_value.__enter__.return_value.enqueue.side_effect = SlskdError("down")
             code, _ = self._post(discover_routes.slskd_download, body)
         self.assertEqual(code, 502)
-        w = self.st.want_by_key(key)
+        w = self.st.wants.want_by_key(key)
         self.assertEqual((w.status, w.grabbed_username), ("skipped", None), "R1-E8: a refused browse download kept the claim")
 
     def test_browse_download_tracks_a_new_folder(self) -> None:
@@ -160,7 +160,7 @@ class OnDemandGrabsTest(unittest.TestCase):
         with mock.patch("huntarr.slskd_client.SlskdClient"):
             code, _ = self._post(discover_routes.slskd_download, body)
         self.assertEqual(code, 200)
-        w = self.st.want_by_key("browse:p1:War")
+        w = self.st.wants.want_by_key("browse:p1:War")
         self.assertEqual((w.status, w.grabbed_username, w.grabbed_dir, w.attempts), ("grabbed", "p1", "U2/War", 1))
 
     def test_browse_download_of_a_blocked_artist_sent_is_not_answered_retry(self) -> None:
@@ -180,13 +180,13 @@ class OnDemandGrabsTest(unittest.TestCase):
                 code, _ = self._post(discover_routes.slskd_download, body)
             except sqlite3.OperationalError as exc:
                 code = 503 if is_busy(exc) else 500  # what the server answers
-        self.assertIsNone(self.st.want_by_key("browse:p1:LP"))
+        self.assertIsNone(self.st.wants.want_by_key("browse:p1:LP"))
         self.assertEqual(client.return_value.__enter__.return_value.enqueue.call_count, 1)
         self.assertEqual(code, 200, "a sent download was answered with a retry that re-sends it")
 
     def test_manual_grab_of_a_grabbed_want_says_how_to_proceed(self) -> None:
         """DATA-8 (R1-E15): /api/grab refuses an already-grabbed want with what to do next."""
-        self.assertTrue(self.st.mark_grabbed(self.wid, "p1", "U2/War"))
+        self.assertTrue(self.st.grabs.mark_grabbed(self.wid, "p1", "U2/War"))
         body = {"id": self.wid, "username": "p2", "dir": "U2/War", "files": [{"filename": "U2/War/01.flac"}]}
         code, out = self._post(wants_routes.grab, body)
         self.assertEqual(code, 409)
@@ -205,7 +205,7 @@ class OnDemandGrabsTest(unittest.TestCase):
         self.st._conn.commit()
 
     def _assert_afresh(self, wid: int, msg: str) -> None:
-        w = self.st.get_want(wid)
+        w = self.st.wants.get_want(wid)
         self.assertEqual(
             (w.status, w.note, w.attempts, w.search_misses, w.window_misses),
             ("grabbed", "re-requested", 1, 0, 0),
@@ -217,8 +217,8 @@ class OnDemandGrabsTest(unittest.TestCase):
         drop note and spent attempts go. Its failure closes it with a note to download it
         again, since a Discover download is never hunted."""
         key = "browse:p1:War"
-        self.st.upsert_want(key, "p1", "War", 0, 2, "browse", cfg=self.cfg)
-        wid = self.st.want_id_by_key(key)
+        self.st.wants.upsert_want(key, "p1", "War", 0, 2, "browse", cfg=self.cfg)
+        wid = self.st.wants.want_id_by_key(key)
         self._spent(wid, "skipped", "dropped via ui")
         body = {"username": "p1", "dir": "U2/War", "label": "p1", "files": [{"filename": "U2/War/01.flac"}]}
         with mock.patch("huntarr.slskd_client.SlskdClient"):
@@ -231,7 +231,7 @@ class OnDemandGrabsTest(unittest.TestCase):
         failed = {"total": 1, "succeeded": 0, "errored": 1, "active": 0, "state": "failed"}
         slskd.download_states.return_value = {("p1", "U2/War"): failed}
         reconcile.reconcile(self.cfg, self.st, lib, slskd, now=time.time() + 60)
-        want = self.st.get_want(wid)
+        want = self.st.wants.get_want(wid)
         self.assertEqual(want.status, "exhausted", "a failed Discover download went back to the hunt")
         self.assertIn("download it again from Discover", want.note)
 
@@ -255,7 +255,7 @@ class OnDemandGrabsTest(unittest.TestCase):
         self.st._conn.execute("UPDATE wants SET attempts=1, search_misses=2 WHERE id=?", (self.wid,))
         self.st._conn.commit()
         self.assertEqual(self._yt_grab(lambda *_a, **_k: self._landed()), 0)
-        w = self.st.get_want(self.wid)
+        w = self.st.wants.get_want(self.wid)
         self.assertEqual((w.attempts, w.search_misses, w.note), (2, 2, ""))
 
     def _manual_grab(self, wid: int, *, send=None) -> int:
@@ -268,9 +268,9 @@ class OnDemandGrabsTest(unittest.TestCase):
 
     def _idle_dropped_want(self, key: str) -> int:
         """A want no source wants, dropped by the user."""
-        self.st.upsert_want(key, "C", key, 2000, 2, "release:C", source_ref="mbid-unfollowed", cfg=self.cfg)
-        wid = self.st.want_id_by_key(key)
-        self.st.set_status(wid, "skipped", "dropped via ui", from_statuses=("wanted",))
+        self.st.wants.upsert_want(key, "C", key, 2000, 2, "release:C", source_ref="mbid-unfollowed", cfg=self.cfg)
+        wid = self.st.wants.want_id_by_key(key)
+        self.st.want_status.set_status(wid, "skipped", "dropped via ui", from_statuses=("wanted",))
         return wid
 
     def test_refused_on_demand_grab_leaves_the_want_as_it_was(self) -> None:
@@ -278,7 +278,7 @@ class OnDemandGrabsTest(unittest.TestCase):
         want keeps its reason and its spent hunt."""
         self._spent(self.wid, "exhausted", "3 attempts, never landed")
         self.assertEqual(self._manual_grab(self.wid, send=SlskdError("refused")), 502)
-        w = self.st.get_want(self.wid)
+        w = self.st.wants.get_want(self.wid)
         self.assertEqual(
             (w.status, w.note, w.attempts, w.search_misses, w.window_misses),
             ("exhausted", "3 attempts, never landed", self.cfg.max_attempts, 7, 2),
@@ -288,10 +288,10 @@ class OnDemandGrabsTest(unittest.TestCase):
     def test_refused_on_demand_grab_leaves_a_removal_park_to_its_job(self) -> None:
         """DATA-8 (R2r-4): a want a removal job parked, grabbed on demand and refused,
         is still the job's to hand back when the removal fails."""
-        self.st.park_wants(["U2"], [], "removal job 7")
+        self.st.want_status.park_wants(["U2"], [], "removal job 7")
         self.assertEqual(self._manual_grab(self.wid, send=SlskdError("refused")), 502)
-        self.assertEqual(self.st.restore_parked("removal job 7"), 1, "R2r-4: the refused grab took the park from its job")
-        self.assertEqual(self.st.get_want(self.wid).status, "wanted")
+        self.assertEqual(self.st.want_status.restore_parked("removal job 7"), 1, "R2r-4: the refused grab took the park from its job")
+        self.assertEqual(self.st.wants.get_want(self.wid).status, "wanted")
 
     def test_failed_on_demand_grab_of_an_idle_want_is_hunted(self) -> None:
         """DATA-8 (R2r-4): a want no source wants, dropped and then grabbed on demand,
@@ -306,8 +306,8 @@ class OnDemandGrabsTest(unittest.TestCase):
         reconcile.reconcile(self.cfg, self.st, lib, slskd, now=time.time() + 60)
         self.st._conn.execute("UPDATE wants SET next_attempt_ts=0 WHERE id=?", (wid,))
         self.st._conn.commit()
-        self.assertEqual(self.st.get_want(wid).status, "wanted")
-        self.assertIn(wid, {w.id for w in self.st.eligible_for_hunt(100)}, "R2r-4: the re-requested want is not hunted")
+        self.assertEqual(self.st.wants.get_want(wid).status, "wanted")
+        self.assertIn(wid, {w.id for w in self.st.hunt_queue.eligible_for_hunt(100)}, "R2r-4: the re-requested want is not hunted")
 
     def test_a_want_changed_during_its_on_demand_send_is_not_re_requested(self) -> None:
         """DATA-8 (R3-2, K6): a want the user drops or retries while its on-demand grab is
@@ -324,7 +324,7 @@ class OnDemandGrabsTest(unittest.TestCase):
                     self.assertEqual(self._post(handler, {"id": wid})[0], 200)
 
                 self.assertEqual(self._manual_grab(wid, send=user_acts), 200)
-                self.assertEqual(self.st.get_want(wid).note, note, "R3-2/K6: the send re-requested a want the user changed")
+                self.assertEqual(self.st.wants.get_want(wid).note, note, "R3-2/K6: the send re-requested a want the user changed")
                 if action == "drop":
                     linked = self.st._conn.execute(
                         "SELECT kind FROM want_sources WHERE want_id=?", (wid,)

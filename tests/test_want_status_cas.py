@@ -59,8 +59,8 @@ class WantStatusCasTest(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.cfg = _cfg(Path(self._tmp.name))
         self.st = HuntarrState(self.cfg.state_db)
-        self.st.upsert_want("req:u2", "U2", "War", 1983, 2, "request", cfg=self.cfg)
-        self.wid = self.st.want_id_by_key("req:u2")
+        self.st.wants.upsert_want("req:u2", "U2", "War", 1983, 2, "request", cfg=self.cfg)
+        self.wid = self.st.wants.want_id_by_key("req:u2")
         self.other = sqlite3.connect(self.cfg.state_db)
         self.lib = mock.MagicMock()
         self.lib.lookup_owned.return_value.owned = False
@@ -80,7 +80,7 @@ class WantStatusCasTest(unittest.TestCase):
         self.other.commit()
 
     def _stale_grab(self) -> None:
-        self.st.mark_grabbed(self.wid, "p1", "U2/War")
+        self.st.grabs.mark_grabbed(self.wid, "p1", "U2/War")
         self.st._conn.execute(
             "UPDATE wants SET grabbed_ts=? WHERE id=?", (int(time.time()) - 7200, self.wid)
         )
@@ -98,7 +98,7 @@ class WantStatusCasTest(unittest.TestCase):
         slskd.search.side_effect = search
         hunting.hunt(self.cfg, self.st, slskd, None, True, 2, time.time() + 60)
         self.assertFalse(slskd.enqueue.called, "DATA-8: enqueued a want dropped mid-search")
-        self.assertEqual(self.st.get_want(self.wid).status, "skipped", "DATA-8: drop overwritten")
+        self.assertEqual(self.st.wants.get_want(self.wid).status, "skipped", "DATA-8: drop overwritten")
 
     def test_enqueue_failure_releases_the_claim(self) -> None:
         """DATA-8: the hunter claims before enqueueing and releases the claim when every
@@ -107,41 +107,41 @@ class WantStatusCasTest(unittest.TestCase):
         slskd.search.side_effect = _responses
         slskd.enqueue.side_effect = SlskdError("peer offline")
         hunting.hunt(self.cfg, self.st, slskd, None, True, 2, time.time() + 60)
-        w = self.st.get_want(self.wid)
+        w = self.st.wants.get_want(self.wid)
         self.assertEqual((w.status, w.attempts, w.search_misses), ("wanted", 0, 0), "DATA-8: claim not released")
         self.assertIsNone(w.grabbed_username, "DATA-8: released claim kept its peer")
-        self.assertIn(("p1", "U2/War"), self.st.tried_candidates(self.wid), "DATA-8: failed peer not recorded")
+        self.assertIn(("p1", "U2/War"), self.st.grabs.tried_candidates(self.wid), "DATA-8: failed peer not recorded")
 
     def test_reconcile_keeps_a_concurrent_drop(self) -> None:
         """DATA-8: reconcile must not revert a stale grab the UI dropped meanwhile."""
         self._stale_grab()
-        snapshot = self.st.all_open()
+        snapshot = self.st.want_queries.all_open()
         self._ui_drop()
-        with mock.patch.object(self.st, "all_open", return_value=snapshot):
+        with mock.patch.object(self.st.want_queries, "all_open", return_value=snapshot):
             reconcile.reconcile(self.cfg, self.st, self.lib, None, now=time.time())
-        self.assertEqual(self.st.get_want(self.wid).status, "skipped", "DATA-8: reconcile overwrote a drop")
+        self.assertEqual(self.st.wants.get_want(self.wid).status, "skipped", "DATA-8: reconcile overwrote a drop")
 
     def test_reconcile_keeps_a_concurrent_retry(self) -> None:
         """DATA-8: reconcile must not exhaust a stale grab the UI retried meanwhile."""
         self.cfg = dataclasses.replace(self.cfg, max_attempts=1)
         self._stale_grab()
-        snapshot = self.st.all_open()
+        snapshot = self.st.want_queries.all_open()
         with HuntarrState(self.cfg.state_db) as ui:
-            self.assertTrue(ui.retry_now(self.wid))
-        with mock.patch.object(self.st, "all_open", return_value=snapshot):
+            self.assertTrue(ui.want_status.retry_now(self.wid))
+        with mock.patch.object(self.st.want_queries, "all_open", return_value=snapshot):
             reconcile.reconcile(self.cfg, self.st, self.lib, None, now=time.time())
-        self.assertEqual(self.st.get_want(self.wid).status, "wanted", "DATA-8: reconcile overwrote a retry")
+        self.assertEqual(self.st.wants.get_want(self.wid).status, "wanted", "DATA-8: reconcile overwrote a retry")
 
     def test_reconcile_leaves_a_newer_grab_alone(self) -> None:
         """DATA-8: a stale reconcile snapshot must not revert a grab made after it."""
         self._stale_grab()
-        snapshot = self.st.all_open()
+        snapshot = self.st.want_queries.all_open()
         with HuntarrState(self.cfg.state_db) as ui:
-            self.assertTrue(ui.retry_now(self.wid))
-            self.assertTrue(ui.mark_grabbed(self.wid, "p2", "U2/War (p2)"))
-        with mock.patch.object(self.st, "all_open", return_value=snapshot):
+            self.assertTrue(ui.want_status.retry_now(self.wid))
+            self.assertTrue(ui.grabs.mark_grabbed(self.wid, "p2", "U2/War (p2)"))
+        with mock.patch.object(self.st.want_queries, "all_open", return_value=snapshot):
             reconcile.reconcile(self.cfg, self.st, self.lib, None, now=time.time())
-        w = self.st.get_want(self.wid)
+        w = self.st.wants.get_want(self.wid)
         self.assertEqual((w.status, w.grabbed_username), ("grabbed", "p2"), "DATA-8: reconcile undid a newer grab")
 
     def test_drop_during_search_blocks_prowlarr_grab(self) -> None:
@@ -163,7 +163,7 @@ class WantStatusCasTest(unittest.TestCase):
             stats = hunting.hunt(self.cfg, self.st, slskd, prowlarr, True, 2, time.time() + 60)
         self.assertFalse(prowlarr.grab.called, "DATA-8: Prowlarr grabbed a want dropped mid-search")
         self.assertEqual(stats["prowlarr"], 0, "DATA-8: counted a grab for a dropped want")
-        self.assertEqual(self.st.get_want(self.wid).status, "skipped", "DATA-8: drop overwritten")
+        self.assertEqual(self.st.wants.get_want(self.wid).status, "skipped", "DATA-8: drop overwritten")
 
     def test_drop_during_search_blocks_ytmusic_download(self) -> None:
         """DATA-8: the YouTube Music fallback claims the want before it downloads."""
@@ -186,14 +186,14 @@ class WantStatusCasTest(unittest.TestCase):
             stats = hunting.hunt(self.cfg, self.st, slskd, None, True, 2, time.time() + 60)
         self.assertFalse(download.called, "DATA-8: downloaded a want dropped mid-search")
         self.assertEqual(stats["ytmusic"], 0, "DATA-8: counted a grab for a dropped want")
-        self.assertEqual(self.st.get_want(self.wid).status, "skipped", "DATA-8: drop overwritten")
+        self.assertEqual(self.st.wants.get_want(self.wid).status, "skipped", "DATA-8: drop overwritten")
 
     def test_manual_grab_and_pass_grab_record_one_grab(self) -> None:
         """DATA-8: /api/grab racing the pass must leave exactly one grab on the want."""
 
         def pass_grabs_meanwhile(username: str, files: list) -> None:
             with HuntarrState(self.cfg.state_db) as pass_state:
-                pass_state.mark_grabbed(self.wid, "passpeer", "Pass/Dir")
+                pass_state.grabs.mark_grabbed(self.wid, "passpeer", "Pass/Dir")
 
         client = mock.MagicMock()
         client.return_value.__enter__.return_value.enqueue.side_effect = pass_grabs_meanwhile
@@ -205,9 +205,9 @@ class WantStatusCasTest(unittest.TestCase):
         }
         with mock.patch("huntarr.slskd_client.SlskdClient", client):
             wants_routes.grab(Ctx(mock.Mock(), self.cfg, "POST", "/api/grab", {}, body, throttle=Throttle(), refusals=RefusalTally()))
-        w = self.st.get_want(self.wid)
+        w = self.st.wants.get_want(self.wid)
         self.assertEqual(w.attempts, 1, "DATA-8: one want grabbed twice")
-        self.assertEqual(len(self.st.attempt_history(self.wid)), 1, "DATA-8: two grabs recorded")
+        self.assertEqual(len(self.st.grabs.attempt_history(self.wid)), 1, "DATA-8: two grabs recorded")
 
 
 if __name__ == "__main__":

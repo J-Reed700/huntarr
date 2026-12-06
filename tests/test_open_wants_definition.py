@@ -30,7 +30,7 @@ class OpenWantsDefinitionTest(unittest.TestCase):
         self.st = HuntarrState(Path(self._tmp.name) / "huntarr.db")
         for status in ("wanted", "grabbed", "exhausted", "skipped", "done"):
             key = f"k-{status}"
-            self.st.upsert_want(key, "Artist", f"Album {status}", 2020, 10, "manual", cfg=CFG)
+            self.st.wants.upsert_want(key, "Artist", f"Album {status}", 2020, 10, "manual", cfg=CFG)
             self.st._conn.execute("UPDATE wants SET status=? WHERE spotify_album_id=?", (status, key))
         self.st._conn.commit()
 
@@ -42,15 +42,15 @@ class OpenWantsDefinitionTest(unittest.TestCase):
     def test_artist_list_and_artist_detail_count_the_same_wants(self) -> None:
         """WANT-OPEN: /api/artists (open_wants_by_artist) and the library artist detail
         (open_wants_count_for_artists) must report the same open_wants."""
-        by_artist = self.st.open_wants_by_artist().get("Artist", 0)
-        detail = self.st.open_wants_count_for_artists(["Artist"])
+        by_artist = self.st.want_queries.open_wants_by_artist().get("Artist", 0)
+        detail = self.st.want_queries.open_wants_count_for_artists(["Artist"])
         self.assertEqual(by_artist, detail, "WANT-OPEN: artist list and artist detail disagree")
         self.assertEqual(detail, 3, "WANT-OPEN: open = wanted + grabbed + exhausted")
 
     def test_reconcile_exhausts_an_invalid_upgrade_key_once(self) -> None:
         """WANT-OPEN: reconcile now sees exhausted wants; it must not re-exhaust (and
         re-report) one every pass."""
-        self.st.upsert_want("upgrade:beets:abc", "Artist", "Broken", 2020, 10, "upgrade", cfg=CFG)
+        self.st.wants.upsert_want("upgrade:beets:abc", "Artist", "Broken", 2020, 10, "upgrade", cfg=CFG)
         lib = mock.MagicMock()
         lib.lookup_owned.return_value.owned = False
         with mock.patch.dict(os.environ, {"HUNTARR_STATE_DIR": self._tmp.name}):
@@ -64,7 +64,7 @@ class OpenWantsDefinitionTest(unittest.TestCase):
 
     def test_all_open_uses_the_same_definition(self) -> None:
         """WANT-OPEN: the repo's all_open() returns exactly the wants the artist counts call open."""
-        statuses = sorted(w.status for w in self.st.all_open())
+        statuses = sorted(w.status for w in self.st.want_queries.all_open())
         self.assertEqual(statuses, ["exhausted", "grabbed", "wanted"], "WANT-OPEN: all_open disagrees")
 
     def test_spotify_views_call_the_same_wants_open(self) -> None:
@@ -77,7 +77,7 @@ class OpenWantsDefinitionTest(unittest.TestCase):
 
     def test_playlist_summary_counts_the_open_wants(self) -> None:
         """WANT-OPEN (R2-3): a playlist's wanted counts use the one open definition."""
-        self.st.upsert_playlist("pl-1", "Mix", len(domain.WANT_STATUSES))
+        self.st.spotify.upsert_playlist("pl-1", "Mix", len(domain.WANT_STATUSES))
         for pos, status in enumerate(domain.WANT_STATUSES):
             self.st._conn.execute(
                 "INSERT INTO sp_tracks (track_id, title, artist, album, album_id, year, album_total)"
@@ -113,7 +113,7 @@ class OpenWantsDefinitionTest(unittest.TestCase):
     def test_cli_status_lists_open_wants_only(self) -> None:
         """WANT-OPEN (R1-E9): `huntarr status` lists the wants still to be acquired
         (wanted, grabbed, exhausted), not dropped or finished ones."""
-        statuses = sorted(r["status"] for r in self.st.recent_open(limit=40))
+        statuses = sorted(r["status"] for r in self.st.want_queries.recent_open(limit=40))
         self.assertEqual(statuses, sorted(domain.OPEN_STATUSES), "R1-E9: recent_open disagrees on open")
 
 

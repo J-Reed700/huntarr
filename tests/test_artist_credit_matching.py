@@ -298,7 +298,7 @@ class ArtistMatchesPathTests(unittest.TestCase):
                     peer = {"username": "peer", "hasFreeUploadSlot": True, "files": files}
                     slskd.search.side_effect = lambda text, _t, a=album: [peer] if text == a.lower() else []
                     with HuntarrState(cfg.state_db) as st:
-                        st.upsert_want("req:1", want_artist, album, 2000, 3, "request", cfg=cfg)
+                        st.wants.upsert_want("req:1", want_artist, album, 2000, 3, "request", cfg=cfg)
                         stats = hunting.hunt(cfg, st, slskd, None, False, 1, time.time() + 60)
                 self.assertEqual(stats["would_grab"], 1)
 

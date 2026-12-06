@@ -28,7 +28,7 @@ class FailedWriteIsNotCommittedLaterTest(unittest.TestCase):
             " VALUES ('sp:1', 'A', 'Alb', 0, 0)"
         )
         self.st.db.conn.commit()
-        self.want_id = self.st.want_id_by_key("sp:1")
+        self.want_id = self.st.wants.want_id_by_key("sp:1")
 
     def _other(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.path)
@@ -41,17 +41,17 @@ class FailedWriteIsNotCommittedLaterTest(unittest.TestCase):
             " BEGIN SELECT RAISE(ABORT, 'refused'); END"
         )
         with self.assertRaises(sqlite3.DatabaseError):
-            self.st.record_grab(self.want_id, "peer", "dir")
+            self.st.grabs.record_grab(self.want_id, "peer", "dir")
         self.st.db.execute("DROP TRIGGER temp.refuse")
         with self.st.transaction():
-            self.st.set_meta("unrelated", "1")
+            self.st.events.set_meta("unrelated", "1")
         attempts = self._other().execute(
             "SELECT attempts FROM wants WHERE id=?", (self.want_id,)
         ).fetchone()[0]
         self.assertEqual(attempts, 0)
 
     def test_a_write_outside_a_transaction_is_committed_at_once(self) -> None:
-        self.st.link_source(self.want_id, "spotify", "saved", "Saved albums")
+        self.st.sources.link_source(self.want_id, "spotify", "saved", "Saved albums")
         rows = self._other().execute(
             "SELECT COUNT(*) FROM want_sources WHERE want_id=?", (self.want_id,)
         ).fetchone()[0]

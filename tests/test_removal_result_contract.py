@@ -189,7 +189,7 @@ class RemovalResultContractTests(unittest.TestCase):
         removal_saga.on_library_job(FakeJobs(self.cfg), job)
 
         with HuntarrState(self.cfg.state_db) as st:
-            (restored,) = [r["detail"] for r in st.events(20) if r["kind"] == "restored"]
+            (restored,) = [r["detail"] for r in st.events.events(20) if r["kind"] == "restored"]
         self.assertNotIn("?", restored, f"OPS-7: restored event lost the helper's counts: {restored}")
         self.assertIn("2 tracks", restored)
 
@@ -231,7 +231,7 @@ class RemovalResultContractTests(unittest.TestCase):
         except UnicodeEncodeError as exc:
             self.fail(f"OPS-7: the undo finalizer could not record the helper's RESULT: {exc}")
         with HuntarrState(self.cfg.state_db) as st:
-            failed = [r["detail"] for r in st.events(20) if r["kind"] == "undo_failed"]
+            failed = [r["detail"] for r in st.events.events(20) if r["kind"] == "undo_failed"]
         self.assertEqual(len(failed), 1, "OPS-7: undo_failed not recorded")
 
 

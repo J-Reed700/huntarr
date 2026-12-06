@@ -40,8 +40,8 @@ class YtMusicDeferralKeepsTheWant(unittest.TestCase):
         self.st = HuntarrState(self.cfg.state_db)
         self.addCleanup(reset_schema_cache)
         self.addCleanup(self.st.close)
-        self.st.upsert_want("request:u2-war", "U2", "War", 1983, 2, "request", cfg=self.cfg)
-        self.wid = self.st.want_id_by_key("request:u2-war")
+        self.st.wants.upsert_want("request:u2-war", "U2", "War", 1983, 2, "request", cfg=self.cfg)
+        self.wid = self.st.wants.want_id_by_key("request:u2-war")
 
     def _fallback_raising(self, exc: ytmusic_errors.YtMusicError) -> tuple[str | None, list[str]]:
         """Run the fallback with a download that raises *exc*; return its result and
@@ -49,10 +49,10 @@ class YtMusicDeferralKeepsTheWant(unittest.TestCase):
         during: list[str] = []
 
         def download(*_args, **_kwargs):
-            during.append(self.st.get_want(self.wid).status)
+            during.append(self.st.wants.get_want(self.wid).status)
             raise exc
 
-        want = self.st.get_want(self.wid)
+        want = self.st.wants.get_want(self.wid)
         with (
             mock.patch.object(ytmusic_search, "search_albums", return_value=[_candidate()]),
             mock.patch.object(ytmusic_download, "download_album", side_effect=download),
@@ -63,10 +63,10 @@ class YtMusicDeferralKeepsTheWant(unittest.TestCase):
         return out, during
 
     def _assert_handed_back(self, label: str) -> None:
-        want = self.st.get_want(self.wid)
+        want = self.st.wants.get_want(self.wid)
         self.assertEqual(want.status, "wanted", f"D-6: a {label} download stranded the claim")
         self.assertFalse(want.grabbed_username, f"D-6: a {label} download kept the claim's peer")
-        self.assertEqual(self.st.tried_candidates(self.wid), set(),
+        self.assertEqual(self.st.grabs.tried_candidates(self.wid), set(),
                          f"D-6: a {label} download blamed the playlist")
 
     def test_a_deferred_download_hands_the_want_back(self) -> None:

@@ -50,8 +50,8 @@ class WantsRoutesKeepTheirOrder(unittest.TestCase):
 
     def test_candidates_closes_the_state_before_the_slskd_search(self) -> None:
         with HuntarrState(self.cfg.state_db) as st:
-            st.upsert_want("manual:a:b", "A", "B", 0, None, "manual", cfg=self.cfg)
-            want_id = st.want_id_by_key("manual:a:b")
+            st.wants.upsert_want("manual:a:b", "A", "B", 0, None, "manual", cfg=self.cfg)
+            want_id = st.wants.want_id_by_key("manual:a:b")
         events: list[str] = []
         real_close = HuntarrState.close
 

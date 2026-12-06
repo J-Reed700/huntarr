@@ -30,7 +30,7 @@ class RequeueAlbumsAtomicityTests(unittest.TestCase):
         """DATA-11: the exception was swallowed inside the transaction, so the
         albums before it committed while the caller saw a "skipped" album."""
         gone = [_missing_track(1, 1, "First"), _missing_track(2, 2, "Second")]
-        real = self.st.set_priority
+        real = self.st.wants.set_priority
         calls: list[str] = []
 
         def flaky(key: str, priority: int) -> bool:
@@ -39,18 +39,18 @@ class RequeueAlbumsAtomicityTests(unittest.TestCase):
                 raise RuntimeError("disk I/O error")
             return real(key, priority)
 
-        with mock.patch.object(self.st, "set_priority", flaky), \
+        with mock.patch.object(self.st.wants, "set_priority", flaky), \
                 self.assertRaises(RuntimeError, msg="DATA-11: requeue swallowed a failure mid-batch"):
             recovery.requeue_albums(self.cfg, self.st, gone)
 
-        self.assertIsNone(self.st.want_by_key("recovery:a1"), "DATA-11: partial batch committed")
-        self.assertIsNone(self.st.want_by_key("recovery:a2"))
+        self.assertIsNone(self.st.wants.want_by_key("recovery:a1"), "DATA-11: partial batch committed")
+        self.assertIsNone(self.st.wants.want_by_key("recovery:a2"))
 
     def test_success_queues_every_album(self) -> None:
         gone = [_missing_track(1, 1, "First"), _missing_track(2, 2, "Second")]
         self.assertEqual(recovery.requeue_albums(self.cfg, self.st, gone), (2, 0))
-        self.assertIsNotNone(self.st.want_by_key("recovery:a1"))
-        self.assertIsNotNone(self.st.want_by_key("recovery:a2"))
+        self.assertIsNotNone(self.st.wants.want_by_key("recovery:a1"))
+        self.assertIsNotNone(self.st.wants.want_by_key("recovery:a2"))
 
 
 if __name__ == "__main__":

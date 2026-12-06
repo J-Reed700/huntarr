@@ -55,7 +55,7 @@ class SpotifySyncBusyTests(unittest.TestCase):
 
     def _stale_running_row(self) -> None:
         with HuntarrState(self.cfg.state_db) as st:
-            st.set_meta(spsync.JOB_META, json.dumps({
+            st.events.set_meta(spsync.JOB_META, json.dumps({
                 "status": "running", "scope": "all", "plan": ["playlists"], "requests": 3,
                 "new_wants": 0, "updated_ts": int(time.time()),
             }))
