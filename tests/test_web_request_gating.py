@@ -17,14 +17,17 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from typing import ClassVar
 from unittest import mock
 
-from huntarr import auth as authmod, throttle
+from huntarr import auth as authmod
+from huntarr import throttle
 from huntarr.audit import AuditLog
 from huntarr.auth import Auth
 from huntarr.config import HuntarrConfig, clear_config_cache
 from huntarr.db import reset_schema_cache
-from huntarr.web import common, identity, server as server_mod
+from huntarr.web import common, identity
+from huntarr.web import server as server_mod
 from huntarr.web.server import start_ui
 
 
@@ -54,7 +57,7 @@ def _http_req(
 class _LiveServer(unittest.TestCase):
     """Temp state dir + env (no HUNTARR_TRUSTED_PROXIES → shipped default)."""
 
-    extra_env: dict[str, str] = {}
+    extra_env: ClassVar[dict[str, str]] = {}
 
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
@@ -145,7 +148,7 @@ class BodyAfterAuthTests(_WithUsers):
             )
             try:
                 head = s.recv(4096)
-            except socket.timeout:
+            except TimeoutError:
                 self.fail("SEC-BODY: server waited for the request body before authenticating")
         self.assertTrue(head.startswith(b"HTTP/1.1 401"), head)
         self.assertIn(b"Connection: close", head)
@@ -170,7 +173,7 @@ class BodyAfterAuthTests(_WithUsers):
             try:
                 while chunk := s.recv(65536):
                     got += chunk
-            except socket.timeout:
+            except TimeoutError:
                 return got, False
             except ConnectionResetError:
                 return got, True
@@ -408,7 +411,7 @@ class UiTokenThrottleTests(_WithUsers):
 
 
 class TransfersRawRoleTests(_WithUsers):
-    extra_env = {"SLSKD_API_KEY": "slskd-key"}
+    extra_env: ClassVar[dict[str, str]] = {"SLSKD_API_KEY": "slskd-key"}
 
     def test_raw_transfer_data_needs_operator(self) -> None:
         """SEC-10: ?raw=1 (peer names, directories) is operator-only."""
@@ -558,7 +561,7 @@ class TrustedProxyDefaultTests(_LiveServer):
 
 
 class UntrustedForwarderHintTests(_LiveServer):
-    extra_env = {"HUNTARR_TRUSTED_PROXIES": "10.9.9.9/32"}  # loopback is not a proxy here
+    extra_env: ClassVar[dict[str, str]] = {"HUNTARR_TRUSTED_PROXIES": "10.9.9.9/32"}  # loopback is not a proxy here
 
     def test_forwarded_headers_from_an_untrusted_peer_are_reported_once(self) -> None:
         """SEC-2: with loopback-only trust, a LAN/Docker proxy missing from
@@ -621,7 +624,7 @@ class SetupTokenTests(_LiveServer):
 
 
 class AllowedHostsTests(_LiveServer):
-    extra_env = {"HUNTARR_ALLOWED_HOSTS": "huntarr.example.com, NAS.lan:8080, fd00::1"}
+    extra_env: ClassVar[dict[str, str]] = {"HUNTARR_ALLOWED_HOSTS": "huntarr.example.com, NAS.lan:8080, fd00::1"}
 
     def _healthz(self, *headers: str) -> int:
         with socket.create_connection(("127.0.0.1", self.port), timeout=3) as s:

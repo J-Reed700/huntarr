@@ -74,7 +74,7 @@ class SetupTokenIssueTests(_LiveServer):
 def _scrypt_hash(password: str, n: int, r: int, p: int) -> str:
     salt = os.urandom(16)
     digest = authmod._scrypt(password, salt, n, r, p)
-    b64 = lambda b: base64.b64encode(b).decode()  # noqa: E731
+    b64 = lambda b: base64.b64encode(b).decode()
     return f"scrypt${n}${r}${p}${b64(salt)}${b64(digest)}"
 
 

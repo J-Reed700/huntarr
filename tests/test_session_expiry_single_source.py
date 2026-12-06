@@ -7,6 +7,7 @@ import sqlite3
 import time
 import unittest
 from pathlib import Path
+from typing import ClassVar
 from unittest import mock
 
 from huntarr import auth as authmod
@@ -31,7 +32,7 @@ class SessionClampFailureTests(unittest.TestCase):
 
 
 class SessionExpirySingleSourceTests(_WithUsers):
-    extra_env = {"HUNTARR_SESSION_LIFETIME_DAYS": "1"}
+    extra_env: ClassVar[dict[str, str]] = {"HUNTARR_SESSION_LIFETIME_DAYS": "1"}
 
     def _login(self, username: str, password: str, *, remember: bool = False) -> tuple[str, str]:
         st, hdrs, data = _http_req(

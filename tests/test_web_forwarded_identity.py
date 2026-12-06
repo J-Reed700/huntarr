@@ -7,7 +7,9 @@ import logging
 import os
 import socket
 import sqlite3
+import tempfile
 import unittest
+from typing import ClassVar
 from unittest import mock
 
 from huntarr import auth as authmod
@@ -63,7 +65,7 @@ class _HostCase(_LiveServer):
 
 
 class DefaultPortEntryTests(_HostCase):
-    extra_env = {"HUNTARR_ALLOWED_HOSTS": "nas.lan:80, secure.lan:443, any.lan"}
+    extra_env: ClassVar[dict[str, str]] = {"HUNTARR_ALLOWED_HOSTS": "nas.lan:80, secure.lan:443, any.lan"}
 
     def test_an_entry_with_the_default_port_matches_a_host_without_one(self) -> None:
         """A-11: 'nas.lan:80' accepts 'Host: nas.lan' over http, and the reverse."""
@@ -108,7 +110,7 @@ class SplitHostTests(unittest.TestCase):
 
 
 class MalformedHostTests(_HostCase):
-    extra_env = {"HUNTARR_ALLOWED_HOSTS": "any.lan, [::1]"}
+    extra_env: ClassVar[dict[str, str]] = {"HUNTARR_ALLOWED_HOSTS": "any.lan, [::1]"}
 
     def test_a_host_followed_by_anything_but_a_port_is_refused(self) -> None:
         """A-35: an allowed host followed by text that is no port is refused."""
@@ -121,7 +123,7 @@ class MalformedHostTests(_HostCase):
 
 
 class DuplicateHostTests(_HostCase):
-    extra_env = {"HUNTARR_ALLOWED_HOSTS": "huntarr.example.com, nas.lan"}
+    extra_env: ClassVar[dict[str, str]] = {"HUNTARR_ALLOWED_HOSTS": "huntarr.example.com, nas.lan"}
 
     def test_two_allowed_host_headers_are_still_refused(self) -> None:
         """A-19: a request with two Host headers is refused even when both are allowed."""
@@ -145,8 +147,6 @@ class _ListHandler(logging.Handler):
 
 class BroadProxyTrustWarningTests(unittest.TestCase):
     def setUp(self) -> None:
-        import tempfile
-
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.state_dir = tmp.name

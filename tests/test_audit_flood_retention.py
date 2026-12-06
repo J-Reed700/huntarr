@@ -13,7 +13,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import audit, auth as authmod, throttle
+from huntarr import audit, throttle
+from huntarr import auth as authmod
 from huntarr.audit import AuditLog
 from huntarr.auth import Principal
 from huntarr.db import open_huntarr_db, reset_schema_cache
@@ -232,8 +233,10 @@ class SignedInRefusalTests(_WithUsers):
                     "system",
                     "audit.refusals",
                     "",
-                    "view1 POST /api/apply cross-origin refused=1,"
-                    " view1 POST /api/apply needs operator=1",
+                    (
+                        "view1 POST /api/apply cross-origin refused=1,"
+                        " view1 POST /api/apply needs operator=1"
+                    ),
                 )
             ],
             "A-28: a signed-in user's refusals were not counted by user, action and reason",
