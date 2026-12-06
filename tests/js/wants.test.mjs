@@ -12,7 +12,7 @@ const CHANGED = "want changed meanwhile — reload and try again";
 const CANDIDATE = { username: "peerB", dir: "Music\\Air\\Album", dir_leaf: "Album", files: [{ filename: "01.flac", size: 1 }], size: 1, count: 1, lossless: true, bitrate: 0, slot: true, queue: 0, tried: false };
 
 const want = (id, status, extra = {}) => ({
-  id, status, active: true, artist: "Air", album: `Album ${id}`, source: "gapfill", track_count: 10, attempts: 0, search_misses: 0,
+  id, status, active: true, lossless_only: false, artist: "Air", album: `Album ${id}`, source: "gapfill", track_count: 10, attempts: 0, search_misses: 0,
   upd: 0, note: "", grabbed_username: "", priority: 0, spotify_album_id: `gapfill:beets:${id}`, created_ts: 0, updated_ts: 0, ...extra,
 });
 
@@ -163,6 +163,18 @@ test("X5: a row whose drop dropped nothing stays, reloaded, instead of vanishing
   await until(() => b.calls("/api/drop").length && (b.calls("/api/wants").length > n || !rowOf(9)), { what: "the drop to land" });
   await tick(10);
   assert.ok(rowOf(9), "X5: the server dropped nothing, so the row must not be removed");
+});
+
+test("X9: YouTube Music is offered by the server's lossless_only, not by the source label", async () => {
+  await showQueue([want(12, "wanted", { source: "upgrade" }), want(13, "wanted", { source: "request", lossless_only: true })], "x9");
+  assert.ok(buttonTitled(rowOf(12), "search YouTube Music"), "X9: an upgrade-labelled want the server lets take lossy audio offers YouTube Music");
+  assert.ok(!buttonTitled(rowOf(13), "search YouTube Music"), "X9: a lossless-only want hides it, whatever its first link says");
+  for (const [id, offered] of [[12, true], [13, false]]) {
+    rowOf(id).click();
+    const drawer = await until(() => b.$("#drawer-host .drawer")?.textContent.includes(`Album ${id}`) && b.$("#drawer-host .drawer"), { what: `the drawer of want ${id}` });
+    assert.equal(!!b.button("YouTube Music…", drawer), offered, `X9: the drawer of want ${id} must ${offered ? "offer" : "hide"} YouTube Music`);
+    b.overlay.closeAllOverlays();
+  }
 });
 
 test("X6: a grab refused because the want is already grabbed shows the server's words and offers Retry there", async () => {

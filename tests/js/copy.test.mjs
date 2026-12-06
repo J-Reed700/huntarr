@@ -54,3 +54,9 @@ test("X5: every Clear says what Clear does in the one shared text", () => {
   assert.equal((all.match(/Clearing unlinks this source/g) || []).length, 1, "X5: the Clear text is CLEAR_SOURCE_EFFECT, written once");
   assert.doesNotMatch(all, /open or parked|Done wants stay/, "X5: no Clear may describe the old parking Clear");
 });
+
+test("X9: no rule is read off a want's source label or bound kind", () => {
+  const rules = sources(STATIC).flatMap((f) => readFileSync(f, "utf8").split("\n")
+    .flatMap((line, i) => (/\.(source|bound_kind)\s*[!=]==?\s*"|"\s*[!=]==?\s*\w+\.(source|bound_kind)\b/.test(line) ? [`${f.slice(STATIC.length)}:${i + 1}`] : [])));
+  assert.deepEqual(rules, [], "X9: source is only the first link's label; the server sends the rules it enforces (lossless_only)");
+});
