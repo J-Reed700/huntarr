@@ -16,7 +16,7 @@ from pathlib import Path
 from huntarr.audit import RefusalTally
 from huntarr.auth import Principal
 from huntarr.throttle import Throttle
-from huntarr.web.context import Ctx
+from huntarr.web.context import Ctx, answer
 from huntarr.web.routes import spotify as spotify_routes
 from tests.scheduler_harness import make_cfg
 
@@ -29,7 +29,7 @@ class RadioRedactionTest(unittest.TestCase):
             user = Principal(id=1, username="op", display="op", role="admin")
             ctx = Ctx(handler=None, cfg=cfg, method="POST", path="/api/radio", query={},
                       body={"title": "Roads", "artist": "Portishead"}, user=user, throttle=Throttle(), refusals=RefusalTally())
-            res = spotify_routes.radio(ctx)
+            res = answer(spotify_routes.radio, ctx)
         self.assertEqual(res.code, 502)
         error = json.loads(res.body)["error"]
         self.assertNotIn("s3cret", error, "the radio error showed AUDIOMUSE_URL's password")

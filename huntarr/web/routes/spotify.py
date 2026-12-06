@@ -322,8 +322,6 @@ def make_playlist(ctx: Ctx):
     res = create_navidrome_playlist(
         cfg, name, tracks=pairs, overwrite=ctx.bb("overwrite")
     )
-    if not res.get("ok"):
-        return ctx.error(int(res.get("status", 502)), res.get("error", "navidrome error"))
     return ctx.json(
         200,
         {
@@ -345,12 +343,7 @@ def radio(ctx: Ctx):
         return ctx.error(400, "AudioMuse token not set")
     if not cfg.navidrome_user:
         return ctx.error(400, "Navidrome creds not set")
-    from huntarr.playlist_sync import RadioUnavailable, create_radio_playlist
+    from huntarr.playlist_sync import create_radio_playlist
 
-    try:
-        res = create_radio_playlist(cfg, title, artist)
-    except RadioUnavailable as exc:
-        return ctx.error(502, str(exc))
-    if not res.get("ok"):
-        return ctx.error(int(res.get("status", 502)), res.get("error", "navidrome error"))
+    res = create_radio_playlist(cfg, title, artist)
     return ctx.json(200, {"name": res["name"], "tracks": res["matched"]})

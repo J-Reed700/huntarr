@@ -17,6 +17,7 @@ from typing import Any, Protocol
 from huntarr.config import HuntarrConfig
 from huntarr.domain import compile_playlist_exclude, norm_artist, normalize
 from huntarr.http_client import HttpError, HttpSession, default_user_agent
+from huntarr.refusal import Refusal, Refused
 from huntarr.spotify import SpAlbum, SpPlaylist, SpTrack
 from huntarr.state import HuntarrState
 from huntarr.subsonic import HTTP_TIMEOUT, SubsonicClient, SubsonicError
@@ -252,13 +253,13 @@ def create_navidrome_playlist(
 
     Accepts either pre-resolved Navidrome ``song_ids`` OR ``(artist, title)``
     pairs to search via Subsonic. Never holds ``HuntarrState`` open across
-    network calls.
+    network calls. Raises ``Refused`` for a playlist it cannot make.
     """
     if not cfg.navidrome_user:
-        return {"ok": False, "status": 400, "error": "Navidrome not configured"}
+        raise Refused(Refusal.INVALID, "Navidrome not configured")
     clean_name = (name or "").strip()
     if not clean_name:
-        return {"ok": False, "status": 400, "error": "playlist name required"}
+        raise Refused(Refusal.INVALID, "playlist name required")
 
     with HuntarrState(cfg.state_db) as st:
         owned_pls = _load_owned_playlists(st)
@@ -270,14 +271,11 @@ def create_navidrome_playlist(
                 clean_name, existing_multi, owned_pls, overwrite=overwrite
             )
             if conflict:
-                return {
-                    "ok": False,
-                    "status": 409,
-                    "error": (
-                        f"playlist {clean_name!r} already exists in Navidrome "
-                        "and was not created by huntarr — pass overwrite=true to replace it"
-                    ),
-                }
+                raise Refused(
+                    Refusal.CONFLICT,
+                    f"playlist {clean_name!r} already exists in Navidrome "
+                    "and was not created by huntarr — pass overwrite=true to replace it",
+                )
 
             resolved_ids: list[str] = []
             missed: list[str] = []
@@ -306,11 +304,7 @@ def create_navidrome_playlist(
                         missed.append(f"{artist} — {title}" if artist else title)
 
             if not resolved_ids:
-                return {
-                    "ok": False,
-                    "status": 404,
-                    "error": "none of those tracks matched in Navidrome",
-                }
+                raise Refused(Refusal.NOT_FOUND, "none of those tracks matched in Navidrome")
 
             new_id = sub.create_or_replace(clean_name, resolved_ids, existing_id)
             if not existing_id and not new_id:
@@ -319,7 +313,7 @@ def create_navidrome_playlist(
                 except SubsonicError:
                     new_id = None
     except SubsonicError as exc:
-        return {"ok": False, "status": 502, "error": f"navidrome: {exc}"}
+        raise Refused(Refusal.UPSTREAM_FAILED, f"navidrome: {exc}") from exc
 
     if new_id:
         with HuntarrState(cfg.state_db) as st:
@@ -469,14 +463,10 @@ def mirror_playlists(
     return stats
 
 
-class RadioUnavailable(Exception):
-    """AudioMuse could not give a track's sonic neighbours."""
-
-
 def create_radio_playlist(cfg: HuntarrConfig, title: str, artist: str) -> dict[str, Any]:
     """A Navidrome playlist of a track's sonic neighbours, as AudioMuse finds them, as
-    ``create_navidrome_playlist`` answers. Raises ``RadioUnavailable`` when AudioMuse
-    fails or has none yet."""
+    ``create_navidrome_playlist`` answers. Raises ``Refused`` (``UPSTREAM_FAILED``)
+    when AudioMuse fails or has none yet."""
     try:
         with HttpSession(timeout=25, user_agent=default_user_agent(cfg)) as http:
             similar = http.get_json(
@@ -486,17 +476,18 @@ def create_radio_playlist(cfg: HuntarrConfig, title: str, artist: str) -> dict[s
             )
     except HttpError as exc:
         if exc.status and exc.status >= 400:
-            raise RadioUnavailable(
-                f"AudioMuse: {exc.status} — track may not be analyzed yet"
+            raise Refused(
+                Refusal.UPSTREAM_FAILED,
+                f"AudioMuse: {exc.status} — track may not be analyzed yet",
             ) from exc
-        raise RadioUnavailable(f"AudioMuse: {exc}") from exc
+        raise Refused(Refusal.UPSTREAM_FAILED, f"AudioMuse: {exc}") from exc
     ids = [
         str(s["item_id"])
         for s in (similar if isinstance(similar, list) else [])
         if isinstance(s, dict) and s.get("item_id")
     ]
     if not ids:
-        raise RadioUnavailable("no sonic neighbors yet — analysis still running")
+        raise Refused(Refusal.UPSTREAM_FAILED, "no sonic neighbors yet — analysis still running")
     return create_navidrome_playlist(cfg, f"Radio · {title[:40]}", song_ids=ids, overwrite=True)
 
 
@@ -504,7 +495,6 @@ __all__ = [
     "DURATION_TOLERANCE_S",
     "HTTP_TIMEOUT",
     "MirrorStats",
-    "RadioUnavailable",
     "SpotifySource",
     "SubsonicClient",
     "SubsonicError",
