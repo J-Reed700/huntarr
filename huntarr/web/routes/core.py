@@ -306,6 +306,7 @@ def run_pass(ctx: Ctx, ask_for_pass: common.PassAsker):
         )
         if not res["ok"]:
             return ctx.json(409, {"error": res["error"], "detail": res["error"]})
+        ask_for_pass.started()
         return ctx.json(200, {"detail": "pass started", "job": res["job"]})
     if ask_for_pass() is common.PassRequest.FAILED:
         return ctx.error(503, "pass request could not be recorded")
