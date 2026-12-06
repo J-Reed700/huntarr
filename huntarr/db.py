@@ -596,6 +596,16 @@ def _migrate_want_sources(conn: sqlite3.Connection) -> None:
     conn.execute("ALTER TABLE wants DROP COLUMN source")
 
 
+def is_busy(exc: BaseException) -> bool:
+    """True when *exc* is SQLite's BUSY or LOCKED: another connection holds the
+    lock, so the same statement may succeed on a retry."""
+    code = getattr(exc, "sqlite_errorcode", 0) & 0xFF
+    return isinstance(exc, sqlite3.OperationalError) and code in (
+        sqlite3.SQLITE_BUSY,
+        sqlite3.SQLITE_LOCKED,
+    )
+
+
 def _connect_rw(path: Path, timeout: float) -> sqlite3.Connection:
     conn = sqlite3.connect(path, timeout=timeout)
     try:

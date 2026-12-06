@@ -37,7 +37,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import ParseResult, parse_qs, urlparse
 
-from huntarr import auth as authmod, domain, netaddr, throttle
+from huntarr import auth as authmod, db, domain, netaddr, throttle
 from huntarr.audit import summarize_body, target_of, write_refusal_tally
 from huntarr.auth import Auth, Perm, Principal
 from huntarr.config import HuntarrConfig
@@ -57,6 +57,7 @@ _MAX_DRAIN_BYTES = 4 * 1_048_576  # refused input swallowed before closing; past
 _IDLE_TIMEOUT_S = 10.0          # whole request line + headers (incl. keep-alive idle)
 _SOCKET_TIMEOUT_S = 30.0        # whole body read; each response write
 _LINGER_S = 2.0                 # draining a refused body before closing
+_BUSY_RETRY_AFTER_S = "2"       # a route that met a busy state DB: when to try again
 _MAX_INFLIGHT = 64              # route handlers running at once (response writes excluded)
 _MAX_REQUESTS_PER_CLIENT = 16   # per client (its /64 if IPv6), headers read to response sent
 _MAX_CONNECTIONS = 256          # open sockets, idle keep-alive included
@@ -399,7 +400,12 @@ class _Handler(BaseHTTPRequestHandler):
                 log.warning("%s %s: %s", method, _sanitize_path(self.path), exc.msg)
                 return None
             return Ctx.error(exc.code, exc.msg)
-        except Exception:                             # noqa: BLE001
+        except Exception as exc:                      # noqa: BLE001
+            if db.is_busy(exc):
+                log.warning("%s %s: state DB busy: %s", method, _sanitize_path(self.path), exc)
+                return Ctx.json(
+                    503, {"error": "state DB busy; retry"}, {"Retry-After": _BUSY_RETRY_AFTER_S}
+                )
             log.exception("%s %s failed", method, _sanitize_path(self.path))
             self.close_connection = True  # the request's stream state is unknown
             return Ctx.error(500, "internal server error")
