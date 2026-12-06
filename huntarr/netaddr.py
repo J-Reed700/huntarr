@@ -51,24 +51,32 @@ def split_host(raw: str, scheme: str = "") -> tuple[str, str]:
 
     ``"[::1]:80"`` → ``("::1", "80")``; a bare IPv6 literal has no port. A
     missing port is the *scheme*'s default (80, 443), or "" with no scheme, so
-    ``nas.lan`` and ``nas.lan:80`` compare equal over http.
+    ``nas.lan`` and ``nas.lan:80`` compare equal over http. Anything but
+    nothing or ``:<digits>`` after the host (or its ``]``) is no host:
+    ``("", "")``, which ``host_allowed`` and an origin check match to nothing.
     """
     h = (raw or "").strip().lower()
     if h.startswith("["):
-        host, _, rest = h[1:].partition("]")
-        port = rest[1:] if rest.startswith(":") else ""
+        host, bracket, rest = h[1:].partition("]")
+        if not bracket:
+            return "", ""
     else:
-        host, sep, port = h.rpartition(":")
-        if not sep or ":" in host:
-            host, port = h, ""
+        name, sep, tail = h.rpartition(":")
+        host, rest = (h, "") if not sep or ":" in name else (name, sep + tail)
+    port = rest[1:]
+    if rest and not (rest[0] == ":" and port.isascii() and port.isdigit()):
+        return "", ""
     return host.rstrip("."), port or _DEFAULT_PORTS.get(scheme, "")
 
 
 def host_allowed(host: tuple[str, str], allowed: tuple[tuple[str, str], ...]) -> bool:
     """*host* (``split_host`` with the request's scheme) against allowlist
-    entries (``split_host`` without one): an entry without a port admits any."""
+    entries (``split_host`` without one): an entry without a port admits any.
+    No host (empty or malformed) is allowed, even by a malformed entry."""
     name, port = host
-    return any(name == a_name and (not a_port or a_port == port) for a_name, a_port in allowed)
+    return bool(name) and any(
+        name == a_name and (not a_port or a_port == port) for a_name, a_port in allowed
+    )
 
 
 def broad_networks(nets: tuple[IpNetwork, ...]) -> tuple[IpNetwork, ...]:

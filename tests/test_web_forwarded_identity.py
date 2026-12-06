@@ -12,6 +12,7 @@ from unittest import mock
 
 from huntarr import auth as authmod
 from huntarr.config import HuntarrConfig, clear_config_cache
+from huntarr.netaddr import host_allowed, split_host
 from huntarr.web.server import start_ui
 from tests.test_web_request_gating import _http_req, _LiveServer, _WithUsers
 
@@ -77,6 +78,46 @@ class DefaultPortEntryTests(_HostCase):
             "A-11: https default port not normalised",
         )
         self.assertEqual(self._healthz("Host: secure.lan"), 400)
+
+
+class SplitHostTests(unittest.TestCase):
+    def test_only_a_port_may_follow_the_host(self) -> None:
+        """A-35: after the host, or the ']' of an IPv6 literal, only nothing or
+        ':<digits>' may follow; anything else is no host, which matches none."""
+        for raw, scheme, expected in (
+            ("Host.Example.:8080", "", ("host.example", "8080")),
+            ("nas.lan", "http", ("nas.lan", "80")),
+            ("[::1]:8080", "", ("::1", "8080")),
+            ("[::1]", "https", ("::1", "443")),
+            ("::1", "", ("::1", "")),
+            ("[::1]garbage", "", ("", "")),
+            ("[::1]:80x", "", ("", "")),
+            ("[::1", "", ("", "")),
+            ("nas.lan:80x", "http", ("", "")),
+            ("nas.lan:", "http", ("", "")),
+            ("nas.lan:\u0668\u0660", "", ("", "")),
+        ):
+            with self.subTest(raw=raw):
+                self.assertEqual(split_host(raw, scheme), expected, f"A-35: {raw!r} misread")
+
+    def test_no_host_is_allowed_even_by_a_malformed_entry(self) -> None:
+        """A-35: a malformed Host matches no allowlist entry, a malformed one
+        included."""
+        self.assertFalse(host_allowed(split_host("nas.lan:x", "http"), (split_host("nas.lan:y"),)))
+        self.assertFalse(host_allowed(split_host("", "http"), (split_host("[::1]z"),)))
+
+
+class MalformedHostTests(_HostCase):
+    extra_env = {"HUNTARR_ALLOWED_HOSTS": "any.lan, [::1]"}
+
+    def test_a_host_followed_by_anything_but_a_port_is_refused(self) -> None:
+        """A-35: an allowed host followed by text that is no port is refused."""
+        self._start()
+        self.assertEqual(self._healthz("Host: any.lan:8080"), 200)
+        self.assertEqual(self._healthz("Host: [::1]:8080"), 200)
+        for host in ("any.lan:80x", "[::1]garbage", "[::1]:x"):
+            with self.subTest(host=host):
+                self.assertEqual(self._healthz(f"Host: {host}"), 400, f"A-35: Host {host!r} allowed")
 
 
 class DuplicateHostTests(_HostCase):
