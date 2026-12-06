@@ -310,15 +310,12 @@ class WantsRepo:
             args.append(year)
         if artist or album:
             row = self._db.execute(
-                "SELECT spotify_album_id, artist, album, year, track_count FROM wants WHERE id=?",
-                (want_id,),
+                "SELECT spotify_album_id, artist, album FROM wants WHERE id=?", (want_id,)
             ).fetchone()
             if row:
-                ident = domain.AlbumIdentity.of(
-                    row[0], artist or row[1], album or row[2], row[3], row[4]
-                )
+                _, names = domain.AlbumIdentity.stored(row[0], artist or row[1], album or row[2])
                 sets.append("ident_names=?")
-                args.append(ident.names)
+                args.append(names)
         if not sets:
             return False
         sets.append("updated_ts=?")
