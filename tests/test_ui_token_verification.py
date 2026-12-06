@@ -11,6 +11,7 @@ import os
 import tempfile
 import threading
 import unittest
+from typing import ClassVar
 from unittest import mock
 
 from huntarr.config import HuntarrConfig, clear_config_cache
@@ -66,7 +67,7 @@ class UiTokenVerificationTests(_WithUsers):
 
 
 class LongUiTokenTests(_WithUsers):
-    extra_env = {"HUNTARR_UI_TOKEN": "L" * 40}
+    extra_env: ClassVar[dict[str, str]] = {"HUNTARR_UI_TOKEN": "L" * 40}
 
     def _sign_in_with(self, token: str, client: str) -> str:
         """``signed in``, ``anonymous`` (token refused) or ``locked`` (429)."""

@@ -13,7 +13,8 @@ from contextlib import closing
 from pathlib import Path
 from unittest import mock
 
-from huntarr import auth as auth_mod, throttle
+from huntarr import auth as auth_mod
+from huntarr import throttle
 from huntarr.auth import Auth, AuthError
 from huntarr.db import reset_schema_cache
 
@@ -304,9 +305,11 @@ class HashLimitTests(_AuthCase):
 
     def test_login_when_hashing_is_saturated_returns_503_and_charges_nothing(self) -> None:
         """SEC-4/SEC-2: a busy refusal is not a failed guess and never locks the user out."""
-        with mock.patch("huntarr.auth.hashlib.scrypt", side_effect=_fast_scrypt):
-            with Auth(self.db_path) as a:
-                a.create_first_admin("alice", "correct-horse-99")
+        with (
+            mock.patch("huntarr.auth.hashlib.scrypt", side_effect=_fast_scrypt),
+            Auth(self.db_path) as a,
+        ):
+            a.create_first_admin("alice", "correct-horse-99")
         release = threading.Event()
         cond = threading.Condition()
         state = {"entered": 0, "finished": 0}
@@ -360,21 +363,24 @@ class HashLimitTests(_AuthCase):
 
     def test_setup_checks_setup_required_before_hashing(self) -> None:
         """SEC-4: a refused setup (users exist) runs no scrypt at all."""
-        with mock.patch("huntarr.auth.hashlib.scrypt", side_effect=_fast_scrypt):
-            with Auth(self.db_path) as a:
-                a.create_first_admin("alice", "correct-horse-99")
-        with mock.patch("huntarr.auth.hashlib.scrypt", side_effect=_fast_scrypt) as m_scrypt:
-            with Auth(self.db_path) as a:
-                self.assertEqual(self._codes(a.create_first_admin, "mallory", "correct-horse-99"), 409)
+        with (
+            mock.patch("huntarr.auth.hashlib.scrypt", side_effect=_fast_scrypt),
+            Auth(self.db_path) as a,
+        ):
+            a.create_first_admin("alice", "correct-horse-99")
+        with (
+            mock.patch("huntarr.auth.hashlib.scrypt", side_effect=_fast_scrypt) as m_scrypt,
+            Auth(self.db_path) as a,
+        ):
+            self.assertEqual(self._codes(a.create_first_admin, "mallory", "correct-horse-99"), 409)
         self.assertEqual(m_scrypt.call_count, 0, "SEC-4: setup hashed before checking setup_required")
 
 
 class RehashTests(_AuthCase):
     def test_successful_login_upgrades_outdated_hash_parameters(self) -> None:
         """SEC-13: needs_rehash runs on successful login and re-hashes with current params."""
-        with mock.patch.object(auth_mod, "_SCRYPT_N", 2 ** 14):
-            with Auth(self.db_path) as a:
-                a.create_first_admin("alice", "correct-horse-99")
+        with mock.patch.object(auth_mod, "_SCRYPT_N", 2 ** 14), Auth(self.db_path) as a:
+            a.create_first_admin("alice", "correct-horse-99")
 
         def stored() -> str:
             with Auth(self.db_path) as a:

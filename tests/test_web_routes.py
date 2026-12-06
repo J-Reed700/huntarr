@@ -12,7 +12,17 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import auth, beetsops, blocklist, config, db, domain, library, state, throttle
+from huntarr import (
+    auth,
+    beetsops,
+    blocklist,
+    config,
+    db,
+    domain,
+    library,
+    state,
+    throttle,
+)
 from huntarr.web import common, start_ui
 from huntarr.web.routes import recovery as recovery_routes
 from huntarr.web.routes import wants as wants_routes

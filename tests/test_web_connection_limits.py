@@ -98,7 +98,7 @@ class ConnectionLimitTests(unittest.TestCase):
         with socket.create_connection(("127.0.0.1", self.port), timeout=1) as s:
             try:
                 return s.recv(4096)
-            except socket.timeout:
+            except TimeoutError:
                 return b""
 
     def _eventually_200(self) -> int:
@@ -114,7 +114,7 @@ class ConnectionLimitTests(unittest.TestCase):
         try:
             while s.recv(4096):
                 pass
-        except socket.timeout:
+        except TimeoutError:
             self.fail(f"SEC-5: {what} was not closed by the idle timeout")
 
     def test_idle_connections_do_not_starve_requests(self) -> None:
