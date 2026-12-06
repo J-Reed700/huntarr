@@ -20,9 +20,8 @@ from pathlib import Path
 from typing import ClassVar
 from unittest import mock
 
-from huntarr import audit
+from huntarr import audit, throttle
 from huntarr import auth as authmod
-from huntarr import throttle
 from huntarr.audit import AuditLog
 from huntarr.auth import Auth
 from huntarr.config import HuntarrConfig, clear_config_cache
