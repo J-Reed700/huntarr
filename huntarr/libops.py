@@ -12,8 +12,8 @@ is either:
 * an attached exec of ``jobs/blocklist_ctl.py`` for the blocklist.
 
 The huntarr-side bookkeeping that belongs with a removal — parking open
-wants, unfollowing, invalidating the owned-oracle, writing the event feed —
-happens here too, so every entry point (UI, CLI) gets identical semantics.
+wants, unfollowing, writing the event feed — happens here too, so every
+entry point (UI, CLI) gets identical semantics.
 It follows the job's OUTCOME, not its start (a saga: reserve → confirm or
 compensate — see start_removal), and the UI asks the executor whether a
 removal can run at all BEFORE queuing one (removal_preflight).
@@ -92,13 +92,6 @@ def _parse_result_json(text: str) -> dict | None:
 # --------------------------------------------------------------------------
 # plan
 # --------------------------------------------------------------------------
-
-def _invalidate_library() -> None:
-    from huntarr import library
-    fn = getattr(library, "invalidate_library_cache", None)
-    if callable(fn):
-        fn()
-
 
 # What removal_plan reads of each track and album a removal touches.
 _PLAN_ITEM_COLUMNS = ("album_id", "albumartist", "artist", "album", "length", "bitrate", "format")
@@ -230,7 +223,7 @@ def start_removal(cfg: HuntarrConfig, jobs: Jobs, plan: dict, *, block: bool,
     never leaves wants dropped or artists logged as removed:
 
       reserve     now        park open wants under a marker tied to this job
-      confirm     on ok      block (if asked), unfollow, log "removed", invalidate caches
+      confirm     on ok      block (if asked), unfollow, log "removed"
       compensate  on refuse  restore the parked wants, log "removal_failed"
 
     The reserve step exists so no pass can re-download the artist in the
@@ -415,7 +408,6 @@ def _finish_removal(jobs: Jobs, job: dict, meta: dict) -> str | None:
             _confirm(st, job, side, result, blocked)
         else:
             _compensate(st, job, side, result)
-    _invalidate_library()
     blocklist.invalidate()
     return run["id"] if run and not confirmed and run.get("unconfirmed_moves") else None
 
@@ -451,13 +443,15 @@ def _finish_undo(jobs: Jobs, job: dict, meta: dict) -> None:
         else:
             st.log_event("undo_failed", names[0] if names else run_id, "",
                          f"undo of {run_id}: {result.get(Result.ERROR) or job['status']} · by {who}")
-    _invalidate_library()
     blocklist.invalidate()
 
 
 def on_library_job(jobs: Jobs, job: dict) -> None:
     """Finalizer for kind="library": the confirm/compensate half of
-    start_removal and start_undo. Wired into Jobs from Layer 5 composition roots."""
+    start_removal and start_undo. Registered in ``job_finalizers.REGISTRY`` (Layer 4),
+    which also drops the library views once the job finishes. Jobs retries a
+    finalizer, so its effects go through ``jobs.complete(job)`` and land once; the
+    blocklist add before it is idempotent."""
     meta = job.get("meta") or {}
     op = meta.get("op")
     if op == "remove":
