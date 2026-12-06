@@ -222,26 +222,6 @@ class _Handler(BaseHTTPRequestHandler):
             return query.get("token", [""])[0]
         return ""
 
-    def _principal(
-        self,
-        cfg: HuntarrConfig,
-        method: str,
-        path: str,
-        query: dict[str, list[str]],
-        session: str,
-        ip: str,
-        auth: Auth,
-    ) -> tuple[Principal | None, bool]:
-        """Returns ``(principal, token_locked_out)``; *session* is the session
-        cookie's token ("" if none)."""
-        tok = self._token_supplied(method, path, query)
-        if tok:
-            matched, locked = self.server.throttle.verify_ui_token(ip, tok, cfg.ui_token)
-            return (authmod.token_principal() if matched else None), locked
-        if session:
-            return auth.principal_for_token(session, ip=ip), False
-        return None, False
-
     def _authorize(
         self,
         cfg: HuntarrConfig,
@@ -254,43 +234,66 @@ class _Handler(BaseHTTPRequestHandler):
         """The caller and, when the request is refused, the refusal: UI-token
         lockout, cross-origin POST, setup or sign-in required, role, or a
         required password change. A refusal is counted, not written as a row:
-        it costs the sender nothing to repeat."""
-        action = f"{method} {path}"
-        session = cookies.session_token(self.headers.get("Cookie", ""))
-        with Auth(cfg.state_db, session_lifetime=cfg.session_lifetime) as auth:
-            user, tok_locked = self._principal(
-                cfg, method, path, query, session, who.client_ip, auth
-            )
-            if tok_locked:
+        it costs the sender nothing to repeat.
+
+        A locked-out UI token is refused before the state DB is opened, and a
+        refusal is counted only once the Auth connection is closed, as counting
+        may open one of its own to write a closed window."""
+        tok = self._token_supplied(method, path, query)
+        matched = False
+        if tok:
+            matched, locked = self.server.throttle.verify_ui_token(who.client_ip, tok, cfg.ui_token)
+            if locked:
                 self._note_refusal(cfg, "ui-token 429")
                 return None, Ctx.error(429, "too many invalid token attempts")
-            if method == "POST" and (
-                (user is not None and user.via == "cookie") or path in _CSRF_CHECKED_PUBLIC
-            ):
-                allow_absent = user is None and not session and path in _CSRF_CHECKED_PUBLIC
-                if not same_origin(self.headers, who, allow_absent=allow_absent):
-                    if user is None:
-                        self._note_refusal(cfg, "cross-origin refused")
-                    else:
-                        self._note_refusal(cfg, f"{action} cross-origin refused", user)
-                    return user, Ctx.error(403, "cross-origin request refused")
-            if perm.is_public:
-                return user, None
-            if auth.setup_required:
-                return user, Ctx.json(401, {"error": "setup required", "setup_required": True})
-            if user is None:
-                return None, Ctx.json(401, {"error": "sign in required", "setup_required": False})
-            if not user.can(perm.role):
-                self._note_refusal(cfg, f"{action} needs {perm.role}", user)
-                return user, Ctx.error(
-                    403,
-                    f"this action needs the {perm.role} role (you are {user.role})",
-                    role=user.role,
-                    needs=perm.role,
-                )
-            if user.must_change_pw and path not in _MUST_CHANGE_ALLOW:
-                return user, Ctx.error(403, "password change required", must_change_pw=True)
-        return user, None
+        session = cookies.session_token(self.headers.get("Cookie", ""))
+        with Auth(cfg.state_db, session_lifetime=cfg.session_lifetime) as auth:
+            if tok:
+                user = authmod.token_principal() if matched else None
+            else:
+                user = auth.principal_for_token(session, ip=who.client_ip) if session else None
+            refusal, tallied = self._refusal(method, path, perm, who, session, user, auth)
+        if tallied:
+            self._note_refusal(cfg, tallied, user)
+        return user, refusal
+
+    def _refusal(
+        self,
+        method: str,
+        path: str,
+        perm: Perm,
+        who: RequestIdentity,
+        session: str,
+        user: Principal | None,
+        auth: Auth,
+    ) -> tuple[Response | None, str]:
+        """The refusal of *user*'s request, if any, and the reason it is counted
+        under ("" when it is not counted). *session* is the session cookie's
+        token ("" if none)."""
+        action = f"{method} {path}"
+        if method == "POST" and (
+            (user is not None and user.via == "cookie") or path in _CSRF_CHECKED_PUBLIC
+        ):
+            allow_absent = user is None and not session and path in _CSRF_CHECKED_PUBLIC
+            if not same_origin(self.headers, who, allow_absent=allow_absent):
+                reason = "cross-origin refused" if user is None else f"{action} cross-origin refused"
+                return Ctx.error(403, "cross-origin request refused"), reason
+        if perm.is_public:
+            return None, ""
+        if auth.setup_required:
+            return Ctx.json(401, {"error": "setup required", "setup_required": True}), ""
+        if user is None:
+            return Ctx.json(401, {"error": "sign in required", "setup_required": False}), ""
+        if not user.can(perm.role):
+            return Ctx.error(
+                403,
+                f"this action needs the {perm.role} role (you are {user.role})",
+                role=user.role,
+                needs=perm.role,
+            ), f"{action} needs {perm.role}"
+        if user.must_change_pw and path not in _MUST_CHANGE_ALLOW:
+            return Ctx.error(403, "password change required", must_change_pw=True), ""
+        return None, ""
 
     def _note_refusal(self, cfg: HuntarrConfig, reason: str, user: Principal | None = None) -> None:
         note_refusal(cfg.state_db, self.server.refusals, reason, user)
