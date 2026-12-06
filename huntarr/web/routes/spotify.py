@@ -465,7 +465,7 @@ def spdc(ctx: Ctx):
     config_mod.save_spotify_token(cfg, {"sp_dc": sp_dc})
     if ctx.user:
         with ctx.auth() as a:
-            a.audit(ctx.user, "POST /api/spotify/spdc", f"user={name}", "", ctx.ip)
+            a.audit.record(ctx.user, "POST /api/spotify/spdc", f"user={name}", "", ctx.ip)
     log.info("spotify connected via sp_dc cookie (user %s)", name)
     common.spawn_pass()
     return ctx.json(200, {"connected": True, "user": name})
@@ -514,7 +514,7 @@ def exchange(ctx: Ctx):
     config_mod.save_spotify_token(cfg, {"refresh_token": refresh_token})
     if ctx.user:
         with ctx.auth() as a:
-            a.audit(ctx.user, "POST /api/spotify/exchange", "oauth", "", ctx.ip)
+            a.audit.record(ctx.user, "POST /api/spotify/exchange", "oauth", "", ctx.ip)
     common.spawn_pass()
     return ctx.json(200, {"connected": True})
 

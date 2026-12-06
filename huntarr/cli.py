@@ -319,7 +319,7 @@ def cmd_user(cfg: HuntarrConfig, args: argparse.Namespace) -> int:
             if sub == "add":
                 role = args.role or ("admin" if a.setup_required else "viewer")
                 u = a.create_user(name, read_pw(), role, created_by="cli")
-                a.audit(None, "cli.user.add", u["username"], f"role={u['role']}", "cli")
+                a.audit.record(None, "cli.user.add", u["username"], f"role={u['role']}", "cli")
                 print(f"created {u['username']} ({u['role']})")
                 return 0
             u = a.user_by_name(name)
@@ -348,7 +348,7 @@ def cmd_user(cfg: HuntarrConfig, args: argparse.Namespace) -> int:
             elif sub == "revoke":
                 n = a.revoke_all(u["id"])
                 print(f"{n} session(s) revoked for {name}")
-            a.audit(None, f"cli.user.{sub}", name, "via huntarr CLI", "cli")
+            a.audit.record(None, f"cli.user.{sub}", name, "via huntarr CLI", "cli")
         except AuthError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 1

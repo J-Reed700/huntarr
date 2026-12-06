@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from huntarr import auth as authmod
+from huntarr.audit import summarize_body
 from huntarr.auth import AuthError
 from huntarr.web import common
 from huntarr.web.router import get, post
@@ -72,7 +73,7 @@ def setup(ctx: Ctx):
             )
         except AuthError as exc:
             return _fail(ctx, exc)
-        a.audit(p, "auth.setup", u["username"], "admin account created", ctx.ip)
+        a.audit.record(p, "auth.setup", u["username"], "admin account created", ctx.ip)
     log.info("setup complete: admin %s created from %s", u["username"], ctx.ip)
     return ctx.json(
         200,
@@ -100,11 +101,11 @@ def login(ctx: Ctx):
             )
         except AuthError as exc:
             if exc.code in (429, 503):  # throttled or busy: counted, not a row each
-                a.note_refusal(f"auth.login {exc.code}")
+                a.audit.note_refusal(f"auth.login {exc.code}")
             else:
-                a.audit(None, "auth.login", username[:64], str(exc), ctx.ip, ok=False)
+                a.audit.record(None, "auth.login", username[:64], str(exc), ctx.ip, ok=False)
             return _fail(ctx, exc)
-        a.audit(
+        a.audit.record(
             p,
             "auth.login",
             p.username,
@@ -123,7 +124,7 @@ def logout(ctx: Ctx):
     if ctx.user and ctx.user.session_id:
         with ctx.auth() as a:
             a.logout(ctx.user.session_id)
-            a.audit(ctx.user, "auth.logout", "", "", ctx.ip)
+            a.audit.record(ctx.user, "auth.logout", "", "", ctx.ip)
     return ctx.json(
         200,
         {"ok": True},
@@ -137,7 +138,7 @@ def logout_all(ctx: Ctx):
         return ctx.error(400, "cookie session required")
     with ctx.auth() as a:
         n = a.revoke_all(ctx.user.id, except_session=ctx.user.session_id)
-        a.audit(ctx.user, "auth.logout_all", "", f"{n} sessions revoked", ctx.ip)
+        a.audit.record(ctx.user, "auth.logout_all", "", f"{n} sessions revoked", ctx.ip)
     return ctx.json(200, {"revoked": n})
 
 
@@ -157,9 +158,9 @@ def password(ctx: Ctx):
                 ip=ctx.ip,
             )
         except AuthError as exc:
-            a.audit(ctx.user, "auth.password", "", str(exc), ctx.ip, ok=False)
+            a.audit.record(ctx.user, "auth.password", "", str(exc), ctx.ip, ok=False)
             return _fail(ctx, exc)
-        a.audit(ctx.user, "auth.password", "", "changed", ctx.ip)
+        a.audit.record(ctx.user, "auth.password", "", "changed", ctx.ip)
     return ctx.json(200, {"ok": True})
 
 
@@ -182,7 +183,7 @@ def session_revoke(ctx: Ctx):
             n = a.revoke_session(ctx.b("id"), user_id=ctx.user.id)
         except AuthError as exc:
             return _fail(ctx, exc)
-        a.audit(
+        a.audit.record(
             ctx.user,
             "auth.session.revoke",
             ctx.b("id")[:12],
@@ -215,7 +216,7 @@ def users_create(ctx: Ctx):
             )
         except AuthError as exc:
             return _fail(ctx, exc)
-        a.audit(ctx.user, "users.create", u["username"], f"role={u['role']}", ctx.ip)
+        a.audit.record(ctx.user, "users.create", u["username"], f"role={u['role']}", ctx.ip)
     return ctx.json(200, {"user": u})
 
 
@@ -242,11 +243,11 @@ def users_update(ctx: Ctx):
             )
         except AuthError as exc:
             return _fail(ctx, exc)
-        a.audit(
+        a.audit.record(
             ctx.user,
             "users.update",
             u["username"],
-            authmod.summarize_body(
+            summarize_body(
                 {k: v for k, v in ctx.body.items() if k != "id"}
             ),
             ctx.ip,
@@ -277,7 +278,7 @@ def users_password(ctx: Ctx):
             )
         except AuthError as exc:
             return _fail(ctx, exc)
-        a.audit(ctx.user, "users.password", u["username"], "reset", ctx.ip)
+        a.audit.record(ctx.user, "users.password", u["username"], "reset", ctx.ip)
     return ctx.json(200, {"ok": True})
 
 
@@ -296,7 +297,7 @@ def users_delete(ctx: Ctx):
             a.delete_user(uid)
         except AuthError as exc:
             return _fail(ctx, exc)
-        a.audit(ctx.user, "users.delete", u["username"], "", ctx.ip)
+        a.audit.record(ctx.user, "users.delete", u["username"], "", ctx.ip)
     return ctx.json(200, {"ok": True})
 
 
@@ -317,7 +318,7 @@ def users_revoke(ctx: Ctx):
             return ctx.error(404, "unknown user")
         keep = ctx.user.session_id if (ctx.user and uid == ctx.user.id) else ""
         n = a.revoke_all(uid, except_session=keep)
-        a.audit(ctx.user, "users.revoke", u["username"], f"{n} sessions", ctx.ip)
+        a.audit.record(ctx.user, "users.revoke", u["username"], f"{n} sessions", ctx.ip)
     return ctx.json(200, {"revoked": n})
 
 
@@ -328,7 +329,7 @@ def audit(ctx: Ctx):
     with ctx.auth() as a:
         return ctx.json(
             200,
-            a.audit_rows(
+            a.audit.rows(
                 user=ctx.q("user"),
                 action=ctx.q("action"),
                 q=ctx.q("q"),

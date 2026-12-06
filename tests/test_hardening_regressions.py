@@ -14,6 +14,7 @@ from pathlib import Path
 from unittest import mock
 
 from huntarr import (
+    audit,
     auth,
     beetcmd,
     beetsops,
@@ -29,6 +30,7 @@ from huntarr import (
     pipeline,
     recovery,
     state,
+    throttle,
 )
 from huntarr.web import common, start_ui
 from huntarr.web.routes import beets as beets_routes
@@ -171,12 +173,12 @@ class Layer0And1Regressions(unittest.TestCase):
             finally:
                 a.close()
 
-        self.assertFalse(auth._should_redact("exit_code"))
-        self.assertFalse(auth._should_redact("country_code"))
-        self.assertTrue(auth._should_redact("password"))
-        self.assertTrue(auth._should_redact("sp_dc"))
-        self.assertTrue(auth._should_redact("access_token"))
-        self.assertTrue(auth._should_redact("client_secret"))
+        self.assertFalse(audit._should_redact("exit_code"))
+        self.assertFalse(audit._should_redact("country_code"))
+        self.assertTrue(audit._should_redact("password"))
+        self.assertTrue(audit._should_redact("sp_dc"))
+        self.assertTrue(audit._should_redact("access_token"))
+        self.assertTrue(audit._should_redact("client_secret"))
 
 
 class BeetcmdRegressions(unittest.TestCase):
@@ -564,8 +566,8 @@ class WebSecurityAndRoutesRegressions(unittest.TestCase):
         library.invalidate_library_cache()
         blocklist.invalidate()
         beetsops.cache.drop("watcher_config")
-        with auth._fails_lock:
-            auth._fails.clear()
+        with throttle._fails_lock:
+            throttle._fails.clear()
 
     def _login(self, username: str, password: str) -> str:
         st, hdrs, _ = _http(

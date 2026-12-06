@@ -12,7 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from huntarr import auth as authmod
+from huntarr import audit, auth as authmod, throttle
 from huntarr.auth import Auth
 from huntarr.config import HuntarrConfig, clear_config_cache
 from huntarr.db import reset_schema_cache
@@ -49,8 +49,8 @@ class WebSecurityTests(unittest.TestCase):
         self.state_dir = Path(self.tmp.name)
         reset_schema_cache()
         clear_config_cache()
-        with authmod._fails_lock:
-            authmod._fails.clear()
+        with throttle._fails_lock:
+            throttle._fails.clear()
 
         self.env_patch = mock.patch.dict(
             os.environ,
@@ -74,8 +74,8 @@ class WebSecurityTests(unittest.TestCase):
         self.env_patch.stop()
         clear_config_cache()
         reset_schema_cache()
-        with authmod._fails_lock:
-            authmod._fails.clear()
+        with throttle._fails_lock:
+            throttle._fails.clear()
         self.tmp.cleanup()
 
     def _setup_token(self) -> str:
@@ -139,7 +139,7 @@ class WebSecurityTests(unittest.TestCase):
         )
         self.assertEqual(status, 401)
         with Auth(self.cfg.state_db) as a:
-            row = a.audit_rows(action="auth.login", limit=1)["rows"][0]
+            row = a.audit.rows(action="auth.login", limit=1)["rows"][0]
             self.assertEqual(row["ip"], "203.0.113.55")
 
         # Untrusted peer: clear trusted_proxies so 127.0.0.1 is NOT trusted -> ignores XFF & XFP
@@ -416,7 +416,7 @@ class WebSecurityTests(unittest.TestCase):
         )
         self.assertEqual(st_qtok, 401)
 
-        for _ in range(authmod.LOCKOUT_AFTER):
+        for _ in range(throttle.LOCKOUT_AFTER):
             _http_req(
                 self.port,
                 "GET",
@@ -534,7 +534,7 @@ class WebSecurityTests(unittest.TestCase):
         self.assertEqual(who.client_ip, "172.18.0.5")
 
         # Nested secret redaction in audit body summary
-        summary = authmod.summarize_body({"nested": {"api_token": "secret123", "ok": 1}})
+        summary = audit.summarize_body({"nested": {"api_token": "secret123", "ok": 1}})
         self.assertNotIn("secret123", summary)
         self.assertIn("•••", summary)
 

@@ -13,7 +13,7 @@ from contextlib import closing
 from pathlib import Path
 from unittest import mock
 
-from huntarr import auth as auth_mod
+from huntarr import auth as auth_mod, throttle
 from huntarr.auth import Auth, AuthError
 from huntarr.db import reset_schema_cache
 
@@ -40,8 +40,8 @@ class _AuthCase(unittest.TestCase):
 
     @staticmethod
     def _clear_throttle() -> None:
-        with auth_mod._fails_lock:
-            auth_mod._fails.clear()
+        with throttle._fails_lock:
+            throttle._fails.clear()
 
     def _codes(self, fn, *args, **kwargs) -> int:
         try:
@@ -106,20 +106,20 @@ class ThrottleTests(_AuthCase):
             t.join(10)
         self.assertLessEqual(
             len(verifies),
-            auth_mod.LOCKOUT_AFTER,
-            f"SEC-2: {len(verifies)} concurrent guesses were verified (limit {auth_mod.LOCKOUT_AFTER})",
+            throttle.LOCKOUT_AFTER,
+            f"SEC-2: {len(verifies)} concurrent guesses were verified (limit {throttle.LOCKOUT_AFTER})",
         )
-        self.assertEqual(codes.count(401), auth_mod.LOCKOUT_AFTER)
-        self.assertEqual(codes.count(429), n_threads - auth_mod.LOCKOUT_AFTER)
+        self.assertEqual(codes.count(401), throttle.LOCKOUT_AFTER)
+        self.assertEqual(codes.count(429), n_threads - throttle.LOCKOUT_AFTER)
 
     def test_success_clears_the_user_bucket(self) -> None:
         """SEC-2: a correct password resets the per-user counter (behaviour kept)."""
         ip = "198.51.100.10"
         with Auth(self.db_path) as a:
-            for _ in range(auth_mod.LOCKOUT_AFTER - 1):
+            for _ in range(throttle.LOCKOUT_AFTER - 1):
                 self.assertEqual(self._codes(a.authenticate, "alice", "nope-nope", ip=ip), 401)
             self.assertEqual(self._codes(a.authenticate, "alice", "correct-horse-99", ip=ip), 200)
-            for _ in range(auth_mod.LOCKOUT_AFTER - 1):
+            for _ in range(throttle.LOCKOUT_AFTER - 1):
                 self.assertEqual(self._codes(a.authenticate, "alice", "nope-nope", ip=ip), 401)
             self.assertEqual(self._codes(a.authenticate, "alice", "correct-horse-99", ip=ip), 200)
 
@@ -131,10 +131,10 @@ class ThrottleTests(_AuthCase):
             monotonic=lambda: clock[0], time=time.time, sleep=time.sleep
         )
         ip = "198.51.100.12"
-        with mock.patch.object(auth_mod, "time", fake_time), Auth(self.db_path) as a:
-            for _ in range(auth_mod.LOCKOUT_AFTER - 1):
+        with mock.patch.object(throttle, "time", fake_time), Auth(self.db_path) as a:
+            for _ in range(throttle.LOCKOUT_AFTER - 1):
                 self.assertEqual(self._codes(a.authenticate, "alice", "nope-nope", ip=ip), 401)
-            clock[0] += auth_mod.LOCKOUT_SECONDS + 1
+            clock[0] += throttle.LOCKOUT_SECONDS + 1
             self.assertEqual(self._codes(a.authenticate, "alice", "nope-nope", ip=ip), 401)
             self.assertEqual(
                 self._codes(a.authenticate, "alice", "correct-horse-99", ip=ip),
@@ -144,7 +144,7 @@ class ThrottleTests(_AuthCase):
 
     def test_ipv6_clients_are_throttled_per_64(self) -> None:
         """SEC-2: one host rotating through its IPv6 /64 is still one client."""
-        with mock.patch.object(auth_mod, "IP_LOCKOUT_AFTER", 3), Auth(self.db_path) as a:
+        with mock.patch.object(throttle, "IP_LOCKOUT_AFTER", 3), Auth(self.db_path) as a:
             for i in range(3):
                 self._codes(a.authenticate, f"ghost{i}", "wrong-pass", ip=f"2001:db8:1:2::{i + 1:x}")
             self.assertEqual(
@@ -165,8 +165,8 @@ class ThrottleTests(_AuthCase):
         """SEC-2: a huge username cannot make a huge throttle key."""
         with Auth(self.db_path) as a:
             self._codes(a.authenticate, "u" * 100_000, "wrong-pass", ip="198.51.100.13")
-        with auth_mod._fails_lock:
-            longest = max(map(len, auth_mod._fails))
+        with throttle._fails_lock:
+            longest = max(map(len, throttle._fails))
         self.assertLessEqual(longest, 200, f"SEC-2: {longest}-character throttle key")
 
 
@@ -301,7 +301,7 @@ class HashLimitTests(_AuthCase):
                 )
             try:
                 with Auth(self.db_path) as a:
-                    for _ in range(auth_mod.LOCKOUT_AFTER + 2):
+                    for _ in range(throttle.LOCKOUT_AFTER + 2):
                         self.assertEqual(
                             self._codes(
                                 a.authenticate, "alice", "correct-horse-99", ip="198.51.100.11"

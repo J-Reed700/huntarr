@@ -36,7 +36,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import ParseResult, parse_qs, urlparse
 
-from huntarr import auth as authmod, domain, netaddr
+from huntarr import auth as authmod, domain, netaddr, throttle
+from huntarr.audit import summarize_body, target_of, write_refusal_tally
 from huntarr.auth import Auth, Perm, Principal
 from huntarr.config import HuntarrConfig
 from huntarr.web import framing, router
@@ -222,7 +223,8 @@ class _Handler(BaseHTTPRequestHandler):
         """Returns ``(principal, token_locked_out)``."""
         tok = self._token_supplied(method, path, query)
         if tok:
-            return authmod.verify_ui_token(ip, tok, cfg.ui_token)
+            matched, locked = throttle.verify_ui_token(ip, tok, cfg.ui_token)
+            return (authmod.token_principal() if matched else None), locked
         raw = cookies.get(authmod.SESSION_COOKIE, "") or cookies.get("hunter_session", "")
         if raw:
             return auth.principal_for_token(raw, ip=ip), False
@@ -247,7 +249,7 @@ class _Handler(BaseHTTPRequestHandler):
                 cfg, method, path, query, cookies, who.client_ip, auth
             )
             if tok_locked:
-                auth.note_refusal("ui-token 429")
+                auth.audit.note_refusal("ui-token 429")
                 return None, Ctx.error(429, "too many invalid token attempts")
             if method == "POST" and (
                 (user is not None and user.via == "cookie") or path in _CSRF_CHECKED_PUBLIC
@@ -256,9 +258,9 @@ class _Handler(BaseHTTPRequestHandler):
                 allow_absent = user is None and not has_cookie and path in _CSRF_CHECKED_PUBLIC
                 if not same_origin(self.headers, who, allow_absent=allow_absent):
                     if user is None:
-                        auth.note_refusal("cross-origin refused")
+                        auth.audit.note_refusal("cross-origin refused")
                     else:
-                        auth.audit(
+                        auth.audit.record(
                             user, action, target, "cross-origin refused", who.client_ip, ok=False
                         )
                     return user, Ctx.error(403, "cross-origin request refused")
@@ -269,7 +271,7 @@ class _Handler(BaseHTTPRequestHandler):
             if user is None:
                 return None, Ctx.json(401, {"error": "sign in required", "setup_required": False})
             if not user.can(perm.role):
-                auth.audit(user, action, target, f"needs {perm.role}", who.client_ip, ok=False)
+                auth.audit.record(user, action, target, f"needs {perm.role}", who.client_ip, ok=False)
                 return user, Ctx.error(
                     403,
                     f"this action needs the {perm.role} role (you are {user.role})",
@@ -453,16 +455,16 @@ class _Handler(BaseHTTPRequestHandler):
     def _audit_success(self, ctx: Ctx) -> None:
         try:
             with Auth(ctx.cfg.state_db, session_lifetime=ctx.cfg.session_lifetime) as auth:
-                auth.audit(
+                auth.audit.record(
                     ctx.user,
                     f"{ctx.method} {ctx.path}",
-                    authmod.target_of(ctx.body),
-                    authmod.summarize_body(ctx.body),
+                    target_of(ctx.body),
+                    summarize_body(ctx.body),
                     ctx.ip,
                     ok=True,
                 )
         except (sqlite3.Error, OSError):
-            # Auth.audit absorbs write failures; this is the store failing to
+            # AuditLog.record absorbs write failures; this is the store failing to
             # open. The action already happened: a 500 would invite a retry.
             log.exception("audit store unavailable for %s %s", ctx.method, ctx.path)
 
@@ -602,7 +604,7 @@ class _Server(ThreadingHTTPServer):
 
     def server_close(self) -> None:
         super().server_close()
-        authmod.write_refusal_tally(self._state_db)
+        write_refusal_tally(self._state_db)
 
     def handle_error(self, request, client_address) -> None:
         """A connection's unhandled error: a peer that reset or vanished
@@ -627,14 +629,14 @@ def _warn_about_weak_settings(cfg: HuntarrConfig) -> None:
             " (e.g. 172.18.0.0/16)",
             ", ".join(map(str, broad)),
         )
-    if cfg.ui_token and len(cfg.ui_token) < authmod.UI_TOKEN_MIN_LENGTH:
+    if cfg.ui_token and len(cfg.ui_token) < throttle.UI_TOKEN_MIN_LENGTH:
         log.warning(
             "HUNTARR_UI_TOKEN is %d characters; use at least %d random characters"
             " (e.g. the output of `openssl rand -hex 32`). Until then wrong tokens"
             " from all clients count toward one lockout, which also refuses the"
             " right one",
             len(cfg.ui_token),
-            authmod.UI_TOKEN_MIN_LENGTH,
+            throttle.UI_TOKEN_MIN_LENGTH,
         )
 
 

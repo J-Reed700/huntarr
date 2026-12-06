@@ -19,7 +19,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import auth as authmod
+from huntarr import auth as authmod, throttle
+from huntarr.audit import AuditLog
 from huntarr.auth import Auth
 from huntarr.config import HuntarrConfig, clear_config_cache
 from huntarr.db import reset_schema_cache
@@ -82,8 +83,8 @@ class _LiveServer(unittest.TestCase):
     def _reset() -> None:
         reset_schema_cache()
         clear_config_cache()
-        with authmod._fails_lock:
-            authmod._fails.clear()
+        with throttle._fails_lock:
+            throttle._fails.clear()
 
     def _start(self) -> int:
         self.server = start_ui(self.cfg, host="127.0.0.1", port=0)
@@ -311,14 +312,14 @@ class BodyAfterAuthTests(_WithUsers):
 class AuditFailureTests(_WithUsers):
     def test_success_audit_failure_returns_the_handler_response(self) -> None:
         """SEC-9: a failing audit write is logged and swallowed, never a 500."""
-        real_audit = Auth.audit
+        real_record = AuditLog.record
 
-        def flaky_audit(self_auth, user, action, *args, **kwargs):
+        def flaky_record(self_audit, user, action, *args, **kwargs):
             if action == "POST /api/apply":
                 raise sqlite3.OperationalError("database is locked")
-            return real_audit(self_auth, user, action, *args, **kwargs)
+            return real_record(self_audit, user, action, *args, **kwargs)
 
-        with mock.patch.object(Auth, "audit", flaky_audit):
+        with mock.patch.object(AuditLog, "record", flaky_record):
             st, _h, data = _http_req(
                 self.port,
                 "POST",
@@ -332,7 +333,7 @@ class AuditFailureTests(_WithUsers):
 
 
     def test_login_survives_a_failing_audit_table(self) -> None:
-        """SEC-9: Auth.audit is best-effort; a broken audit log cannot block sign-in."""
+        """SEC-9: the audit trail is best-effort; a broken audit log cannot block sign-in."""
         conn = sqlite3.connect(self.cfg.state_db)
         try:
             conn.execute(
@@ -342,7 +343,7 @@ class AuditFailureTests(_WithUsers):
             conn.commit()
         finally:
             conn.close()
-        with self.assertLogs("huntarr.auth", level="ERROR"):
+        with self.assertLogs("huntarr.audit", level="ERROR"):
             st, hdrs, data = _http_req(
                 self.port,
                 "POST",
@@ -365,8 +366,8 @@ class AuditFailureTests(_WithUsers):
 class UiTokenThrottleTests(_WithUsers):
     def test_concurrent_wrong_tokens_cannot_exceed_the_threshold(self) -> None:
         """SEC-2: a UI-token attempt is checked and charged in one atomic step
-        (A-09: auth.verify_ui_token), so concurrent guesses cannot overshoot."""
-        n = authmod.LOCKOUT_AFTER + 4
+        (A-09: throttle.verify_ui_token), so concurrent guesses cannot overshoot."""
+        n = throttle.LOCKOUT_AFTER + 4
         real_compare = authmod.hmac.compare_digest
         expected = self.cfg.ui_token.encode()
         lock = threading.Lock()
@@ -397,10 +398,10 @@ class UiTokenThrottleTests(_WithUsers):
         compared = state["compared"]
         self.assertLessEqual(
             compared,
-            authmod.LOCKOUT_AFTER,
-            f"SEC-2: {compared} concurrent token guesses were compared (limit {authmod.LOCKOUT_AFTER})",
+            throttle.LOCKOUT_AFTER,
+            f"SEC-2: {compared} concurrent token guesses were compared (limit {throttle.LOCKOUT_AFTER})",
         )
-        self.assertEqual(sorted(codes), [401] * authmod.LOCKOUT_AFTER + [429] * (n - authmod.LOCKOUT_AFTER))
+        self.assertEqual(sorted(codes), [401] * throttle.LOCKOUT_AFTER + [429] * (n - throttle.LOCKOUT_AFTER))
 
 
 class TransfersRawRoleTests(_WithUsers):
