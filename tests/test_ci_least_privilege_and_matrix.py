@@ -7,7 +7,7 @@ import tomllib
 import unittest
 
 import huntarr
-from tests.support.repo_files import read, top_level_block, workflow_jobs, workflow_texts
+from tests.support.repo_files import REPO_ROOT, read, top_level_block, workflow_jobs, workflow_texts
 
 _SUPPORTED_PYTHONS = ("3.11", "3.12", "3.13", "3.14")
 
@@ -70,6 +70,19 @@ class TestMatrixTests(unittest.TestCase):
                     runner[0], r"(?m)^        run: python -m unittest discover -s tests -t \. ",
                     "R3-2: run the suite as `python -m unittest discover -s tests -t .`",
                 )
+
+    def test_every_shell_script_is_shellchecked(self) -> None:
+        """R4-4: shellcheck gates the test job, over every script the image ships, as POSIX sh."""
+        scripts = sorted(p.relative_to(REPO_ROOT).as_posix() for p in (REPO_ROOT / "docker").glob("*.sh"))
+        self.assertTrue(scripts)
+        for name, jid, body in _test_jobs():
+            with self.subTest(workflow=name, job=jid):
+                lint = [s for s in _steps(body) if re.search(r"(?m)^        run: shellcheck ", s)]
+                self.assertEqual(len(lint), 1, "R4-4: the test job must run shellcheck")
+                self.assertNotRegex(lint[0], r"(?m)\|\||continue-on-error|^(?:        )?if:", "R4-4: a lint failure must fail the job")
+                self.assertRegex(lint[0], r"run: shellcheck -s sh ", "R4-4: check as POSIX sh, the image's /bin/sh")
+                for script in scripts:
+                    self.assertIn(f" {script}", lint[0], f"R4-4: {script} is not shellchecked")
 
     def test_node_is_installed_and_required_by_the_suite(self) -> None:
         for name, jid, body in _test_jobs():

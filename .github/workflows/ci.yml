@@ -34,6 +34,8 @@ jobs:
           node-version: lts/*
       - name: Install dependencies
         run: pip install -r requirements.txt
+      - name: Lint the container's shell scripts
+        run: shellcheck -s sh docker/entrypoint.sh docker/huntarr-cli.sh
       - name: Run test suite
         env:
           HUNTARR_REQUIRE_NODE: "1"
