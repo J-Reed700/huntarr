@@ -25,6 +25,12 @@ def jobs(ctx: Ctx):
     return ctx.json(200, {"jobs": rows, "running": j.running_count()})
 
 
+# What a finished job can be started again as: a script or huntarr job here
+# (rerun below), a beet command through the console's confirm. A library or
+# album job is one removal or grab, not a command to repeat.
+_RERUN_KINDS = frozenset({"script", "huntarr", "beet"})
+
+
 @get("/api/jobs/tail", role="operator")
 def tail(ctx: Ctx):
     res = common.jobs(ctx.cfg).tail(
@@ -32,6 +38,7 @@ def tail(ctx: Ctx):
     )
     if res is None:
         return ctx.error(404, "unknown job")
+    res["job"]["rerun"] = res["job"]["kind"] in _RERUN_KINDS
     return ctx.json(200, res)
 
 
