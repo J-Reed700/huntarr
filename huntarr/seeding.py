@@ -9,8 +9,9 @@ import logging
 import sqlite3
 import time
 
-from huntarr import db, domain, libquery
+from huntarr import blocklist, db, domain, libquery
 from huntarr.config import HuntarrConfig
+from huntarr.refusal import Refusal, Refused
 from huntarr.state import HuntarrState
 
 log = logging.getLogger("huntarr.pipeline")
@@ -172,11 +173,46 @@ def apply_play_weights(cfg: HuntarrConfig, state: HuntarrState) -> int:
     return state.bulk_set_priority(pairs)
 
 
+# The wants an operator can ask for on a library album.
+LIBRARY_WANT_KINDS = ("gapfill", "upgrade")
+
+
+def request_album(cfg: HuntarrConfig, album_id: int, kind: str, expected: int) -> dict:
+    """Turn a library album into a want: complete (gapfill) or upgrade.
+    *expected* is the track count the caller expects when beets has none.
+    Returns ``{"added": ...}`` and, when the album needs nothing, a detail."""
+    a = libquery.album(cfg, album_id)
+    if not a:
+        raise Refused(Refusal.NOT_FOUND, "unknown album")
+    if blocklist.is_blocked(a["artist"], cfg):
+        raise Refused(Refusal.CONFLICT, f"artist {a['artist']!r} is on the import blocklist")
+    total = a.get("tracktotal") or expected or None
+    if kind == "gapfill" and total and a["tracks"] >= total:
+        return {"added": False, "detail": "album is already complete"}
+    if kind == "upgrade" and (a.get("lossless_share") or 0) >= 1:
+        return {"added": False, "detail": "album is already lossless"}
+    key = f"{kind}:beets:{album_id}"
+    album = (key, a["artist"], a["album"], a.get("year") or 0, total)
+    with HuntarrState(cfg.state_db) as st, st.transaction():
+        # The program's album, and the user's own request: hunted while the program is
+        # paused, kept when it is cleared.
+        added = st.upsert_want(*album, kind, resurrect=True, cfg=cfg)
+        added = st.upsert_want(*album, "request", cfg=cfg) or added
+        if added:
+            st.set_priority(key, domain.PRIORITY_OPERATOR)
+            st.log_event(
+                "request", a["artist"], a["album"], f"{kind} from library via ui"
+            )
+    return {"added": bool(added)}
+
+
 __all__ = [
+    "LIBRARY_WANT_KINDS",
     "apply_play_weights",
     "auto_reseed",
     "gap_rows",
     "lossy_rows",
+    "request_album",
     "seed_gaps",
     "seed_upgrades",
 ]

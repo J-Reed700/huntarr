@@ -10,7 +10,7 @@ One container, four responsibilities, replacing Lidarr + soularr ×3:
 Strict 6-layer DAG architecture (enforced by tests/test_architecture.py):
     Layer 0  domain.py, ports.py, config.py, envparse.py, ui_settings.py,
              spotify_creds.py, storage.py, lock.py, matching.py,
-             proc_identity.py, pass_trigger.py, netaddr.py
+             proc_identity.py, pass_trigger.py, netaddr.py, refusal.py
     Layer 1  db.py, http_client.py, dockerctl.py, notify.py, proc_registry.py,
              ttl_cache.py, throttle.py, passwords.py
     Layer 2  repos/ (base, wants, sources, peers, artists, events, spotify, bundles), state.py,
@@ -19,14 +19,14 @@ Strict 6-layer DAG architecture (enforced by tests/test_architecture.py):
              libquery_tracks.py, libquery_facets.py, libquery_hygiene.py,
              libquery_ops.py, libquery_stats.py, libquery.py,
              helpers/library_remove.py, removal_helper.py, removal_plan.py,
-             removal_runs.py, blocklist_admin.py
+             removal_runs.py, blocklist_admin.py, library_catalogue.py
     Layer 3  slskd_client.py, prowlarr.py, spotify.py, spgql.py, mb.py,
              listenbrainz.py, subsonic.py, ytmusic_errors.py, ytmusic_cookies.py,
              ytdlp.py, ytmusic_account.py, ytmusic_search.py, ytmusic_download.py
     Layer 4  spsync.py, playlist_sync.py, seeding.py, reconcile.py, hunting.py,
              pipeline.py, beetcmd.py, beets_watcher.py, beets_quarantine.py,
              beets_scripts.py, beetsops.py, jobs.py, job_finalizers.py, removal_saga.py,
-             downloads.py, recovery.py, count_backfill.py
+             beet_actions.py, downloads.py, recovery.py, count_backfill.py
     Layer 5  __main__.py, cli.py, scheduler.py,
              web/ (context, router, cookies, common, server, framing,
              admission, identity, routes/*)
@@ -50,6 +50,7 @@ LAYER_MAP: dict[str, int] = {
     "huntarr.proc_identity": 0,
     "huntarr.pass_trigger": 0,
     "huntarr.netaddr": 0,
+    "huntarr.refusal": 0,
     # Layer 1 — infrastructure (DB, HTTP, Docker, notify, process/cache primitives)
     "huntarr.db": 1,
     "huntarr.http_client": 1,
@@ -89,6 +90,7 @@ LAYER_MAP: dict[str, int] = {
     "huntarr.removal_plan": 2,
     "huntarr.removal_runs": 2,
     "huntarr.blocklist_admin": 2,
+    "huntarr.library_catalogue": 2,
     # Layer 3 — external service clients (zero state/library orchestration)
     "huntarr.slskd_client": 3,
     "huntarr.prowlarr": 3,
@@ -118,6 +120,7 @@ LAYER_MAP: dict[str, int] = {
     "huntarr.jobs": 4,
     "huntarr.job_finalizers": 4,
     "huntarr.removal_saga": 4,
+    "huntarr.beet_actions": 4,
     "huntarr.downloads": 4,
     "huntarr.recovery": 4,
     "huntarr.count_backfill": 4,

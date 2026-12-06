@@ -3,7 +3,8 @@
 ``blocklist`` reads the list and writes the native one; this module edits
 whichever list is live — natively in ``/state``, or through
 ``blocklist_ctl.py`` in the beets container when an external automation
-directory is mounted — and parks the open wants of newly blocked artists.
+directory is mounted — parks the open wants of newly blocked artists, and
+records an operator's edit in the event feed.
 
 Layer 2.
 """
@@ -107,4 +108,30 @@ def park_wants(cfg: HuntarrConfig, names: list[str]) -> int:
         return st.drop_wants_for_blocked(norm_keys)
 
 
-__all__ = ["edit", "park_wants", "view"]
+def apply_edit(cfg: HuntarrConfig, *, add: list[str], remove: list[str], by: str) -> dict:
+    """An operator's edit: change the list, park the wants of the artists it
+    blocks and log who blocked or unblocked whom. A failed edit is returned
+    as is (``ok`` false) and does nothing else."""
+    res = edit(cfg, DockerClient(cfg.docker_sock), add=add, remove=remove)
+    if not res.get("ok"):
+        return res
+    res["wants_parked"] = park_wants(cfg, res.get("added", []))
+    with HuntarrState(cfg.state_db) as st:
+        for n in res.get("added", []):
+            st.log_event(
+                "blocked",
+                n,
+                "",
+                f"added to the import blocklist by {by}",
+            )
+        for n in res.get("removed", []):
+            st.log_event(
+                "unblocked",
+                n,
+                "",
+                f"removed from the import blocklist by {by}",
+            )
+    return res
+
+
+__all__ = ["apply_edit", "edit", "park_wants", "view"]

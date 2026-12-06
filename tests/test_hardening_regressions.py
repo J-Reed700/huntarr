@@ -16,6 +16,7 @@ from unittest import mock
 from huntarr import (
     audit,
     auth,
+    beet_actions,
     beetcmd,
     beetsops,
     blocklist,
@@ -35,7 +36,6 @@ from huntarr import (
 )
 from huntarr.web import common, start_ui
 from huntarr.web.routes import beets as beets_routes
-from huntarr.web.routes import library as library_routes
 from tests.library_fixture import FakeJobs
 from tests.support.bundles import seed_bundles
 from tests.support.mountinfo import ROOT_ONLY_MOUNTINFO, hermetic_from_env
@@ -703,7 +703,7 @@ class WebSecurityAndRoutesRegressions(unittest.TestCase):
             captured_argv.append(list(argv))
             return {"ok": True, "job": {"id": "j_trk", "status": "running"}}
 
-        with mock.patch.object(library_routes, "DockerClient", return_value=fake_docker):
+        with mock.patch.object(beet_actions, "DockerClient", return_value=fake_docker):
             with mock.patch("huntarr.web.common.jobs") as m_jobs:
                 m_jobs.return_value.start_beets.side_effect = fake_start_beets
                 st, _, raw = _http(

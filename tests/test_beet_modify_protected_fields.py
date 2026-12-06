@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import beetcmd
+from huntarr import beet_actions, beetcmd
 from huntarr.audit import RefusalTally
 from huntarr.auth import Principal
 from huntarr.throttle import Throttle
@@ -54,7 +54,7 @@ class ModifyRoutesRejectProtectedFieldsTests(unittest.TestCase):
         for p in (
             mock.patch("huntarr.web.common.jobs", return_value=self.jobs),
             mock.patch("huntarr.beetsops.guard_mutation", return_value=None),
-            mock.patch.object(library_routes, "DockerClient"),
+            mock.patch.object(beet_actions, "DockerClient"),
             mock.patch.object(beets_routes, "DockerClient"),
         ):
             p.start()
