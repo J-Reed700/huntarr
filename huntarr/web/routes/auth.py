@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from huntarr import auth as authmod
 from huntarr.audit import summarize_body
-from huntarr.auth import AuthError
+from huntarr.passwords import AuthError
 from huntarr.web import common, cookies
 from huntarr.web.router import get, post
 from huntarr.web.context import Ctx

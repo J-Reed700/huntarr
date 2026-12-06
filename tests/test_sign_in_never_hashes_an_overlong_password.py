@@ -11,7 +11,7 @@ import hashlib
 import unittest
 from unittest import mock
 
-from huntarr import auth, throttle
+from huntarr import passwords, throttle
 
 
 class OverlongPasswordTest(unittest.TestCase):
@@ -24,25 +24,25 @@ class OverlongPasswordTest(unittest.TestCase):
             seen.append(len(password))
             return hashlib.sha256(password + salt).digest()
 
-        patch = mock.patch("huntarr.auth.hashlib.scrypt", side_effect=scrypt)
+        patch = mock.patch("huntarr.passwords.hashlib.scrypt", side_effect=scrypt)
         patch.start()
         self.addCleanup(patch.stop)
-        self.stored = auth.hash_password("correct-horse-99")
+        self.stored = passwords.hash_password("correct-horse-99")
         seen.clear()
 
     def test_an_overlong_password_is_refused_unhashed(self) -> None:
-        self.assertFalse(auth._verify_attempt(self.throttle, "10.9.0.1", "alice", "x" * (1 << 20), self.stored))
+        self.assertFalse(passwords.verify_attempt(self.throttle, "10.9.0.1", "alice", "x" * (1 << 20), self.stored))
         self.assertEqual(self.seen, [], "an over-long password was hashed")
 
     def test_it_still_counts_as_a_failure(self) -> None:
         for _ in range(throttle.LOCKOUT_AFTER):
-            auth._verify_attempt(self.throttle, "10.9.0.1", "alice", "x" * 300, self.stored)
-        with self.assertRaises(auth.AuthError) as locked:
-            auth._verify_attempt(self.throttle, "10.9.0.1", "alice", "correct-horse-99", self.stored)
+            passwords.verify_attempt(self.throttle, "10.9.0.1", "alice", "x" * 300, self.stored)
+        with self.assertRaises(passwords.AuthError) as locked:
+            passwords.verify_attempt(self.throttle, "10.9.0.1", "alice", "correct-horse-99", self.stored)
         self.assertEqual(locked.exception.code, 429)
 
     def test_a_password_at_the_limit_is_still_checked(self) -> None:
-        self.assertFalse(auth._verify_attempt(self.throttle, "10.9.0.1", "alice", "y" * 256, self.stored))
+        self.assertFalse(passwords.verify_attempt(self.throttle, "10.9.0.1", "alice", "y" * 256, self.stored))
         self.assertEqual(self.seen, [256])
 
 

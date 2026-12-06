@@ -12,9 +12,10 @@ from pathlib import Path
 from unittest import mock
 
 from huntarr import cli
-from huntarr.auth import Auth, verify_password
+from huntarr.auth import Auth
 from huntarr.config import clear_config_cache
 from huntarr.db import reset_schema_cache
+from huntarr.passwords import verify_password
 
 
 class _Stdin(io.StringIO):

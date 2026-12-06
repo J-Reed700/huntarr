@@ -12,6 +12,7 @@ from pathlib import Path
 from unittest import mock
 
 from huntarr import auth as authmod
+from huntarr import passwords
 from huntarr.auth import Auth
 from huntarr.db import reset_schema_cache
 from huntarr.throttle import Throttle
@@ -74,7 +75,7 @@ class SetupTokenIssueTests(_LiveServer):
 
 def _scrypt_hash(password: str, n: int, r: int, p: int) -> str:
     salt = os.urandom(16)
-    digest = authmod._scrypt(password, salt, n, r, p)
+    digest = passwords._scrypt(password, salt, n, r, p)
     b64 = lambda b: base64.b64encode(b).decode()
     return f"scrypt${n}${r}${p}${b64(salt)}${b64(digest)}"
 
@@ -82,7 +83,7 @@ def _scrypt_hash(password: str, n: int, r: int, p: int) -> str:
 class RehashPolicyTests(unittest.TestCase):
     def test_only_weaker_or_foreign_hashes_need_a_rehash(self) -> None:
         """A-24: needs_rehash is true only for a weaker parameter or a non-scrypt hash."""
-        n, r, p = authmod._SCRYPT_N, authmod._SCRYPT_R, authmod._SCRYPT_P
+        n, r, p = passwords._SCRYPT_N, passwords._SCRYPT_R, passwords._SCRYPT_P
         tail = "c2FsdA==$ZGlnZXN0"
         for stored, expected in (
             (f"scrypt${n}${r}${p}${tail}", False),
@@ -97,7 +98,7 @@ class RehashPolicyTests(unittest.TestCase):
         ):
             with self.subTest(stored=stored):
                 self.assertIs(
-                    authmod.needs_rehash(stored), expected, f"A-24: needs_rehash({stored!r})"
+                    passwords.needs_rehash(stored), expected, f"A-24: needs_rehash({stored!r})"
                 )
 
     def test_login_never_downgrades_a_stronger_hash(self) -> None:
@@ -110,7 +111,7 @@ class RehashPolicyTests(unittest.TestCase):
         with mock.patch.object(authmod, "FAIL_DELAY", 0), Auth(db) as a:
             a.create_first_admin("alice", "correct-horse-99")
             stronger = _scrypt_hash(
-                "correct-horse-99", authmod._SCRYPT_N, authmod._SCRYPT_R, authmod._SCRYPT_P + 1
+                "correct-horse-99", passwords._SCRYPT_N, passwords._SCRYPT_R, passwords._SCRYPT_P + 1
             )
             a._conn.execute("UPDATE users SET pw=? WHERE username='alice'", (stronger,))
             a._conn.commit()
