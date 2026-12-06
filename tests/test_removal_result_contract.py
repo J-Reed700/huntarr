@@ -70,7 +70,7 @@ class RemovalResultContractTests(unittest.TestCase):
                              "m7: a run's entries carry keys the helper never names")
 
     # the top-level keys of every manifest.json on disk, in the order written
-    MANIFEST_KEYS = ["id", "ts", "job_id", "requested_by", "reason", "targets", "plan", "undone_ts", "result"]
+    MANIFEST_KEYS = ("id", "ts", "job_id", "requested_by", "reason", "targets", "plan", "undone_ts", "result")
 
     def test_a_removal_writes_its_manifest_under_the_keys_it_always_had(self) -> None:
         """B2-1: the manifest's keys are named once, in Manifest; the file
@@ -79,7 +79,7 @@ class RemovalResultContractTests(unittest.TestCase):
 
         written = json.loads(self.lib.manifest().read_text())
 
-        self.assertEqual(list(written), self.MANIFEST_KEYS)
+        self.assertEqual(tuple(written), self.MANIFEST_KEYS)
         self.assertEqual({v for k, v in vars(library_remove.Manifest).items() if k.isupper()},
                          set(self.MANIFEST_KEYS))
         self.assertEqual(list(written["targets"]), ["artists", "album_ids", "item_ids"])
