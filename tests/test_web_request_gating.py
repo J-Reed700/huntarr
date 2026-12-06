@@ -86,8 +86,6 @@ class _LiveServer(unittest.TestCase):
     def _reset() -> None:
         reset_schema_cache()
         clear_config_cache()
-        with throttle._fails_lock:
-            throttle._fails.clear()
 
     def _start(self) -> int:
         self.server = start_ui(HuntarrConfig.from_env, host="127.0.0.1", port=0)
@@ -366,7 +364,7 @@ class AuditFailureTests(_WithUsers):
 class UiTokenThrottleTests(_WithUsers):
     def test_concurrent_wrong_tokens_cannot_exceed_the_threshold(self) -> None:
         """SEC-2, A-29: a UI-token attempt is checked, compared and charged in
-        one atomic step (A-09: throttle.verify_ui_token), so concurrent guesses
+        one atomic step (A-09: Throttle.verify_ui_token), so concurrent guesses
         cannot overshoot. Each comparison waits (up to 0.3 s) for every guess
         to reach one: atomic, they arrive one at a time and the lock stops all
         past the limit; with the check apart from the charge, all n arrive."""

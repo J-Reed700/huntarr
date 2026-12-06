@@ -50,8 +50,6 @@ class WebSecurityTests(unittest.TestCase):
         self.state_dir = Path(self.tmp.name)
         reset_schema_cache()
         clear_config_cache()
-        with throttle._fails_lock:
-            throttle._fails.clear()
 
         self.env_patch = mock.patch.dict(
             os.environ,
@@ -75,8 +73,6 @@ class WebSecurityTests(unittest.TestCase):
         self.env_patch.stop()
         clear_config_cache()
         reset_schema_cache()
-        with throttle._fails_lock:
-            throttle._fails.clear()
         self.tmp.cleanup()
 
     def _setup_token(self) -> str:

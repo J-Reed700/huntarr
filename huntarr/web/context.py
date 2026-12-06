@@ -11,6 +11,7 @@ from urllib.parse import quote
 from huntarr.audit import AuditLog, open_audit_log
 from huntarr.auth import Auth, Principal
 from huntarr.config import FALSE_WORDS, TRUE_WORDS, HuntarrConfig
+from huntarr.throttle import Throttle
 
 
 class Response:
@@ -143,6 +144,11 @@ class Ctx:
     @property
     def username(self) -> str:
         return self.user.username if self.user else "anonymous"
+
+    @property
+    def throttle(self) -> Throttle:
+        """The server's brute-force throttle, for checking a password."""
+        return self.handler.server.throttle
 
     def auth(self) -> Auth:
         return Auth(self.cfg.state_db, session_lifetime=self.cfg.session_lifetime)

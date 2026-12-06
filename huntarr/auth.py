@@ -19,8 +19,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from huntarr import domain, throttle
+from huntarr import domain
 from huntarr.db import open_huntarr_db
+from huntarr.throttle import Throttle
 
 log = logging.getLogger("huntarr.auth")
 
@@ -177,8 +178,10 @@ def check_username(username: str) -> str:
     return u
 
 
-def _verify_attempt(ip: str, subject: str, password: str, stored: str | None) -> bool:
-    """Verify *password* (dummy hash if *stored* is None) under the throttle.
+def _verify_attempt(
+    throttle: Throttle, ip: str, subject: str, password: str, stored: str | None
+) -> bool:
+    """Verify *password* (dummy hash if *stored* is None) under *throttle*.
 
     The reserved charge stands as the failure unless the caller settles a
     success with ``throttle.attempt_succeeded``; only an attempt that reaches
@@ -523,13 +526,14 @@ class Auth:
         new: str,
         keep_session: str,
         *,
+        throttle: Throttle,
         ip: str = "",
     ) -> None:
         subject = f"__pw__:{user_id}"
         r = self._conn.execute(
             "SELECT pw FROM users WHERE id=?", (user_id,)
         ).fetchone()
-        pw_ok = _verify_attempt(ip, subject, current or "", r["pw"] if r else None)
+        pw_ok = _verify_attempt(throttle, ip, subject, current or "", r["pw"] if r else None)
         if not r or not pw_ok:
             time.sleep(FAIL_DELAY)
             raise AuthError("current password is wrong", 403)
@@ -545,6 +549,7 @@ class Auth:
         username: str,
         password: str,
         *,
+        throttle: Throttle,
         ip: str = "",
         ua: str = "",
         remember: bool = False,
@@ -554,7 +559,7 @@ class Auth:
         r = self._conn.execute(
             "SELECT * FROM users WHERE username=?", (username,)
         ).fetchone()
-        pw_ok = _verify_attempt(ip, username, password or "", r["pw"] if r else None)
+        pw_ok = _verify_attempt(throttle, ip, username, password or "", r["pw"] if r else None)
         if not r or not pw_ok or r["disabled"]:
             time.sleep(FAIL_DELAY)
             raise AuthError("invalid credentials", 401)
