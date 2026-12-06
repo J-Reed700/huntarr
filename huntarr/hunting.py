@@ -4,7 +4,6 @@ Layer 4 — searches candidates, ranks them, and enqueues/downloads matches.
 """
 from __future__ import annotations
 
-import enum
 import logging
 import os
 import time
@@ -16,6 +15,7 @@ from huntarr.config import HuntarrConfig
 from huntarr.ports import IndexerClient, TransferClient
 from huntarr.prowlarr import ProwlarrError, rank as rank_releases
 from huntarr.reconcile import _backoff
+from huntarr.refusal import Refusal, Refused
 from huntarr.slskd_client import Candidate, SlskdError, lossless_folder, rank_candidates
 from huntarr.state import HuntarrState, Want
 
@@ -139,22 +139,6 @@ def search_on_demand(
     return OnDemandSearch(search, tried)
 
 
-class GrabRefusal(enum.Enum):
-    UNKNOWN_WANT = "unknown_want"
-    NEEDS_LOSSLESS = "needs_lossless"     # a lossless-only want, offered a lossy folder
-    ALREADY_GRABBED = "already_grabbed"   # Retry releases the claim first
-    CHANGED = "changed"                   # the want changed since it was read
-
-
-class GrabRefused(Exception):
-    """An on-demand grab that was not sent, and why; ``want`` as it was read."""
-
-    def __init__(self, refusal: GrabRefusal, want: Want | None = None) -> None:
-        super().__init__(refusal.value)
-        self.refusal = refusal
-        self.want = want
-
-
 def grab_on_demand(
     cfg: HuntarrConfig,
     state: HuntarrState,
@@ -166,17 +150,18 @@ def grab_on_demand(
     """The user's grab of ``files`` from ``username``/``dir_`` for a want in any status
     but grabbed: claimed from the status it is in, sent, and recorded. A grab of a
     dropped, exhausted or finished want re-requests it (``claim_held``). Raises
-    ``GrabRefused`` without sending, and ``SlskdError`` when the send fails, the
+    ``Refused`` without sending, and ``SlskdError`` when the send fails, the
     claim handed back."""
     want = state.get_want(want_id)
     if want is None:
-        raise GrabRefused(GrabRefusal.UNKNOWN_WANT)
+        raise Refused(Refusal.NOT_FOUND, "unknown want")
     if want.lossless_only and not lossless_folder(files):
-        raise GrabRefused(GrabRefusal.NEEDS_LOSSLESS, want)
-    if want.status == "grabbed":
-        raise GrabRefused(GrabRefusal.ALREADY_GRABBED, want)
+        raise Refused(Refusal.INVALID, "a lossless upgrade takes only a lossless copy")
+    if want.status == "grabbed":  # Retry releases the claim first
+        raise Refused(Refusal.CONFLICT,
+                      f"already grabbed from {want.grabbed_username} — Retry to release it first")
     if not state.claim_grab(want_id, username, dir_, from_statuses=(want.status,)):
-        raise GrabRefused(GrabRefusal.CHANGED, want)
+        raise Refused(Refusal.CONFLICT, "want changed meanwhile — reload and try again")
     with (
         state.claim_held(want_id, username, dir_, to_status=want.status),
         slskd_client.SlskdClient(cfg.slskd_url, cfg.slskd_api_key, cfg=cfg) as slskd,
@@ -722,8 +707,6 @@ def hunt(
 
 
 __all__ = [
-    "GrabRefusal",
-    "GrabRefused",
     "OnDemandSearch",
     "_prowlarr_fallback",
     "_ytmusic_fallback",
