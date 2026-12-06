@@ -678,7 +678,7 @@ def run_sync_job(
                     cfg.spotify_client_id,
                     cfg.spotify_client_secret,
                     cfg.token_file,
-                    proxy=cfg.spotify_proxy,
+                    cfg=cfg,
                 ) as spotify:
                     job = ensure_job(state, scope, playlist_id)
                     return continue_sync(

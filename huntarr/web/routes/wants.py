@@ -356,7 +356,7 @@ def candidates(ctx: Ctx):
     from huntarr.hunting import find_candidates
     from huntarr.slskd_client import SlskdClient, candidate_to_dict
 
-    with SlskdClient(cfg.slskd_url, cfg.slskd_api_key) as slskd:
+    with SlskdClient(cfg.slskd_url, cfg.slskd_api_key, cfg=cfg) as slskd:
         search = find_candidates(
             cfg,
             slskd,
@@ -409,7 +409,7 @@ def grab(ctx: Ctx):
         try:
             with (
                 st.claim_held(want_id, username, dir_, to_status=w.status),
-                SlskdClient(cfg.slskd_url, cfg.slskd_api_key) as slskd,
+                SlskdClient(cfg.slskd_url, cfg.slskd_api_key, cfg=cfg) as slskd,
             ):
                 slskd.enqueue(username, files)
         except SlskdError as exc:
@@ -473,7 +473,7 @@ def resolve_url(ctx: Ctx, ask_for_pass: common.PassAsker):
                         cfg.spotify_client_id,
                         cfg.spotify_client_secret,
                         cfg.token_file,
-                        proxy=cfg.spotify_proxy,
+                        cfg=cfg,
                     ) as client:
                         pl = client.playlist_info(sp_id)
                     with common.state(cfg) as st:
@@ -515,7 +515,7 @@ def resolve_url(ctx: Ctx, ask_for_pass: common.PassAsker):
                 cfg.spotify_client_id,
                 cfg.spotify_client_secret,
                 cfg.token_file,
-                proxy=cfg.spotify_proxy,
+                cfg=cfg,
             ) as client:
                 sp_album = (
                     client.album(sp_id)

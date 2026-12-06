@@ -262,7 +262,7 @@ def create_navidrome_playlist(
         owned_pls = _load_owned_playlists(st)
 
     try:
-        with SubsonicClient(cfg.navidrome_url, cfg.navidrome_user, cfg.navidrome_pass) as sub:
+        with SubsonicClient(cfg.navidrome_url, cfg.navidrome_user, cfg.navidrome_pass, cfg=cfg) as sub:
             existing_multi = sub.playlists_multi()
             existing_id, conflict = _resolve_owned_playlist(
                 clean_name, existing_multi, owned_pls, overwrite=overwrite

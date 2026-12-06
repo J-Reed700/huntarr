@@ -16,6 +16,7 @@ from huntarr.slskd_client import (
     _avg_bitrate,
     rank_candidates,
 )
+from tests.support.clients import client_cfg
 
 
 def _resp(status: int = 200, json_data=None, text: str = "", headers: dict | None = None):
@@ -32,7 +33,7 @@ def _resp(status: int = 200, json_data=None, text: str = "", headers: dict | Non
 
 class TestSlskdClient(unittest.TestCase):
     def test_context_manager_ua_and_error_wrapping(self) -> None:
-        with SlskdClient("http://slskd:5030", "secret-key") as client:
+        with SlskdClient("http://slskd:5030", "secret-key", cfg=client_cfg()) as client:
             self.assertIn(__version__, client._http.headers["User-Agent"])
             with patch.object(
                 client._http,
@@ -44,7 +45,7 @@ class TestSlskdClient(unittest.TestCase):
                 self.assertEqual(ctx.exception.status, 502)
 
     def test_enqueue_url_quotes_username_and_validates(self) -> None:
-        client = SlskdClient("http://slskd:5030", "k")
+        client = SlskdClient("http://slskd:5030", "k", cfg=client_cfg())
         try:
             with self.assertRaises(SlskdError):
                 client.enqueue("user", [])
@@ -62,7 +63,7 @@ class TestSlskdClient(unittest.TestCase):
             client.close()
 
     def test_cancel_dir_normalizes_slashes_quotes_and_skips_empty_id(self) -> None:
-        client = SlskdClient("http://slskd:5030", "k")
+        client = SlskdClient("http://slskd:5030", "k", cfg=client_cfg())
         downloads_payload = [
             {
                 "username": "peer/one",
@@ -90,7 +91,7 @@ class TestSlskdClient(unittest.TestCase):
             client.close()
 
     def test_search_sends_timeout_survives_poll_hiccup_and_cleans_up(self) -> None:
-        client = SlskdClient("http://slskd:5030", "k")
+        client = SlskdClient("http://slskd:5030", "k", cfg=client_cfg())
         calls: list[tuple[str, str]] = []
 
         def fake_req_json(method, path, **kw):
@@ -118,7 +119,7 @@ class TestSlskdClient(unittest.TestCase):
             client.close()
 
     def test_download_states_normalizes_and_reports_terminal_states(self) -> None:
-        client = SlskdClient("http://slskd:5030", "k")
+        client = SlskdClient("http://slskd:5030", "k", cfg=client_cfg())
         payload = [
             {
                 "username": "p1",
@@ -291,7 +292,7 @@ class TestSlskdClient(unittest.TestCase):
 
 class TestProwlarr(unittest.TestCase):
     def test_client_context_and_error_wrapping(self) -> None:
-        with ProwlarrClient("http://prowlarr:9696", "api-key") as client:
+        with ProwlarrClient("http://prowlarr:9696", "api-key", cfg=client_cfg()) as client:
             with patch.object(
                 client._http, "get_json", side_effect=HttpError("timeout")
             ):

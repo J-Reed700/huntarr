@@ -108,8 +108,7 @@ class PortabilityTests(unittest.TestCase):
         self.assertEqual(beetsops.load_schedule(cfg), [])
 
         # Generic User-Agent with no personal/server branding
-        with mock.patch.dict(os.environ, {}, clear=True):
-            ua = http_client.default_user_agent()
+        ua = http_client.default_user_agent(cfg)
         self.assertTrue(ua.startswith(f"Huntarr-huntarr/{huntarr.__version__}"))
         self.assertNotIn("TheGallows", ua)
 

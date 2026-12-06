@@ -1,5 +1,6 @@
 """Shared HTTP client infrastructure — typed errors, Retry-After parsing,
-consistent User-Agent, and context-managed paced HttpSession.
+consistent User-Agent, context-managed paced HttpSession, and the one
+redaction of URLs in error text, child output and log records.
 
 Layer 1 — imports stdlib, requests (and the urllib3 it is built on),
 huntarr.__version__.
@@ -9,6 +10,7 @@ from __future__ import annotations
 import email.utils
 import fcntl
 import ipaddress
+import logging
 import math
 import os
 import re
@@ -19,7 +21,7 @@ from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
-from urllib.parse import SplitResult, urlsplit
+from urllib.parse import SplitResult, quote, unquote, urlsplit
 
 import requests
 from urllib3.exceptions import LocationValueError
@@ -32,6 +34,12 @@ _URL_IN_TEXT_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9+.-]*://[^\s'\"<>]*[^\s'\"<>:
 _SCHEME_RE = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*)://")
 _HOST_LABEL_RE = re.compile(r"[a-z0-9_](?:[a-z0-9_-]*[a-z0-9_])?")  # hostname: lowercased
 _URLLIB3_TARGET_RE = re.compile(r"(\burl: )\S+")
+# A request target as urllib3 quotes it without a proxy ("/rest/ping.view?u=…"):
+# a "/" that starts a word, which a "//" or a redacted URL's "/…" never does.
+_REQUEST_TARGET_RE = re.compile(r"(?<![\w/:.~-])/[^\s'\"<>]*")
+# A known URL's password shorter than this is hidden only where it sits in a
+# URL, since on its own it matches too much other text.
+_MIN_BARE_PASSWORD_LEN = 6
 # Failures whose text is about the proxy rather than the target: a proxy URL
 # urllib3 cannot parse (InvalidURL, which a target URL that fails to parse
 # raises too) and a proxy it cannot use (ProxyError, which wraps urllib3's).
@@ -128,6 +136,61 @@ def redact_text(text: str) -> str:
     return _URLLIB3_TARGET_RE.sub(r"\1…", text)
 
 
+def redact_known_url(text: str, url: str) -> str:
+    """*text* with *url*, a configured URL that may embed credentials (a
+    proxy), hidden wherever it appears, and the rest kept as it is: for a
+    child process's output, which is parsed and shown. The URL itself is
+    reduced by :func:`redact_url`. Its password, plain or %-encoded, becomes
+    ``<redacted>`` where it sits in a URL (``:<password>@``), and on its own
+    too once it is ``_MIN_BARE_PASSWORD_LEN`` characters or more; a shorter
+    one would hide every word that happens to contain it."""
+    if not url:
+        return text
+    hidden = {url: redact_url(url)}
+    try:
+        password = urlsplit(url).password
+    except ValueError:
+        password = None
+    if password:
+        plain = unquote(password)
+        for form in (password, plain, quote(plain), quote(plain, safe="")):
+            hidden.setdefault(f":{form}@", ":<redacted>@")
+            if len(plain) >= _MIN_BARE_PASSWORD_LEN:
+                hidden.setdefault(form, "<redacted>")
+    for secret in sorted(hidden, key=len, reverse=True):
+        text = text.replace(secret, hidden[secret])
+    return text
+
+
+class RedactingLogFilter(logging.Filter):
+    """Reduces the URLs in every record a handler emits, as error text is.
+
+    The message, with its arguments applied, and the traceback text go
+    through :func:`redact_text`. urllib3 also quotes a request's bare target
+    (``/rest/ping.view?u=…&t=…&s=…``) where no proxy is in between, so a
+    urllib3 message has those reduced to ``/…`` too; nothing else is, as a
+    file path looks the same. Attach it to handlers: a logger's own filters
+    never see the records its children pass up."""
+
+    _tracebacks = logging.Formatter()
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            message = record.getMessage()
+        except Exception:
+            return True  # a bad format: the handler reports it as it emits
+        redacted = redact_text(message)
+        if record.name.partition(".")[0] == "urllib3":
+            redacted = _REQUEST_TARGET_RE.sub("/…", redacted)
+        if redacted != message:
+            record.msg, record.args = redacted, None
+        if record.exc_info and not record.exc_text:
+            record.exc_text = self._tracebacks.formatException(record.exc_info)
+        if record.exc_text:
+            record.exc_text = redact_text(record.exc_text)
+        return True
+
+
 class HttpError(RuntimeError):
     """HTTP transport or status error with optional status & Retry-After.
 
@@ -195,21 +258,14 @@ def parse_retry_after(
     return min(max(0.0, delay), cap)
 
 
-def default_user_agent(cfg: Any = None, component: str = "huntarr") -> str:
-    """Build a standard User-Agent using ``cfg.app_name`` (or ``HUNTARR_APP_NAME``)
-    and ``huntarr.__version__`` plus optional operator contact from
-    ``cfg.user_agent_contact`` (no hardcoded PII)."""
-    from huntarr.domain import env_get
-
-    app_cfg = (getattr(cfg, "app_name", "") or "").strip() if cfg is not None else ""
-    app = app_cfg or (env_get("HUNTARR_APP_NAME") or "").strip() or "Huntarr"
+def default_user_agent(cfg: Any, component: str = "huntarr") -> str:
+    """The User-Agent ``<cfg.app_name>-<component>/<version>``, with the
+    operator's ``cfg.user_agent_contact`` after it when one is set (no
+    hardcoded PII)."""
+    app = (cfg.app_name or "").strip() or "Huntarr"
     comp = (component or "huntarr").strip()
     base = f"{app}-{comp}/{__version__}"
-    contact = (
-        (getattr(cfg, "user_agent_contact", "") or "").strip()
-        if cfg is not None
-        else ""
-    ) or (env_get("HUNTARR_USER_AGENT_CONTACT") or "").strip()
+    contact = (cfg.user_agent_contact or "").strip()
     return f"{base} ({contact})" if contact else base
 
 
@@ -309,10 +365,10 @@ class PoliteClient:
         self.limiter = RateLimiter(min_interval)
         self._local = threading.local()
 
-    def user_agent(self, cfg: Any = None) -> str:
+    def user_agent(self, cfg: Any) -> str:
         return default_user_agent(cfg, component=self._component)
 
-    def session(self, cfg: Any = None) -> HttpSession:
+    def session(self, cfg: Any) -> HttpSession:
         ua = self.user_agent(cfg)
         sess: HttpSession | None = getattr(self._local, "http", None)
         if sess is None:
@@ -332,7 +388,7 @@ class HttpSession:
         self,
         *,
         timeout: float = 30.0,
-        user_agent: str | None = None,
+        user_agent: str,
         headers: dict[str, str] | None = None,
         proxy: str | None = None,
         min_interval: float = 0.0,
@@ -343,7 +399,7 @@ class HttpSession:
         self._min_interval = max(0.0, float(min_interval))
         self._max_retries = max(0, int(max_retries))
         self._last_request_mono: float | None = None
-        self._session.headers["User-Agent"] = user_agent or default_user_agent()
+        self._session.headers["User-Agent"] = user_agent
         if headers:
             self._session.headers.update(headers)
         if proxy:
@@ -535,10 +591,12 @@ __all__ = [
     "PoliteClient",
     "RateLimitError",
     "RateLimiter",
+    "RedactingLogFilter",
     "SharedRateLimiter",
     "build_requests_session",
     "default_user_agent",
     "parse_retry_after",
+    "redact_known_url",
     "redact_text",
     "redact_url",
 ]

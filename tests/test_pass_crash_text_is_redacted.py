@@ -8,6 +8,7 @@ without its error details, as ``/api/status`` already does for sync errors.
 """
 from __future__ import annotations
 
+import dataclasses
 import json
 import tempfile
 import unittest
@@ -55,6 +56,30 @@ class CrashTextTest(unittest.TestCase):
     def test_an_operator_still_gets_it(self) -> None:
         body = json.loads(core_routes.pass_history(self._ctx("operator")).body)
         self.assertIn("slskd.lan", body["passes"][0]["stats"]["error"])
+
+
+_MIRROR_BOOM = "GET https://admin:hunter2@nd.lan/rest/getPlaylists.view?u=admin&t=T0ken&s=Sa1t failed"
+
+
+class MirrorErrorTextTest(unittest.TestCase):
+    """A failed playlist mirror is redacted by the shared rule, which also
+    drops a URL's credentials, not only its query."""
+
+    def test_the_mirror_error_is_redacted(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        cfg = dataclasses.replace(
+            _make_cfg(Path(tmp.name), apply=False), sync_playlists=True, navidrome_user="admin"
+        )
+        cfg.token_file.write_text(json.dumps({"sp_dc": "cookie"}), encoding="utf-8")
+        with patch("huntarr.pipeline.mirror", side_effect=RuntimeError(_MIRROR_BOOM)), \
+                self.assertLogs("huntarr.pipeline", "ERROR") as logs:
+            pipeline.run_pass(cfg, apply=False, skip_spotify=True, skip_hunt=True, skip_artists=True)
+        heartbeat = json.loads((cfg.state_dir / "heartbeat.json").read_text(encoding="utf-8"))
+        for where, text in (("the pass summary", heartbeat["mirror"]["error"]), ("the log", "\n".join(logs.output))):
+            for secret in ("hunter2", "T0ken", "Sa1t"):
+                self.assertNotIn(secret, text, f"{where} kept {secret}")
+            self.assertIn("https://nd.lan/…", text, f"{where} lost the host")
 
 
 if __name__ == "__main__":

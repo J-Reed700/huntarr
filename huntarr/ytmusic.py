@@ -27,7 +27,6 @@ import shutil
 import subprocess
 import threading
 import time
-import urllib.parse
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import asdict, dataclass
@@ -92,9 +91,6 @@ _ORPHAN_AGE_S = 3600.0
 # processes cannot see. An inherited bypass list would let traffic skip it.
 _PROXY_ENV_VARS = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy")
 _NO_PROXY_ENV_VARS = ("NO_PROXY", "no_proxy")
-# A proxy password shorter than this is hidden in yt-dlp output only where it
-# sits in a URL, since on its own it matches too much other text.
-_MIN_BARE_PASSWORD_LEN = 6
 
 # yt-dlp says this for every music.youtube.com playlist. The URL stays on
 # music.youtube.com regardless: that host picks the music clients, which are
@@ -426,31 +422,6 @@ def _private_cookie_jar(cookies_path: Path | None) -> Iterator[Path | None]:
         yield copy
 
 
-def _redact_proxy(cfg: HuntarrConfig, text: str) -> str:
-    """Hide the proxy URL (it may embed credentials) in yt-dlp output, and
-    its password, plain or %-encoded, wherever it sits in a URL
-    (":<password>@"). A password of ``_MIN_BARE_PASSWORD_LEN`` or more
-    characters is hidden on its own too; a shorter one would hide every word
-    that happens to contain it."""
-    proxy = cfg.ytmusic_proxy
-    if not proxy:
-        return text
-    hidden = {proxy: "<proxy>"}
-    try:
-        password = urllib.parse.urlsplit(proxy).password
-    except ValueError:
-        password = None
-    if password:
-        plain = urllib.parse.unquote(password)
-        for form in (password, plain, urllib.parse.quote(plain), urllib.parse.quote(plain, safe="")):
-            hidden.setdefault(f":{form}@", ":<redacted>@")
-            if len(plain) >= _MIN_BARE_PASSWORD_LEN:
-                hidden.setdefault(form, "<redacted>")
-    for secret in sorted(hidden, key=len, reverse=True):
-        text = text.replace(secret, hidden[secret])
-    return text
-
-
 def _log_ytdlp_warnings(stderr: str) -> None:
     """Log each distinct yt-dlp warning once (e.g. a missing JS runtime),
     except the ones every grab prints and nobody needs to act on."""
@@ -485,7 +456,8 @@ def _run_ytdlp(
             text=True,
             env=env,
         )
-    out, err = _redact_proxy(cfg, proc.stdout), _redact_proxy(cfg, proc.stderr)
+    out = http_client.redact_known_url(proc.stdout, cfg.ytmusic_proxy)
+    err = http_client.redact_known_url(proc.stderr, cfg.ytmusic_proxy)
     _log_ytdlp_warnings(err)
     return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
 
