@@ -81,7 +81,7 @@ Huntarr is organized into strict, acyclic layers under `huntarr/`:
 - **beets DB is the single owned-oracle:** Opened strictly read-only (`mode=ro`) to avoid dual-truth re-grab loops.
 - **Shadow mode by default (`HUNTARR_APPLY=0`):** Toggleable live from the Web UI via `/state/apply_override` without restarting the container.
 - **Bounded HTTP timeouts:** External client requests enforce explicit timeouts and retry/circuit-breaker guards.
-- **Journaled, undoable library removals:** Removing artists/albums/tracks from the Web UI moves files to quarantine with a JSON manifest so removals can be undone from **Library → Removed**. Removal and undo are serialized with every library job Huntarr starts; a maintenance script scheduled outside Huntarr is not, so although each track stays fail-safe, run such a script from **Beets → Scripts** or outside removal windows.
+- **Journaled, undoable library removals:** Removing artists/albums/tracks from the Web UI moves files to quarantine with a JSON manifest so removals can be undone from **Library → Removed**. Removal and undo are serialized with every library job Huntarr starts; a maintenance script scheduled outside Huntarr is not, so although each track stays fail-safe, run such a script from **Beets → Scripts** or outside removal windows. On mergerfs, a move between branches is a copy: where `link-exdev` or `rename-exdev` is set to answer with a symlink (`abs-symlink` or `rel-symlink`), Huntarr takes no such symlink for the file and copies it instead, so quarantine, and the library after an undo, hold the files themselves.
 
 ---
 
