@@ -1,9 +1,10 @@
 """A first open waits for another process's first open (R3 NIT-5).
 
-Two processes creating ``huntarr.db`` together: while one writes the schema
-(a write transaction on a database not yet in WAL), the other's switch to
-WAL is refused at once, without consulting busy_timeout, since waiting
-could deadlock. The open retries the switch until its own timeout.
+Two processes create ``huntarr.db`` together. One's switch to WAL is refused
+while the other is switching to WAL itself: its header write is a
+rollback-journal write transaction holding RESERVED. The refusal comes at
+once, without consulting busy_timeout, since waiting could deadlock. The
+open retries the switch until its own timeout.
 """
 from __future__ import annotations
 
@@ -24,8 +25,9 @@ class FirstOpenRace(unittest.TestCase):
         self.path = Path(tmp.name) / "huntarr.db"
         db.reset_schema_cache()
         self.addCleanup(db.reset_schema_cache)
-        # The other process's first open, mid-schema: a brand-new database,
-        # still in rollback-journal mode, with a write transaction open.
+        # The other process's first open, while it is switching to WAL itself:
+        # its header write is a rollback-journal write transaction holding
+        # RESERVED, as BEGIN IMMEDIATE on this brand-new database does.
         self.other = sqlite3.connect(self.path, isolation_level=None, check_same_thread=False)
         self.addCleanup(self.other.close)
         self.assertEqual(self.other.execute("PRAGMA journal_mode").fetchone()[0], "delete")
