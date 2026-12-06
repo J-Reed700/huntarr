@@ -387,6 +387,10 @@ store.resetReady();
 export const openStatuses = () => store.status?.open_statuses || null;
 export const isOpen = (status) => openStatuses()?.includes(status) ?? null;
 export const openCount = (counts) => openStatuses()?.reduce((n, s) => n + (counts?.[s] || 0), 0) ?? null;
+// An album can be asked for (Request, Complete, Upgrade, Hunt) when it has no
+// want or a closed one: the server reopens a closed want it is asked for
+// again. Unknown until the open statuses are, like isOpen.
+export const requestable = (w) => isOpen(w?.status) === false;
 
 const safeDecode = (s) => { try { return decodeURIComponent(s); } catch { return s; } };
 export function route() {

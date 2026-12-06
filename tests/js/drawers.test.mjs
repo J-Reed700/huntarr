@@ -241,3 +241,14 @@ test("R2-5: a beets action from the track drawer refreshes the facet cache once 
   });
   assert.equal(n.after, n.during + 1, "R2-5: a beets action from the track drawer must refresh the genre/type facets once its job is done");
 });
+
+test("an album whose wants are closed offers Complete and Upgrade again", async () => {
+  b.route("/api/library/album", () => ({ ...ALBUM, tracks: 1, tracktotal: 3, lossless_share: 0.5,
+    wants: { gapfill: { id: 1, status: "done" }, upgrade: { id: 2, status: "skipped" } } }));
+  drawers.openAlbum(3);
+  await until(() => /Music Has the Right/.test(open()[0]?.textContent || ""), { what: "album drawer" });
+  const host = b.$("#drawer-host");
+  assert.ok(b.button("Complete album (2 missing)", host), "a done gap-fill want hid Complete");
+  assert.ok(b.button("Upgrade to lossless", host), "a skipped upgrade want hid Upgrade");
+  b.route("/api/library/album", () => ALBUM);
+});
