@@ -552,7 +552,7 @@ def _summary(m: dict) -> dict:
         "id": m.get(Manifest.ID), "job_id": m.get(Manifest.JOB_ID) or "",
         "ts": m.get(Manifest.TS), "requested_by": m.get(Manifest.REQUESTED_BY),
         "reason": m.get(Manifest.REASON), "artists": plan.artists or [],
-        "tracks": res.get(Result.MOVED, len(m.get(Entry.ITEMS, []))),
+        "tracks": moved_count,
         "moved_count": moved_count,
         "albums": res.get(Result.ALBUMS_REMOVED,
                           sum(1 for a in m.get(Entry.ALBUMS, []) if a.get(Entry.DONE))),
