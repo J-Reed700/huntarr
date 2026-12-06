@@ -100,10 +100,11 @@ class ProxyErrorTextTests(unittest.TestCase):
                     self.assertIn("lidarr:8686/…", text)
                     self.assertTrue(text.endswith("ProxyError"), text)
 
-    def test_what_urllib3_raises_unwrapped_is_an_http_error_too(self) -> None:
+    def test_what_requests_leaves_unwrapped_is_an_http_error_too(self) -> None:
         """A-14 (F2): urllib3 refuses a proxy host with an empty or overlong
-        label, and the proxy's credentials must encode as Latin-1, before
-        requests can wrap the error; it is an HttpError naming only its type."""
+        label in its own connect, and requests encodes the proxy's credentials
+        as Latin-1, neither wrapped by requests; each is an HttpError naming
+        only its type."""
         overlong = "u" * 70
         for proxy, secrets in (
             ("http://first..last:1234/ss@proxy:3128", ("first", "last", "1234")),
@@ -116,6 +117,19 @@ class ProxyErrorTextTests(unittest.TestCase):
                     leaked = [s for s in secrets if s in text or s in lines[-1]]
                     self.assertEqual(leaked, [], f"A-14 (F2): {text!r} quotes the proxy URL")
                     self.assertIn("lidarr:8686/…", text)
+
+    def test_a_callers_own_value_error_still_propagates(self) -> None:
+        """A-14 (F2): only URL and encoding failures are wrapped; a caller's
+        mistake (a zero timeout) stays a ValueError with its message, not a
+        transport error to retry."""
+        raised: Exception | None = None
+        with mock.patch("socket.getaddrinfo", side_effect=_no_dns), HttpSession() as http:
+            try:
+                http.request("GET", _TARGETS[0], retries=0, timeout=0)
+            except Exception as exc:  # noqa: BLE001 - what escapes is under test
+                raised = exc
+        self.assertIs(type(raised), ValueError, f"A-14 (F2): a caller's mistake came out as {raised!r}")
+        self.assertIn("timeout", str(raised))
 
 
 if __name__ == "__main__":

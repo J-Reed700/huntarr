@@ -1,7 +1,8 @@
 """Shared HTTP client infrastructure — typed errors, Retry-After parsing,
 consistent User-Agent, and context-managed paced HttpSession.
 
-Layer 1 — imports stdlib, requests, huntarr.__version__.
+Layer 1 — imports stdlib, requests (and the urllib3 it is built on),
+huntarr.__version__.
 """
 from __future__ import annotations
 
@@ -18,6 +19,7 @@ from typing import Any
 from urllib.parse import SplitResult, urlsplit
 
 import requests
+from urllib3.exceptions import LocationValueError
 
 from huntarr import __version__
 
@@ -32,6 +34,10 @@ _URLLIB3_TARGET_RE = re.compile(r"(\burl: )\S+")
 # A password holding an unencoded "/", "?", "#" or backslash cuts a proxy URL
 # short, so the host and port named there are the user name and the password.
 _PROXY_FAILURES = (requests.exceptions.InvalidURL, requests.exceptions.ProxyError)
+# What requests lets through unwrapped: urllib3 refusing a host label in its
+# own connect, and a URL's credentials or a header value that does not encode
+# as Latin-1. Each quotes the part it choked on.
+_UNWRAPPED_FAILURES = (LocationValueError, UnicodeError)
 
 
 def redact_url(url: str) -> str:
@@ -321,7 +327,7 @@ class HttpSession:
                 resp = self._session.request(
                     method, url, timeout=eff_timeout, **kwargs
                 )
-            except (requests.RequestException, ValueError) as exc:
+            except (requests.RequestException, *_UNWRAPPED_FAILURES) as exc:
                 if attempt + 1 < attempts:
                     time.sleep(min(2.0 ** min(attempt, 30), retry_cap))
                     continue
@@ -329,16 +335,13 @@ class HttpSession:
                 # trimmed, out of the URL pattern's reach, and an invalid header's
                 # value (an API key?); urllib3 names the host and port it split
                 # from the target URL or a proxy's, which for a malformed one
-                # may be userinfo. A ValueError requests lets through (urllib3
-                # refusing a host label, credentials that are not Latin-1)
-                # quotes what it choked on. The raw exception is not chained.
+                # may be userinfo. The raw exception is not chained.
                 echoed = url.strip()
                 if isinstance(exc, requests.exceptions.InvalidHeader):
                     detail = "invalid header value"
                 elif (
                     shown.endswith("://…")
-                    or isinstance(exc, _PROXY_FAILURES)
-                    or not isinstance(exc, requests.RequestException)
+                    or isinstance(exc, _PROXY_FAILURES + _UNWRAPPED_FAILURES)
                 ):
                     detail = type(exc).__name__
                 elif echoed:
