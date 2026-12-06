@@ -353,13 +353,12 @@ def _asks_block(side: dict) -> bool:
     return bool(side.get("block") and side.get("artists"))
 
 
-def _changed_library(cfg: HuntarrConfig, job: dict, side: dict, result: dict) -> bool:
+def _changed_library(result: dict, run: dict | None) -> bool:
     """Whether the run changed beets — moved a file or dropped an album — by
-    its RESULT or, when it died without one, by the record it left. Only such
-    a run is confirmed; any other is compensated."""
+    its RESULT or, when it died without one, by the record it left (*run*).
+    Only such a run is confirmed; any other is compensated."""
     if result:
         return bool(result.get(Result.MOVED) or result.get(Result.ALBUMS_REMOVED))
-    run = _run_for_job(cfg, job, side)
     return bool(run and (run["moved_count"] or run["albums"]))
 
 
@@ -414,25 +413,45 @@ def _compensate(st: HuntarrState, job: dict, side: dict, result: dict) -> None:
     log.warning("removal %s failed: %s (%d wants restored)", job["id"], why, restored)
 
 
-def _finish_removal(cfg: HuntarrConfig, job: dict, meta: dict) -> None:
+def _finish_removal(cfg: HuntarrConfig, job: dict, meta: dict) -> str | None:
+    """Confirm or compensate a finished removal. Returns the id of a
+    compensated run that may have left files in quarantine (killed between
+    moving a track and dropping its beets row), for the caller to undo."""
     side = meta.get("side") or {}
     result = job_result(job) or {}
-    confirmed = _changed_library(cfg, job, side, result)
+    run = None if result else _run_for_job(cfg, job, side)
+    confirmed = _changed_library(result, run)
     from huntarr.state import HuntarrState
     with HuntarrState(cfg.state_db) as st:
         if st.get_meta(_finalized_key(job["id"])):
-            return
+            return None
         # outside the transaction: it may exec into the beets container
         blocked = confirmed and _asks_block(side) and _block_artists(cfg, job, side["artists"])
         with st.transaction():
             if not _claim_finalization(st, job["id"]):
-                return
+                return None
             if confirmed:
                 _confirm(st, job, side, result, blocked)
             else:
                 _compensate(st, job, side, result)
     _invalidate_library()
     blocklist.invalidate()
+    return run["id"] if run and not confirmed and run.get("unconfirmed_moves") else None
+
+
+def _put_back(jobs: Jobs, job: dict, run_id: str) -> None:
+    """Undo a compensated run that may have moved files: the undo returns
+    exactly the files it moved and leaves the rest. If it cannot start, say
+    where the files are."""
+    res = start_undo(jobs.cfg, jobs, run_id, f"huntarr (job {job['id']} was compensated)")
+    if res["ok"]:
+        return
+    log.warning("removal %s: could not undo run %s: %s", job["id"], run_id, res.get("error"))
+    from huntarr.state import HuntarrState
+    with HuntarrState(jobs.cfg.state_db) as st:
+        st.log_event("removal_incomplete", run_id, "",
+                     f"job {job['id']} was killed after moving files; they may be in quarantine"
+                     f" — undo run {run_id} in Library → Removed ({res.get('error')})")
 
 
 def _finish_undo(cfg: HuntarrConfig, job: dict, meta: dict) -> None:
@@ -464,7 +483,9 @@ def on_library_job(jobs: Jobs, job: dict) -> None:
     meta = job.get("meta") or {}
     op = meta.get("op")
     if op == "remove":
-        _finish_removal(jobs.cfg, job, meta)
+        run_id = _finish_removal(jobs.cfg, job, meta)
+        if run_id:
+            _put_back(jobs, job, run_id)
     elif op == "undo":
         _finish_undo(jobs.cfg, job, meta)
 
@@ -571,12 +592,15 @@ def _summary(m: dict) -> dict:
     moved_count = res.get(Result.MOVED)
     if moved_count is None:
         moved_count = sum(1 for e in m.get(Entry.ITEMS, []) if e.get(Entry.DONE))
+    # Recorded and not failed, but its row never dropped: the file may be in quarantine.
+    unconfirmed = sum(1 for e in m.get(Entry.ITEMS, []) if e.get(Entry.MOVED) and not e.get(Entry.DONE))
     return {
         "id": m.get(Manifest.ID), "job_id": m.get(Manifest.JOB_ID) or "",
         "ts": m.get(Manifest.TS), "requested_by": m.get(Manifest.REQUESTED_BY),
         "reason": m.get(Manifest.REASON), "artists": plan.artists or [],
         "tracks": moved_count,
         "moved_count": moved_count,
+        "unconfirmed_moves": unconfirmed,
         "albums": res.get(Result.ALBUMS_REMOVED,
                           sum(1 for a in m.get(Entry.ALBUMS, []) if a.get(Entry.DONE))),
         "bytes": res.get(Result.BYTES, plan.bytes), "errors": len(m.get(Entry.ERRORS, [])),
