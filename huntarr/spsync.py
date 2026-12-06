@@ -724,7 +724,6 @@ def overview(state: HuntarrState, cfg: HuntarrConfig) -> dict:
         job["status"] = "partial"
     return {
         **cfg.spotify_readiness,
-        "connected": cfg.spotify_configured,  # = sync_ready, read by spotify.js
         "busy": busy,
         "cooldown_s": cooldown_remaining(state),
         "stale": needs_sync(state),
