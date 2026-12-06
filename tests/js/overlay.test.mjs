@@ -254,6 +254,28 @@ test("R2-1: picking the page already shown in the phone menu only closes the men
   assert.equal(b.history.index, start);
 });
 
+// Leaves the view from inside an open drawer; how many history entries the
+// trip added. The drawer's entry left under the new view would be a Back
+// press that closes nothing.
+async function leaveFromSheet(tag, leave) {
+  const { hash, start } = await freshView(tag);
+  const to = `#/jobs?r310=${tag}`;
+  b.app.drawer({ title: "Sheet", body: b.app.h("a", { href: to }, "elsewhere") });
+  await until(() => b.history.index === start + 1, { what: "the drawer's entry" });
+  leave(to);
+  await until(() => b.location.hash === to && !b.$$("#drawer-host .drawer").length, { what: `the trip to ${to}` });
+  await tick(10);
+  const added = b.history.index - start;
+  b.history.back();
+  await until(() => b.location.hash === hash, { what: "Back to the view the drawer was on" });
+  return added;
+}
+
+test("R3-10: navigating from inside a sheet takes the sheet's place in history", async () => {
+  assert.equal(await leaveFromSheet("nav", (to) => b.app.navigate(to)), 1, "R3-10: navigate() left the drawer's entry under the new view");
+  assert.equal(await leaveFromSheet("link", () => follow(b.$("#drawer-host a"))), 1, "R3-10: a link in the drawer left the drawer's entry under the new view");
+});
+
 function spyFocus(el) {
   const seen = [];
   const focus = el.focus;
