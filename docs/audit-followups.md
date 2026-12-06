@@ -14,7 +14,7 @@ These carry over from the audit work.
   - `python -m unittest discover -s tests -t .` (the CI form)
   - `python -m unittest discover -s tests` (plain form)
   - `node --test tests/js/`
-- **Lint:** ruff and mypy must show nothing new on files you touch. There is no ruff config yet; until item 17 lands, use `ruff check --select E,F,W,I,B,SIM,RUF,UP --ignore E501`.
+- **Lint:** ruff and mypy must pass clean: `ruff check huntarr tests` and `mypy huntarr`, with the versions pinned in the `dev` extra (`pip install -e ".[dev]"`). CI's lint job runs both.
 - **Spend:** keep it proportional. The app is about 28.6k lines. Do at most about 2 review rounds per area, then one final review.
 
 ## Side branches
@@ -151,6 +151,14 @@ Each of these has its own commit and a test that failed first.
     - `PolicyError`, a `ValueError` caught as input validation.
   - `run_group` killing the group after `communicate()` reaped the child is correct, so it stays. The group outlives the child while any member lives, and that member keeps the PGID reserved. Skipping the signal would leave yt-dlp's ffmpeg running after a Ctrl-C, and a test now pins this.
 
+## Done on `chore/lint-gate`
+
+- **Item 17, lint gate.**
+  - `pyproject.toml` configures ruff (py311; E, F, W, I, B, SIM, UP, RUF and BLE; E501 ignored) and mypy (python 3.11, unused ignores warned). The `dev` extra pins both.
+  - BLE is on, so each deliberate catch-all carries `noqa: BLE001`. Before, those markers were dead.
+  - All 178 ruff findings and all 65 mypy errors are fixed. None of the mypy errors was a live None bug. The only `type: ignore` left is the beets import in `helpers/library_remove.py`, since beets is installed only in its own container.
+  - CI has a `lint` job, and the image job needs it. `pull_request` runs for every base branch, so stacked PRs get CI.
+
 ## Still open
 
 6. **Linux verification.**
@@ -158,11 +166,6 @@ Each of these has its own commit and a test that failed first.
    - Still to do:
      - Build the Docker image (`python:3.12-alpine`). Run it as `PUID`/`PGID` and check the HEALTHCHECK.
      - Run the full suite inside the container, with yt-dlp installed. Confirm the declared-dependencies test passes there (`urllib3>=2.0`).
-
-17. **Lint gate.**
-    - Add `[tool.ruff]` to `pyproject.toml` (E, F, W, I, B, SIM, UP, RUF; ignore E501) and fix every finding.
-    - Add a CI lint job with ruff pinned.
-    - mypy must show nothing new; 65 errors are pre-existing.
 
 ## P3: front end (WP-F round-3 review): done on `fix/ui-bugs`
 
