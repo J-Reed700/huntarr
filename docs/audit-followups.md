@@ -159,13 +159,19 @@ Each of these has its own commit and a test that failed first.
   - All 178 ruff findings and all 65 mypy errors are fixed. None of the mypy errors was a live None bug. The only `type: ignore` left is the beets import in `helpers/library_remove.py`, since beets is installed only in its own container.
   - CI has a `lint` job, and the image job needs it. `pull_request` runs for every base branch, so stacked PRs get CI.
 
-## Still open
+## Item 6, Linux verification: done by CI
 
-6. **Linux verification.**
-   - On `fix/config-sweep` (`d180e2c`), a review ran the suite on Linux. The three Linux-only tests passed: the reaper race (`tests/test_pid1_reaper.py`), the PDEATHSIG thread count, and the mountinfo and Btrfs paths. The only failures were the four `tests/test_ytdlp_cookie_jar_isolation.py` tests, because that host lacked the declared `yt-dlp`.
-   - Still to do:
-     - Build the Docker image (`python:3.12-alpine`). Run it as `PUID`/`PGID` and check the HEALTHCHECK.
-     - Run the full suite inside the container, with yt-dlp installed. Confirm the declared-dependencies test passes there (`urllib3>=2.0`).
+CI on `main` after #4–#14 merged (`3419127`) passed:
+- **Tests:** the suite on Linux, Python 3.11–3.14, with every declared dependency installed (yt-dlp, `urllib3>=2.0`). That covers the Linux-only reaper, PDEATHSIG and mountinfo tests.
+- **Image:** the image build, and its smoke test:
+  - the app runs as `PUID`/`PGID`;
+  - the docker socket's group and an added group survive the privilege drop;
+  - `huntarr health` runs as the HEALTHCHECK runs it;
+  - nothing under the state dir ends up owned by root.
+
+The suite has not run inside the Alpine image itself.
+
+No items are left open.
 
 ## P3: front end (WP-F round-3 review): done on `fix/ui-bugs`
 
