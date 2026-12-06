@@ -343,9 +343,31 @@ def save_spotify_grant(
     refresh_token: str,
     client_id: str,
 ) -> dict[str, Any]:
-    """Store an OAuth refresh token with the client id of the app it was
-    issued to, the only app that can refresh it."""
+    """Store a newly obtained OAuth refresh token (the exchange, ``huntarr
+    auth``) with the client id of the app it was issued to, the only app
+    that can refresh it."""
     return save_spotify_token(target, {"refresh_token": refresh_token, "client_id": client_id})
+
+
+def record_refreshed_grant(token_file: Path, refreshed: str, refresh_token: str, client_id: str) -> None:
+    """Record what a successful OAuth refresh of *refreshed* proved: the app
+    *client_id* owns it, and Spotify may have rotated it to *refresh_token*.
+    Written only while the file still holds *refreshed*, so a token rotated
+    elsewhere, disconnected, relinked or dropped during the refresh stays as
+    that other writer left it."""
+    with _token_file_lock(token_file):
+        current = _read_json_dict(token_file)
+        if current.get("refresh_token") != refreshed:
+            return
+        if (refresh_token, client_id) == (refreshed, current.get("client_id")):
+            return
+        atomic_write_json(
+            token_file,
+            {**current, "refresh_token": refresh_token, "client_id": client_id},
+            mode=0o600,
+            indent=2,
+        )
+        clear_config_cache()
 
 
 def delete_spotify_token(target: "Path | HuntarrConfig") -> None:
@@ -858,6 +880,7 @@ __all__ = [
     "delete_spotify_app",
     "delete_spotify_token",
     "parse_tunable",
+    "record_refreshed_grant",
     "save_apply_override",
     "save_spotify_app",
     "save_spotify_grant",
