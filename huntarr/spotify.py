@@ -459,10 +459,12 @@ class SpotifyClient:
         self._expires_at = time.monotonic() + max(
             60, int(tok.get("expires_in") or 3600) - 60
         )
-        # Merge-write atomically so sp_dc and refresh_token never clobber each other.
-        new_rt = tok.get("refresh_token")
-        if new_rt and new_rt != state["refresh_token"]:
-            config.save_spotify_grant(self.token_file, str(new_rt), self.client_id)
+        # Only the app that obtained a refresh token can refresh it, so this
+        # success proves the token (rotated or not) is this app's: record it
+        # so. The grant is merge-written, so sp_dc is never clobbered.
+        new_rt = str(tok.get("refresh_token") or state["refresh_token"])
+        if new_rt != state["refresh_token"] or state.get("client_id") != self.client_id:
+            config.save_spotify_grant(self.token_file, new_rt, self.client_id)
 
     def get_access_token(self, force_refresh: bool = False) -> str:
         """Return a valid bearer token, refreshing when missing, expired, or forced."""

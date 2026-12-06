@@ -8,7 +8,10 @@ env pair, so they can be cleared, and the source in use is logged.
 
 Review D-31: an OAuth refresh token works only for the app that obtained it,
 so the token file records that app's client id and the token is dropped when
-the active app pair changes."""
+the active app pair changes.
+
+Review D-33: a token that records no app (stored before D-31) is never
+dropped; the first successful refresh records the app that refreshed it."""
 from __future__ import annotations
 
 import json
@@ -20,6 +23,7 @@ from unittest import mock
 
 from huntarr import config, spsync
 from huntarr.config import HuntarrConfig, clear_config_cache
+from huntarr.spotify import SpotifyClient
 from huntarr.state import HuntarrState
 from huntarr.web.context import Ctx
 from huntarr.web.routes import core as core_routes
@@ -149,6 +153,19 @@ class AppPairGrantTests(_SpotifyRouteCase):
         path = self.state_dir / "spotify_token.json"
         return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
 
+    def _write_token(self, **fields: str) -> None:
+        (self.state_dir / "spotify_token.json").write_text(json.dumps(fields), encoding="utf-8")
+
+    def _refresh_succeeds(self, **env: str) -> None:
+        """Refresh the OAuth token with the active app; Spotify accepts it."""
+        cfg = self._cfg(**env)
+        ok = mock.Mock(status_code=200)
+        ok.json.return_value = {"access_token": "acc", "expires_in": 3600}
+        with SpotifyClient(cfg.spotify_client_id, cfg.spotify_client_secret, cfg.token_file, proxy="") as sp, \
+                mock.patch.object(sp._http, "post", return_value=ok) as post:
+            sp._refresh()
+        self.assertEqual(post.call_args.kwargs["auth"], (cfg.spotify_client_id, cfg.spotify_client_secret))
+
     def test_the_exchange_records_which_app_the_token_belongs_to(self) -> None:
         self._link_app("ui-id")
         self.assertEqual(self._token(), {"refresh_token": "rt", "client_id": "ui-id"})
@@ -184,19 +201,48 @@ class AppPairGrantTests(_SpotifyRouteCase):
         self._save_pair("other-id")
         self.assertEqual(self._token(), {"sp_dc": "cookie"})
 
-    def test_a_token_saved_before_client_ids_were_recorded_is_adopted_and_stamped(self) -> None:
-        """D-31 upgrade path: an unstamped token belongs to the pair active
-        when it is next written, so upgrading never forces a reconnect."""
-        (self.state_dir / "spotify_token.json").write_text(json.dumps({"refresh_token": "rt"}), encoding="utf-8")
+    def test_a_token_saved_before_client_ids_were_recorded_is_stamped_by_its_first_refresh(self) -> None:
+        """D-33: only the app that obtained a token can refresh it, so a
+        successful refresh records that app; saving a pair proves nothing and
+        records nothing. Upgrading never forces a reconnect."""
+        self._write_token(refresh_token="rt")
         self.assertTrue(self._cfg(**ENV_PAIR).spotify_api_ready, "D-31: an upgrade disconnected the Web API")
         self._save_pair("env-id", **ENV_PAIR)
-        self.assertEqual(self._token(), {"refresh_token": "rt", "client_id": "env-id"})
+        self.assertEqual(self._token(), {"refresh_token": "rt"}, "D-33: saving a pair claimed the token")
+        self._refresh_succeeds(**ENV_PAIR)
+        self.assertEqual(self._token(), {"refresh_token": "rt", "client_id": "env-id"},
+                         "D-33: a successful refresh did not record the token's app")
         self.assertTrue(self._cfg(**ENV_PAIR).spotify_api_ready)
 
-    def test_a_token_saved_before_client_ids_were_recorded_goes_with_its_pair(self) -> None:
-        (self.state_dir / "spotify_token.json").write_text(json.dumps({"refresh_token": "rt"}), encoding="utf-8")
+    def test_a_token_saved_before_client_ids_were_recorded_survives_a_pair_change(self) -> None:
+        self._write_token(refresh_token="rt")
         self._save_pair("ui-id", **ENV_PAIR)
-        self.assertEqual(self._token(), {})
+        self.assertEqual(self._token(), {"refresh_token": "rt"}, "D-33: a token of unknown app was dropped")
+
+    def test_clearing_a_stale_saved_pair_after_the_upgrade_keeps_the_env_apps_token(self) -> None:
+        """D-33: before the UI pair beat the env pair, a stale spotify_app.json
+        sat unused while the env app was linked. Clearing it (the README's
+        fix) must hand the env app its token back, not drop it."""
+        self._save_pair("stale-id")
+        self._write_token(refresh_token="rt")
+        self.assertEqual(self._clear_pair(**ENV_PAIR), (200, {"sync_ready": False, "api_ready": True}))
+        self.assertEqual(self._token(), {"refresh_token": "rt"}, "D-33: clearing the stale pair dropped the env app's token")
+        cfg = self._cfg(**ENV_PAIR)
+        self.assertEqual((cfg.spotify_client_id, cfg.spotify_api_ready), ("env-id", True))
+        self._refresh_succeeds(**ENV_PAIR)
+        self.assertEqual(self._token(), {"refresh_token": "rt", "client_id": "env-id"})
+
+    def test_a_token_recorded_for_another_app_is_dropped_on_save_and_on_clear(self) -> None:
+        change_pair = {
+            "save": lambda: self._save_pair("ui-id", **ENV_PAIR),
+            "clear": lambda: self._clear_pair(**ENV_PAIR),
+        }
+        for action, change in change_pair.items():
+            with self.subTest(action):
+                self._save_pair("stale-id")
+                self._write_token(refresh_token="rt", client_id="stale-id", sp_dc="cookie")
+                change()
+                self.assertEqual(self._token(), {"sp_dc": "cookie"})
 
     def test_a_token_issued_to_another_app_is_not_api_ready(self) -> None:
         """D-31: an env pair changed between restarts cannot refresh the token

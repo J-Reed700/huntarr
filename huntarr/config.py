@@ -173,7 +173,8 @@ def _env_spotify_app() -> tuple[str, str]:
 
 def _grant_owner(token: dict[str, Any], active_client_id: str) -> str:
     """The client id of the app the stored OAuth refresh token was issued to.
-    A token stored before huntarr recorded it belongs to the active app."""
+    A token that records none (stored before huntarr recorded it) counts as
+    the active app's, optimistically, until a successful refresh records it."""
     owner = token.get("client_id")
     return owner if isinstance(owner, str) and owner else active_client_id
 
@@ -268,23 +269,20 @@ def _token_file_lock(token_path: Path) -> Iterator[None]:
         yield
 
 
-def _hand_grant_to(cfg: "HuntarrConfig", client_id: str) -> None:
-    """Keep the stored OAuth refresh token only if it was issued to the app
-    *client_id* (the app pair about to become active), stamping it with that
-    app. Spotify refreshes a token only for the app that obtained it, so one
-    issued to another app is dropped; the sp_dc cookie belongs to no app and
-    stays. Caller holds ``_token_file_lock``."""
-    token = _read_json_dict(cfg.token_file)
-    if not token.get("refresh_token"):
+def _hand_grant_to(token_file: Path, client_id: str) -> None:
+    """Drop the stored OAuth refresh token if it records an app other than
+    *client_id*, the app pair about to become active: Spotify refreshes a
+    token only for the app that obtained it. A token that records no app
+    stays (see ``_grant_owner``), and so does the sp_dc cookie, which belongs
+    to no app. Caller holds ``_token_file_lock``."""
+    token = _read_json_dict(token_file)
+    if not token.get("refresh_token") or _grant_owner(token, client_id) == client_id:
         return
-    if _grant_owner(token, cfg.spotify_client_id) != client_id:
-        rest = {k: v for k, v in token.items() if k not in ("refresh_token", "client_id")}
-        if rest:
-            atomic_write_json(cfg.token_file, rest, mode=0o600, indent=2)
-        else:
-            cfg.token_file.unlink(missing_ok=True)
-    elif client_id and token.get("client_id") != client_id:
-        atomic_write_json(cfg.token_file, {**token, "client_id": client_id}, mode=0o600, indent=2)
+    rest = {k: v for k, v in token.items() if k not in ("refresh_token", "client_id")}
+    if rest:
+        atomic_write_json(token_file, rest, mode=0o600, indent=2)
+    else:
+        token_file.unlink(missing_ok=True)
 
 
 def save_spotify_app(
@@ -293,14 +291,14 @@ def save_spotify_app(
     client_secret: str,
 ) -> None:
     """Atomically persist ``spotify_app.json`` with ``0o600`` permissions,
-    dropping a stored OAuth refresh token issued to another app."""
+    dropping a stored OAuth refresh token recorded for another app."""
     cid = (client_id or "").strip()
     sec = (client_secret or "").strip()
     if not cid or not sec:
         raise ValueError("client_id and client_secret must be non-empty")
     target = cfg.state_dir / "spotify_app.json"
     with _token_file_lock(cfg.token_file):
-        _hand_grant_to(cfg, cid)
+        _hand_grant_to(cfg.token_file, cid)
         atomic_write_json(
             target,
             {"client_id": cid, "client_secret": sec},
@@ -312,9 +310,9 @@ def save_spotify_app(
 
 def delete_spotify_app(cfg: "HuntarrConfig") -> None:
     """Remove the UI-saved ``spotify_app.json``, so the env pair (if any)
-    applies, dropping a stored OAuth refresh token the env app did not obtain."""
+    applies, dropping a stored OAuth refresh token recorded for another app."""
     with _token_file_lock(cfg.token_file):
-        _hand_grant_to(cfg, _env_spotify_app()[0])
+        _hand_grant_to(cfg.token_file, _env_spotify_app()[0])
         try:
             (cfg.state_dir / "spotify_app.json").unlink()
         except FileNotFoundError:
