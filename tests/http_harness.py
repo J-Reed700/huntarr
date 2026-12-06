@@ -13,6 +13,7 @@ from unittest import mock
 from huntarr import auth, config, db
 from huntarr.web import start_ui
 from tests.beets_library import create_beets_db
+from tests.support.mountinfo import hermetic_from_env
 
 TOKEN = "harness-admin-token"
 
@@ -38,10 +39,12 @@ class LiveServer:
             },
             clear=False,
         )
+        self._hermetic = hermetic_from_env()
         self.server = None
 
     def __enter__(self) -> "LiveServer":
         self._env.start()
+        self._hermetic.start()
         db.reset_schema_cache()
         config.clear_config_cache()
         self.cfg = config.HuntarrConfig.from_env()
@@ -61,6 +64,7 @@ class LiveServer:
         if self.server is not None:
             self.server.shutdown()
             self.server.server_close()
+        self._hermetic.stop()
         self._env.stop()
         db.reset_schema_cache()
         config.clear_config_cache()

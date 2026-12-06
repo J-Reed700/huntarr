@@ -10,6 +10,7 @@ from typing import Callable
 from unittest import mock
 
 from huntarr import config, scheduler
+from tests.support.mountinfo import ROOT_ONLY_MOUNTINFO
 
 
 def make_cfg(root: Path, **overrides) -> config.HuntarrConfig:
@@ -26,6 +27,7 @@ def make_cfg(root: Path, **overrides) -> config.HuntarrConfig:
         config.clear_config_cache()
         cfg = config.HuntarrConfig.from_env()
     config.clear_config_cache()
+    overrides.setdefault("mountinfo", ROOT_ONLY_MOUNTINFO)
     return dataclasses.replace(cfg, ui_port=0, **overrides)
 
 
