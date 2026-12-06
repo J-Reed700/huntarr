@@ -1,17 +1,22 @@
 """An album asked for by name gets a want key that tells its editions apart (ACQ-3)."""
 from __future__ import annotations
 
+import argparse
+import contextlib
+import io
 import json
 import os
 import tempfile
 import unittest
 from unittest import mock
 
-from huntarr import config, domain
+from huntarr import cli, config, domain
 from huntarr.db import reset_schema_cache
+from huntarr.spotify import SpAlbum
 from huntarr.state import HuntarrState
 from huntarr.web import common
 from huntarr.web.context import Ctx
+from huntarr.web.routes import spotify as spotify_routes
 from huntarr.web.routes import wants as wants_routes
 
 
@@ -35,20 +40,47 @@ class ManualKeysTest(unittest.TestCase):
         config.clear_config_cache()
         self._tmp.cleanup()
 
-    def _add(self, artist: str, album: str, year: int) -> bool:
-        body = {"artist": artist, "album": album, "year": year}
-        return json.loads(wants_routes.add(Ctx(mock.Mock(), self.cfg, "POST", "/api/add", {}, body)).body)["added"]
+    def _post(self, handler, body: dict) -> dict:
+        return json.loads(handler(Ctx(mock.Mock(), self.cfg, "POST", "/", {}, body)).body)
+
+    def _api_add(self, artist: str, album: str, year: int) -> None:
+        self._post(wants_routes.add, {"artist": artist, "album": album, "year": year})
+
+    def _cli_add(self, artist: str, album: str, year: int) -> None:
+        with contextlib.redirect_stdout(io.StringIO()):
+            cli.cmd_add(self.cfg, argparse.Namespace(artist=artist, album=album, force=True))
+
+    def _spotify_pick(self, artist: str, album: str, year: int) -> None:
+        """A Spotify view pick of a track whose album has no Spotify id."""
+        self._post(spotify_routes.request, {"items": [{"artist": artist, "album": album, "year": year}], "force": True})
+
+    def _spotify_url(self, artist: str, album: str, year: int) -> None:
+        """A pasted Spotify album link MusicBrainz has no match for."""
+        client = mock.MagicMock()
+        client.__enter__.return_value.album.return_value = SpAlbum("sp1", artist, album, year, 13)
+        with (
+            mock.patch.object(config.HuntarrConfig, "spotify_configured", new_callable=mock.PropertyMock, return_value=True),
+            mock.patch("huntarr.spotify.SpotifyClient", return_value=client),
+            mock.patch("huntarr.mb.search", return_value=[]),
+        ):
+            self._post(wants_routes.resolve_url, {"url": "https://open.spotify.com/album/sp1"})
 
     def test_an_edition_asked_for_by_name_is_its_own_want(self) -> None:
-        """ACQ-3 (R2-7): after 'Fearless' is done, asking for 'Fearless (Taylor's Version)'
-        or 'Fearless (Platinum Edition)' queues that edition; neither is folded into the
-        finished album and dropped."""
-        self.assertTrue(self._add("Taylor Swift", "Fearless", 2008))
-        self.st._conn.execute("UPDATE wants SET status='done'")
-        self.st._conn.commit()
-        for album, year in (("Fearless (Taylor's Version)", 2021), ("Fearless (Platinum Edition)", 2008)):
-            self.assertTrue(self._add("Taylor Swift", album, year), f"R2-7: the request for {album!r} was dropped")
-            self.assertEqual(self.st.want_by_key(domain.manual_key("Taylor Swift", album)).album, album)
+        """ACQ-3 (R2-7): after 'Fearless' is done, asking by name for 'Fearless (Taylor's
+        Version)' or 'Fearless (Platinum Edition)' queues that edition, from every place
+        an album is asked for by name; neither is folded into the finished album and
+        dropped."""
+        for n, ask in enumerate((self._api_add, self._cli_add, self._spotify_pick, self._spotify_url)):
+            artist = f"Taylor Swift {n}"
+            with self.subTest(ask.__name__):
+                ask(artist, "Fearless", 2008)
+                self.st._conn.execute("UPDATE wants SET status='done'")
+                self.st._conn.commit()
+                for album, year in (("Fearless (Taylor's Version)", 2021), ("Fearless (Platinum Edition)", 2008)):
+                    ask(artist, album, year)
+                    want = self.st.want_by_key(domain.manual_key(artist, album))
+                    self.assertIsNotNone(want, f"R2-7: the request for {album!r} was dropped")
+                    self.assertEqual((want.album, want.status), (album, "wanted"))
 
     def test_one_album_asked_for_twice_is_one_want(self) -> None:
         """ACQ-3 (R2-7): the same title, however it is punctuated, is one key."""
