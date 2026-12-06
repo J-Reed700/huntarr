@@ -4,9 +4,9 @@ Every change the state DB's schema needs is a step in one ordered list, run by o
 runner: no write lock when no step is needed; otherwise one ``BEGIN IMMEDIATE``, a
 re-check, the backup a destructive step asks for, the needed steps in order, one commit.
 
-A base-era DB (the f3384de schema) needs every step. Its upgrade lands whole or not at
-all, a crash at any point reopens to the state a clean upgrade reaches, and reopening an
-upgraded DB runs nothing.
+A base-era DB (the f3384de schema) needs every step but the finalization-ledger fold,
+whose ledger came later. Its upgrade lands whole or not at all, a crash at any point
+reopens to the state a clean upgrade reaches, and reopening an upgraded DB runs nothing.
 """
 from __future__ import annotations
 
