@@ -78,9 +78,20 @@ export function createTabs(scope, defs, initialTab, onSwitch) {
   return { el, out, get tab() { return tab; }, paint, go, switchTo };
 }
 
-// Every beets run the UI starts goes through here. An applied run can retag
-// or remove albums, so once its job is done the genre/type facets are
-// refetched, whether or not the sheet that started it is still open.
+// A job that changes what the library holds (an applied beets run, a
+// removal, its undo) leaves the genre/type facets stale, so once it is done
+// they are refetched, whether or not the sheet that started it is still
+// open. Resolves like waitForJob, for as long as the session lasts.
+export const libraryJobDone = (id) => waitForJob(sessionScope(), id).then((res) => { if (res) invalidateFacetCache(); return res; });
+
+// A beets action on one album, track or artist. The server always applies it.
+export async function runBeetAction(body) {
+  const r = await api("/api/library/beet", body);
+  if (r.ok) libraryJobDone(r.job.id);
+  return r;
+}
+
+// Every raw beets run the UI starts goes through here.
 export async function confirmBeetsRun(body, label = "Run") {
   let res;
   try {
@@ -92,7 +103,7 @@ export async function confirmBeetsRun(body, label = "Run") {
       res = await api("/api/beets/run", { ...body, confirm_count: n });
     } else throw e;
   }
-  if (body.apply && res?.ok && res.job) waitForJob(sessionScope(), res.job.id).then((done) => { if (done) invalidateFacetCache(); });
+  if (body.apply && res?.ok && res.job) libraryJobDone(res.job.id);
   return res;
 }
 

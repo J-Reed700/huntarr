@@ -30,3 +30,11 @@ test("R2-6: one helper words what came of a pass request, and every route that c
     .filter(([, src]) => count(src, ASKS_FOR_A_PASS) > count(src, /passToast\(/g)).map(([f]) => f);
   assert.deepEqual(unreported, [], "R2-6: these files call a pass-requesting route more often than they report its pass_request with passToast");
 });
+
+test("R2-5: each route that starts a library-changing job is called from one place, so none skips the facet refresh", () => {
+  const callers = (route) => sources(STATIC).flatMap((f) => readFileSync(f, "utf8").split("\n")
+    .flatMap((line, i) => (line.includes(`api("${route}"`) ? [`${f.slice(STATIC.length)}:${i + 1}`] : [])));
+  for (const route of ["/api/library/beet", "/api/library/removal/undo"]) {
+    assert.equal(callers(route).length, 1, `R2-5: ${route} must be started by one helper, found at ${callers(route)}`);
+  }
+});

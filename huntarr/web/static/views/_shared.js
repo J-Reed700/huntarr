@@ -7,6 +7,7 @@ export {
   createTabs,
   scopedLoader,
   confirmBeetsRun,
+  runBeetAction,
   queueDownload,
   statusBadge,
   modeBadge,
@@ -41,4 +42,5 @@ export {
   blockButton,
   openRemoval,
   confirmUndoRemoval,
+  undoRemoval,
 } from "./_library_drawers.js";
