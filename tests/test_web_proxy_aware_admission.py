@@ -1,6 +1,6 @@
 """Admission behind a reverse proxy: per-client request slots, a handler-only
-global cap, and connection caps that do not count a trusted proxy as one
-client (R1 A-02, A-16, A-19).
+global cap, connection caps that do not count a trusted proxy as one
+client, and a cap on refusals draining their input (R1 A-02, A-16, A-19, A-26).
 
 Real sockets; the TCP peer is loopback, which the shipped default trusts as a
 proxy, so ``X-Forwarded-For`` names the client.
@@ -74,10 +74,13 @@ class _AdmissionCase(_LiveServer):
                 return 0
         return int(head.split(b" ", 2)[1]) if head else 0
 
-    def _counts(self) -> tuple[int, int, int]:
-        """Slots held per admission stage (connections, client requests, in flight)."""
+    def _counts(self) -> tuple[int, int, int, int]:
+        """Slots held per admission stage (connections, client requests, in
+        flight, draining)."""
         srv = self.server
-        return tuple(stage.held() for stage in (srv.connections, srv.requests, srv.inflight))
+        return tuple(
+            stage.held() for stage in (srv.connections, srv.requests, srv.inflight, srv.lingering)
+        )
 
     def _await_held(self, n: int) -> None:
         """Wait until *n* requests hold a per-client request slot: their slow
@@ -86,9 +89,9 @@ class _AdmissionCase(_LiveServer):
         while self._counts()[1] < n and time.monotonic() < deadline:
             time.sleep(0.02)
 
-    def _await_idle(self) -> tuple[int, int, int]:
+    def _await_idle(self) -> tuple[int, int, int, int]:
         deadline = time.monotonic() + 5
-        while (counts := self._counts()) != (0, 0, 0) and time.monotonic() < deadline:
+        while (counts := self._counts()) != (0, 0, 0, 0) and time.monotonic() < deadline:
             time.sleep(0.05)
         return counts
 
@@ -150,6 +153,31 @@ class ConnectionCapTests(_AdmissionCase):
             self._connect()
             self._connect()
             self.assertEqual(self._get("/healthz"), 503)
+
+
+class LingerTests(_AdmissionCase):
+    def test_refusals_left_draining_cannot_fill_the_server(self) -> None:
+        """A-26: a refusal that leaves its body unread drains it before closing,
+        holding a connection but no request slot. Behind the proxy only the
+        total connection cap bounds that, so drains are capped on their own:
+        one client's trickling refusals leave room for another client."""
+        self._start_with(_MAX_CONNECTIONS=40, _LINGER_S=30.0)
+        trickle = (
+            b"POST /api/apply HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Forwarded-For: 203.0.113.66\r\n"
+            b"Content-Type: application/json\r\nContent-Length: 1000\r\n\r\n{"
+        )
+        for _ in range(40):
+            s = self._connect()
+            s.sendall(trickle)
+            self.assertTrue(s.recv(4096).startswith(b"HTTP/1.1 401 "))
+        deadline = time.monotonic() + 2
+        while self._counts()[0] >= 40 and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertEqual(
+            self._get("/healthz", "198.51.100.7"),
+            200,
+            "A-26: one proxied client's draining refusals took every connection",
+        )
 
 
 class GlobalInFlightTests(_AdmissionCase):
@@ -248,7 +276,7 @@ class AdmissionLeakTests(_AdmissionCase):
                 t.start()
             for t in threads:
                 t.join(10)
-            self.assertEqual(self._await_idle(), (0, 0, 0), "A-02: admission counters leaked")
+            self.assertEqual(self._await_idle(), (0, 0, 0, 0), "A-02: admission counters leaked")
 
 
 if __name__ == "__main__":
