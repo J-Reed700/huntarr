@@ -48,3 +48,9 @@ test("X4: no view keeps its own list of which want statuses are open", () => {
     .flatMap((line, i) => (OPEN_LIST.test(line) ? [`${f.slice(STATIC.length)}:${i + 1}`] : [])));
   assert.deepEqual(own, [], "X4: which statuses are open is status.open_statuses, read through isOpen");
 });
+
+test("X5: every Clear says what Clear does in the one shared text", () => {
+  const all = sources(STATIC).map((f) => readFileSync(f, "utf8")).join("\n");
+  assert.equal((all.match(/Clearing unlinks this source/g) || []).length, 1, "X5: the Clear text is CLEAR_SOURCE_EFFECT, written once");
+  assert.doesNotMatch(all, /open or parked|Done wants stay/, "X5: no Clear may describe the old parking Clear");
+});
