@@ -17,6 +17,7 @@ from typing import Any
 
 from huntarr import db, domain, storage
 from huntarr.config import HuntarrConfig
+from huntarr.http_client import redact_text
 from huntarr.hunting import (
     _prowlarr_fallback,
     _ytmusic_fallback,
@@ -468,7 +469,8 @@ def run_pass(
                     return 1 if hard_fail else 0
             except Exception as exc:
                 log.exception("pass crashed (apply=%s): %s", eff_apply, exc)
-                _write_heartbeat(cfg, "crashed", {"apply": eff_apply, "error": str(exc)})
+                error = redact_text(str(exc))
+                _write_heartbeat(cfg, "crashed", {"apply": eff_apply, "error": error})
                 try:
                     with HuntarrState(cfg.state_db) as st:
                         st.record_pass(
@@ -476,7 +478,7 @@ def run_pass(
                             time.time() - started_ts,
                             eff_apply,
                             False,
-                            json.dumps({"apply": eff_apply, "error": str(exc)[:300]}),
+                            json.dumps({"apply": eff_apply, "error": error[:300]}),
                         )
                 except Exception as rec_exc:              # noqa: BLE001
                     log.warning("failed to record crashed pass: %s", rec_exc)
