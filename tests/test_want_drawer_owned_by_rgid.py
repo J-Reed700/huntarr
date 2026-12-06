@@ -33,9 +33,9 @@ class WantDrawerOwnedByRgidTests(unittest.TestCase):
 
     def test_a_want_keyed_by_spotify_is_looked_up_by_its_release_group(self) -> None:
         with HuntarrState(self.cfg.state_db) as st:
-            st.upsert_want("sp-record", "Band", "Record", 2000, 10, "saved_albums")
+            st.upsert_want("sp-record", "Band", "Record", 2000, 10, "saved_albums", cfg=self.cfg)
             # The same album asked for by release group joins it as an alias.
-            st.upsert_want(f"request:rg:{RGID}", "Band", "Record", 2000, 10, "request")
+            st.upsert_want(f"request:rg:{RGID}", "Band", "Record", 2000, 10, "request", cfg=self.cfg)
             want = st.want_by_key("sp-record")
         self.assertEqual((want.spotify_album_id, want.rgid), ("sp-record", RGID))
 

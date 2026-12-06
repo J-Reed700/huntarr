@@ -252,11 +252,12 @@ class YtMusicTests(unittest.TestCase):
             drop.mkdir()
             cfg = _make_cfg(tmp, fallback=True, drop_dir=drop)
             with HuntarrState(cfg.state_db) as st:
-                st.upsert_want("upgrade:1", "Artist", "Album", 2020, 10, "upgrade")
+                st.upsert_want("upgrade:1", "Artist", "Album", 2020, 10, "upgrade", cfg=cfg)
                 st.upsert_playlist("pl-rr", "Release Radar", 1)
                 st.set_playlist_flag("pl-rr", "hunt", True)
                 st.upsert_want(
-                    "sp:alb:1", "Eidola", "Damballah", 2025, 2, "playlist:Release Radar", source_ref="pl-rr"
+                    "sp:alb:1", "Eidola", "Damballah", 2025, 2, "playlist:Release Radar", source_ref="pl-rr",
+                    cfg=cfg
                 )
                 upg_want = st.want_by_key("upgrade:1")
                 pl_want = st.want_by_key("sp:alb:1")
@@ -354,7 +355,7 @@ class YtMusicTests(unittest.TestCase):
                 # 2. Stale "ytmusic" grab in reconcile():
                 #    - NEVER calls slskd.cancel_dir()
                 #    - DOES detect beets quarantine via folder basename
-                st.upsert_want("sp:alb:q", "Eidola", "Damballah", 2025, 2, "saved_albums")
+                st.upsert_want("sp:alb:q", "Eidola", "Damballah", 2025, 2, "saved_albums", cfg=cfg)
                 w = st.want_by_key("sp:alb:q")
                 assert w is not None
                 st.mark_grabbed(w.id, "ytmusic", f"OLAK5uy_eidola01/{folder_name}")
@@ -380,7 +381,7 @@ class YtMusicTests(unittest.TestCase):
             drop.mkdir()
             cfg = _make_cfg(tmp, fallback=True, drop_dir=drop)
             with HuntarrState(cfg.state_db) as st:
-                st.upsert_want("sp:alb:2", "Artist", "Album", 2024, 5, "saved_albums")
+                st.upsert_want("sp:alb:2", "Artist", "Album", 2024, 5, "saved_albums", cfg=cfg)
                 w = st.want_by_key("sp:alb:2")
                 assert w is not None
                 # Put want at 4 misses so search_misses + 1 >= ytmusic_after_misses (4)

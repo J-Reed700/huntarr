@@ -10,7 +10,7 @@ import time
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from huntarr import blocklist as _blocklist, domain
 from huntarr.repos.base import StateDB
@@ -22,6 +22,9 @@ from huntarr.repos.sources import (
     ORIGIN_LABEL_SQL,
     SourcesRepo,
 )
+
+if TYPE_CHECKING:
+    from huntarr.config import HuntarrConfig
 
 _UNSET = object()
 _OPEN = ", ".join(f"'{s}'" for s in domain.OPEN_STATUSES)
@@ -181,7 +184,7 @@ class WantsRepo:
         resurrect: bool = False,
         *,
         source_ref: str = "",
-        cfg: Any = None,
+        cfg: HuntarrConfig,
     ) -> bool:
         """Want an album for ``source``, a label ``kind`` or ``kind:name``, linked by
         ``source_ref`` (Spotify playlist id, artist MBID) when the source has a stable id.

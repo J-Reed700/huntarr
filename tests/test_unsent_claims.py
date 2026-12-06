@@ -45,7 +45,7 @@ class UnsentClaimsTest(unittest.TestCase):
                 prowlarr_after_misses=1,
             )
         self.st = HuntarrState(self.cfg.state_db)
-        self.st.upsert_want("request:u2-war", "U2", "War", 1983, 2, "request")
+        self.st.upsert_want("request:u2-war", "U2", "War", 1983, 2, "request", cfg=self.cfg)
         self.wid = self.st.want_id_by_key("request:u2-war")
         self.slskd = mock.MagicMock(spec=SlskdClient)
         self.slskd.search.return_value = _RESPONSE

@@ -12,13 +12,16 @@ import unittest
 from pathlib import Path
 
 from huntarr.state import HuntarrState
+from tests.support.configs import make_cfg
+
+CFG = make_cfg()  # no artist blocklist
 
 
 class BackoffCasTest(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.st = HuntarrState(Path(self._tmp.name) / "huntarr.db")
-        self.st.upsert_want("req:u2", "U2", "War", 1983, 2, "request")
+        self.st.upsert_want("req:u2", "U2", "War", 1983, 2, "request", cfg=CFG)
         want = self.st.want_by_key("req:u2")
         assert want is not None
         self.wid = want.id

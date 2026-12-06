@@ -417,7 +417,7 @@ class JobsAndLibopsRegressions(unittest.TestCase):
 
             st = state.HuntarrState(cfg.state_db)
             try:
-                st.upsert_want("k1", "BlockMe", "Alb", 2020, 8, "manual")
+                st.upsert_want("k1", "BlockMe", "Alb", 2020, 8, "manual", cfg=cfg)
                 note = libops._park_note("j_fail")
                 st.park_wants(["BlockMe"], [], note)
                 with mock.patch.object(libops, "job_result", return_value={"ok": False, "error": "disk full"}):

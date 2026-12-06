@@ -53,7 +53,7 @@ class AlbumOnlyTierTests(unittest.TestCase):
             slskd = mock.MagicMock()
             slskd.search.side_effect = lambda text, _t: [_peer(folder)] if text == "greatest hits" else []
             with HuntarrState(cfg.state_db) as st:
-                st.upsert_want("req:1", want_artist, "Greatest Hits", 1992, 3, "request")
+                st.upsert_want("req:1", want_artist, "Greatest Hits", 1992, 3, "request", cfg=cfg)
                 stats = hunting.hunt(cfg, st, slskd, None, False, 1, time.time() + 60)
             return stats["would_grab"]
 

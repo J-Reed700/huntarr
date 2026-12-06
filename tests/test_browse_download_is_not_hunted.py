@@ -27,7 +27,7 @@ class BrowseDownloadTest(unittest.TestCase):
         _create_beets_db(self.cfg.beets_db)
         self.lib = BeetsLibrary(self.cfg.beets_db)
         self.st = HuntarrState(self.cfg.state_db)
-        self.st.upsert_want(_KEY, "search label", "Some Folder", 0, 0, "browse")
+        self.st.upsert_want(_KEY, "search label", "Some Folder", 0, 0, "browse", cfg=self.cfg)
         want = self.st.want_by_key(_KEY)
         assert want is not None
         self.wid = want.id

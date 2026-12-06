@@ -640,7 +640,7 @@ def job_result(job: dict) -> dict | None:
 # blocklist
 # --------------------------------------------------------------------------
 
-def blocklist_view(q: str = "", cfg: HuntarrConfig | None = None) -> dict:
+def blocklist_view(cfg: HuntarrConfig, q: str = "") -> dict:
     names = blocklist.entries(cfg)
     if q:
         ql = q.casefold()

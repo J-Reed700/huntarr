@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import os
 import sqlite3
 import tempfile
 import unittest
@@ -12,6 +11,7 @@ from unittest import mock
 from huntarr import blocklist
 from huntarr.db import reset_schema_cache
 from huntarr.state import HuntarrState, Want
+from tests.support.configs import make_cfg
 
 
 class StateTests(unittest.TestCase):
@@ -20,6 +20,7 @@ class StateTests(unittest.TestCase):
         self.db_path = Path(self.tmp.name) / "huntarr.db"
         self.auto = Path(self.tmp.name) / "auto"
         (self.auto / "lib").mkdir(parents=True)
+        self.cfg = make_cfg(beets_automation_dir=self.auto)
         reset_schema_cache()
         blocklist.invalidate()
         self.st = HuntarrState(self.db_path)
@@ -34,26 +35,25 @@ class StateTests(unittest.TestCase):
         bl = self.auto / "lib" / "artist_blocklist.txt"
         bl.write_text("Blocked Artist\n", encoding="utf-8")
 
-        with mock.patch.dict(os.environ, {"HUNTARR_BEETS_AUTOMATION": str(self.auto)}):
-            blocklist.invalidate()
-            self.assertFalse(self.st.upsert_want("k_blk", "Blocked Artist", "Alb", 2020, 10, "manual"))
-            self.assertIsNone(self.st.want_by_key("k_blk"))
+        blocklist.invalidate()
+        self.assertFalse(self.st.upsert_want("k_blk", "Blocked Artist", "Alb", 2020, 10, "manual", cfg=self.cfg))
+        self.assertIsNone(self.st.want_by_key("k_blk"))
 
-            # sqlite3.Error during has_want/log_event must NOT be swallowed into creating blocked want
-            with mock.patch.object(self.st, "has_want", side_effect=sqlite3.OperationalError("boom")):
-                with self.assertRaises(sqlite3.OperationalError):
-                    self.st.upsert_want("k_blk2", "Blocked Artist", "Alb", 2020, 10, "manual")
-            self.assertIsNone(self.st.want_by_key("k_blk2"))
+        # sqlite3.Error during has_want/log_event must NOT be swallowed into creating blocked want
+        with mock.patch.object(self.st, "has_want", side_effect=sqlite3.OperationalError("boom")):
+            with self.assertRaises(sqlite3.OperationalError):
+                self.st.upsert_want("k_blk2", "Blocked Artist", "Alb", 2020, 10, "manual", cfg=self.cfg)
+        self.assertIsNone(self.st.want_by_key("k_blk2"))
 
         # Normal insert, grab, skip, then resurrect clears stale grab metadata
-        self.assertTrue(self.st.upsert_want("k1", "Radiohead", "OK Computer", 1997, 12, "saved_albums"))
+        self.assertTrue(self.st.upsert_want("k1", "Radiohead", "OK Computer", 1997, 12, "saved_albums", cfg=self.cfg))
         w = self.st.want_by_key("k1")
         self.assertIsInstance(w, Want)
         assert w is not None
         self.st.mark_grabbed(w.id, "peer1", "/dir/1")
         self.st.open_drop_window(w.id, 3600)
         self.st.set_status(w.id, "skipped", "parked", from_statuses=("grabbed",))
-        self.assertTrue(self.st.upsert_want("k1", "Radiohead", "OK Computer", 1997, 12, "request", resurrect=True))
+        self.assertTrue(self.st.upsert_want("k1", "Radiohead", "OK Computer", 1997, 12, "request", resurrect=True, cfg=self.cfg))
         w2 = self.st.want_by_key("k1")
         assert w2 is not None
         self.assertEqual(w2.status, "wanted")
@@ -63,8 +63,8 @@ class StateTests(unittest.TestCase):
         self.assertEqual(w2.drop_window_until, 0)
 
     def test_park_restore_preserves_prior_status_including_exhausted(self):
-        self.st.upsert_want("w1", "Drake", "Take Care", 2011, 18, "saved_albums")
-        self.st.upsert_want("w2", "Drake", "Views", 2016, 20, "saved_albums")
+        self.st.upsert_want("w1", "Drake", "Take Care", 2011, 18, "saved_albums", cfg=self.cfg)
+        self.st.upsert_want("w2", "Drake", "Views", 2016, 20, "saved_albums", cfg=self.cfg)
         id1 = self.st.want_id_by_key("w1")
         id2 = self.st.want_id_by_key("w2")
         assert id1 and id2
@@ -79,9 +79,9 @@ class StateTests(unittest.TestCase):
         self.assertEqual(self.st.get_want(id2).status, "exhausted")  # type: ignore[union-attr]
 
     def test_drop_wants_for_blocked_and_like_escaping(self):
-        self.st.upsert_want("a1", "Drake_", "Alb", 2020, 10, "manual")
-        self.st.upsert_want("a2", "Drake", "Alb2", 2020, 10, "manual")
-        self.st.upsert_want("a3", "100% Pure", "Hit_1", 2020, 10, "manual")
+        self.st.upsert_want("a1", "Drake_", "Alb", 2020, 10, "manual", cfg=self.cfg)
+        self.st.upsert_want("a2", "Drake", "Alb2", 2020, 10, "manual", cfg=self.cfg)
+        self.st.upsert_want("a3", "100% Pure", "Hit_1", 2020, 10, "manual", cfg=self.cfg)
 
         # Literal drop_wants does not treat _ or % as wildcards
         self.assertEqual(self.st.drop_wants("Drake_", "Alb", literal=True), 1)
@@ -99,14 +99,14 @@ class StateTests(unittest.TestCase):
 
     def test_transaction_batches_and_rolls_back(self):
         with self.st.transaction():
-            self.st.upsert_want("t1", "A", "B", 2020, 5, "manual")
-            self.st.upsert_want("t2", "C", "D", 2021, 5, "manual")
+            self.st.upsert_want("t1", "A", "B", 2020, 5, "manual", cfg=self.cfg)
+            self.st.upsert_want("t2", "C", "D", 2021, 5, "manual", cfg=self.cfg)
         self.assertTrue(self.st.has_want("t1"))
         self.assertTrue(self.st.has_want("t2"))
 
         with self.assertRaises(RuntimeError):
             with self.st.transaction():
-                self.st.upsert_want("t3", "E", "F", 2022, 5, "manual")
+                self.st.upsert_want("t3", "E", "F", 2022, 5, "manual", cfg=self.cfg)
                 raise RuntimeError("abort")
         self.assertFalse(self.st.has_want("t3"))
 
@@ -150,7 +150,7 @@ class StateTests(unittest.TestCase):
         self.assertEqual(self.st.get_track_match("tr1"), (False, None))
 
     def test_public_repository_methods_replace_raw_conn(self):
-        self.st.upsert_want("m1", "Art", "Alb", 2020, 10, "saved_albums")
+        self.st.upsert_want("m1", "Art", "Alb", 2020, 10, "saved_albums", cfg=self.cfg)
         wid = self.st.want_id_by_key("m1")
         assert wid is not None
         self.assertTrue(self.st.hunted(wid))
@@ -162,9 +162,9 @@ class StateTests(unittest.TestCase):
         self.assertEqual(self.st.wants_status_map(["m1"])["m1"]["status"], "wanted")
 
     def test_drop_wants_literal_wildcards_and_legacy_saved_counts(self):
-        self.st.upsert_want("legacy:1", "A", "B", 2020, 10, "saved")
-        self.st.upsert_want("gap:1", "100%_Artist", "100%_Album", 2020, 10, "gapfill")
-        self.st.upsert_want("gap:2", "Other", "OtherAlb", 2020, 10, "gapfill")
+        self.st.upsert_want("legacy:1", "A", "B", 2020, 10, "saved", cfg=self.cfg)
+        self.st.upsert_want("gap:1", "100%_Artist", "100%_Album", 2020, 10, "gapfill", cfg=self.cfg)
+        self.st.upsert_want("gap:2", "Other", "OtherAlb", 2020, 10, "gapfill", cfg=self.cfg)
 
         # Counts include legacy 'saved' alongside 'saved_albums' / 'playlist:*'
         self.assertEqual(self.st.spotify_want_counts().get("wanted"), 1)

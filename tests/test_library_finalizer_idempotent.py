@@ -47,7 +47,7 @@ class LibraryFinalizationLedger(unittest.TestCase):
         self.cfg = self.lib.cfg()
         with HuntarrState(self.cfg.state_db) as st:
             st.follow_artist("mbid-a", "A")
-            st.upsert_want("k1", "A", "Wanted", 2020, 10, "manual")
+            st.upsert_want("k1", "A", "Wanted", 2020, 10, "manual", cfg=self.cfg)
         blocklist.invalidate()
         self.addCleanup(blocklist.invalidate)
         self.now = int(time.time())

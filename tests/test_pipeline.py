@@ -189,19 +189,19 @@ class TestPipelineQueriesAndWeights(unittest.TestCase):
 
             with HuntarrState(cfg.state_db) as st:
                 # Paused upgrade program (all skipped) -> auto_reseed must NOT reseed it
-                st.upsert_want("upgrade:beets:99", "Old", "OldAlb", 2019, 4, "upgrade")
+                st.upsert_want("upgrade:beets:99", "Old", "OldAlb", 2019, 4, "upgrade", cfg=cfg)
                 st.pause_program("upgrade")
                 reseeded = pipeline.auto_reseed(cfg, st)
                 self.assertEqual(reseeded, {})
 
                 # Play weights: sum duplicates (5 + 7 = 12), update continuously (-5 -> -12),
                 # include saved_albums, protect operator (-50) & non-backlog sources
-                st.upsert_want("gapfill:beets:1", "Band", "Alb1", 2020, 8, "gapfill")
+                st.upsert_want("gapfill:beets:1", "Band", "Alb1", 2020, 8, "gapfill", cfg=cfg)
                 st.set_priority("gapfill:beets:1", -5)  # already weighted once -> still updates to -12
-                st.upsert_want("saved:1", "Band", "Alb1", 2020, 8, "saved_albums")
-                st.upsert_want("gapfill:beets:2", "Band", "Alb1", 2020, 8, "gapfill")
+                st.upsert_want("saved:1", "Band", "Alb1", 2020, 8, "saved_albums", cfg=cfg)
+                st.upsert_want("gapfill:beets:2", "Band", "Alb1", 2020, 8, "gapfill", cfg=cfg)
                 st.set_priority("gapfill:beets:2", -50)  # operator priority preserved
-                st.upsert_want("manual:band:alb2", "Band", "Alb2", 2020, 8, "manual")
+                st.upsert_want("manual:band:alb2", "Band", "Alb2", 2020, 8, "manual", cfg=cfg)
                 changed = pipeline.apply_play_weights(cfg, st)
                 self.assertEqual(changed, 2)
                 self.assertEqual(st.want_by_key("gapfill:beets:1").priority, -12)
@@ -253,10 +253,10 @@ class TestReconcileHuntWatch(unittest.TestCase):
             slskd.cancel_dir.return_value = 1
 
             with HuntarrState(cfg.state_db) as st:
-                st.upsert_want("recovery:1", "RecArt", "MissingAlb", 2020, 1, "recovery")
-                st.upsert_want("recovery:2", "RecArt2", "RestoredAlb", 2020, 1, "recovery")
-                st.upsert_want("upgrade:beets:999", "Gone", "DeletedAlb", 2020, 4, "upgrade")
-                st.upsert_want("req:fastfail", "Band", "Partial", 2020, 10, "request")
+                st.upsert_want("recovery:1", "RecArt", "MissingAlb", 2020, 1, "recovery", cfg=cfg)
+                st.upsert_want("recovery:2", "RecArt2", "RestoredAlb", 2020, 1, "recovery", cfg=cfg)
+                st.upsert_want("upgrade:beets:999", "Gone", "DeletedAlb", 2020, 4, "upgrade", cfg=cfg)
+                st.upsert_want("req:fastfail", "Band", "Partial", 2020, 10, "request", cfg=cfg)
                 wid_ff = st.want_id_by_key("req:fastfail")
                 st.mark_grabbed(wid_ff, "peer_partial", r"dir\partial")
 
@@ -278,9 +278,9 @@ class TestReconcileHuntWatch(unittest.TestCase):
 
             with HuntarrState(cfg.state_db) as st:
                 # Want 1: enqueue fails -> search_misses MUST stay 0!
-                st.upsert_want("req:u2", "U2", "War", 1983, 2, "request")
+                st.upsert_want("req:u2", "U2", "War", 1983, 2, "request", cfg=cfg)
                 # Want 2: Prowlarr fallback after misses (two distinct has_artist tiers)
-                st.upsert_want("req:pw", "The Air", "Moon Safari", 1998, 2, "request")
+                st.upsert_want("req:pw", "The Air", "Moon Safari", 1998, 2, "request", cfg=cfg)
                 wid_pw = st.want_id_by_key("req:pw")
                 st.bump_backoff(st.get_want(wid_pw), -100, count_attempt=True)
 
