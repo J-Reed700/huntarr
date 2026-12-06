@@ -202,6 +202,51 @@ class UnsentClaimsTest(unittest.TestCase):
         reconcile.reconcile(self.cfg, self.st, self.lib, self.slskd, now=stale_ts)
         self.assertNotEqual(self._peer_outcomes(), [], "R1-E7: a sent grab's stale failure went uncharged")
 
+    def _peer_grabs(self) -> int:
+        row = self.st._conn.execute("SELECT grabs FROM peer_stats WHERE username='p1'").fetchone()
+        return row[0] if row else 0
+
+    def test_sent_claim_left_unrecorded_fails_like_any_grab(self) -> None:
+        """DATA-8 (R2 NIT): a claim slskd shows was sent, whose process died before it
+        recorded the grab, fails like any failed attempt, fast or at stale: one attempt
+        spent, the peer's grab and failure counted, and its folder not sent again."""
+        unsent_after = reconcile.unsent_claim_seconds(self.cfg)
+        stale_after = max(self.cfg.grab_stale_seconds, unsent_after)
+        for name, transfer, age in (
+            ("fast", {"active": 0, "errored": 2, "succeeded": 0, "total": 2}, unsent_after + 1),
+            ("stale", {"active": 2, "errored": 0, "succeeded": 0, "total": 2}, stale_after + 1),
+        ):
+            with self.subTest(name):
+                self.st._conn.execute("DELETE FROM attempts")
+                self.st._conn.execute("DELETE FROM peer_stats")
+                self.st._conn.execute("UPDATE wants SET attempts=0")
+                self.st._conn.commit()
+                self.slskd.enqueue.reset_mock()
+                self.assertTrue(self.st.claim_grab(self.wid, "p1", "U2/War"))
+                self.slskd.download_states.return_value = {("p1", norm_dir("U2/War")): transfer}
+                now = self.st.get_want(self.wid).grabbed_ts + age
+                reconcile.reconcile(self.cfg, self.st, self.lib, self.slskd, now=now)
+                w = self.st.get_want(self.wid)
+                self.assertEqual((w.status, w.attempts), ("wanted", 1), "R2: the failed send cost no attempt")
+                self.assertEqual(self._peer_grabs(), 1, "R2: the peer's grab went uncounted")
+                self.assertNotEqual(self._peer_outcomes(), [], "the peer's failure is charged")
+                self.assertIn(("p1", "U2/War"), self.st.tried_candidates(self.wid), "R2: the folder is not tried")
+                self.st._conn.execute("UPDATE wants SET next_attempt_ts=0")
+                self.st._conn.commit()
+                self._hunt()
+                self.slskd.enqueue.assert_not_called()
+
+    def test_young_sent_claim_is_left_to_its_sender(self) -> None:
+        """DATA-8 (R2 NIT): a claim that fails fast while its sender may still record the
+        grab is not counted by reconcile too: the sender's record is the one count."""
+        self.assertTrue(self.st.claim_grab(self.wid, "p1", "U2/War"))
+        self.slskd.download_states.return_value = {
+            ("p1", norm_dir("U2/War")): {"active": 0, "errored": 2, "succeeded": 0, "total": 2}
+        }
+        reconcile.reconcile(self.cfg, self.st, self.lib, self.slskd, now=time.time())
+        self.st.record_grab(self.wid, "p1", "U2/War")
+        self.assertEqual(self.st.get_want(self.wid).attempts, 1, "R2: one send counted twice")
+
     def test_reconcile_keeps_a_claim_slskd_is_downloading(self) -> None:
         """DATA-8 (R1-E7): a claim whose transfer slskd shows is not taken for unsent."""
         self.assertTrue(self.st.claim_grab(self.wid, "p1", "U2/War"))
