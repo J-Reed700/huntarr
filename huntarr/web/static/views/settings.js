@@ -1,4 +1,4 @@
-import { api, h, mount, fmt, toast, action, confirm, refreshStatusSoon, session, can, isAdmin, logout, modal, uid, isSafeHref, passToast } from "../app.js";
+import { api, h, mount, fmt, toast, action, confirm, refreshStatusSoon, session, can, isAdmin, logout, modal, uid, isSafeHref, passToast, openCount } from "../app.js";
 import { field, blockButton, createTabs, debouncedInput } from "./_shared.js";
 
 // Spotify sync runs only on the sp_dc cookie (sync_ready); a developer app's
@@ -25,7 +25,7 @@ export default {
       if (!scope.alive()) return;
       const p = a.programs, s = a.settings, lim = a.limits;
       const prog = (title, blurb, body) => h("div", { class: "card" }, h("h3", {}, title), h("div", { class: "hint mb" }, blurb), body);
-      const progCtl = (name, st, cand) => { const open = (st.wanted || 0) + (st.grabbed || 0); const parked = st.skipped || 0; return h("div", { class: "stack" },
+      const progCtl = (name, st, cand) => { const open = openCount(st); const parked = st.skipped || 0; return h("div", { class: "stack" },
         h("div", { class: "row" }, h("span", { class: "badge " + (open ? "ok" : parked ? "warn" : "dim") }, open ? `${open} open` : parked ? "paused" : "not started"), h("span", { class: "muted small" }, `${st.done || 0} done · ${parked} parked · ${st.exhausted || 0} exhausted`, cand !== null && cand !== undefined ? ` · ${cand} candidates in beets` : "")),
         h("div", { class: "row" },
           h("button", { class: "btn sm primary", onClick: action(null, async () => { if (await confirm({ title: `Seed ${name}?`, body: `Creates a want for every candidate album (${cand ?? "?"}). Re-running picks up new ones; existing wants are untouched.`, ok: "Seed" })) { const r = await api("/api/automation/program", { program: name, action: "seed" }); toast(`${r.seeded} new wants`, "ok"); refreshStatusSoon(); reload(); } }) }, "Seed / rescan"),

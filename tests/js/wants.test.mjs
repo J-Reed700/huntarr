@@ -1,0 +1,107 @@
+/* Want rows, the want drawer and the source picker against the want-sources
+   shapes: `active` on want rows, status.open_statuses, what Clear does, and
+   the grab route's 409s. */
+import { test, before, afterEach } from "node:test";
+import assert from "node:assert/strict";
+import { bootApp, until, tick, STATUS } from "./support/browser.mjs";
+import { FakeEvent } from "./support/dom.mjs";
+
+const IDLE = "idle — no hunting source";
+
+const want = (id, status, extra = {}) => ({
+  id, status, artist: "Air", album: `Album ${id}`, source: "gapfill", track_count: 10, attempts: 0, search_misses: 0,
+  upd: 0, note: "", grabbed_username: "", priority: 0, spotify_album_id: `gapfill:beets:${id}`, created_ts: 0, updated_ts: 0, ...extra,
+});
+
+let b, rows = [], status = STATUS;
+before(async () => {
+  b = await bootApp({ hash: "#/queue", routes: {
+    "/api/status": () => status,
+    "/api/wants": () => ({ wants: rows, total: rows.length, sources: ["gapfill"] }),
+    "/api/transfers": () => ({ grabbed: [] }),
+  } });
+});
+afterEach(() => {
+  b.overlay.closeAllOverlays();
+  if (status !== STATUS) setStatus(STATUS);   // a failed test must not leak its status
+});
+
+async function showQueue(list, tag, query = "status=wanted,grabbed,exhausted,done") {
+  rows = list;
+  const n = b.calls("/api/wants").length;
+  await b.navigate(`#/queue?${query}&t=${tag}`, () => b.calls("/api/wants").length > n && b.$$("#view tbody tr").length === list.length);
+}
+const rowOf = (id) => b.$$("#view tbody tr").find((tr) => tr.textContent.includes(`Album ${id}`));
+const buttonTitled = (root, title) => [...root.querySelectorAll("button")].find((x) => x.getAttribute("title") === title) || null;
+// What the next status answer says, taken as the answer refreshStatus would store.
+function setStatus(next) {
+  status = next;
+  b.app.store.status = next;
+}
+
+test("X4: which statuses are open comes from status.open_statuses", async () => {
+  await showQueue([want(4, "exhausted")], "x4a");
+  assert.ok(buttonTitled(rowOf(4), "retry now"), "an exhausted want is open by the default list, so it can be retried");
+  assert.ok(buttonTitled(rowOf(4), "drop"));
+  const { requestBtn } = await b.import("_want_drawer.js");
+  assert.equal(requestBtn({ want: { id: 4, status: "exhausted" } }).textContent, "Exhausted", "X4: an open exhausted want opens its drawer, not a request");
+  setStatus({ ...STATUS, open_statuses: ["wanted", "grabbed"] });
+  await showQueue([want(4, "exhausted")], "x4b");
+  assert.ok(!buttonTitled(rowOf(4), "retry now"), "X4: the server no longer counts exhausted as open, so neither may the UI");
+  assert.ok(!buttonTitled(rowOf(4), "drop"));
+  assert.equal(requestBtn({ want: { id: 4, status: "exhausted" } }).textContent, "Request",
+    "X4: a want the server no longer counts as open can be requested again");
+});
+
+test("X4: until status names the open statuses, actions that need the answer are left out, not guessed", async () => {
+  setStatus({ ...STATUS, open_statuses: undefined });
+  await showQueue([want(5, "wanted", { active: false })], "x4c");
+  assert.ok(!buttonTitled(rowOf(5), "retry now"), "X4: no open list from the server, so no fallback list either");
+  assert.ok(!buttonTitled(rowOf(5), "drop"));
+  assert.ok(!rowOf(5).textContent.includes(IDLE), "X4: idle needs to know the want is open");
+  const { requestBtn } = await b.import("_want_drawer.js");
+  assert.ok(!requestBtn({ want: { id: 5, status: "wanted" } }), "X4: neither Request nor Queued can be said without the open list");
+});
+
+test("X4: a view drawn before status names the open statuses is drawn again once it does, and only then", async () => {
+  setStatus({ ...STATUS, open_statuses: undefined });
+  rows = [want(20, "wanted")];
+  let n = b.calls("/api/wants").length;
+  await b.navigate("#/queue?t=x4d", () => b.calls("/api/wants").length > n && rowOf(20));
+  assert.ok(!buttonTitled(rowOf(20), "drop"), "no open list yet, so no drop");
+  n = b.calls("/api/wants").length;
+  setStatus(STATUS);
+  b.app.store.emit();                            // the next status answer names them
+  await tick(20);
+  assert.ok(b.calls("/api/wants").length > n && buttonTitled(rowOf(20), "drop"), "X4: the queue drawn before the open statuses were known must be drawn again with them");
+  assert.equal(b.calls("/api/wants").at(-1).url.searchParams.get("status"), "wanted,grabbed,exhausted", "X4: the queue's default filter is the server's open list");
+  const host = b.$("#view .view-host");
+  b.app.store.emit();
+  await tick(10);
+  assert.ok(b.$("#view .view-host") === host, "X4: a status answer naming the same open statuses must leave the view as drawn");
+});
+
+const PULSE = { counts: {}, jobs: [], passes: [], recent_done: [], events: [], interval: 60, sources: { gapfill: { wanted: 2, done: 1 }, upgrade: { done: 3 } } };
+
+test("X4: an open-want count nobody knows yet says —, and a known zero says 0", async () => {
+  b.route("/api/pulse", () => PULSE);
+  const bar = (name) => b.$$("#view .bars .bar").find((x) => x.querySelector(".lbl").textContent === name)?.querySelector(".n").textContent;
+  const sidePanel = () => b.$$("#side-status .row").find((r) => r.textContent.startsWith("Open wants"))?.textContent;
+  const nextStatus = async (next) => {           // the next status answer, as the app polls it
+    setStatus(next);
+    const n = b.calls("/api/status").length;
+    b.document.dispatchEvent(new FakeEvent("visibilitychange"));
+    await until(() => b.calls("/api/status").length > n, { what: "the status poll" });
+    await tick(5);
+  };
+  await nextStatus({ ...STATUS, open_statuses: undefined });
+  await b.navigate("#/dashboard?x4=1", () => bar("gapfill"));
+  assert.equal(bar("gapfill"), "—/3", "X4: without the open list a program's open count is unknown, not counted by hand");
+  assert.equal(bar("upgrade"), "—/3");
+  assert.equal(sidePanel(), "Open wants—", "X4: the side panel cannot count open wants without the open list either");
+  await nextStatus(STATUS);
+  await tick(20);
+  assert.equal(bar("gapfill"), "2/3", "X4: once the open list is known the dashboard is drawn again with it");
+  assert.equal(bar("upgrade"), "0/3", "X4: a program with nothing open has a known zero");
+  assert.equal(sidePanel(), "Open wants0");
+});

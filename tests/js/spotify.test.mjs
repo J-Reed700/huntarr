@@ -1,7 +1,7 @@
 /* Spotify view (views/spotify.js): a playlist's track list. */
 import { test, before } from "node:test";
 import assert from "node:assert/strict";
-import { bootApp, until } from "./support/browser.mjs";
+import { bootApp, until, STATUS } from "./support/browser.mjs";
 
 const TRACK = { title: "Song", album: "Album", artist: "Artist", year: 2001, duration_s: 200, owned: 0, have: 0, want: null, album_id: "al1" };
 let b, overview = { sync_ready: true, api_ready: true };
@@ -55,4 +55,30 @@ test("X7: the Spotify view asks for an sp_dc cookie until sync is ready, whateve
   const bar = await headBanner({ sync_ready: false, api_ready: true }, "app");
   assert.match(bar?.textContent || "", /^Spotify sync needs an sp_dc cookie\. /, "X7: a linked developer app cannot sync; the banner must say what sync needs");
   assert.equal(await headBanner({ sync_ready: true, api_ready: true }, "ready"), null, "X7: sync_ready means there is nothing to set up");
+});
+
+// The row of a playlist's one track, whose album has `want`, drawn afresh.
+async function trackRow(want, tag) {
+  b.route("/api/spotify/playlist_tracks", () => ({ name: "Road trip", track_count: 1, state: "ok", synced_ts: 0, hunt: 0, mirror: 0,
+    summary: { tracks: 1, owned: 0, albums: 1, albums_owned: 0, albums_wanted: 0 }, tracks: [{ ...TRACK, want }], albums: [] }));
+  const n = b.calls("/api/spotify/playlist_tracks").length;
+  await b.navigate(`#/spotify?tab=playlists&id=pl1&x4=${tag}`);
+  return until(() => b.calls("/api/spotify/playlist_tracks").length > n && b.$$("#view tr").find((tr) => tr.querySelectorAll("td").some((td) => td.textContent === "Song")), { what: "the track row" });
+}
+
+test("X4: a track whose album the server counts as open is not offered to hunt again", async () => {
+  assert.ok(!b.button("Hunt album", await trackRow({ id: 9, status: "exhausted" }, "open")), "X4: an exhausted want is open by the server's list, so its album is not hunted again");
+  assert.ok(b.button("Hunt album", await trackRow({ id: 9, status: "done" }, "closed")), "a done want is not open, so its album can be hunted again");
+});
+
+test("X4: before status names the open statuses, no track is offered to hunt", async () => {
+  const unknown = { ...STATUS, open_statuses: undefined };
+  b.app.store.status = unknown;
+  b.route("/api/status", () => unknown);
+  try {
+    assert.ok(!b.button("Hunt album", await trackRow(null, "unknown")), "X4: whether the album is wanted already is unknown, so Hunt is left out");
+  } finally {
+    b.app.store.status = STATUS;
+    b.route("/api/status", () => STATUS);
+  }
 });

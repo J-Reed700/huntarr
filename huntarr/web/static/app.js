@@ -360,7 +360,8 @@ const VIEWS = {
   settings: { title: "Settings", ico: "⚒", group: "System" },
 };
 const MOBILE_TABS = ["dashboard", "discover", "queue", "library"];   // + "More" → full menu sheet
-let current = { name: "", mod: null };
+// the view shown, and the open statuses it was drawn with
+let current = { name: "", mod: null, open: "" };
 // each render() gets a fresh scope for the view it shows and disposes the last one
 let viewScope = createScope();
 // Work the user started that must outlive the view or sheet it came from (a
@@ -378,6 +379,14 @@ export const store = {
   emit() { this.listeners.forEach(f => { try { f(this.status); } catch {} }); },
 };
 store.resetReady();
+
+// Which want statuses are open (still wanted) is the server's call, sent as
+// status.open_statuses. Until a status answer names them nobody knows, and
+// these answer null: callers leave out whatever depends on the answer (so
+// "not open" is `isOpen(s) === false`), never a guessed list.
+export const openStatuses = () => store.status?.open_statuses || null;
+export const isOpen = (status) => openStatuses()?.includes(status) ?? null;
+export const openCount = (counts) => openStatuses()?.reduce((n, s) => n + (counts?.[s] || 0), 0) ?? null;
 
 const safeDecode = (s) => { try { return decodeURIComponent(s); } catch { return s; } };
 export function route() {
@@ -431,6 +440,7 @@ async function render() {
     if (!scope.alive()) return;
     current.mod = mod;
     current.name = name;
+    current.open = String(openStatuses());
     await mod.render(host, r, scope);
     if (!scope.alive()) return;
   } catch (e) {
@@ -536,7 +546,7 @@ async function refreshStatus() {
   _readyResolve();
   const s = store.status;
   const c = s.counts || {};
-  const open = (c.wanted || 0) + (c.grabbed || 0);
+  const open = openCount(c);
   document.querySelectorAll('[data-count="open"]').forEach(el => el.textContent = open ? fmt.num(open) : "");
   document.querySelectorAll('[data-count="jobs"]').forEach(el => { el.textContent = s.jobs_running ? String(s.jobs_running) : ""; el.classList.toggle("acc", !!s.jobs_running); });
   const hb = s.heartbeat;
@@ -550,7 +560,7 @@ async function refreshStatus() {
     userChip(),
     h("div", { class: "row" }, h("span", {}, "Last pass"), h("span", { class: "mono", title: hb?.status || "" }, hb?.ts ? fmt.ago(hb.ts) : "never")),
     h("div", { class: "row" }, h("span", {}, "Next pass"), h("span", { class: "mono" }, next ? fmt.in(next) : "—")),
-    h("div", { class: "row" }, h("span", {}, "Open wants"), h("span", { class: "mono" }, fmt.num(open))),
+    h("div", { class: "row" }, h("span", {}, "Open wants"), h("span", { class: "mono" }, open === null ? "—" : fmt.num(open))),
     h("div", { class: "row" }, h("span", {}, "Console"), h("span", { class: "dot " + (s.console ? "ok" : "bad"), title: s.console ? "docker socket mounted" : "docker socket missing" })),
     h("div", { class: "row" }, h("span", {}, "Storage"), h("span", { class: "dot " + (!s.storage ? "warn" : s.storage.ok ? "ok" : "bad"), title: !s.storage ? "unknown" : s.storage.ok ? `${s.storage.merged?.path || "storage"} is live` : s.storage.error })),
     h("div", { class: "row" }, can("operator") ? h("button", { class: "btn xs ghost", onClick: action(null, async () => { passToast("", await api("/api/pass", {})); }) }, "Run pass") : null,
@@ -648,6 +658,9 @@ async function boot(afterGate = false) {
     setInterval(() => { if (!document.hidden && !gateEl && !session.me?.must_change_pw) refreshStatus(); }, 20000);
     document.addEventListener("visibilitychange", () => { if (!document.hidden && !gateEl && !session.me?.must_change_pw) refreshStatus(); });
     window.addEventListener("hashchange", render);
+    // a view drawn before a status answer named the open statuses (or named
+    // others) left out or guessed what depends on them: draw it again
+    store.on(() => { if (current.name && String(openStatuses()) !== current.open) render(); });
   }
   if (afterGate || !store.status) store.resetReady();
   refreshStatus();

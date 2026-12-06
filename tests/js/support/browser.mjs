@@ -13,7 +13,7 @@ export const VIEWS_URL = new URL("../../../huntarr/web/static/views/", import.me
 const OVERLAY_URL = new URL("../../../huntarr/web/static/core/overlay.js", import.meta.url).href;
 
 export const ADMIN = { username: "admin1", display: "Admin", role: "admin", must_change_pw: false };
-export const STATUS = { counts: {}, heartbeat: null, interval: 60, apply: false, jobs_running: 0, jobs: [], console: true, storage: null, spotify: null };
+export const STATUS = { counts: {}, open_statuses: ["wanted", "grabbed", "exhausted"], heartbeat: null, interval: 60, apply: false, jobs_running: 0, jobs: [], console: true, storage: null, spotify: null };
 
 /** A response with an explicit status: `reply(500, { error: "boom" })`. */
 export const reply = (status, body = {}) => ({ __reply: true, status, body });

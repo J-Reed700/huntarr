@@ -1,5 +1,5 @@
 /* Want detail drawer, want editor, request actions, and MusicBrainz artist drawer. */
-import { api, h, mount, fmt, toast, busy, action, drawer, modal, confirm, cover, artUrl, navigate, link, qs, refreshStatusSoon, can, passToast } from "../app.js";
+import { api, h, mount, fmt, toast, busy, action, drawer, modal, confirm, cover, artUrl, navigate, link, qs, refreshStatusSoon, can, passToast, isOpen } from "../app.js";
 import { statusBadge, ownedBadge, field } from "./_primitives.js";
 import { pickCandidates, pickYtMusic } from "./_pickers.js";
 import { openAlbum } from "./_library_drawers.js";
@@ -11,7 +11,7 @@ export function wantBadge(w) {
 }
 
 export function ownedOrWant(x) {
-  return x.want && ["wanted", "grabbed"].includes(x.want.status) ? wantBadge(x.want) : ownedBadge(x);
+  return x.want && isOpen(x.want.status) ? wantBadge(x.want) : ownedBadge(x);
 }
 
 export async function requestAlbum(btn, x, force = false) {
@@ -21,10 +21,15 @@ export async function requestAlbum(btn, x, force = false) {
   toast("Already in the queue", ""); return false;
 }
 
+// What the button on an album with an open want says; it opens the want.
+const OPEN_WANT_LABEL = { wanted: "Queued", grabbed: "Downloading", exhausted: "Exhausted" };
+
 export function requestBtn(x, { cls = "btn sm primary" } = {}) {
   if (!can("operator")) return null;
   if (x.owned && !x.want) return h("button", { class: "btn sm ghost", title: "owned — tap to force a re-grab", onClick: action(null, (e) => requestAlbum(e.currentTarget, x, true)) }, "Owned");
-  if (x.want && ["wanted", "grabbed"].includes(x.want.status)) return h("button", { class: "btn sm ghost", onClick: (e) => { e.stopPropagation(); openWant(x.want.id); } }, x.want.status === "grabbed" ? "Downloading" : "Queued");
+  const open = x.want ? isOpen(x.want.status) : false;
+  if (open === null) return null;
+  if (open) return h("button", { class: "btn sm ghost", onClick: (e) => { e.stopPropagation(); openWant(x.want.id); } }, OPEN_WANT_LABEL[x.want.status] || x.want.status);
   const b = h("button", { class: cls }, x.have ? "Complete" : "Request");
   b.onclick = action(b, () => requestAlbum(b, x));
   return b;
@@ -53,7 +58,7 @@ export async function openWant(id) {
         op ? h("button", { class: "btn sm", onClick: () => editWant(w, load) }, "Edit") : null,
         h("button", { class: "btn sm ghost", onClick: () => navigate(link("discover", { q: `${w.artist} ${w.album}` })) }, "Search MB"),
         h("span", { class: "ml-auto" }),
-        op && ["wanted", "grabbed", "exhausted"].includes(w.status) ? h("button", { class: "btn sm danger", onClick: action(null, async () => { await api("/api/drop", { id }); toast("Dropped"); refreshStatusSoon(); d.close(); }) }, "Drop") : null),
+        op && isOpen(w.status) ? h("button", { class: "btn sm danger", onClick: action(null, async () => { await api("/api/drop", { id }); toast("Dropped"); refreshStatusSoon(); d.close(); }) }, "Drop") : null),
       w.note ? h("div", { class: "notice info mb" }, h("div", { class: "body" }, w.note)) : null,
       h("dl", { class: "kv card tight mb" },
         h("dt", {}, "key"), h("dd", { class: "mono" }, w.spotify_album_id),
