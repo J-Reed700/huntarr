@@ -47,7 +47,8 @@ function overlayDestroy(ctl) {
   overlays.splice(i, 1);
   if (ctl.retired) return;                      // already torn down when it was retired
   teardown(ctl);
-  if (ctl.box) handBackFocus(ctl.opener);
+  // a sheet opened since (while this one's Back was on its way) has focus now
+  if (ctl.box && !overlays.some((o) => o.id > ctl.id)) handBackFocus(ctl.opener);
   settled(ctl.resolveClosed);
 }
 
