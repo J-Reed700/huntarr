@@ -12,7 +12,7 @@ let b, settingsDown = false, spotify = NOT_CONNECTED;
 let gapfill = {}, paused = false;
 const AUTOMATION = () => ({ apply: false, settings: {}, limits: {}, readonly: {}, programs: {
   gapfill, gapfill_candidates: 5, gapfill_paused: paused, upgrade: {}, upgrade_candidates: 0, upgrade_paused: false,
-  release_watch: { followed: 0, check_hours: 24 }, playlist_hunts: 0, spotify_sync: { connected: false, want_sources: [] }, prowlarr: { configured: false }, ytmusic: {} } });
+  release_watch: { followed: 0, check_hours: 24 }, playlist_hunts: 0, spotify_sync: { sync_ready: false, want_sources: [] }, prowlarr: { configured: false }, ytmusic: {} } });
 before(async () => {
   b = await bootApp({ hash: "#/settings?tab=spotify", routes: {
     "/api/settings": () => (settingsDown ? reply(500, { error: "settings unavailable" }) : { ...SYSTEM, spotify }),

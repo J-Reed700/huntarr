@@ -371,7 +371,6 @@ def settings(ctx: Ctx):
                 "creds_set": bool(cfg.spotify_client_id and cfg.spotify_client_secret),
                 "creds_saved": cfg.spotify_creds_saved,
                 **cfg.spotify_readiness,
-                "connected": cfg.spotify_configured,  # = sync_ready, until settings.js reads it
                 "cookie_auth": has_spdc,
                 "last_sync": last_sync,
                 "proxy": bool(cfg.spotify_proxy),
