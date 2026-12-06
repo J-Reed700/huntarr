@@ -161,6 +161,35 @@ class ShutdownSummaryTests(unittest.TestCase):
             audit.write_refusal_tally(self.db_path)
         self.assertIn("cross-origin refused=1", "\n".join(logs.output))
 
+    def test_a_locked_store_is_waited_on_briefly(self) -> None:
+        """R2 accepted risk 2: the stop waits at most 3 s for a locked store,
+        inside Docker's 10 s stop grace, so the summary cannot get the
+        process killed mid-shutdown."""
+        audit._refusals.add("cross-origin refused", time.monotonic())
+        with mock.patch.object(audit, "open_huntarr_db", wraps=open_huntarr_db) as store:
+            audit.write_refusal_tally(self.db_path)
+        self.assertLessEqual(
+            store.call_args.kwargs["timeout"], 3.0, "R2 risk 2: the shutdown write may outwait the stop grace"
+        )
+
+    def test_a_store_still_locked_when_the_wait_ends_is_logged_with_the_counts(self) -> None:
+        """R2 risk 2: a write that gives up on a locked store costs a logged
+        error naming the counts, as a store that will not open does."""
+        open_huntarr_db(self.db_path).close()
+        holder = sqlite3.connect(self.db_path)
+        self.addCleanup(holder.close)
+        holder.execute("BEGIN IMMEDIATE")
+        self.addCleanup(holder.rollback)
+        audit._refusals.add("cross-origin refused", time.monotonic())
+        with (
+            mock.patch.object(audit, "_SHUTDOWN_WAIT_S", 0.1),
+            self.assertLogs("huntarr.audit", "ERROR") as logs,
+        ):
+            audit.write_refusal_tally(self.db_path)
+        self.assertIn(
+            "cross-origin refused=1", "\n".join(logs.output), "R2 risk 2: the lost counts were not logged"
+        )
+
 
 class SignedInRefusalTests(_WithUsers):
     def _rows(self) -> list[tuple[str, str, str, str]]:

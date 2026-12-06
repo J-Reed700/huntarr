@@ -34,6 +34,7 @@ _AUDIT_KEEP_ANONYMOUS = 5_000   # anonymous failed rows (failed sign-ins) kept
 _ANONYMOUS_FAILURE = "user='anonymous' AND ok=0"
 _REFUSAL_WINDOW_S = 300         # refusals are summed into one audit row per window
 _MAX_REFUSAL_REASONS = 100      # distinct reasons per window; the rest count as "other"
+_SHUTDOWN_WAIT_S = 3.0          # for a locked store at shutdown: inside Docker's 10 s stop grace
 
 
 class Actor(Protocol):
@@ -133,8 +134,10 @@ class AuditLog:
         _refusals.add(reason, now)
 
     def write_refusals(self, since: int, summary: str) -> None:
-        """A refusal window's ``audit.refusals`` row, by ``system`` (a reserved username)."""
-        self._append(since, "system", "", "audit.refusals", "", summary, "", ok=False)
+        """A refusal window's ``audit.refusals`` row, by ``system`` (a reserved
+        username); if it cannot be written, its counts are logged instead."""
+        if not self._append(since, "system", "", "audit.refusals", "", summary, "", ok=False):
+            log.error("refusal summary not written: %s", summary)
 
     def _flush_refusals(self, now: float) -> None:
         """Write a refusal window that has run its course by *now*."""
@@ -152,7 +155,8 @@ class AuditLog:
         detail: str,
         ip: str,
         ok: bool,
-    ) -> None:
+    ) -> bool:
+        """Insert one row; False (logged) if the store refused it."""
         try:
             cur = self._conn.execute(
                 "INSERT INTO audit (ts, user, role, action, target, detail, ip, ok)"
@@ -166,6 +170,8 @@ class AuditLog:
             log.exception("audit write failed: %s %s", action[:120], target[:200])
             if self._conn.in_transaction:
                 self._conn.rollback()
+            return False
+        return True
 
     def _prune(self) -> None:
         """Keep the newest rows of each partition: anonymous failures (failed
@@ -231,14 +237,14 @@ def write_refusal_tally(db_path: Path) -> None:
     """Write the refusals counted so far as their summary row, whether or not
     their window has run its course: at server shutdown, so they are not lost
     with the process (one a handler still running counts after this is).
-    The store is opened only when there is something to write, waiting as
-    long as any other write for a locked one; a failure is logged, as for any
-    audit row."""
+    The store is opened only when there is something to write, and a locked
+    one is waited on for _SHUTDOWN_WAIT_S only, so the stop is not killed
+    mid-write; a failure is logged with the counts."""
     pending = _refusals.take_closed(math.inf)  # by then every window has closed
     if pending is None:
         return
     try:
-        conn = open_huntarr_db(db_path, timeout=15.0)
+        conn = open_huntarr_db(db_path, timeout=_SHUTDOWN_WAIT_S)
         try:
             AuditLog(conn).write_refusals(*pending)
         finally:
