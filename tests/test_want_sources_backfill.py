@@ -469,6 +469,23 @@ class LegacySourceBackfillTest(unittest.TestCase):
             with self.subTest(album):
                 self.assertEqual(self._ask(st, "Band C", album), (False, album), "R4-1: a title in a cycle answered for another")
 
+    def test_three_spellings_of_one_edition_keep_the_first_made(self) -> None:
+        """ACQ-3 (R4-1): three titles share one new key and none holds it: whichever order
+        they were made in, the first made keeps it and each other gets an inert key of its
+        own, so every spelling reaches the first made."""
+        wants = (
+            ("manual:band d:don t stop", "Band D", "Don't Stop (Deluxe)"),
+            ("manual:band d:dont stop", "Band D", "Dont Stop (Deluxe)"),
+            ("manual:band d:don t stop deluxe", "Band D", "Don't Stop Deluxe"),
+        )
+        for order, made in (("ascending", wants), ("descending", wants[::-1])):
+            with self.subTest(order):
+                st = self._legacy_by_name(f"three-{order}.db", *made)
+                first = self._titled(st, made[0][2])
+                for _, artist, album in wants:
+                    self.assertEqual(st.want_id_by_key(domain.manual_key(artist, album)), first,
+                                     "R4-1: a shared key went to a want other than the first made")
+
     def test_backfill_keeps_explicit_skips(self) -> None:
         """ACQ-3: a legacy user drop or blocklist skip does not return with its playlist."""
         self._toggle_hunt("pl-off", True)
