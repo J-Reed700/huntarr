@@ -142,7 +142,7 @@ class GrabsRepo:
                 self._sources.link_manual_if_idle(want_id)
 
     def release_unsent_claim(
-        self, want_id: int, username: str | None, dir_: str | None, claimed_ts: int
+        self, want_id: int, username: str | None, dir_: str | None, claimed_ts: int | None
     ) -> bool:
         """Queue again a want whose claim no process sent: still that same claim, with no
         grab recorded under it. Unlike a failed grab, no peer is charged (DATA-8)."""
@@ -166,7 +166,7 @@ class GrabsRepo:
         )
 
     def record_sent_claim(
-        self, want_id: int, username: str | None, dir_: str | None, claimed_ts: int
+        self, want_id: int, username: str | None, dir_: str | None, claimed_ts: int | None
     ) -> bool:
         """Record the grab of a claim that was sent with nothing recorded under it (its
         process died between the send and ``record_grab``), as ``record_grab`` would
