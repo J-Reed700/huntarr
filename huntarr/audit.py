@@ -257,6 +257,27 @@ def open_audit_log(
         conn.close()
 
 
+def record_row(
+    db_path: Path,
+    refusals: RefusalTally,
+    user: Actor | None,
+    action: str,
+    target: str = "",
+    detail: str = "",
+    ip: str = "",
+    ok: bool = True,
+) -> None:
+    """Write one audit row (``AuditLog.record``) on a connection opened for it
+    and closed at once, so the caller holds no other connection to the store
+    meanwhile. Best-effort like the row itself: a store that will not open is
+    logged, never raised, as the action it records has already happened."""
+    try:
+        with open_audit_log(db_path, refusals) as trail:
+            trail.record(user, action, target, detail, ip, ok)
+    except (sqlite3.Error, OSError):
+        log.exception("audit store unavailable: %s %s", action[:120], target[:200])
+
+
 def write_refusal_tally(db_path: Path, refusals: RefusalTally) -> None:
     """Write the refusals counted in *refusals* so far as their summary row, whether or not
     their window has run its course: at server shutdown, so they are not lost
@@ -365,6 +386,7 @@ __all__ = [
     "RefusalTally",
     "note_refusal",
     "open_audit_log",
+    "record_row",
     "summarize_body",
     "target_of",
     "write_refusal_tally",

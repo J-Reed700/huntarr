@@ -4,12 +4,11 @@ from __future__ import annotations
 import json
 import mimetypes
 from collections.abc import Callable
-from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from huntarr.audit import AuditLog, RefusalTally, open_audit_log
+from huntarr.audit import RefusalTally, record_row
 from huntarr.auth import Auth, Principal
 from huntarr.config import HuntarrConfig
 from huntarr.envparse import FALSE_WORDS, TRUE_WORDS
@@ -175,8 +174,13 @@ class Ctx:
     def auth(self) -> Auth:
         return Auth(self.cfg.state_db, session_lifetime=self.cfg.session_lifetime)
 
-    def audit(self) -> AbstractContextManager[AuditLog]:
-        return open_audit_log(self.cfg.state_db, self.refusals)
+    def record(
+        self, user: Principal | None, action: str, target: str = "", detail: str = "", ok: bool = True
+    ) -> None:
+        """Write one audit row from this request's address (``audit.record_row``).
+        Call it once the request's ``Auth`` is closed: it opens a connection
+        of its own."""
+        record_row(self.cfg.state_db, self.refusals, user, action, target, detail, self.ip, ok)
 
     # ---- output -------------------------------------------------------------
 
