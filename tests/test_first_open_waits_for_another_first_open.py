@@ -8,6 +8,7 @@ open retries the switch until its own timeout.
 """
 from __future__ import annotations
 
+import os
 import sqlite3
 import tempfile
 import threading
@@ -63,6 +64,40 @@ class FirstOpenRace(unittest.TestCase):
         with self.assertRaisesRegex(sqlite3.OperationalError, "locked"):
             db.open_huntarr_db(self.path, timeout=0.3)
         self.assertGreaterEqual(time.monotonic() - started, 0.3, "gave up before its timeout")
+
+
+class OnlyALockedSwitchIsRetried(unittest.TestCase):
+    """R4-5: a switch refused for any reason but a lock is a fault, and fails
+    at once rather than at the timeout."""
+
+    def setUp(self) -> None:
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.path = Path(tmp) / "huntarr.db"
+        db.reset_schema_cache()
+        self.addCleanup(db.reset_schema_cache)
+
+    def _fails_at_once(self, error: type[sqlite3.Error], message: str) -> None:
+        started = time.monotonic()
+        with self.assertRaisesRegex(error, message):
+            db.open_huntarr_db(self.path, timeout=5)
+        self.assertLess(time.monotonic() - started, 1,
+                        "R4-5: a switch refused for a reason other than a lock was retried")
+
+    @unittest.skipIf(os.geteuid() == 0, "root can write a read-only file")
+    def test_a_read_only_database_fails_at_once(self) -> None:
+        made = sqlite3.connect(self.path)
+        made.execute("CREATE TABLE t (x)")   # a database, still in rollback-journal mode
+        made.commit()
+        made.close()
+        self.path.chmod(0o444)
+        self.addCleanup(self.path.chmod, 0o644)
+        self._fails_at_once(sqlite3.OperationalError, "readonly")
+
+    def test_a_file_that_is_not_a_database_fails_at_once(self) -> None:
+        """Its DatabaseError is not an OperationalError, so the retry never
+        sees it; the read-only case above is the one a looser retry fails."""
+        self.path.write_bytes(b"this is not a database\n" * 200)
+        self._fails_at_once(sqlite3.DatabaseError, "not a database")
 
 
 if __name__ == "__main__":
