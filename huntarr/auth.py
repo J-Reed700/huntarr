@@ -1,25 +1,26 @@
-"""Authentication + authorization for the huntarr console.
+"""Authentication + authorization for the huntarr console: users, passwords
+and sessions.
 
-Layer 2 — uses ``huntarr.db.open_huntarr_db`` and ``huntarr.domain``.
+Layer 2 — uses ``huntarr.db.open_huntarr_db``, ``huntarr.domain``,
+``huntarr.throttle`` and ``huntarr.audit``.
 """
 from __future__ import annotations
 
 import base64
 import hashlib
 import hmac
-import json
 import logging
 import os
 import secrets
 import sqlite3
 import threading
 import time
-from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from huntarr import domain
+from huntarr import domain, throttle
+from huntarr.audit import AuditLog
 from huntarr.db import open_huntarr_db
 
 log = logging.getLogger("huntarr.auth")
@@ -28,27 +29,13 @@ ROLES = ("viewer", "operator", "admin")
 _RANK = {r: i for i, r in enumerate(ROLES)}
 
 SESSION_COOKIE = "huntarr_session"
+_LEGACY_SESSION_COOKIE = "hunter_session"  # its name before the rename, still honoured
 SESSION_TTL = 12 * 3600            # plain login
 SESSION_TTL_REMEMBER = 30 * 86_400  # "remember me"
 SESSION_TOUCH_EVERY = 300           # write last_seen at most this often
 
 MIN_PASSWORD = 8
-LOCKOUT_AFTER = 6
-LOCKOUT_SECONDS = 300
 FAIL_DELAY = 0.3
-_MAX_THROTTLE_ENTRIES = 10_000
-
-_REDACT_EXACT = frozenset({"new", "current", "code", "auth_code", "url", "sp_dc"})
-_REDACT_SUBSTR = (
-    "password", "passwd", "secret", "token", "api_key", "cookie", "authorization",
-)
-
-
-def _should_redact(key: str) -> bool:
-    lk = key.lower()
-    return lk in _REDACT_EXACT or any(s in lk for s in _REDACT_SUBSTR)
-
-_AUDIT_KEEP = 20_000
 
 
 class AuthError(Exception):
@@ -90,20 +77,63 @@ class Principal:
 
 _SCRYPT_N, _SCRYPT_R, _SCRYPT_P = 2 ** 15, 8, 1
 
+# Every scrypt run pins ~32 MiB (N=2^15, r=8), and unauthenticated logins can
+# trigger one each. The cap must be process-wide because the memory is: each
+# request opens its own Auth (web.context.Ctx.auth) and the CLI hashes too, so
+# no single owner could hold an injected limiter.
+HASH_CONCURRENCY = 2
+HASH_WAIT_S = 5.0
+_HASH_SLOTS = threading.BoundedSemaphore(HASH_CONCURRENCY)
+
+
+def _scrypt(password: str, salt: bytes, n: int, r: int, p: int) -> bytes:
+    """scrypt within the process-wide cap; 503 if no slot frees up in time."""
+    if not _HASH_SLOTS.acquire(timeout=HASH_WAIT_S):
+        raise AuthError("server busy — try again shortly", 503)
+    try:
+        return hashlib.scrypt(
+            password.encode(),
+            salt=salt,
+            n=n,
+            r=r,
+            p=p,
+            maxmem=64 * 1024 * 1024,
+            dklen=32,
+        )
+    finally:
+        _HASH_SLOTS.release()
+
 
 def hash_password(password: str) -> str:
     salt = os.urandom(16)
-    digest = hashlib.scrypt(
-        password.encode(),
-        salt=salt,
-        n=_SCRYPT_N,
-        r=_SCRYPT_R,
-        p=_SCRYPT_P,
-        maxmem=64 * 1024 * 1024,
-        dklen=32,
-    )
+    digest = _scrypt(password, salt, _SCRYPT_N, _SCRYPT_R, _SCRYPT_P)
     b64 = lambda b: base64.b64encode(b).decode()  # noqa: E731
     return f"scrypt${_SCRYPT_N}${_SCRYPT_R}${_SCRYPT_P}${b64(salt)}${b64(digest)}"
+
+
+def needs_rehash(stored: str) -> bool:
+    """True when *stored* is not scrypt or any of its parameters is weaker than
+    the current ones. A hash no weaker in any parameter is kept as it is, so
+    a stronger one is never downgraded; a mixed one (a parameter above the
+    current value, another below) is brought to the current parameters."""
+    try:
+        algo, n, r, p, _salt, _digest = stored.split("$")
+        params = (int(n), int(r), int(p))
+    except ValueError:
+        return True
+    current = (_SCRYPT_N, _SCRYPT_R, _SCRYPT_P)
+    return algo != "scrypt" or any(have < want for have, want in zip(params, current))
+
+
+def _rehashed(stored: str, password: str) -> str | None:
+    """A current-parameter hash for a just-verified *password* whose *stored*
+    hash is outdated; None if up to date or hashing is busy (next login)."""
+    if not needs_rehash(stored):
+        return None
+    try:
+        return hash_password(password)
+    except AuthError:
+        return None
 
 
 def verify_password(password: str, stored: str) -> bool:
@@ -111,15 +141,7 @@ def verify_password(password: str, stored: str) -> bool:
         algo, n, r, p, salt, digest = stored.split("$")
         if algo != "scrypt":
             return False
-        got = hashlib.scrypt(
-            password.encode(),
-            salt=base64.b64decode(salt),
-            n=int(n),
-            r=int(r),
-            p=int(p),
-            maxmem=64 * 1024 * 1024,
-            dklen=32,
-        )
+        got = _scrypt(password, base64.b64decode(salt), int(n), int(r), int(p))
         return hmac.compare_digest(got, base64.b64decode(digest))
     except (ValueError, TypeError):
         return False
@@ -157,84 +179,21 @@ def check_username(username: str) -> str:
     return u
 
 
-# --------------------------------------------------------------------------
-# bounded LRU brute-force throttle (evicts expired/oldest; never clears all)
-# --------------------------------------------------------------------------
+def _verify_attempt(ip: str, subject: str, password: str, stored: str | None) -> bool:
+    """Verify *password* (dummy hash if *stored* is None) under the throttle.
 
-_fails: OrderedDict[str, tuple[int, float]] = OrderedDict()
-_fails_lock = threading.Lock()
-
-
-def _throttle_key(ip: str, subject: str) -> str:
-    return f"{ip}|{subject.lower()}"
-
-
-def _evict_if_full(now: float) -> None:
-    if len(_fails) < _MAX_THROTTLE_ENTRIES:
-        return
-    # Reclaim headroom in batches (10%) to avoid O(N) thrashing on every request.
-    target_size = max(1, int(_MAX_THROTTLE_ENTRIES * 0.9))
-    expired = [k for k, (n, until) in _fails.items() if n >= LOCKOUT_AFTER and until <= now]
-    for k in expired:
-        _fails.pop(k, None)
-    if len(_fails) <= target_size:
-        return
-    non_locked = [k for k, (n, until) in _fails.items() if n < LOCKOUT_AFTER or until <= now]
-    for k in non_locked:
-        _fails.pop(k, None)
-        if len(_fails) <= target_size:
-            return
-    while len(_fails) > target_size:
-        _fails.popitem(last=False)
-
-
-def locked_for(ip: str, username: str) -> int:
-    key = _throttle_key(ip, username)
-    now = time.monotonic()
-    with _fails_lock:
-        rec = _fails.get(key)
-        if not rec:
-            return 0
-        n, until = rec
-        if n >= LOCKOUT_AFTER:
-            if until > now:
-                _fails.move_to_end(key)
-                return max(1, int(until - now))
-            _fails.pop(key, None)
-        return 0
-
-
-def _note_failure(ip: str, username: str) -> None:
-    key = _throttle_key(ip, username)
-    now = time.monotonic()
-    with _fails_lock:
-        rec = _fails.get(key)
-        if rec is None:
-            _evict_if_full(now)
-            n = 1
-        else:
-            old_n, old_until = rec
-            n = 1 if (old_n >= LOCKOUT_AFTER and old_until <= now) else old_n + 1
-        until = now + LOCKOUT_SECONDS if n >= LOCKOUT_AFTER else 0.0
-        _fails[key] = (n, until)
-        _fails.move_to_end(key)
-
-
-def _clear_failures(ip: str, username: str) -> None:
-    with _fails_lock:
-        _fails.pop(_throttle_key(ip, username), None)
-
-
-def check_token_lockout(ip: str) -> int:
-    return locked_for(ip, "__ui_token__")
-
-
-def record_token_failure(ip: str) -> None:
-    _note_failure(ip, "__ui_token__")
-
-
-def clear_token_failure(ip: str) -> None:
-    _clear_failures(ip, "__ui_token__")
+    The reserved charge stands as the failure unless the caller settles a
+    success with ``throttle.attempt_succeeded``; only an attempt that reaches
+    no verdict (hashing busy, 503) is refunded here.
+    """
+    rem = throttle.reserve_attempt(ip, subject)
+    if rem:
+        raise AuthError(f"too many attempts — try again in {rem} s", 429)
+    try:
+        return verify_password(password, _dummy_hash() if stored is None else stored)
+    except AuthError:
+        throttle.refund_attempt(ip, subject)
+        raise
 
 
 # --------------------------------------------------------------------------
@@ -248,6 +207,13 @@ def parse_cookies(header: str) -> dict[str, str]:
         if k:
             out[k] = v
     return out
+
+
+def session_token(cookie_header: str) -> str:
+    """The session token a Cookie header carries, under SESSION_COOKIE or
+    its pre-rename name; "" if none."""
+    cookies = parse_cookies(cookie_header)
+    return cookies.get(SESSION_COOKIE, "") or cookies.get(_LEGACY_SESSION_COOKIE, "")
 
 
 def session_cookie(
@@ -273,13 +239,83 @@ def _tok_hash(token: str) -> str:
 
 
 # --------------------------------------------------------------------------
+# first-run setup token
+# --------------------------------------------------------------------------
+
+
+class SetupToken:
+    """One-time secret required to create the first admin.
+
+    Defeats DNS rebinding during first run: a hostile page can reach the port
+    but can read neither the server log nor this 0600 file. The file is the
+    single source of truth for whoever issues or checks the token.
+    """
+
+    FILENAME = "setup-token"
+
+    def __init__(self, state_dir: Path):
+        self.path = Path(state_dir) / self.FILENAME
+
+    def issue(self) -> str:
+        token = secrets.token_urlsafe(32)
+        domain.atomic_write_text(self.path, token + "\n", mode=0o600)
+        return token
+
+    def matches(self, supplied: str) -> bool:
+        try:
+            expected = self.path.read_text(encoding="utf-8").strip()
+        except OSError:
+            return False
+        return bool(expected) and hmac.compare_digest(
+            supplied.encode("utf-8"), expected.encode("utf-8")
+        )
+
+    def discard(self) -> None:
+        try:
+            self.path.unlink(missing_ok=True)
+        except OSError as exc:
+            log.warning("could not remove %s: %s", self.path, exc)
+
+
+# --------------------------------------------------------------------------
 # the store
 # --------------------------------------------------------------------------
 
 
 class Auth:
-    def __init__(self, db_path: Path):
+    def __init__(self, db_path: Path, *, session_lifetime: int | None = None):
+        """*session_lifetime*: the absolute session lifetime in seconds
+        (HUNTARR_SESSION_LIFETIME_DAYS). When given, every stored expiry is
+        held to ``created + lifetime`` on open, and new and renewed sessions
+        never outlive it, so the stored expiry alone says when a session ends.
+        None (tools that mint no sessions) leaves stored expiries as they are.
+        """
         self._conn = open_huntarr_db(db_path, timeout=15.0)
+        self._lifetime = session_lifetime
+        self.audit = AuditLog(self._conn)
+        if session_lifetime is not None:
+            try:
+                self._clamp_session_expiry()
+            except BaseException:  # e.g. "database is locked": no caller holds it to close
+                self._conn.close()
+                raise
+
+    def _clamp_session_expiry(self) -> None:
+        """Hold stored expiries to the lifetime, which may have been lowered
+        since the sessions were made. Writes only when one needs it."""
+        over = "expires_ts > created_ts + ?"
+        if self._conn.execute(
+            f"SELECT 1 FROM sessions WHERE {over} LIMIT 1", (self._lifetime,)
+        ).fetchone():
+            self._conn.execute(
+                f"UPDATE sessions SET expires_ts = created_ts + ? WHERE {over}",
+                (self._lifetime, self._lifetime),
+            )
+            self._conn.commit()
+
+    def _session_ttl(self, remember: bool) -> int:
+        ttl = SESSION_TTL_REMEMBER if remember else SESSION_TTL
+        return ttl if self._lifetime is None else min(ttl, self._lifetime)
 
     def close(self) -> None:
         self._conn.close()
@@ -347,6 +383,8 @@ class Auth:
         """Atomically create the initial admin user under BEGIN IMMEDIATE."""
         username = check_username(username)
         check_password_policy(password)
+        if not self.setup_required:  # cheap refusal before the costly hash
+            raise AuthError("setup already completed", 409)
         pw_hash = hash_password(password)
         now = int(time.time())
 
@@ -527,18 +565,14 @@ class Auth:
         ip: str = "",
     ) -> None:
         subject = f"__pw__:{user_id}"
-        rem = locked_for(ip, subject)
-        if rem:
-            raise AuthError(f"too many attempts — try again in {rem} s", 429)
         r = self._conn.execute(
             "SELECT pw FROM users WHERE id=?", (user_id,)
         ).fetchone()
-        pw_ok = verify_password(current or "", r["pw"] if r else _dummy_hash())
+        pw_ok = _verify_attempt(ip, subject, current or "", r["pw"] if r else None)
         if not r or not pw_ok:
-            _note_failure(ip, subject)
             time.sleep(FAIL_DELAY)
             raise AuthError("current password is wrong", 403)
-        _clear_failures(ip, subject)
+        throttle.attempt_succeeded(ip, subject)
         if current == new:
             raise AuthError("new password must differ")
         self.set_password(user_id, new, keep_session=keep_session)
@@ -556,25 +590,32 @@ class Auth:
     ) -> tuple[Principal, str, int | None]:
         """Timing- and oracle-resistant login. Returns ``(principal, raw_token, max_age)``."""
         username = (username or "").strip()
-        rem = locked_for(ip, username)
-        if rem:
-            raise AuthError(f"too many attempts — try again in {rem} s", 429)
-
         r = self._conn.execute(
             "SELECT * FROM users WHERE username=?", (username,)
         ).fetchone()
-        pw_ok = verify_password(password or "", r["pw"] if r else _dummy_hash())
+        pw_ok = _verify_attempt(ip, username, password or "", r["pw"] if r else None)
         if not r or not pw_ok or r["disabled"]:
-            _note_failure(ip, username)
             time.sleep(FAIL_DELAY)
             raise AuthError("invalid credentials", 401)
 
-        _clear_failures(ip, username)
+        throttle.attempt_succeeded(ip, username)
+        upgraded_pw = _rehashed(r["pw"], password)
         token = secrets.token_urlsafe(32)
         now = int(time.time())
-        ttl = SESSION_TTL_REMEMBER if remember else SESSION_TTL
+        ttl = self._session_ttl(remember)  # so the cookie's Max-Age is the stored expiry
         sid = _tok_hash(token)
+        self._conn.execute("BEGIN IMMEDIATE")
         try:
+            # A password change or disable since the check above wins: no session.
+            cur = self._conn.execute(
+                "SELECT pw, disabled FROM users WHERE id=?", (r["id"],)
+            ).fetchone()
+            if cur is None or cur["pw"] != r["pw"] or cur["disabled"]:
+                raise AuthError("invalid credentials", 401)
+            if upgraded_pw:
+                self._conn.execute(
+                    "UPDATE users SET pw=? WHERE id=?", (upgraded_pw, r["id"])
+                )
             self._conn.execute(
                 "INSERT INTO sessions (id, user_id, created_ts, last_seen_ts, expires_ts,"
                 " remember, ua, ip) VALUES (?,?,?,?,?,?,?,?)",
@@ -600,25 +641,28 @@ class Auth:
         )
         return p, token, (ttl if remember else None)
 
-    def principal_for_token(
-        self, token: str, *, ip: str = ""
-    ) -> Principal | None:
+    def principal_for_token(self, token: str, *, ip: str = "") -> Principal | None:
+        """Resolve a session cookie against its stored expiry. Activity slides
+        the expiry, never past the session's absolute lifetime."""
         if not token:
             return None
         sid = _tok_hash(token)
         now = int(time.time())
         r = self._conn.execute(
-            "SELECT s.id AS sid, s.last_seen_ts, s.expires_ts, s.remember, u.*"
+            "SELECT s.id AS sid, s.created_ts AS session_created_ts, s.last_seen_ts,"
+            " s.expires_ts, s.remember, u.*"
             " FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.id=?",
             (sid,),
         ).fetchone()
         if not r or r["expires_ts"] <= now or r["disabled"]:
             return None
         if now - r["last_seen_ts"] > SESSION_TOUCH_EVERY:
-            ttl = SESSION_TTL_REMEMBER if r["remember"] else SESSION_TTL
+            renewed = now + self._session_ttl(bool(r["remember"]))
+            if self._lifetime is not None:
+                renewed = min(renewed, r["session_created_ts"] + self._lifetime)
             self._conn.execute(
                 "UPDATE sessions SET last_seen_ts=?, expires_ts=?, ip=? WHERE id=?",
-                (now, now + ttl, ip[:64], sid),
+                (now, renewed, ip[:64], sid),
             )
             self._conn.commit()
         return Principal(
@@ -678,143 +722,6 @@ class Auth:
             for r in rows
         ]
 
-    # ---- audit ---------------------------------------------------------------
-
-    def audit(
-        self,
-        user: Principal | None,
-        action: str,
-        target: str = "",
-        detail: str = "",
-        ip: str = "",
-        ok: bool = True,
-    ) -> None:
-        cur = self._conn.execute(
-            "INSERT INTO audit (ts, user, role, action, target, detail, ip, ok)"
-            " VALUES (?,?,?,?,?,?,?,?)",
-            (
-                int(time.time()),
-                user.username if user else "anonymous",
-                user.role if user else "",
-                action[:120],
-                target[:200],
-                detail[:600],
-                ip[:64],
-                int(ok),
-            ),
-        )
-        if (cur.lastrowid or 0) % 200 == 0:
-            self._conn.execute(
-                "DELETE FROM audit WHERE id NOT IN"
-                " (SELECT id FROM audit ORDER BY id DESC LIMIT ?)",
-                (_AUDIT_KEEP,),
-            )
-        self._conn.commit()
-
-    def audit_rows(
-        self,
-        *,
-        user: str = "",
-        action: str = "",
-        q: str = "",
-        limit: int = 100,
-        offset: int = 0,
-    ) -> dict[str, Any]:
-        where: list[str] = []
-        args: list[Any] = []
-        if user:
-            where.append("user=?")
-            args.append(user)
-        if action:
-            where.append("action LIKE ? ESCAPE '\\'")
-            args.append(f"%{domain.escape_like(action)}%")
-        if q:
-            pat = f"%{domain.escape_like(q)}%"
-            where.append(
-                "(target LIKE ? ESCAPE '\\' OR detail LIKE ? ESCAPE '\\'"
-                " OR action LIKE ? ESCAPE '\\')"
-            )
-            args.extend([pat, pat, pat])
-        wsql = (" WHERE " + " AND ".join(where)) if where else ""
-        total = self._conn.execute(
-            f"SELECT COUNT(*) FROM audit{wsql}", args
-        ).fetchone()[0]
-        rows = [
-            dict(r)
-            for r in self._conn.execute(
-                f"SELECT id, ts, user, role, action, target, detail, ip, ok,"
-                f" datetime(ts,'unixepoch','localtime') AS at FROM audit{wsql}"
-                f" ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?",
-                [*args, limit, offset],
-            )
-        ]
-        users = [
-            r[0]
-            for r in self._conn.execute(
-                "SELECT user FROM audit GROUP BY user ORDER BY COUNT(*) DESC LIMIT 30"
-            )
-        ]
-        return {"total": total, "rows": rows, "users": users}
-
-
-# --------------------------------------------------------------------------
-# request-body summarizer for the audit trail
-# --------------------------------------------------------------------------
-
-def _redact_value(val: Any, depth: int = 0) -> Any:
-    if depth >= 4:
-        return "…"
-    if isinstance(val, dict):
-        out: dict[str, Any] = {}
-        for k, v in val.items():
-            ks = str(k)
-            out[ks] = "•••" if _should_redact(ks) else _redact_value(v, depth + 1)
-        return out
-    if isinstance(val, list):
-        return [_redact_value(item, depth + 1) for item in val[:25]]
-    return val
-
-
-def summarize_body(body: dict, limit: int = 600) -> str:
-    if not isinstance(body, dict) or not body:
-        return ""
-    clean: dict[str, Any] = {}
-    for k, v in body.items():
-        if _should_redact(str(k)):
-            clean[k] = "•••"
-        elif isinstance(v, (list, dict)):
-            redacted = _redact_value(v)
-            try:
-                s = json.dumps(redacted, ensure_ascii=False, default=str)
-            except (TypeError, ValueError):
-                s = str(redacted)
-            clean[k] = s if len(s) <= 160 else s[:157] + "…"
-        else:
-            s = str(v)
-            clean[k] = s if len(s) <= 160 else s[:157] + "…"
-    try:
-        out = json.dumps(clean, ensure_ascii=False, default=str)
-    except (TypeError, ValueError):
-        out = str(clean)
-    return out if len(out) <= limit else out[: limit - 1] + "…"
-
-
-def target_of(body: dict) -> str:
-    if not isinstance(body, dict):
-        return ""
-    parts = []
-    for k in (
-        "artist", "album", "name", "username", "id", "album_id", "item_id",
-        "command", "action", "script", "program", "kind", "query",
-    ):
-        v = body.get(k)
-        if v not in (None, "", [], {}):
-            s = str(v)
-            parts.append(f"{k}={s if len(s) <= 60 else s[:57] + '…'}")
-        if len(parts) >= 3:
-            break
-    return " ".join(parts)
-
 
 def token_principal() -> Principal:
     return Principal(0, "token", "API token", "admin", "token", "")
@@ -835,8 +742,8 @@ __all__ = [
     "Auth",
     "AuthError",
     "FAIL_DELAY",
-    "LOCKOUT_AFTER",
-    "LOCKOUT_SECONDS",
+    "HASH_CONCURRENCY",
+    "HASH_WAIT_S",
     "MIN_PASSWORD",
     "Perm",
     "Principal",
@@ -844,18 +751,15 @@ __all__ = [
     "SESSION_COOKIE",
     "SESSION_TTL",
     "SESSION_TTL_REMEMBER",
+    "SetupToken",
     "check_password_policy",
-    "check_token_lockout",
     "check_username",
     "clear_cookie",
-    "clear_token_failure",
     "hash_password",
-    "locked_for",
+    "needs_rehash",
     "parse_cookies",
-    "record_token_failure",
     "session_cookie",
-    "summarize_body",
-    "target_of",
+    "session_token",
     "token_principal",
     "verify_password",
 ]

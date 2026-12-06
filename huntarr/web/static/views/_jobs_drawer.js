@@ -1,6 +1,6 @@
 /* Job log viewer drawer with live tail polling and re-run support. */
 import { api, h, mount, fmt, toast, action, drawer, confirm } from "../app.js";
-import { statusBadge, modeBadge, setLog, quoteArg, confirmBeetsRun } from "./_primitives.js";
+import { statusBadge, modeBadge, setLog, quoteArg, confirmBeetsRun, startLibraryJob } from "./_primitives.js";
 
 function stripBeetWrapper(argv, cmdName) {
   const list = argv || [];
@@ -18,22 +18,21 @@ function stripBeetWrapper(argv, cmdName) {
 }
 
 export async function openJob(id) {
-  let follow = true, timer = null, stopped = false, job = null;
+  let follow = true, timer = null, job = null;
   const d = drawer({
     title: "Job",
     wide: true,
     body: h("div", { class: "skel" }, h("div"), h("div")),
-    onClose: () => { stopped = true; clearTimeout(timer); },
   });
+  d.scope.onCleanup(() => clearTimeout(timer));
   const logEl = h("pre", { class: "log tall follow" });
   const head = h("div", {});
   logEl.addEventListener("scroll", () => { follow = logEl.scrollTop + logEl.clientHeight >= logEl.scrollHeight - 20; });
   const tick = async () => {
-    if (stopped) return;
     let r;
     try { r = await api(`/api/jobs/tail?id=${encodeURIComponent(id)}&lines=600`); }
-    catch (e) { if (!stopped) mount(head, h("div", { class: "notice bad" }, e.message)); return; }
-    if (stopped) return;
+    catch (e) { if (d.scope.alive()) mount(head, h("div", { class: "notice bad" }, e.message)); return; }
+    if (!d.scope.alive()) return;
     job = r.job;
     d.setTitle(job.title);
     const p = r.progress || {};
@@ -50,15 +49,15 @@ export async function openJob(id) {
       job.meta?.query ? h("div", { class: "hint mb" }, "query: ", h("code", { class: "mono" }, job.meta.query)) : null);
     setLog(logEl, r.text || "(no output yet)");
     if (follow) logEl.scrollTop = logEl.scrollHeight;
-    if (job.status === "running" && !stopped) timer = setTimeout(tick, 2000);
+    if (job.status === "running") timer = setTimeout(tick, 2000);
   };
   const rerun = async (j, apply) => {
-    if (j.kind === "script" && j.meta?.script) { const r = await api("/api/beets/scripts/run", { id: j.meta.script, apply, date: j.meta.date, limit: j.meta.limit }); if (r.ok) { d.dismiss(); openJob(r.job.id); } else toast(r.error, "bad"); return; }
+    if (j.kind === "script" && j.meta?.script) { const r = await startLibraryJob("/api/beets/scripts/run", { id: j.meta.script, apply, date: j.meta.date, limit: j.meta.limit }); if (r.ok) d.close().then(() => openJob(r.job.id)); else toast(r.error, "bad"); return; }
     if (j.kind === "beet") {
       const argv = stripBeetWrapper(j.argv, j.meta?.cmd).filter(a => a !== "-y");
       const raw = argv.map(quoteArg).join(" ");
       const r = await confirmBeetsRun({ raw, apply, confirm_count: -1 }, "Re-run");
-      if (r?.ok) { d.dismiss(); openJob(r.job.id); } else if (r?.error) toast(r.error, "bad");
+      if (r?.ok) d.close().then(() => openJob(r.job.id)); else if (r?.error) toast(r.error, "bad");
       return;
     }
     if (j.kind === "huntarr") {
@@ -84,7 +83,7 @@ export async function openJob(id) {
         }
       }
       const r = await api("/api/huntarr/run", { command: j.argv[3], flags, ints, verbose });
-      if (r.ok) { d.dismiss(); openJob(r.job.id); } else toast(r.error, "bad");
+      if (r.ok) d.close().then(() => openJob(r.job.id)); else toast(r.error, "bad");
       return;
     }
     toast("cannot re-run this job kind", "warn");

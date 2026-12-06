@@ -16,8 +16,8 @@ from huntarr.state import HuntarrState
 def _want(st, key, artist, album, status="wanted"):
     now = int(time.time())
     st._conn.execute(
-        "INSERT INTO wants (spotify_album_id, artist, album, source, status, created_ts, updated_ts)"
-        " VALUES (?,?,?,?,?,?,?)", (key, artist, album, "gapfill", status, now, now))
+        "INSERT INTO wants (spotify_album_id, artist, album, status, created_ts, updated_ts)"
+        " VALUES (?,?,?,?,?,?)", (key, artist, album, status, now, now))
     st._conn.commit()
 
 
@@ -58,7 +58,9 @@ class FinishRemovalTests(unittest.TestCase):
                                    beets_automation_dir=Path(d) / "auto", log_dir=Path(d) / "logs",
                                    beets_db=Path(d) / "beets.db", docker_sock=f"{d}/no.sock",
                                    beets_container="beets", beets_exec_user="abc",
-                                   music_root=Path(d) / "merged")
+                                   music_root=Path(d) / "merged",
+                                   effective_beets_music_root="/merged",
+                                   effective_beets_quarantine_root="/quarantine")
         (Path(d) / "q").mkdir()
         self.st = HuntarrState(self.cfg.state_db)
         _want(self.st, "k1", "Drake", "Scorpion")
@@ -115,19 +117,21 @@ class LibOpsHardeningTests(unittest.TestCase):
             beets_container="beets",
             beets_exec_user="abc",
             music_root=d / "merged",
+            effective_beets_music_root="/merged",
+            effective_beets_quarantine_root="/quarantine",
         )
         (d / "q" / "library_prune").mkdir(parents=True)
         (d / "auto" / "lib").mkdir(parents=True)
         (d / "auto" / "lib" / "artist_blocklist.txt").write_text("", encoding="utf-8")
         con = sqlite3.connect(self.cfg.beets_db)
         con.executescript(
-            "CREATE TABLE albums (id INTEGER PRIMARY KEY, albumartist TEXT, album TEXT, year INTEGER, mb_releasegroupid TEXT, artpath BLOB);"
-            "CREATE TABLE items (id INTEGER PRIMARY KEY, album_id INTEGER, albumartist TEXT, artist TEXT, album TEXT, title TEXT, length REAL, bitrate INTEGER, format TEXT);"
+            "CREATE TABLE albums (id INTEGER PRIMARY KEY, albumartist TEXT, album TEXT, year INTEGER, mb_releasegroupid TEXT, artpath BLOB, added REAL);"
+            "CREATE TABLE items (id INTEGER PRIMARY KEY, album_id INTEGER, albumartist TEXT, artist TEXT, album TEXT, title TEXT, length REAL, bitrate INTEGER, format TEXT, path BLOB);"
         )
         for aid in range(1, 46):
             rgid = "rg-1" if aid == 1 else ""
-            con.execute("INSERT INTO albums VALUES (?, '-M-', ?, 2020, ?, X'')", (aid, f"Alb {aid}", rgid))
-            con.execute("INSERT INTO items VALUES (?, ?, '-M-', '-M-', ?, 'T', 100.0, 320000, 'FLAC')", (aid, aid, f"Alb {aid}"))
+            con.execute("INSERT INTO albums VALUES (?, '-M-', ?, 2020, ?, X'', 0)", (aid, f"Alb {aid}", rgid))
+            con.execute("INSERT INTO items VALUES (?, ?, '-M-', '-M-', ?, 'T', 100.0, 320000, 'FLAC', ?)", (aid, aid, f"Alb {aid}", f"/m/{aid}.flac".encode()))
         con.commit()
         con.close()
         libops._PREFLIGHT.update(ts=0.0, res=None)
@@ -174,7 +178,7 @@ class LibOpsHardeningTests(unittest.TestCase):
             "ts": int(time.time()),
             "requested_by": "admin",
             "plan": {"artists": ["Artist"], "bytes": 10},
-            "targets": {"artists": ["Artist"]},
+            "targets": {"artists": ["Artist"], "album_ids": [], "item_ids": []},
             "items": [{"moved": True}],
             "albums": [],
             "result": {"moved": 1, "albums_removed": 0, "bytes": 10},

@@ -23,10 +23,9 @@ def ytmusic_save_cookies(ctx: Ctx):
     raw = ctx.b("cookies")
     if not raw:
         return ctx.error(400, "paste your cookies.txt export or music.youtube.com Cookie header")
-    cookies_path = ctx.cfg.ytmusic_cookies_file or (ctx.cfg.state_dir / "yt_cookies.txt")
     try:
         stat = ytmusic.save_cookies(
-            cookies_path,
+            ctx.cfg.ytmusic_cookies_file,
             raw,
             probe_cache=ytmusic.probe_cache_path(ctx.cfg),
         )
@@ -70,7 +69,7 @@ def ytmusic_search(ctx: Ctx):
             want = st.get_want(want_id)
         if not want:
             return ctx.error(404, "want not found")
-        if want.source == "upgrade":
+        if want.lossless_only:
             return ctx.error(400, "lossless upgrade wants cannot use lossy YouTube Music")
         artist = artist or want.artist
         album = album or want.album
@@ -133,7 +132,7 @@ def ytmusic_grab(ctx: Ctx):
             want = st.get_want(wid)
             if not want:
                 continue
-            if want.source == "upgrade":
+            if want.lossless_only:
                 skipped_upgrades += 1
                 continue
             valid_ids.append(wid)

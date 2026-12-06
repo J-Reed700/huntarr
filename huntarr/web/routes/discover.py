@@ -37,10 +37,10 @@ def search(ctx: Ctx):
     if kind not in ("album", "artist", "song"):
         return ctx.error(400, "bad kind")
     try:
-        results = mb.search(kind, q, ctx.qi("offset", 0, 0))
+        page = mb.search_page(kind, q, ctx.qi("offset", 0, 0))
         if kind != "artist":
-            results = common.annotate_owned(ctx.cfg, results)
-        return ctx.json(200, {"results": results})
+            page["results"] = common.annotate_owned(ctx.cfg, page["results"])
+        return ctx.json(200, page)
     except mb.MBUnavailable as exc:
         log.info("mb search deferred: %s", exc)
         return ctx.json(503, {"error": "MusicBrainz is busy", "retry": True})
@@ -82,15 +82,29 @@ def calendar(ctx: Ctx):
     return ctx.json(200, {"upcoming": upcoming, "recent": recent})
 
 
+def _unknown_day_note(mb_date: str) -> str:
+    """" (2026, day unknown)" or " (Mar 2026, day unknown)" for a release
+    dated only to its year or month; "" for a full date."""
+    d = mb_date[:10]
+    if len(d) == 4:
+        return f" ({d}, day unknown)"
+    if len(d) == 7:
+        return f" ({time.strftime('%b %Y', time.strptime(d, '%Y-%m'))}, day unknown)"
+    return ""
+
+
 @get("/calendar.ics")
 def calendar_ics(ctx: Ctx):
+    today = time.strftime("%Y-%m-%d")
     with common.state(ctx.cfg) as st:
-        rows = st.calendar_rows(time.strftime("%Y-%m-%d"), "9999")
+        rows = st.calendar_rows(today, "9999")
     ev = []
     for r in rows:
-        d = (r["date"] + "-01-01")[:10].replace("-", "")
+        # A year- or month-precision release whose period has begun is due
+        # from today on, not on a first day already past.
+        d = max(domain.period_start(r["date"]), today).replace("-", "")
         uid = _ics_escape(r["rgid"])
-        summary = f"{_ics_escape(r['artist'])} — {_ics_escape(r['album'])}"
+        summary = _ics_escape(f"{r['artist']} — {r['album']}{_unknown_day_note(r['date'])}")
         ev.append(
             f"BEGIN:VEVENT\r\nUID:{uid}@huntarr\r\nDTSTART;VALUE=DATE:{d}"
             f"\r\nSUMMARY:{summary}\r\nEND:VEVENT"
@@ -154,20 +168,32 @@ def slskd_download(ctx: Ctx):
         return ctx.error(400, f"username + 1-{_MAX_ENQUEUE_FILES} files required")
     from huntarr.slskd_client import SlskdClient, SlskdError
 
-    try:
+    def enqueue() -> None:
         with SlskdClient(cfg.slskd_url, cfg.slskd_api_key) as slskd:
             slskd.enqueue(username, files)
-    except SlskdError as exc:
-        return ctx.error(502, f"slskd: {exc}")
+
     leaf = domain.dir_leaf(dir_) or "download"
     key = f"browse:{username}:{leaf[:80]}"
     with common.state(cfg) as st:
-        st.upsert_want(
-            key, label or username, leaf, 0, len(files), "browse", resurrect=True, cfg=cfg
-        )
-        want_id = st.want_id_by_key(key)
-        if want_id is not None:
-            st.mark_grabbed(want_id, username, dir_)
+        # Tracked as a want claimed before the enqueue, so a grab already in flight is
+        # never overwritten and a refused enqueue hands the want back (DATA-8).
+        with st.transaction():
+            st.upsert_want(key, label or username, leaf, 0, len(files), "browse", cfg=cfg)
+            w = st.want_by_key(key)
+            if w is not None and w.status == "grabbed":
+                return ctx.error(409, f"already grabbed from {w.grabbed_username} — Retry to release it first")
+            if w is not None and not st.claim_grab(w.id, username, dir_, from_statuses=(w.status,)):
+                return ctx.error(409, "want changed meanwhile — reload and try again")
+        try:
+            if w is None:  # a blocked artist: downloaded as asked, but not tracked
+                enqueue()
+            else:
+                with st.claim_held(w.id, username, dir_, to_status=w.status):
+                    enqueue()
+        except SlskdError as exc:
+            return ctx.error(502, f"slskd: {exc}")
+        if w is not None:
+            st.record_grab(w.id, username, dir_)
         st.record_peer_grab(username)
     log.info("browse download: %s from %s (%d files)", leaf, username, len(files))
     return ctx.json(200, {"queued": len(files)})

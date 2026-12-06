@@ -1,8 +1,9 @@
 """Artist blocklist — external beets automation mirror OR native `/state` store.
 
-When ``cfg.beets_automation_dir`` (or ``HUNTARR_BEETS_AUTOMATION``) exists on
-disk, Huntarr reads ``<beets_automation_dir>/lib/artist_blocklist.txt`` so it
-stays in lockstep with an external beets import watcher.
+When ``cfg.beets_automation_dir`` exists on disk, Huntarr reads
+``<beets_automation_dir>/lib/artist_blocklist.txt`` so it stays in lockstep with
+an external beets import watcher. Called without a *cfg*, the environment's
+``HuntarrConfig.from_env()`` decides, so both call styles share one path rule.
 
 When no external automation directory is mounted (standard standalone Docker
 deployments), Huntarr automatically uses ``<state_dir>/artist_blocklist.txt``
@@ -15,14 +16,13 @@ ever poisoning the cache on transient ``OSError`` reads.
 """
 from __future__ import annotations
 
-import os
 import threading
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from huntarr import domain, lock
+from huntarr import config, domain, lock
 
 
 @dataclass(frozen=True)
@@ -44,31 +44,20 @@ def norm(s: str | None) -> str:
     return domain.blocklist_norm(s)
 
 
+def _settings(cfg: Any) -> Any:
+    return cfg if cfg is not None else config.HuntarrConfig.from_env()
+
+
 def uses_external(cfg: Any = None) -> bool:
     """True when an external beets automation directory is mounted on disk."""
-    if cfg is not None and getattr(cfg, "beets_automation_dir", None) is not None:
-        return Path(cfg.beets_automation_dir).is_dir()
-    raw = (domain.env_get("HUNTARR_BEETS_AUTOMATION") or "").strip()
-    if raw:
-        return Path(raw).is_dir()
-    return Path("/beets-automation").is_dir()
+    return Path(_settings(cfg).beets_automation_dir).is_dir()
 
 
 def path(cfg: Any = None) -> Path:
+    cfg = _settings(cfg)
     if uses_external(cfg):
-        if cfg is not None and getattr(cfg, "beets_automation_dir", None) is not None:
-            base = Path(cfg.beets_automation_dir)
-        else:
-            raw = (domain.env_get("HUNTARR_BEETS_AUTOMATION") or "").strip()
-            base = Path(raw or "/beets-automation")
-        return base / "lib" / "artist_blocklist.txt"
-    if cfg is not None and getattr(cfg, "state_dir", None) is not None:
-        return Path(cfg.state_dir) / "artist_blocklist.txt"
-    raw_state = (domain.env_get("HUNTARR_STATE_DIR") or "").strip()
-    if raw_state:
-        return Path(raw_state) / "artist_blocklist.txt"
-    raw_auto = (domain.env_get("HUNTARR_BEETS_AUTOMATION") or "").strip()
-    return Path(raw_auto or "/beets-automation") / "lib" / "artist_blocklist.txt"
+        return Path(cfg.beets_automation_dir) / "lib" / "artist_blocklist.txt"
+    return Path(cfg.state_dir) / "artist_blocklist.txt"
 
 
 def snapshot(cfg: Any = None) -> BlocklistSnapshot:

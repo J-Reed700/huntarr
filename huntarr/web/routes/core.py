@@ -42,12 +42,10 @@ def status(ctx: Ctx):
             raw = {}
     sync = raw.get("sync") if isinstance(raw.get("sync"), dict) else {}
     sync_err = sync.get("error", "") or ""
-    low = sync_err.lower()
     spotify = {
-        "configured": cfg.spotify_configured,
+        **cfg.spotify_readiness,
         "ok": bool(cfg.spotify_configured) and not sync_err,
         "error": sync_err if is_op else ("sync error" if sync_err else ""),
-        "needs_spdc": ("premium" in low or "403" in low or "subscription" in low),
     }
     jobs = common.jobs(cfg)
     running = jobs.running()
@@ -56,6 +54,8 @@ def status(ctx: Ctx):
         {
             "apply": cfg.apply,
             "counts": counts,
+            # The statuses counted as open (still wanted) everywhere: queue, Spotify views, CLI.
+            "open_statuses": list(domain.OPEN_STATUSES),
             "heartbeat": heartbeat,
             "spotify": spotify,
             "interval": cfg.interval,
@@ -129,6 +129,9 @@ def pulse(ctx: Ctx):
 @get("/api/transfers")
 def transfers(ctx: Ctx):
     cfg = ctx.cfg
+    want_raw = ctx.q("raw") == "1"
+    if want_raw and not (ctx.user and ctx.user.can("operator")):
+        return ctx.error(403, "raw transfer data needs the operator role")
     with common.state(cfg) as st:
         grabbed = [
             dict(r)
@@ -151,7 +154,7 @@ def transfers(ctx: Ctx):
                     user_k = w.get("grabbed_username") or ""
                     raw_d = w.get("grabbed_dir") or ""
                     w["dl"] = dl.get((user_k, norm_dir(raw_d))) or dl.get((user_k, raw_d))
-                if ctx.q("raw") == "1":
+                if want_raw:
                     raw_dl = client.raw_download_summaries(limit=60)
         except SlskdError as exc:
             common.log.warning("transfers fetch failed: %s", exc)
@@ -274,8 +277,10 @@ def art(ctx: Ctx):
 
 
 @post("/api/pass")
-def run_pass(ctx: Ctx):
-    """Spawn a pass now. With flags -> tracked as a job with a log."""
+@common.reports_pass_request
+def run_pass(ctx: Ctx, ask_for_pass: common.PassAsker):
+    """Run a pass now: plain -> ask the scheduler (it runs one promptly, or
+    right after the current one); with flags -> a tracked job with a log."""
     flags = []
     for f in (
         "skip-spotify",
@@ -293,20 +298,22 @@ def run_pass(ctx: Ctx):
     if limit:
         flags += ["--limit", str(max(1, min(limit, 50)))]
     if ctx.bb("track") or flags:
-        from huntarr.jobs import huntarr_argv
+        from huntarr.jobs import PASS_EXCLUSIVE, huntarr_argv
 
         res = common.jobs(ctx.cfg).start_local(
             kind="huntarr",
             title="huntarr pass " + " ".join(flags),
             argv=huntarr_argv("pass", *flags),
             mode="run",
-            exclusive="huntarr-pass",
+            exclusive=PASS_EXCLUSIVE,
         )
         if not res["ok"]:
             return ctx.json(409, {"error": res["error"], "detail": res["error"]})
+        ask_for_pass.started()
         return ctx.json(200, {"detail": "pass started", "job": res["job"]})
-    common.spawn_pass()
-    return ctx.json(200, {"detail": "pass started (no-op if one is running)"})
+    if ask_for_pass() is common.PassRequest.FAILED:
+        return ctx.error(503, "pass request could not be recorded")
+    return ctx.json(200, {"detail": "pass requested (runs now or right after the current pass)"})
 
 
 @post("/api/apply")
@@ -344,7 +351,9 @@ def settings(ctx: Ctx):
         {
             "spotify": {
                 "creds_set": bool(cfg.spotify_client_id and cfg.spotify_client_secret),
-                "connected": cfg.spotify_configured,
+                "creds_saved": cfg.spotify_creds_saved,
+                **cfg.spotify_readiness,
+                "connected": cfg.spotify_configured,  # = sync_ready, until settings.js reads it
                 "cookie_auth": has_spdc,
                 "last_sync": last_sync,
                 "proxy": bool(cfg.spotify_proxy),

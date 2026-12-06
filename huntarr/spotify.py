@@ -2,8 +2,10 @@
 
 No spotipy. Every HTTP call uses a context-managed HttpSession with explicit
 timeouts, 429s honor Retry-After (via http_client.parse_retry_after) without
-double-sleeping or negative-sleep crashes, and rotated refresh tokens are
-persisted via config.save_spotify_token (atomic 0o600 merge-write).
+double-sleeping or negative-sleep crashes, and what a successful refresh
+proves (the app, any rotated token) is recorded via
+config.record_refreshed_grant: an atomic 0o600 merge-write that never
+overwrites a token another writer changed meanwhile.
 """
 from __future__ import annotations
 
@@ -321,9 +323,6 @@ class SpotifyClient:
             return {}
         return data if isinstance(data, dict) else {}
 
-    def has_sp_dc(self) -> bool:
-        return bool(self._state().get("sp_dc"))
-
     @staticmethod
     def _totp(server_ts: float) -> tuple[str, int]:
         """(6-digit code, version) from the current secret cipher, RFC-6238
@@ -462,10 +461,13 @@ class SpotifyClient:
         self._expires_at = time.monotonic() + max(
             60, int(tok.get("expires_in") or 3600) - 60
         )
-        # Merge-write atomically so sp_dc and refresh_token never clobber each other.
-        new_rt = tok.get("refresh_token")
-        if new_rt and new_rt != state["refresh_token"]:
-            config.save_spotify_token(self.token_file, {"refresh_token": new_rt})
+        # Only the app that obtained a refresh token can refresh it, so this
+        # success proves the token (rotated or not) is this app's: record it
+        # so, unless another writer changed the token during the refresh.
+        refreshed = str(state["refresh_token"])
+        new_rt = str(tok.get("refresh_token") or refreshed)
+        if new_rt != refreshed or state.get("client_id") != self.client_id:
+            config.record_refreshed_grant(self.token_file, refreshed, new_rt, self.client_id)
 
     def get_access_token(self, force_refresh: bool = False) -> str:
         """Return a valid bearer token, refreshing when missing, expired, or forced."""

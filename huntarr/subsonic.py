@@ -63,12 +63,7 @@ class SubsonicClient:
             else:
                 data = self._http.get_json(url, params=merged)
         except HttpError as exc:
-            # Never embed full URL (which may carry auth query params).
-            detail = f"HTTP {exc.status}" if exc.status is not None else type(exc).__name__
-            raise SubsonicError(
-                f"subsonic {endpoint}: {detail}",
-                status=exc.status,
-            ) from None
+            raise SubsonicError(f"subsonic {endpoint}: {exc}", status=exc.status) from exc
         if not isinstance(data, dict):
             raise SubsonicError(f"subsonic {endpoint}: invalid response")
         body = data.get("subsonic-response")

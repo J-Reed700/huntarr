@@ -1,5 +1,6 @@
 /* Shared UI primitives, badges, tabs, inputs, and job-waiter helper. */
-import { api, h, clear, fmt, toast, confirm, artUrl, libArtUrl, sel, setQuery, onCleanup } from "../app.js";
+import { api, h, clear, mount, fmt, toast, confirm, artUrl, libArtUrl, sel, setQuery, loadError, sessionScope, isOpen } from "../app.js";
+import { invalidateFacetCache } from "./_filters.js";
 
 export const quoteArg = (a) => (a === "" || /[\s"'\\]/.test(a)) ? JSON.stringify(a) : a;
 export const coverArtUrl = (a) => (a.has_art && (a.id || a.album_id)) ? libArtUrl(a.id || a.album_id) : (a.rgid ? artUrl(a.rgid) : "");
@@ -9,21 +10,42 @@ export function statCard(k, v, d, hrefOrClick, cls = "") {
   return h(typeof hrefOrClick === "function" ? "div" : "a", attrs, h("div", { class: "k" }, k), h("div", { class: "v" }, v), d ? h("div", { class: "d" }, d) : null);
 }
 
-export function debouncedInput({ placeholder = "", value = "", delay = 300, cls = "input", type = "search", onInput, style, ...rest } = {}) {
+export function debouncedInput(scope, { placeholder = "", value = "", delay = 300, cls = "input", type = "search", onInput, style, ...rest } = {}) {
   let timer = null;
-  onCleanup(() => clearTimeout(timer));
+  scope.onCleanup(() => clearTimeout(timer));
   const inp = h("input", { class: cls, type, placeholder, value, enterkeyhint: "search", style, ...rest });
   inp.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(() => onInput(inp.value.trim()), delay); });
   return inp;
 }
 
-export function createTabs(defs, initialTab, onSwitch, { switchQuery = {} } = {}) {
+// Returns run(opts): each call disposes the previous run's child of `parent`
+// and runs load(child, reload, opts) in a fresh one, so only the latest load
+// can paint or poll. reload(opts) runs it again, unless that load's child is
+// already gone; opts reach that one load only. A load that throws leaves the
+// error in `out` with a Retry that runs again with the same opts.
+export function scopedLoader(parent, out, load) {
+  let current = null;
+  const run = async (opts = {}) => {
+    current?.dispose();
+    const s = current = parent.child();
+    const reload = (next) => { if (s.alive()) run(next); };
+    try { await load(s, reload, opts); }
+    catch (e) { if (s.alive()) mount(out, loadError(e, () => run(opts))); }
+  };
+  return run;
+}
+
+// defs: [key, label, ownedQueryKeys?]. Each tab owns the query keys it reads,
+// and switching tabs drops every owned key, so one tab's filters never leak
+// into another. onSwitch(tab, { out, scope, reload, opts }) runs in a child
+// scope that dies when the tab is left or the view goes; reload(opts) loads
+// that tab afresh, handing it opts.
+export function createTabs(scope, defs, initialTab, onSwitch) {
   let tab = defs.some(([k]) => k === initialTab) ? initialTab : defs[0][0];
-  let tabGen = 0, stopSubPoll = null, lastCounts = null;
+  let lastCounts = null;
+  const owned = Object.fromEntries(defs.flatMap(([, , keys = []]) => keys.map(k => [k, ""])));
   const el = h("div", { class: "tabs" });
   const out = h("div", {});
-  const clearPoll = () => { if (stopSubPoll) { stopSubPoll(); stopSubPoll = null; } };
-  onCleanup(clearPoll);
   const buttons = new Map();
   const badges = new Map();
   for (const [k, l] of defs) {
@@ -44,17 +66,11 @@ export function createTabs(defs, initialTab, onSwitch, { switchQuery = {} } = {}
       else { badge.textContent = ""; badge.hidden = true; }
     }
   };
-  const go = () => {
-    clearPoll();
-    sel.clear();
-    const myGen = ++tabGen;
-    const alive = () => myGen === tabGen && out.isConnected;
-    return onSwitch(tab, { alive, out, setPoll: (fn) => { clearPoll(); stopSubPoll = fn; } });
-  };
+  const go = scopedLoader(scope, out, (s, reload, opts) => { sel.clear(); return onSwitch(tab, { out, scope: s, reload, opts }); });
   const switchTo = (k, extraQuery = {}) => {
     if (!defs.some(([id]) => id === k)) return;
     tab = k;
-    setQuery({ ...switchQuery, tab, ...extraQuery });
+    setQuery({ ...owned, tab, ...extraQuery });
     paint();
     go();
   };
@@ -62,6 +78,22 @@ export function createTabs(defs, initialTab, onSwitch, { switchQuery = {} } = {}
   return { el, out, get tab() { return tab; }, paint, go, switchTo };
 }
 
+// A job that changes what the library holds (an applied beets run, a
+// removal, its undo) leaves the genre/type facets stale, so once it is done
+// they are refetched, whether or not the sheet that started it is still
+// open. Resolves like waitForJob, for as long as the session lasts.
+export const libraryJobDone = (id) => waitForJob(sessionScope(), id).then((res) => { if (res) invalidateFacetCache(); return res; });
+
+// Starts a job that can change the library: a beets action, an import,
+// maintenance, a script, an undo. The server says whether this run applies
+// (job.mode); one that does refreshes the facets once it is done.
+export async function startLibraryJob(route, body) {
+  const r = await api(route, body);
+  if (r.ok && r.job.mode === "apply") libraryJobDone(r.job.id);
+  return r;
+}
+
+// Every raw beets run the UI starts goes through here.
 export async function confirmBeetsRun(body, label = "Run") {
   let res;
   try {
@@ -73,6 +105,7 @@ export async function confirmBeetsRun(body, label = "Run") {
       res = await api("/api/beets/run", { ...body, confirm_count: n });
     } else throw e;
   }
+  if (body.apply && res?.ok && res.job) libraryJobDone(res.job.id);
   return res;
 }
 
@@ -87,6 +120,16 @@ export async function queueDownload({ title, item_ids = [], album_ids = [], arti
 }
 
 export const statusBadge = (s) => h("span", { class: "badge " + s }, s);
+// An open want that no source wanting it is hunting right now: each is
+// paused, hunt-off or gone. The server says so in `active`; nothing here
+// works it out from the status.
+export const idleBadge = (w) => (w.active === false && isOpen(w.status)
+  ? h("span", { class: "badge warn", title: "every source that wants this album is paused or not hunting" }, "idle — no hunting source") : null);
+
+// What clearing a source does, said the same by every Clear: a program's, and
+// the queue's for any other source (a playlist, an artist, requests).
+export const CLEAR_SOURCE_EFFECT = "Clearing unlinks this source from all its wants: done albums stay done, and open wants no other source wants are skipped.";
+
 export const modeBadge = (m) => h("span", { class: "badge " + (m === "apply" ? "warn" : m === "dry-run" ? "info" : "dim") }, m);
 
 export function covBar(have, expected, { cls = "" } = {}) {
@@ -129,12 +172,15 @@ export function setLog(el, text) {
   }
 }
 
-export function waitForJob(id, { every = 2000, maxMs = 3_600_000 } = {}) {
+// Resolves with the job's result once it stops running, or null if `scope`
+// goes away first.
+export function waitForJob(scope, id, { every = 2000, maxMs = 3_600_000 } = {}) {
   const t0 = Date.now();
   let stopped = false, timer = null, errs = 0;
   return new Promise((resolve) => {
     const cancel = () => { stopped = true; clearTimeout(timer); resolve(null); };
-    onCleanup(cancel);
+    const unregister = scope.onCleanup(cancel);
+    const finish = (res) => { stopped = true; unregister(); resolve(res); };
     const tick = async () => {
       if (stopped) return;
       let r = null;
@@ -143,12 +189,12 @@ export function waitForJob(id, { every = 2000, maxMs = 3_600_000 } = {}) {
         errs = 0;
       } catch (e) {
         if (e.status === 401 || e.status === 403 || e.status === 404 || ++errs >= 3) {
-          return resolve({ job: {}, result: null });
+          return finish({ job: {}, result: null });
         }
       }
       if (stopped) return;
-      if (r && r.job && r.job.status !== "running") return resolve(r);
-      if (Date.now() - t0 > maxMs) return resolve(r || { job: {}, result: null });
+      if (r && r.job && r.job.status !== "running") return finish(r);
+      if (Date.now() - t0 > maxMs) return finish(r || { job: {}, result: null });
       timer = setTimeout(tick, document.hidden ? every * 3 : every);
     };
     tick();

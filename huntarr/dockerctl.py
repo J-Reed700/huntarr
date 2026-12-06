@@ -2,7 +2,7 @@
 
 Covers exactly what huntarr's job engine needs: container state, log tails, and
 exec (attached with output capture, or detached fire-and-forget + inspect).
-Everything speaks the raw HTTP API through /var/run/docker.sock; there is no
+Everything speaks the raw HTTP API through the socket at ``cfg.docker_sock``; there is no
 docker CLI in the image on purpose (nothing to keep in version lockstep).
 
 Every call has a hard timeout so unix-socket reads never hang indefinitely.
@@ -16,8 +16,6 @@ import socket
 import time
 from urllib.parse import quote
 
-from huntarr.domain import env_get
-
 _FRAME_HEADER = 8   # non-TTY streams: 8-byte header per frame
 MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 
@@ -27,9 +25,8 @@ class DockerError(RuntimeError):
 
 
 class DockerClient:
-    def __init__(self, sock_path: str | None = None, timeout: int = 30):
-        env_sock = (env_get("DOCKER_SOCK") or "").strip()
-        self.sock_path = (sock_path or "").strip() or env_sock or "/var/run/docker.sock"
+    def __init__(self, sock_path: str, timeout: int = 30):
+        self.sock_path = sock_path
         self.timeout = timeout
 
     @property

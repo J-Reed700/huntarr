@@ -5,16 +5,21 @@ Layer 0 — imports stdlib only.
 """
 from __future__ import annotations
 
+import contextlib
 import json
+import logging
 import os
 import re
 import secrets
 import unicodedata
 from collections.abc import Iterable, Iterator
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TypeVar
 
 T = TypeVar("T")
+
+log = logging.getLogger(__name__)
 
 
 def env_get(name: str, legacy_name: str | None = None) -> str | None:
@@ -34,14 +39,6 @@ def env_get(name: str, legacy_name: str | None = None) -> str | None:
         return os.environ[legacy_name]
     return None
 
-
-def env_present(name: str, legacy_name: str | None = None) -> bool:
-    """True when `name` or its legacy `HUNTER_*` alias is present in `os.environ`."""
-    if name in os.environ:
-        return True
-    if legacy_name is None and name.startswith("HUNTARR_"):
-        legacy_name = "HUNTER_" + name[len("HUNTARR_"):]
-    return bool(legacy_name and legacy_name in os.environ)
 
 LOSSLESS_FORMATS: frozenset[str] = frozenset({
     "FLAC", "ALAC", "WAV", "AIFF", "APE", "WV", "DSF",
@@ -66,9 +63,41 @@ PRIORITY_DEFAULT = 0
 PRIORITY_MIN = -1000
 PRIORITY_MAX = 100
 
+# Want lifecycle statuses. Open wants are still to be acquired — neither done nor
+# dismissed (skipped).
+WANT_STATUSES = ("wanted", "grabbed", "done", "exhausted", "skipped")
+OPEN_STATUSES = ("wanted", "grabbed", "exhausted")
+
+# Want source kinds. A release-watch link's ref is the followed artist's MBID; a playlist
+# link's the Spotify playlist id; a program's links have none and follow its pause.
+ARTIST_SOURCE_KINDS = ("release", "drop")
+PROGRAM_KINDS = ("gapfill", "upgrade")
+# Hunt order among wanted albums: the most urgent source wanting one (lower is sooner).
+SOURCE_KIND_RANK: dict[str, int] = {
+    "request": 0, "manual": 0, "drop": 0, "gapfill": 2, "upgrade": 3,
+}
+DEFAULT_SOURCE_KIND_RANK = 1
+
+
+def counted_misses(search_misses: int, window_misses: int) -> int:
+    """The empty searches that count against a want: those outside a drop window. The
+    miss cap and the backoff read these; the fallbacks read every miss."""
+    return search_misses - window_misses
+
+
+def misses_exhausted(
+    search_misses: int, window_misses: int, *, in_drop_window: bool, cap: int
+) -> bool:
+    """Whether a want has missed enough searches to be unfindable: ``cap`` counted misses
+    (``counted_misses``), checked outside its drop window."""
+    return not in_drop_window and counted_misses(search_misses, window_misses) >= cap
+
+
+# A bare "feat"/"ft"/"featuring" counts only when a featured name follows it,
+# so "Little Feat" keeps its last word.
 _FEAT_RE = re.compile(
     r"\s*[(\[]\s*(?:feat\.?|ft\.?|featuring)\b.*$|"
-    r"\s+(?:feat\.?|ft\.?|featuring)(?=\s|\.|$).*$",
+    r"\s+(?:feat\.?|ft\.?|featuring)(?=[\s.]+\S).*$",
     re.IGNORECASE,
 )
 _PARENS_EDITION_RE = re.compile(
@@ -87,6 +116,9 @@ _DASH_EDITION_RE = re.compile(
 )
 _PUNCT_UNDERSCORE_RE = re.compile(r"[\W_]+", re.UNICODE)
 _WS_RE = re.compile(r"\s+")
+_APOSTROPHE_RE = re.compile(r"['\u2018\u2019`]")
+_AND_WORDS = frozenset({"&", "+", "and"})
+_COMPILATION_ARTISTS = frozenset({"various artists", "various", "va"})
 
 _NUMWORDS: dict[str, str] = {
     "zero": "0", "one": "1", "two": "2", "three": "3", "four": "4",
@@ -116,12 +148,17 @@ def normalize(text: str | None) -> str:
     return _WS_RE.sub(" ", cleaned).strip()
 
 
+def strip_feat(artist: str | None) -> str:
+    """The artist name without a featured-artist tail ("A feat. B", "A (ft. B)")."""
+    return _FEAT_RE.sub("", artist or "")
+
+
 def norm_artist(artist: str | None) -> str:
     """Normalize an artist name: strip feat. tail, drop leading 'the '
     only when non-empty remainder survives (keeps 'The The' -> 'the')."""
     if not artist:
         return ""
-    base = _FEAT_RE.sub("", artist)
+    base = strip_feat(artist)
     out = normalize(base)
     if out.startswith("the "):
         rest = out[4:].strip()
@@ -141,6 +178,27 @@ def norm_album(album: str | None) -> str:
     return normalize(stripped)
 
 
+def identity_name(text: str | None) -> str:
+    """A name as album identity compares it: folded, apostrophes dropped, ``&``, ``+``
+    and ``and`` one word when they stand alone, other punctuation a space. Unlike
+    ``norm_artist``/``norm_album`` it keeps edition qualifiers and a leading "the", which
+    tell albums and artists apart."""
+    if not text:
+        return ""
+    words = _APOSTROPHE_RE.sub("", _fold(text)).split()
+    return normalize(" ".join("and" if w in _AND_WORDS else w for w in words))
+
+
+MANUAL_KEY_PREFIX = "manual:"
+
+
+def manual_key(artist: str, album: str) -> str:
+    """The want key of an album asked for by name rather than by id. Its title is read as
+    album identity reads it (``identity_name``), so an edition (Taylor's Version, a
+    Platinum Edition) is its own want."""
+    return f"{MANUAL_KEY_PREFIX}{norm_artist(artist)}:{identity_name(album)}"
+
+
 def blocklist_norm(text: str | None) -> str:
     """Canonical blocklist key matching beets' normalization rules:
     strip feat. tail, NFKD+casefold, map English number words 0..12,
@@ -148,13 +206,39 @@ def blocklist_norm(text: str | None) -> str:
     and strip all non-alphanumeric characters including underscores."""
     if not text:
         return ""
-    s = _FEAT_RE.sub("", text)
+    s = strip_feat(text)
     s = _fold(s)
     s = _NUMWORD_RE.sub(lambda m: _NUMWORDS[m.group(0)], s)
     candidate = _THE_WORD_RE.sub("", s)
     if _PUNCT_UNDERSCORE_RE.sub("", candidate):
         s = candidate
     return _PUNCT_UNDERSCORE_RE.sub("", s)
+
+
+def period_start(mb_date: str) -> str:
+    """First day a year- or month-precision MusicBrainz date can mean
+    ("2026" -> "2026-01-01", "2026-09" -> "2026-09-01")."""
+    d = mb_date[:10]
+    return d + "0000-01-01"[len(d):]
+
+
+def period_end(mb_date: str) -> str:
+    """Last day a year- or month-precision MusicBrainz date can mean
+    ("2026" -> "2026-12-31", "2026-09" -> "2026-09-31"), comparable as a
+    string with full dates."""
+    d = mb_date[:10]
+    return d + "0000-12-31"[len(d):]
+
+
+def compile_playlist_exclude(pattern: str) -> re.Pattern[str] | None:
+    """Compile HUNTARR_PLAYLIST_EXCLUDE; an invalid regex is logged and ignored."""
+    if not pattern:
+        return None
+    try:
+        return re.compile(pattern, re.IGNORECASE)
+    except re.error as exc:
+        log.warning("ignoring invalid HUNTARR_PLAYLIST_EXCLUDE regex %r: %s", pattern, exc)
+        return None
 
 
 def extract_match_tokens(norm_text: str | None) -> list[str]:
@@ -225,15 +309,8 @@ def _match_prefix(s: str, prefix: str) -> str | None:
     return None
 
 
-def _resolve_mapped_root(
-    raw: str,
-    base: Path,
-    configured_root: Any,
-    fallback_prefix: str,
-) -> Path | None:
-    cfg_s = configured_root.strip() if isinstance(configured_root, str) else ""
-    prefixes = (cfg_s, str(base)) if cfg_s else (str(base), fallback_prefix)
-    for prefix in dict.fromkeys(p for p in prefixes if p):
+def _resolve_mapped_root(raw: str, base: Path, beets_root: str) -> Path | None:
+    for prefix in dict.fromkeys((beets_root, str(base))):
         rel = _match_prefix(raw, prefix)
         if rel is not None:
             cand = base / rel if rel else base
@@ -246,8 +323,8 @@ def container_to_host_path(
     raw_path: str | bytes | None,
     allow_quarantine: bool = False,
 ) -> Path | None:
-    """Map a beets-container path (e.g. under ``cfg.beets_music_root``, or
-    ``cfg.beets_quarantine_root`` when *allow_quarantine* is True) onto
+    """Map a beets-container path (under ``cfg.effective_beets_music_root``, or
+    ``cfg.effective_beets_quarantine_root`` when *allow_quarantine* is True) onto
     huntarr's host mount, strictly confined beneath ``cfg.music_root`` /
     ``cfg.quarantine_dir``.
 
@@ -259,18 +336,13 @@ def container_to_host_path(
     if not s or "\x00" in s:
         return None
 
-    hit = _resolve_mapped_root(
-        s, Path(cfg.music_root), getattr(cfg, "beets_music_root", ""), "/merged"
-    )
+    hit = _resolve_mapped_root(s, Path(cfg.music_root), cfg.effective_beets_music_root)
     if hit is not None:
         return hit
 
     if allow_quarantine:
         return _resolve_mapped_root(
-            s,
-            Path(cfg.quarantine_dir),
-            getattr(cfg, "beets_quarantine_root", ""),
-            "/quarantine",
+            s, Path(cfg.quarantine_dir), cfg.effective_beets_quarantine_root
         )
 
     return None
@@ -292,6 +364,11 @@ def extract_year(date_str: str | None) -> int:
     return int(s[:4]) if len(s) >= 4 and s[:4].isdigit() else 0
 
 
+# Keys of wants bound to one beets album or one browse download: never merged with
+# another want for the same album.
+_BOUND_KEY_PREFIXES = ("upgrade:", "gapfill:", "recovery:", "browse:")
+
+
 def extract_rgid_from_key(key: str | None) -> str | None:
     """Extract a MusicBrainz release-group ID from a want key, if present."""
     if not key:
@@ -302,6 +379,77 @@ def extract_rgid_from_key(key: str | None) -> str | None:
             val = s[len(prefix):].strip()
             return val or None
     return None
+
+
+def bound_kind(key: str) -> str:
+    """What a bound want key is for (``'upgrade'``, ``'gapfill'``, ``'recovery'``,
+    ``'browse'``), or ``''`` for an album wanted as such. Its key, not its sources, says
+    so: clearing an upgrade want's program never makes it a lossy hunt."""
+    for prefix in _BOUND_KEY_PREFIXES:
+        if key.startswith(prefix):
+            return prefix[:-1]
+    return ""
+
+
+def lossless_only(key: str) -> bool:
+    """Whether only a lossless copy satisfies the want: an upgrade want, by its key, so
+    clearing its program and retrying it never makes it a lossy hunt."""
+    return bound_kind(key) == "upgrade"
+
+
+def split_source_label(label: str) -> tuple[str, str]:
+    """A want source label is ``kind`` or ``kind:name``: ``'playlist:Road Trip'`` →
+    ``('playlist', 'Road Trip')``, ``'drop'`` → ``('drop', '')``."""
+    kind, _, name = label.partition(":")
+    return kind, name
+
+
+@dataclass(frozen=True)
+class AlbumIdentity:
+    """Canonical identity of a wanted album across its want keys: the MusicBrainz
+    release group (``rgid``), or artist + title (``names``, see ``identity_name``) and
+    ``year``, at a size (``tracks``). Empty fields, year 0 and 0 tracks are unknown. A
+    compilation, a name that normalises to nothing and a bound key have no name identity;
+    a bound key matches nothing.
+
+    Two keys merge into one want only when they surely name one album: duplicates are
+    safe, wrong merges aren't. A title-track single, EP or maxi-single and its album share
+    artist, title and year, so names match only at close sizes: the same album listed with
+    or without a few bonus tracks. An unknown size is no evidence either way."""
+
+    rgid: str
+    names: str
+    year: int
+    tracks: int
+
+    @staticmethod
+    def stored(key: str, artist: str, album: str) -> tuple[str, str]:
+        """The ``(rgid, names)`` a want stores (``ident_rgid``, ``ident_names``); its year
+        and size are its own columns."""
+        if key.startswith(_BOUND_KEY_PREFIXES):
+            return "", ""
+        a = identity_name(_FEAT_RE.sub("", artist or ""))
+        b = identity_name(album)
+        named = a and b and a not in _COMPILATION_ARTISTS
+        return extract_rgid_from_key(key) or "", f"{a}|{b}" if named else ""
+
+    @classmethod
+    def of(cls, key: str, artist: str, album: str, year: int, tracks: int | None) -> AlbumIdentity:
+        return cls(*cls.stored(key, artist, album), year or 0, tracks or 0)
+
+    def matches(self, other: AlbumIdentity) -> bool:
+        """The same album: the same release group when both know theirs, else the same
+        names in the same known year where neither size is under three quarters of the
+        other."""
+        if self.rgid and other.rgid:
+            return self.rgid == other.rgid
+        small, large = sorted((self.tracks, other.tracks))
+        return (
+            bool(self.names)
+            and self.names == other.names
+            and 0 != self.year == other.year
+            and not (small and 4 * small < 3 * large)
+        )
 
 
 def grab_provider(username: str | None) -> str:
@@ -414,6 +562,14 @@ def atomic_write_bytes(path: Path, data: bytes, mode: int | None = None) -> None
         except OSError:
             pass
         raise
+    # Make the rename itself durable. Best effort: some filesystems cannot
+    # open or fsync a directory, and the new contents are already in place.
+    with contextlib.suppress(OSError):
+        dir_fd = os.open(path.parent, os.O_RDONLY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
 
 
 def atomic_write_text(
@@ -437,34 +593,51 @@ def atomic_write_json(
 
 
 __all__ = [
+    "ARTIST_SOURCE_KINDS",
     "AUDIO_EXTENSIONS",
+    "DEFAULT_SOURCE_KIND_RANK",
     "LOSSLESS_EXTENSIONS",
     "LOSSLESS_FORMATS",
     "LOSSLESS_SQL",
+    "MANUAL_KEY_PREFIX",
+    "OPEN_STATUSES",
     "PRIORITY_DEFAULT",
     "PRIORITY_MAX",
     "PRIORITY_MIN",
     "PRIORITY_OPERATOR",
     "PRIORITY_URGENT",
+    "PROGRAM_KINDS",
+    "SOURCE_KIND_RANK",
+    "WANT_STATUSES",
+    "AlbumIdentity",
     "atomic_write_bytes",
     "atomic_write_json",
     "atomic_write_text",
     "blocklist_norm",
+    "bound_kind",
     "chunked",
+    "compile_playlist_exclude",
     "container_to_host_path",
+    "counted_misses",
     "dir_leaf",
     "env_get",
-    "env_present",
     "escape_like",
     "extract_match_tokens",
     "extract_rgid_from_key",
     "extract_year",
     "grab_provider",
+    "identity_name",
     "is_external_grab",
+    "lossless_only",
+    "manual_key",
+    "misses_exhausted",
     "norm_album",
     "norm_artist",
     "normalize",
+    "period_end",
     "resolve_under",
+    "split_source_label",
+    "strip_feat",
     "tail_file",
     "tokens_match_path",
 ]

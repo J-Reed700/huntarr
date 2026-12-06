@@ -15,7 +15,6 @@ class HuntarrCompatTests(unittest.TestCase):
     def test_env_get_prefers_huntarr_and_falls_back_to_legacy_hunter(self) -> None:
         with mock.patch.dict(os.environ, {"HUNTER_INTERVAL": "900"}, clear=True):
             self.assertEqual(domain.env_get("HUNTARR_INTERVAL"), "900")
-            self.assertTrue(domain.env_present("HUNTARR_INTERVAL"))
             cfg = config.HuntarrConfig.from_env()
             self.assertEqual(cfg.interval, 900)
 

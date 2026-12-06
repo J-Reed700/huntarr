@@ -1,7 +1,7 @@
 """Jobs: list, detail + live log tail, cancel, huntarr CLI launcher."""
 from __future__ import annotations
 
-from huntarr.jobs import huntarr_argv
+from huntarr.jobs import PASS_EXCLUSIVE, huntarr_argv
 from huntarr.web import common
 from huntarr.web.router import get, post
 from huntarr.web.context import Ctx
@@ -10,19 +10,17 @@ from huntarr.web.context import Ctx
 @get("/api/jobs", role="operator")
 def jobs(ctx: Ctx):
     j = common.jobs(ctx.cfg)
-    j.refresh()
     rows = j.list(
         limit=ctx.qi("limit", 60, 1, 400),
         kind=ctx.q("kind"),
         status=ctx.q("status"),
         offset=ctx.qi("offset", 0, 0),
-        refresh=False,
     )
     running = [r for r in rows if r["status"] == "running"]
     for r in running:
-        t = j.tail(r["id"], lines=30, refresh=False)
+        t = j.tail(r["id"], lines=30)
         r["progress"] = t["progress"] if t else None
-    return ctx.json(200, {"jobs": rows, "running": j.running_count(refresh=False)})
+    return ctx.json(200, {"jobs": rows, "running": j.running_count()})
 
 
 @get("/api/jobs/tail", role="operator")
@@ -134,6 +132,6 @@ def huntarr_run(ctx: Ctx):
         title=" ".join(["huntarr", *argv]),
         argv=huntarr_argv(*argv),
         mode="dry-run" if "--dry-run" in argv else "run",
-        exclusive="huntarr-pass" if name == "pass" else None,
+        exclusive=PASS_EXCLUSIVE if name == "pass" else None,
     )
     return ctx.json(200 if res["ok"] else 409, res)

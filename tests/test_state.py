@@ -52,7 +52,7 @@ class StateTests(unittest.TestCase):
         assert w is not None
         self.st.mark_grabbed(w.id, "peer1", "/dir/1")
         self.st.open_drop_window(w.id, 3600)
-        self.st.set_status(w.id, "skipped", "parked")
+        self.st.set_status(w.id, "skipped", "parked", from_statuses=("grabbed",))
         self.assertTrue(self.st.upsert_want("k1", "Radiohead", "OK Computer", 1997, 12, "request", resurrect=True))
         w2 = self.st.want_by_key("k1")
         assert w2 is not None
@@ -68,7 +68,7 @@ class StateTests(unittest.TestCase):
         id1 = self.st.want_id_by_key("w1")
         id2 = self.st.want_id_by_key("w2")
         assert id1 and id2
-        self.st.set_status(id2, "exhausted", "3 tries")
+        self.st.set_status(id2, "exhausted", "3 tries", from_statuses=("wanted",))
 
         self.assertEqual(self.st.park_wants(["Drake"], [], "job-X"), 2)
         self.assertEqual(self.st.get_want(id1).status, "skipped")  # type: ignore[union-attr]
@@ -153,7 +153,7 @@ class StateTests(unittest.TestCase):
         self.st.upsert_want("m1", "Art", "Alb", 2020, 10, "saved_albums")
         wid = self.st.want_id_by_key("m1")
         assert wid is not None
-        self.assertTrue(self.st.source_active("saved_albums"))
+        self.assertTrue(self.st.hunted(wid))
         self.assertTrue(self.st.update_want_fields(wid, artist="Art2", track_count=12))
         self.assertEqual(self.st.want_row(wid)["artist"], "Art2")  # type: ignore[index]
         self.assertEqual(self.st.bulk_set_priority([(wid, -50)]), 1)

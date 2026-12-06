@@ -17,11 +17,11 @@ from typing import Any
 from huntarr.domain import (
     extract_match_tokens,
     norm_album,
-    norm_artist,
     normalize,
     tokens_match_path,
 )
 from huntarr.http_client import HttpError, HttpSession, default_user_agent
+from huntarr.matching import artist_matches
 
 log = logging.getLogger("huntarr.prowlarr")
 
@@ -176,14 +176,13 @@ def rank(
 ) -> list[Release]:
     """Filter to releases that are plausibly THIS album, then order them.
 
-    Uses ``domain.extract_match_tokens`` + ``domain.tokens_match_path`` with
-    ``require_all=True`` so short names (U2, R.E.M., The XX) match safely and
-    substring false positives (``air`` in ``chair``) are rejected. Fails closed
-    if artist or album tokens are empty.
+    The artist is checked with ``matching.artist_matches`` and the album with
+    whole-token ``domain.tokens_match_path(require_all=True)``, so short names
+    (U2, R.E.M., The XX) match safely and substring false positives (``air`` in
+    ``chair``) are rejected. Fails closed if artist or album tokens are empty.
     """
-    a_tokens = extract_match_tokens(norm_artist(artist))
     b_tokens = extract_match_tokens(norm_album(album))
-    if not a_tokens or not b_tokens:
+    if not b_tokens:
         return []
     want_disco = bool(_DISCOGRAPHY_RE.search(album or ""))
     keep: list[Release] = []
@@ -198,10 +197,9 @@ def rank(
             continue
         if _DISCOGRAPHY_RE.search(r.title) and not want_disco:
             continue
-        hay = normalize(r.title)
-        if not tokens_match_path(a_tokens, hay, require_all=True):
+        if not artist_matches(artist, r.title):
             continue
-        if not tokens_match_path(b_tokens, hay, require_all=True):
+        if not tokens_match_path(b_tokens, normalize(r.title), require_all=True):
             continue
         keep.append(r)
     keep.sort(key=lambda r: (

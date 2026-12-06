@@ -5,7 +5,7 @@ import re
 
 import requests
 
-from huntarr import blocklist, domain, mb
+from huntarr import blocklist, count_backfill, domain, mb
 from huntarr.domain import norm_album, norm_artist
 from huntarr.web import common
 from huntarr.web.router import get, post
@@ -31,9 +31,7 @@ def wants(ctx: Ctx):
         )
         total = st.wants_count_filtered(statuses=statuses, source=source, text=text)
         sources = st.want_sources()
-    return ctx.json(
-        200, {"wants": [dict(r) for r in rows], "total": total, "sources": sources}
-    )
+    return ctx.json(200, {"wants": rows, "total": total, "sources": sources})
 
 
 @get("/api/want")
@@ -77,7 +75,8 @@ def attempts(ctx: Ctx):
 
 
 @post("/api/request")
-def request(ctx: Ctx):
+@common.reports_pass_request
+def request(ctx: Ctx, ask_for_pass: common.PassAsker):
     cfg = ctx.cfg
     rgid, artist, album = ctx.b("rgid"), ctx.b("artist"), ctx.b("album")
     year = max(0, ctx.bi("year"))
@@ -104,14 +103,15 @@ def request(ctx: Ctx):
         if added:
             st.log_event("request", artist, album, "via ui")
     if added:
-        common.fetch_counts_async(cfg, [(key, rgid)])
-        common.spawn_pass()
-        log.info("request queued: %s — %s -> pass spawned", artist, album)
+        count_backfill.submit(cfg, [(key, rgid)])
+        outcome = ask_for_pass()
+        log.info("request queued: %s — %s (pass request %s)", artist, album, outcome)
     return ctx.json(200, {"added": added})
 
 
 @post("/api/request_artist")
-def request_artist(ctx: Ctx):
+@common.reports_pass_request
+def request_artist(ctx: Ctx, ask_for_pass: common.PassAsker):
     cfg = ctx.cfg
     artist_id, name = ctx.b("id"), ctx.b("name")
     if not artist_id or not name:
@@ -154,7 +154,7 @@ def request_artist(ctx: Ctx):
                 cfg=cfg,
             )
     if added:
-        common.spawn_pass()
+        ask_for_pass()
     log.info(
         "artist request: %s -> %d queued, %d already owned", name, added, skipped
     )
@@ -164,7 +164,8 @@ def request_artist(ctx: Ctx):
 
 
 @post("/api/request_bulk")
-def request_bulk(ctx: Ctx):
+@common.reports_pass_request
+def request_bulk(ctx: Ctx, ask_for_pass: common.PassAsker):
     cfg = ctx.cfg
     items = ctx.body.get("items")
     if not isinstance(items, list) or not items or len(items) > 200:
@@ -199,16 +200,17 @@ def request_bulk(ctx: Ctx):
                 backfill.append((key, rgid))
                 st.log_event("request", artist, album, "bulk via ui")
     if backfill:
-        common.fetch_counts_async(cfg, backfill)
+        count_backfill.submit(cfg, backfill)
     if added:
-        common.spawn_pass()
+        ask_for_pass()
     return ctx.json(
         200, {"added": added, "skipped_owned": skipped, "skipped_blocked": blocked}
     )
 
 
 @post("/api/add")
-def add(ctx: Ctx):
+@common.reports_pass_request
+def add(ctx: Ctx, ask_for_pass: common.PassAsker):
     cfg = ctx.cfg
     artist, album = ctx.b("artist"), ctx.b("album")
     if not artist or not album:
@@ -225,7 +227,7 @@ def add(ctx: Ctx):
             return ctx.json(200, {"added": False, **common.owned_payload(have)})
     with common.state(cfg) as st:
         new = st.upsert_want(
-            f"manual:{norm_artist(artist)}:{norm_album(album)}",
+            domain.manual_key(artist, album),
             artist,
             album,
             year,
@@ -237,7 +239,7 @@ def add(ctx: Ctx):
         if new:
             st.log_event("request", artist, album, "manual add via ui")
     if new:
-        common.spawn_pass()
+        ask_for_pass()
     return ctx.json(200, {"added": bool(new)})
 
 
@@ -251,20 +253,23 @@ def drop(ctx: Ctx):
         ids = [want_id]
     else:
         return ctx.error(400, "id or ids required")
-    with common.state(ctx.cfg) as st:
-        with st.transaction():
-            for i in ids:
-                st.set_status(i, "skipped", "dropped via ui")
-    return ctx.json(200, {"dropped": len(ids)})
+    with common.state(ctx.cfg) as st, st.transaction():
+        n = sum(
+            st.set_status(i, "skipped", "dropped via ui", from_statuses=domain.OPEN_STATUSES)
+            for i in ids
+        )
+    return ctx.json(200, {"dropped": n})
 
 
 @post("/api/drop_source")
 def drop_source(ctx: Ctx):
+    """Clear a source (``kind:name``, or a bare kind for all of it): it no longer wants
+    any album, and open wants no other source wants are skipped."""
     src = ctx.b("source")
     if not src:
         return ctx.error(400, "source required")
     with common.state(ctx.cfg) as st:
-        n = st.drop_wants("%", "%", src, literal=True)
+        n = st.clear_source(src)
         st.log_event(
             "automation", detail=f"source {src!r} CLEARED via ui: {n} wants skipped"
         )
@@ -273,7 +278,8 @@ def drop_source(ctx: Ctx):
 
 
 @post("/api/retry")
-def retry(ctx: Ctx):
+@common.reports_pass_request
+def retry(ctx: Ctx, ask_for_pass: common.PassAsker):
     want_id = ctx.body.get("id")
     ids = ctx.body.get("ids")
     if isinstance(ids, list):
@@ -287,7 +293,7 @@ def retry(ctx: Ctx):
         for i in ids:
             n += 1 if st.retry_now(i) else 0
     if n:
-        common.spawn_pass()
+        ask_for_pass()
     return ctx.json(200 if n else 404, {"retried": n})
 
 
@@ -348,43 +354,26 @@ def candidates(ctx: Ctx):
         rep = st.peer_reputation()
     if want_obj is None:
         return ctx.error(404, "unknown want")
-    from huntarr.pipeline import search_texts_for_want
-    from huntarr.slskd_client import (
-        SlskdClient,
-        SlskdError,
-        candidate_to_dict,
-        rank_candidates,
-    )
+    from huntarr.hunting import find_candidates
+    from huntarr.slskd_client import SlskdClient, candidate_to_dict
 
-    texts = (
-        [ctx.b("text")]
-        if ctx.b("text")
-        else [t for t, _ in search_texts_for_want(want_obj)]
-    )
-    ranked: list = []
-    used = ""
-    try:
-        with SlskdClient(cfg.slskd_url, cfg.slskd_api_key) as slskd:
-            for text in texts:
-                responses = slskd.search(text, min(cfg.search_timeout, 30))
-                ranked = rank_candidates(
-                    responses,
-                    want_obj.track_count,
-                    cfg.min_candidate_ratio,
-                    cfg.max_candidate_ratio,
-                    cfg.prefer_lossless,
-                    tried,
-                    min_bitrate=cfg.min_bitrate,
-                    banned=banned,
-                    reputation=rep,
-                )
-                used = text
-                if ranked:
-                    break
-    except SlskdError as exc:
-        return ctx.error(502, f"slskd: {exc}")
-    out = [candidate_to_dict(c, max_files=80, tried=tried) for c in ranked[:30]]
-    return ctx.json(200, {"candidates": out, "query": used})
+    with SlskdClient(cfg.slskd_url, cfg.slskd_api_key) as slskd:
+        search = find_candidates(
+            cfg,
+            slskd,
+            want_obj,
+            tried=tried,
+            banned=banned,
+            reputation=rep,
+            timeout=min(cfg.search_timeout, 30),
+            text=ctx.b("text") or None,
+        )
+    if search.transport_error is not None:
+        return ctx.error(502, f"slskd: {search.transport_error}")
+    if not search.candidates and search.rejected is not None:
+        return ctx.error(502, f"slskd: {search.rejected}")
+    out = [candidate_to_dict(c, max_files=80, tried=tried) for c in search.candidates[:30]]
+    return ctx.json(200, {"candidates": out, "query": search.query})
 
 
 @post("/api/grab")
@@ -405,28 +394,36 @@ def grab(ctx: Ctx):
         or not all(isinstance(f, dict) and f.get("filename") for f in files)
     ):
         return ctx.error(400, f"id, username, and 1-{_MAX_ENQUEUE_FILES} files required")
+    from huntarr.slskd_client import SlskdClient, SlskdError, lossless_folder
+
     with common.state(cfg) as st:
         w = st.get_want(want_id)
         if w is None:
             return ctx.error(404, "unknown want")
+        if w.lossless_only and not lossless_folder(files):
+            return ctx.error(400, "a lossless upgrade takes only a lossless copy")
         if w.status == "grabbed":
-            return ctx.error(409, "want is already grabbed")
-    from huntarr.slskd_client import SlskdClient, SlskdError
-
-    try:
-        with SlskdClient(cfg.slskd_url, cfg.slskd_api_key) as slskd:
-            slskd.enqueue(username, files)
-    except SlskdError as exc:
-        return ctx.error(502, f"slskd: {exc}")
+            return ctx.error(409, f"already grabbed from {w.grabbed_username} — Retry to release it first")
+        if not st.claim_grab(want_id, username, dir_, from_statuses=(w.status,)):
+            return ctx.error(409, "want changed meanwhile — reload and try again")
     with common.state(cfg) as st:
-        st.mark_grabbed(want_id, username, dir_)
+        try:
+            with (
+                st.claim_held(want_id, username, dir_, to_status=w.status),
+                SlskdClient(cfg.slskd_url, cfg.slskd_api_key) as slskd,
+            ):
+                slskd.enqueue(username, files)
+        except SlskdError as exc:
+            return ctx.error(502, f"slskd: {exc}")
+        st.record_grab(want_id, username, dir_)
         st.record_peer_grab(username)
     log.info("manual grab via ui: want %d from %s", want_id, username)
     return ctx.json(200, {"grabbed": True})
 
 
 @post("/api/resolve_url")
-def resolve_url(ctx: Ctx):
+@common.reports_pass_request
+def resolve_url(ctx: Ctx, ask_for_pass: common.PassAsker):
     cfg = ctx.cfg
     url = ctx.b("url")
     m = re.search(r"musicbrainz\.org/release-group/([0-9a-f-]{36})", url)
@@ -465,7 +462,7 @@ def resolve_url(ctx: Ctx):
     if m:
         sp_kind, sp_id = m.group(1), m.group(2)
         if sp_kind == "playlist":
-            if cfg.spotify_configured:
+            if cfg.spotify_api_ready:
                 from huntarr.spotify import (
                     SpotifyClient,
                     SpotifyError,
@@ -506,7 +503,7 @@ def resolve_url(ctx: Ctx):
                     "detail": "Connect Spotify first, then paste this link again.",
                 },
             )
-        if not cfg.spotify_configured:
+        if not cfg.spotify_api_ready:
             return ctx.error(400, "connect Spotify to resolve Spotify links")
         from huntarr.spotify import (
             SpotifyClient,
@@ -573,7 +570,7 @@ def resolve_url(ctx: Ctx):
             )
         with common.state(cfg) as st:
             st.upsert_want(
-                f"manual:{norm_artist(sp_album.artist)}:{norm_album(sp_album.name)}",
+                domain.manual_key(sp_album.artist, sp_album.name),
                 sp_album.artist,
                 sp_album.name,
                 sp_album.year,
@@ -588,7 +585,7 @@ def resolve_url(ctx: Ctx):
                 sp_album.name,
                 "spotify url, no MB match — free-text want",
             )
-        common.spawn_pass()
+        ask_for_pass()
         return ctx.json(
             200,
             {

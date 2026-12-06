@@ -13,6 +13,8 @@ import threading
 import time
 import urllib.parse
 from collections import Counter, OrderedDict
+from collections.abc import Iterable
+from pathlib import Path
 
 from huntarr.config import HuntarrConfig
 from huntarr.domain import extract_year
@@ -20,6 +22,7 @@ from huntarr.http_client import (
     HttpError,
     HttpSession,
     PoliteClient,
+    SharedRateLimiter,
     parse_retry_after,
 )
 
@@ -32,10 +35,15 @@ _MAX_ATTEMPTS = 4          # MB sheds load with 503 constantly; ride it out
 _FRESH_TTL = 600           # a hit newer than this skips the network entirely
 _STALE_TTL = 86_400        # older hits still beat a hard failure (served + logged)
 
-_client = PoliteClient(timeout=MB_TIMEOUT, min_interval=_MIN_INTERVAL)
+# Per-thread sessions; the request budget is _limiter's, not _client.limiter.
+_client = PoliteClient(timeout=MB_TIMEOUT)
+_limiters: dict[Path, SharedRateLimiter] = {}
+_limiters_lock = threading.Lock()
 _cache_lock = threading.Lock()
 _cache: OrderedDict[str, tuple[float, object]] = OrderedDict()
 
+# Release-group primary types MusicBrainz filters on ("live" is a secondary type).
+_PRIMARY_TYPES = ("album", "single", "ep", "broadcast", "other")
 _LUCENE_SPECIAL_RE = re.compile(r'([+\-!(){}[\]^"~*?:\\/])')
 _LUCENE_BOOL_RE = re.compile(r"\b(AND|OR|NOT)\b")
 
@@ -47,6 +55,17 @@ def _user_agent(cfg: HuntarrConfig | None = None) -> str:
 def _session(cfg: HuntarrConfig | None = None) -> HttpSession:
     """Return a per-thread HttpSession with dynamically computed User-Agent."""
     return _client.session(cfg)
+
+
+def _limiter(cfg: HuntarrConfig | None = None) -> SharedRateLimiter:
+    """The MusicBrainz budget of *cfg*'s state dir (the process config's
+    when None), shared through ``mb_rate.slot`` by every huntarr process
+    using that dir (web, pass, jobs)."""
+    state_dir = (cfg or HuntarrConfig.from_env()).state_dir
+    with _limiters_lock:
+        if state_dir not in _limiters:
+            _limiters[state_dir] = SharedRateLimiter(_MIN_INTERVAL, state_dir / "mb_rate.slot")
+        return _limiters[state_dir]
 
 
 class MBUnavailable(RuntimeError):
@@ -74,8 +93,9 @@ def mb_get(path: str, params: dict, *, cfg: HuntarrConfig | None = None) -> dict
 
     last_err = ""
     http = _session(cfg)
+    limiter = _limiter(cfg)
     for attempt in range(_MAX_ATTEMPTS):
-        _client.limiter.acquire()
+        limiter.acquire()
         try:
             resp = http.get(
                 f"{MB}{path}",
@@ -87,7 +107,7 @@ def mb_get(path: str, params: dict, *, cfg: HuntarrConfig | None = None) -> dict
             last_err = str(exc)
             if attempt + 1 < _MAX_ATTEMPTS:
                 delay = min(1.5 * (2 ** attempt), 8.0)
-                _client.limiter.push_back(delay)
+                limiter.push_back(delay)
             continue
 
         if resp.status_code == 200:
@@ -110,7 +130,7 @@ def mb_get(path: str, params: dict, *, cfg: HuntarrConfig | None = None) -> dict
         if resp.status_code in (429, 502, 503, 504) and attempt + 1 < _MAX_ATTEMPTS:
             ra = parse_retry_after(resp.headers.get("Retry-After"), default=0.0, cap=30.0)
             delay = max(ra, min(1.5 * (2 ** attempt), 30.0))
-            _client.limiter.push_back(delay)
+            limiter.push_back(delay)
             last_err = f"{resp.status_code}"
             continue
 
@@ -178,23 +198,43 @@ def _rel_score(rel: dict) -> tuple:
 
 
 PAGE_SIZE = 20
+ARTIST_PAGE_SIZE = 8
+
+
+def _page(data: dict, key: str, offset: int, limit: int) -> tuple[list, bool, int]:
+    """The raw MB entities of one search page, whether MB has more, and where
+    the next page starts. Paging follows MB's own count of raw entities,
+    never the size of the filtered or deduplicated rows built from them."""
+    raw = data.get(key) or []
+    next_offset = offset + len(raw)
+    count = data.get("count")
+    more = next_offset < count if isinstance(count, int) else len(raw) >= limit
+    return raw, bool(raw) and more, next_offset
 
 
 def search(kind: str, query: str, offset: int = 0) -> list[dict]:
+    """The rows of one search page (see search_page)."""
+    return search_page(kind, query, offset)["results"]
+
+
+def search_page(kind: str, query: str, offset: int = 0) -> dict:
+    """One page of Discover search: ``{"results", "has_more", "next_offset"}``."""
     raw_q = (query or "").strip()
     if not raw_q:
-        return []
+        return {"results": [], "has_more": False, "next_offset": offset}
     q_esc = _escape_lucene(raw_q)
 
     if kind == "artist":
-        data = mb_get("/artist", {"query": q_esc, "limit": 8,
+        data = mb_get("/artist", {"query": q_esc, "limit": ARTIST_PAGE_SIZE,
                                   "offset": offset})
-        return [{
+        raw, more, nxt = _page(data, "artists", offset, ARTIST_PAGE_SIZE)
+        return {"results": [{
             "id": a["id"], "name": a.get("name", ""),
             "extra": ", ".join(x for x in (
                 a.get("type"), a.get("disambiguation"),
                 (a.get("area") or {}).get("name")) if x),
-        } for a in (data.get("artists") or []) if isinstance(a, dict) and a.get("id")]
+        } for a in raw if isinstance(a, dict) and a.get("id")],
+            "has_more": more, "next_offset": nxt}
 
     phrase_esc = raw_q.replace("\\", "\\\\").replace('"', '\\"')
     broad = f'({q_esc}) OR artist:"{phrase_esc}" OR creditname:"{phrase_esc}"'
@@ -202,8 +242,9 @@ def search(kind: str, query: str, offset: int = 0) -> list[dict]:
     if kind == "song":
         data = mb_get("/recording", {"query": broad, "limit": PAGE_SIZE,
                                      "offset": offset})
+        raw, more, nxt = _page(data, "recordings", offset, PAGE_SIZE)
         out, seen = [], set()
-        for rec in data.get("recordings") or []:
+        for rec in raw:
             if not isinstance(rec, dict) or rec.get("video"):
                 continue
             releases = [
@@ -225,34 +266,54 @@ def search(kind: str, query: str, offset: int = 0) -> list[dict]:
                 "_clean": _rel_score(rel) == (0, 0, 0, 0),
             })
         out.sort(key=lambda e: not e.pop("_clean"))   # studio albums first
-        return out
+        return {"results": out, "has_more": more, "next_offset": nxt}
 
     data = mb_get("/release-group", {"query": broad, "limit": PAGE_SIZE,
                                      "offset": offset})
-    return [{
+    raw, more, nxt = _page(data, "release-groups", offset, PAGE_SIZE)
+    return {"results": [{
         "rgid": rg["id"], "album": rg.get("title", ""),
         "artist": credit(rg.get("artist-credit")),
         "year": rg_year(rg),
         "type": rg.get("primary-type") or "",
-    } for rg in (data.get("release-groups") or [])
+    } for rg in raw
         if isinstance(rg, dict) and rg.get("id")
-        and (rg.get("primary-type") or "Album") in ("Album", "EP", "Single")]
+        and (rg.get("primary-type") or "Album") in ("Album", "EP", "Single")],
+        "has_more": more, "next_offset": nxt}
 
 
-def artist_release_groups(artist_id: str) -> list[dict]:
-    """Album/EP release-groups for an artist (paginated up to 500),
-    studio-first then newest."""
-    rgs: list[dict] = []
-    seen_ids: set[str] = set()
+def _browse_release_groups(artist_id: str, type_filter: str) -> list[dict]:
+    """The artist's release-groups matching *type_filter*, paged up to 500."""
+    out: list[dict] = []
     for offset in range(0, 500, 100):
         data = mb_get(
             "/release-group",
-            {"artist": artist_id, "type": "album|ep", "limit": 100, "offset": offset},
+            {"artist": artist_id, "type": type_filter, "limit": 100, "offset": offset},
         )
         page = data.get("release-groups") or []
-        for rg in page:
-            if not isinstance(rg, dict):
-                continue
+        out.extend(rg for rg in page if isinstance(rg, dict))
+        if len(page) < 100:
+            break
+    else:
+        log.info("MB artist_release_groups(%s, %s) hit 500-RG cap", artist_id, type_filter)
+    return out
+
+
+def artist_release_groups(artist_id: str, types: Iterable[str] = ("album", "ep")) -> list[dict]:
+    """An artist's release-groups of the given primary *types*, studio-first
+    then newest. Singles are paged apart from the other types, up to 500
+    each, so a long run of singles never pushes albums past the cap. Other
+    names, such as the secondary type "live", are ignored; no primary type
+    at all returns nothing."""
+    wanted = set(types)
+    type_filters = (
+        "|".join(t for t in _PRIMARY_TYPES if t in wanted and t != "single"),
+        "single" if "single" in wanted else "",
+    )
+    rgs: list[dict] = []
+    seen_ids: set[str] = set()
+    for type_filter in filter(None, type_filters):
+        for rg in _browse_release_groups(artist_id, type_filter):
             rgid = rg.get("id")
             if not rgid or rgid in seen_ids:
                 continue
@@ -265,9 +326,5 @@ def artist_release_groups(artist_id: str) -> list[dict]:
                 "type": rg.get("primary-type") or "",
                 "secondary": rg.get("secondary-types") or [],
             })
-        if len(page) < 100:
-            break
-    else:
-        log.info("MB artist_release_groups(%s) hit 500-RG cap", artist_id)
     rgs.sort(key=lambda r: (bool(r["secondary"]), -(r["year"] or 0)))
     return rgs
