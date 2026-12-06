@@ -388,6 +388,25 @@ class DurableMoveTests(unittest.TestCase):
         with mock.patch("os.link", side_effect=OSError(errno.EPERM, "Operation not permitted")):
             self._move_with_failing_folder_sync()
 
+    def test_turning_a_rename_back_never_replaces_a_file_that_took_the_sources_name(self) -> None:
+        """R4-n1: a move by rename whose folder fails to sync turns the rename
+        back; a file that took the source's name meanwhile is kept, and the
+        move fails with the sync's error."""
+        src, stranger = self.src, b"stranger"
+
+        def appear_then_fail(path: Path) -> None:
+            src.write_bytes(stranger)
+            raise OSError(errno.EIO, os.strerror(errno.EIO), str(path))
+
+        with mock.patch("os.link", side_effect=OSError(errno.EPERM, "Operation not permitted")), \
+                mock.patch.object(library_remove, "_fsync_dir", appear_then_fail), \
+                self.assertRaises(OSError) as failed:
+            library_remove._move_exact(self.src, self.dst)
+
+        self.assertEqual(failed.exception.errno, errno.EIO, "R4-n1: the move did not fail with the sync's error")
+        self.assertEqual(self.src.read_bytes(), stranger, "R4-n1: turning the rename back replaced a file")
+        self.assertEqual(self.dst.read_bytes(), b"audio" * 1000)
+
 
 class DurableRunTests(unittest.TestCase):
     def setUp(self) -> None:
