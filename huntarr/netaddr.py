@@ -18,7 +18,7 @@ MAX_ADDRESS_TEXT = 64  # longest address text kept (client keys, request identit
 # Trusting any of these as a reverse proxy lets every host on a home or office
 # LAN choose the client address the throttle and the audit trail see.
 _PRIVATE_BLOCKS = tuple(
-    ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
+    ipaddress.IPv4Network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
 )
 _BROADEST_PROXY_PREFIX = {4: 16, 6: 48}  # one Docker network / one site
 
@@ -89,7 +89,10 @@ def broad_networks(nets: tuple[IpNetwork, ...]) -> tuple[IpNetwork, ...]:
         if not net.is_loopback
         and (
             net.prefixlen < _BROADEST_PROXY_PREFIX[net.version]
-            or any(b.version == net.version and b.subnet_of(net) for b in _PRIVATE_BLOCKS)
+            or (
+                isinstance(net, ipaddress.IPv4Network)
+                and any(b.subnet_of(net) for b in _PRIVATE_BLOCKS)
+            )
         )
     )
 
