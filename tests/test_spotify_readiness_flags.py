@@ -28,6 +28,7 @@ from huntarr.state import HuntarrState
 from huntarr.web.context import Ctx
 from huntarr.web.routes import core as core_routes
 from huntarr.web.routes import spotify as spotify_routes
+from tests.support.mountinfo import hermetic_from_env
 
 ENV_PAIR = {"SPOTIFY_CLIENT_ID": "env-id", "SPOTIFY_CLIENT_SECRET": "env-secret"}
 
@@ -38,9 +39,12 @@ class _SpotifyRouteCase(unittest.TestCase):
         self.addCleanup(self._td.cleanup)
         self.addCleanup(clear_config_cache)
         self.state_dir = Path(self._td.name)
-        patcher = mock.patch("huntarr.web.common.request_pass", return_value=True)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        for patcher in (
+            mock.patch("huntarr.web.common.request_pass", return_value=True),
+            hermetic_from_env(),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def _cfg(self, **env: str) -> HuntarrConfig:
         clear_config_cache()
