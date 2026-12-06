@@ -261,7 +261,7 @@ class DerivedSourceActivityTest(unittest.TestCase):
             mock.patch.object(ytmusic, "search_albums", side_effect=turned_off([cand])),
             mock.patch.object(ytmusic, "download_album") as download,
         ):
-            out = hunting._ytmusic_fallback(self.cfg, self.st, want, True, set())
+            out = hunting._ytmusic_fallback(self.cfg, self.st, want, True, set(), deadline=time.time() + 3600)
         self.assertEqual(out, "changed")
         download.assert_not_called()
         self.assertEqual(self._status("alb-x"), "wanted", "R2-3: YouTube Music grabbed an album no source wants any more")

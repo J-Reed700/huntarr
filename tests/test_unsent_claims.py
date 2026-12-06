@@ -110,7 +110,7 @@ class UnsentClaimsTest(unittest.TestCase):
         with mock.patch.object(ytmusic, "search_albums", return_value=[cand]), \
              mock.patch.object(ytmusic, "download_album", side_effect=KeyboardInterrupt), \
              self.assertRaises(KeyboardInterrupt):
-            hunting._ytmusic_fallback(self.cfg, self.st, want, True, set())
+            hunting._ytmusic_fallback(self.cfg, self.st, want, True, set(), deadline=time.time() + 3600)
         self._assert_released("R1-E7: an interrupted download stranded the claim")
 
     def test_unsent_bound_outlasts_any_sender(self) -> None:
