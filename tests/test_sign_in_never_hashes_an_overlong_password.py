@@ -12,6 +12,7 @@ import unittest
 from unittest import mock
 
 from huntarr import passwords, throttle
+from huntarr.refusal import Refusal, Refused
 
 
 class OverlongPasswordTest(unittest.TestCase):
@@ -37,9 +38,9 @@ class OverlongPasswordTest(unittest.TestCase):
     def test_it_still_counts_as_a_failure(self) -> None:
         for _ in range(throttle.LOCKOUT_AFTER):
             passwords.verify_attempt(self.throttle, "10.9.0.1", "alice", "x" * 300, self.stored)
-        with self.assertRaises(passwords.AuthError) as locked:
+        with self.assertRaises(Refused) as locked:
             passwords.verify_attempt(self.throttle, "10.9.0.1", "alice", "correct-horse-99", self.stored)
-        self.assertEqual(locked.exception.code, 429)
+        self.assertIs(locked.exception.kind, Refusal.OVER_QUOTA)
 
     def test_a_password_at_the_limit_is_still_checked(self) -> None:
         self.assertFalse(passwords.verify_attempt(self.throttle, "10.9.0.1", "alice", "y" * 256, self.stored))

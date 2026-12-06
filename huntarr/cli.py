@@ -27,7 +27,7 @@ from huntarr.auth import ROLES, Auth
 from huntarr.config import HuntarrConfig
 from huntarr.http_client import RedactingLogFilter
 from huntarr.library import BeetsLibrary
-from huntarr.passwords import AuthError
+from huntarr.refusal import Refused
 from huntarr.state import HuntarrState
 
 log = logging.getLogger("huntarr")
@@ -359,7 +359,7 @@ def cmd_user(cfg: HuntarrConfig, args: argparse.Namespace) -> int:
                 n = a.revoke_all(u["id"])
                 print(f"{n} session(s) revoked for {name}")
             trail.record(None, f"cli.user.{sub}", name, "via huntarr CLI", "cli")
-        except AuthError as exc:
+        except Refused as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 1
     return 0

@@ -17,8 +17,9 @@ from huntarr import auth as auth_mod
 from huntarr import passwords, throttle
 from huntarr.auth import Auth
 from huntarr.db import reset_schema_cache
-from huntarr.passwords import AuthError
+from huntarr.refusal import Refused
 from huntarr.throttle import Throttle
+from huntarr.web.context import refusal_status
 
 
 def _fast_scrypt(password: bytes, *, salt: bytes, n: int, r: int, p: int, maxmem: int, dklen: int) -> bytes:
@@ -43,8 +44,8 @@ class _AuthCase(unittest.TestCase):
     def _codes(self, fn, *args, **kwargs) -> int:
         try:
             fn(*args, **kwargs)
-        except AuthError as exc:
-            return exc.code
+        except Refused as exc:
+            return refusal_status(exc.kind)
         return 200
 
 
