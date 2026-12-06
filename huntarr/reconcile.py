@@ -264,17 +264,19 @@ def reconcile(
         if (
             want.status == "grabbed"
             and want.grabbed_ts
+            and now_ts - want.grabbed_ts > unsent_after
             and (
-                now_ts - want.grabbed_ts > stale_after
-                or (now_ts - want.grabbed_ts > unsent_after and no_transfer(want))
+                no_transfer(want)
+                or (dl_states is None and now_ts - want.grabbed_ts > stale_after)
             )
             and state.release_unsent_claim(
                 want.id, want.grabbed_username, want.grabbed_dir, want.grabbed_ts
             )
         ):
-            # Nothing was recorded under the claim: no peer to charge, but a sender that
-            # died after enqueueing may have left a transfer.
-            abandon(want)
+            if dl_states is None:
+                # slskd could not show whether a sender that died after enqueueing left
+                # a transfer: cancel any.
+                abandon(want)
             stats["unsent"] += 1
             log.info("released a claim with no grab recorded: %s — %s", want.artist, want.album)
             return
