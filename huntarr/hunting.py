@@ -13,7 +13,8 @@ from dataclasses import dataclass
 from huntarr import domain, matching, slskd_client
 from huntarr.config import HuntarrConfig
 from huntarr.ports import IndexerClient, TransferClient
-from huntarr.prowlarr import ProwlarrError, rank as rank_releases
+from huntarr.prowlarr import ProwlarrError
+from huntarr.prowlarr import rank as rank_releases
 from huntarr.refusal import Refusal, Refused
 from huntarr.slskd_client import Candidate, SlskdError, lossless_folder, rank_candidates
 from huntarr.state import HuntarrState, Want

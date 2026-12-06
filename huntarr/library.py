@@ -222,7 +222,7 @@ class BeetsLibrary:
             if rgid:
                 self._by_rgid.setdefault(rgid, []).append((album_id, ic, tt))
 
-    def __enter__(self) -> "BeetsLibrary":
+    def __enter__(self) -> BeetsLibrary:
         return self
 
     def __exit__(self, *_exc: object) -> None:

@@ -21,6 +21,7 @@ Hardened for internet exposure behind a reverse proxy:
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import logging
 import mimetypes
@@ -36,11 +37,18 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import ParseResult, parse_qs, urlparse
 
-from huntarr import auth as authmod, db, domain, netaddr, throttle
-from huntarr.throttle import Throttle
-from huntarr.audit import RefusalTally, note_refusal, summarize_body, target_of, write_refusal_tally
+from huntarr import auth as authmod
+from huntarr import db, domain, netaddr, throttle
+from huntarr.audit import (
+    RefusalTally,
+    note_refusal,
+    summarize_body,
+    target_of,
+    write_refusal_tally,
+)
 from huntarr.auth import Auth, Principal
 from huntarr.config import HuntarrConfig
+from huntarr.throttle import Throttle
 from huntarr.web import cookies, framing, router
 from huntarr.web.admission import Admission
 from huntarr.web.context import Ctx, Response, answer
@@ -407,7 +415,7 @@ class _Handler(BaseHTTPRequestHandler):
                 log.warning("%s %s: %s", method, _sanitize_path(self.path), exc.msg)
                 return None
             return Ctx.error(exc.code, exc.msg)
-        except Exception as exc:                      # noqa: BLE001
+        except Exception as exc:
             if db.is_busy(exc):
                 log.warning("%s %s: state DB busy: %s", method, _sanitize_path(self.path), exc)
                 return Ctx.json(
@@ -599,7 +607,7 @@ class _Server(ThreadingHTTPServer):
         peer = client_address[0]
         proxy = peer_is_trusted(peer, self.config())
         if not self.connections.admit(netaddr.client_key(peer), exempt=proxy):
-            try:
+            with contextlib.suppress(OSError):
                 request.sendall(
                     b"HTTP/1.1 503 Service Unavailable\r\n"
                     b"Content-Type: application/json\r\n"
@@ -607,8 +615,6 @@ class _Server(ThreadingHTTPServer):
                     b"Connection: close\r\n\r\n"
                     b'{"error":"server overloaded"}'
                 )
-            except OSError:
-                pass
             self.shutdown_request(request)
             return
         try:
@@ -731,4 +737,4 @@ def start_ui(
     return server
 
 
-__all__ = ["Ctx", "Response", "STATIC_DIR", "start_ui"]
+__all__ = ["STATIC_DIR", "Ctx", "Response", "start_ui"]

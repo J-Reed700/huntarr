@@ -287,17 +287,18 @@ def _validate_flag_value(
 ) -> None:
     if "\x00" in val:
         raise PolicyError(f"{cmd.name} {flag}: NUL byte not allowed")
-    if cmd.name == "extractart" and flag == "-n":
-        if not val or "/" in val or "\\" in val or val in (".", ".."):
-            raise PolicyError(f"{cmd.name} -n: filename cannot contain path separators")
-    if (cmd.name == "extractart" and flag == "-o") or (cmd.name == "embedart" and flag == "-f"):
-        if not _is_confined_container_path(val, allowed_roots):
-            roots = " or ".join(r + "/" for r in _norm_allowed_roots(allowed_roots))
-            if not roots:
-                raise PolicyError(f"{cmd.name} {flag}: no folder is allowed for a path here")
-            raise PolicyError(
-                f"{cmd.name} {flag}: path must be under {roots} without '..'"
-            )
+    if cmd.name == "extractart" and flag == "-n" and (
+        not val or "/" in val or "\\" in val or val in (".", "..")
+    ):
+        raise PolicyError(f"{cmd.name} -n: filename cannot contain path separators")
+    is_path_flag = (cmd.name == "extractart" and flag == "-o") or (cmd.name == "embedart" and flag == "-f")
+    if is_path_flag and not _is_confined_container_path(val, allowed_roots):
+        roots = " or ".join(r + "/" for r in _norm_allowed_roots(allowed_roots))
+        if not roots:
+            raise PolicyError(f"{cmd.name} {flag}: no folder is allowed for a path here")
+        raise PolicyError(
+            f"{cmd.name} {flag}: path must be under {roots} without '..'"
+        )
 
 
 def _check_flag(

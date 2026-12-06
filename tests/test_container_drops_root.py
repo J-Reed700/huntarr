@@ -684,7 +684,7 @@ class EntrypointBehaviourTests(unittest.TestCase):
 def _comment_blocks(text: str) -> list[str]:
     """Runs of consecutive ``#`` comment lines, each joined into one string."""
     blocks, run = [], []
-    for line in text.splitlines() + [""]:
+    for line in [*text.splitlines(), ""]:
         stripped = line.strip()
         if stripped.startswith("#"):
             run.append(stripped.lstrip("#").strip())

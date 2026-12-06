@@ -50,7 +50,7 @@ class HuntarrState:
     def _conn(self) -> sqlite3.Connection:
         return self.db.conn
 
-    def __enter__(self) -> "HuntarrState":
+    def __enter__(self) -> HuntarrState:
         return self
 
     def __exit__(self, *_exc: object) -> None:

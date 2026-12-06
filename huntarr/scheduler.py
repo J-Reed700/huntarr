@@ -21,6 +21,7 @@ down the HTTP UI server cleanly on SIGTERM/SIGINT.
 """
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import signal
@@ -198,10 +199,8 @@ def _terminate_proc(
 ) -> int:
     """Send SIGTERM, wait up to *grace_s*, then escalate to SIGKILL. A shutdown
     requested meanwhile cuts the wait to STOP_GRACE, which fits docker stop."""
-    try:
+    with contextlib.suppress(OSError):
         proc.terminate()
-    except OSError:
-        pass
     grace_end = time.monotonic() + grace_s
     while time.monotonic() < grace_end:
         rc = proc.poll()
@@ -210,10 +209,8 @@ def _terminate_proc(
         if _stop_event.is_set():
             grace_end = min(grace_end, time.monotonic() + STOP_GRACE)
         time.sleep(TERMINATE_POLL_S)
-    try:
+    with contextlib.suppress(OSError):
         proc.kill()
-    except OSError:
-        pass
     waited = proc.wait()
     return waited if force_rc is None else force_rc
 

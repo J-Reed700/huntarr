@@ -71,7 +71,7 @@ def duplicates(
         ).fetchone()
         keys = conn.execute(
             f"SELECT k, n, waste FROM ({grp}) ORDER BY {order} LIMIT ? OFFSET ?",
-            args + [limit, offset],
+            [*args, limit, offset],
         ).fetchall()
         by_key: dict[str, list[dict[str, Any]]] = {k: [] for k, _, _ in keys}
         if keys:
@@ -93,7 +93,7 @@ def duplicates(
                 d["path"] = text(d["path"])
                 by_key[d.pop("k")].append(d)
         groups = []
-        for k, n, waste in keys:
+        for k, _n, waste in keys:
             rows = sorted(
                 by_key.get(k, []),
                 key=lambda r: (

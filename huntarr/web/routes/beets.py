@@ -7,8 +7,8 @@ import shlex
 from huntarr import beetcmd, beetsops
 from huntarr.dockerctl import DockerClient
 from huntarr.web import common
-from huntarr.web.router import get, post
 from huntarr.web.context import Ctx
+from huntarr.web.router import get, post
 
 
 def _docker(ctx: Ctx) -> DockerClient:
@@ -292,7 +292,7 @@ def run(ctx: Ctx):
         argv = _build(ctx, apply=apply)
     except (beetcmd.PolicyError, ValueError) as exc:
         return ctx.error(400, str(exc))
-    cmd, qtoks, album = beetcmd.query_of(argv)
+    cmd, qtoks, _album = beetcmd.query_of(argv)
     if cmd is None:
         return ctx.error(400, "unknown command")
     if cmd.cls == "mutate" and apply:

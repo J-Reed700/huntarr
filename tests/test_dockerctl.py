@@ -35,9 +35,8 @@ class DockerCtlTests(unittest.TestCase):
         fake_sock = mock.MagicMock()
         fake_sock.connect.side_effect = OSError("refused")
         dc = DockerClient("/nonexistent.sock")
-        with mock.patch("huntarr.dockerctl.socket.socket", return_value=fake_sock):
-            with self.assertRaises(OSError):
-                dc._conn()
+        with mock.patch("huntarr.dockerctl.socket.socket", return_value=fake_sock), self.assertRaises(OSError):
+            dc._conn()
         fake_sock.close.assert_called_once()
 
     def test_url_quoting_and_response_cap_and_exec_inspect_error(self) -> None:
@@ -54,9 +53,8 @@ class DockerCtlTests(unittest.TestCase):
                 return 500, b"{}"
             return 200, b"{}"
 
-        with mock.patch.object(dc, "_request", side_effect=fake_req):
-            with self.assertRaises(DockerError):
-                dc.exec_run("my/container", ["echo", "hi"], timeout=42)
+        with mock.patch.object(dc, "_request", side_effect=fake_req), self.assertRaises(DockerError):
+            dc.exec_run("my/container", ["echo", "hi"], timeout=42)
 
         self.assertEqual(seen_paths[0], ("POST", "/containers/my%2Fcontainer/exec", 42))
         self.assertEqual(seen_paths[1], ("POST", "/exec/id%2Fwith%20space/start", 42))

@@ -92,10 +92,10 @@ def _resolve_import_targets(
                 if cand in known_modules:
                     targets.add(cand)
                     matched_sub = True
-            if base in known_modules and (not matched_sub or base != "huntarr"):
-                # Don't add package root 'huntarr' when importing e.g. `from huntarr import domain`
-                if not (matched_sub and base in ("huntarr", "huntarr.web", "huntarr.repos", "huntarr.web.routes")):
-                    targets.add(base)
+            # Don't add package root 'huntarr' when importing e.g. `from huntarr import domain`
+            package_root = matched_sub and base in ("huntarr", "huntarr.web", "huntarr.repos", "huntarr.web.routes")
+            if base in known_modules and (not matched_sub or base != "huntarr") and not package_root:
+                targets.add(base)
 
     targets.discard(src_mod)
     return targets
@@ -146,7 +146,7 @@ class ArchitectureTests(unittest.TestCase):
             for v in sorted(self.graph.get(u, ())):
                 if color[v] == GRAY:
                     idx = stack.index(v)
-                    cycles.append(stack[idx:] + [v])
+                    cycles.append([*stack[idx:], v])
                 elif color[v] == WHITE:
                     dfs(v)
             stack.pop()
@@ -181,9 +181,12 @@ class ArchitectureTests(unittest.TestCase):
                 continue
             tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
             for node in ast.walk(tree):
-                if isinstance(node, ast.Constant) and isinstance(node.value, str):
-                    if _RAW_BEETS_SQL_RE.search(node.value):
-                        leaks.append(f"{mod}:{node.lineno}: {node.value.strip()[:90]!r}")
+                if (
+                    isinstance(node, ast.Constant)
+                    and isinstance(node.value, str)
+                    and _RAW_BEETS_SQL_RE.search(node.value)
+                ):
+                    leaks.append(f"{mod}:{node.lineno}: {node.value.strip()[:90]!r}")
         self.assertEqual(
             leaks,
             [],

@@ -1,6 +1,7 @@
 """Status, pulse, transfers, pass history, events, art proxy, apply switch."""
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 import sqlite3
@@ -11,8 +12,8 @@ import requests
 
 from huntarr import domain, http_client, libquery, storage, ui_settings, ytmusic_account
 from huntarr.web import common
-from huntarr.web.router import get, post
 from huntarr.web.context import Ctx
+from huntarr.web.router import get, post
 
 _UUID_RE = re.compile(
     r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
@@ -41,7 +42,9 @@ def status(ctx: Ctx):
             heartbeat = {"ts": raw.get("ts"), "status": raw.get("status")}
         else:
             raw = {}
-    sync = raw.get("sync") if isinstance(raw.get("sync"), dict) else {}
+    sync = raw.get("sync")
+    if not isinstance(sync, dict):
+        sync = {}
     sync_err = sync.get("error", "") or ""
     spotify = {
         **cfg.spotify_readiness,
@@ -277,10 +280,8 @@ def art(ctx: Ctx):
             finally:
                 resp.close()
         if not got:
-            try:
+            with contextlib.suppress(OSError):
                 miss.touch()
-            except OSError:
-                pass
             return ctx.error(404, "no art")
     try:
         cached_bytes = cached.read_bytes()

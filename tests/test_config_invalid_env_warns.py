@@ -31,9 +31,11 @@ class InvalidEnvWarningTests(unittest.TestCase):
         return mock.patch.dict(os.environ, {"HUNTARR_STATE_DIR": self.tmp.name, **extra}, clear=True)
 
     def test_each_bad_value_warns_with_variable_and_default(self) -> None:
-        with self._env(**{name: bad for name, (bad, *_rest) in _BAD.items()}):
-            with self.assertLogs("huntarr.config", "WARNING") as logs:
-                cfg = HuntarrConfig.from_env()
+        with (
+            self._env(**{name: bad for name, (bad, *_rest) in _BAD.items()}),
+            self.assertLogs("huntarr.config", "WARNING") as logs,
+        ):
+            cfg = HuntarrConfig.from_env()
         for name, (bad, field, value, default_text) in _BAD.items():
             with self.subTest(variable=name):
                 self.assertEqual(getattr(cfg, field), value)
@@ -51,9 +53,8 @@ class InvalidEnvWarningTests(unittest.TestCase):
             HUNTARR_PREFER_LOSSLESS="off",
             HUNTARR_APPLY="yes",
             BEETS_CLI="beet -c /config/config.yaml",
-        ):
-            with self.assertNoLogs("huntarr.config", "WARNING"):
-                cfg = HuntarrConfig.from_env()
+        ), self.assertNoLogs("huntarr.config", "WARNING"):
+            cfg = HuntarrConfig.from_env()
         self.assertEqual(
             (cfg.interval, cfg.owned_coverage, cfg.backoff_seconds, cfg.prefer_lossless, cfg.apply),
             (600, 0.9, (60, 120), False, True),

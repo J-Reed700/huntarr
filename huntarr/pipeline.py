@@ -260,6 +260,12 @@ def _write_heartbeat(cfg: HuntarrConfig, status: str, extra: dict[str, Any]) -> 
         log.warning("heartbeat write failed: %s", exc)
 
 
+def _section(summary: dict[str, Any], name: str) -> dict[str, Any]:
+    """*summary*'s *name* entry when a step left a dict there, else empty."""
+    value = summary.get(name)
+    return value if isinstance(value, dict) else {}
+
+
 def _grab_target_label(
     slskd_grabs: int, prowlarr_grabs: int, ytmusic_grabs: int = 0
 ) -> str:
@@ -359,9 +365,10 @@ def run_pass(
                                 eff_limit,
                                 deadline,
                             )
-                            if hunt_stats.get("transport_error", 0) >= 3 and "error" not in hunt_stats:
-                                hunt_stats["error"] = "slskd unreachable"
-                            summary["hunt"] = hunt_stats
+                            hunt_summary: dict[str, int | str] = dict(hunt_stats)
+                            if hunt_stats.get("transport_error", 0) >= 3:
+                                hunt_summary["error"] = "slskd unreachable"
+                            summary["hunt"] = hunt_summary
                         elif not cfg.slskd_configured:
                             log.warning("slskd not configured — hunt skipped")
 
@@ -439,14 +446,14 @@ def run_pass(
                         json.dumps(summary, default=str),
                     )
 
-                    hunt_s = summary.get("hunt") if isinstance(summary.get("hunt"), dict) else {}
+                    hunt_s = _section(summary, "hunt")
                     slskd_grabs = int(hunt_s.get("grabbed") or 0)
                     prowlarr_grabs = int(hunt_s.get("prowlarr") or 0)
                     ytmusic_grabs = int(hunt_s.get("ytmusic") or 0)
                     total_grabs = slskd_grabs + prowlarr_grabs + ytmusic_grabs
                     if eff_apply and total_grabs > 0:
                         target = _grab_target_label(slskd_grabs, prowlarr_grabs, ytmusic_grabs)
-                        sync_s = summary.get("sync") if isinstance(summary.get("sync"), dict) else {}
+                        sync_s = _section(summary, "sync")
                         new_wants = int(sync_s.get("new") or 0)
                         notifier.send(
                             f"huntarr: {new_wants} new want(s), {total_grabs} grabbed -> {target}",

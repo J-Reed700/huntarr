@@ -186,7 +186,7 @@ def search_albums(
                 continue
             seen_browse.add(bid)
             raw_hits.append(("album", item))
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - ytmusicapi raises anything; one failed filter must not end the search
         log.warning("ytmusic search (albums) failed for %r: %s", query, exc)
 
     # Singles and niche Release Radar drops often surface under `songs` with an
@@ -210,7 +210,7 @@ def search_albums(
                     },
                 )
             )
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - ytmusicapi raises anything; one failed filter must not end the search
         log.warning("ytmusic search (songs) failed for %r: %s", query, exc)
 
     prelim: list[tuple[float, str, dict[str, Any]]] = []
@@ -235,7 +235,7 @@ def search_albums(
         bid = str(item["browseId"])
         try:
             detail = ytm.get_album(bid) or {}
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - ytmusicapi raises anything; skip this candidate
             log.debug("ytmusic get_album(%s) failed: %s", bid, exc)
             continue
         pl_id = str(detail.get("audioPlaylistId") or "").strip()

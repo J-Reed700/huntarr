@@ -161,9 +161,11 @@ class YtDlpProxyEnvTests(unittest.TestCase):
         for password, hidden_everywhere in (("pw", False), ("pw2345", True)):
             with self.subTest(password=password):
                 cfg = dataclasses.replace(self.cfg, ytmusic_proxy=f"http://vpnuser:{password}@gluetun:8888")
-                with mock.patch.dict(os.environ, install_fake_ytdlp(self.tmp / "txt-bin", FAIL_ECHOING_PASSWORD_IN_TEXT)):
-                    with self.assertRaises(ytmusic_errors.YtMusicError) as ctx:
-                        ytmusic_download.download_album(cfg, _candidate())
+                with (
+                    mock.patch.dict(os.environ, install_fake_ytdlp(self.tmp / "txt-bin", FAIL_ECHOING_PASSWORD_IN_TEXT)),
+                    self.assertRaises(ytmusic_errors.YtMusicError) as ctx,
+                ):
+                    ytmusic_download.download_album(cfg, _candidate())
                 error = str(ctx.exception)
                 self.assertIn("vpnuser:<redacted>@gluetun", error, "D-28: the password in a URL was not hidden")
                 if hidden_everywhere:

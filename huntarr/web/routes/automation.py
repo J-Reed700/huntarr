@@ -1,16 +1,18 @@
 """Automation programs, tunables, peers (ban/unban/reputation), backups."""
 from __future__ import annotations
 
+import contextlib
 import secrets
 import sqlite3
 import threading
 import time
+from typing import Any
 
 from huntarr import db, domain, ui_settings
 from huntarr.config import HuntarrConfig
 from huntarr.web import common
-from huntarr.web.router import get, post
 from huntarr.web.context import Ctx
+from huntarr.web.router import get, post
 
 log = common.log
 _BACKUP_LOCK = threading.Lock()
@@ -218,7 +220,7 @@ def backups(ctx: Ctx):
         ("beets", cfg.beets_automation_dir / "backups"),
     ):
         try:
-            rows = []
+            rows: list[dict[str, Any]] = []
             for p in d.iterdir():
                 if p.is_file():
                     st = p.stat()
@@ -229,14 +231,10 @@ def backups(ctx: Ctx):
             out[key] = rows[:30]
         except OSError:
             out[key] = []
-    try:
+    with contextlib.suppress(OSError):
         out["state_db_size"] = cfg.state_db.stat().st_size
-    except OSError:
-        pass
-    try:
+    with contextlib.suppress(OSError):
         out["beets_db_size"] = cfg.beets_db.stat().st_size
-    except OSError:
-        pass
     return ctx.json(200, out)
 
 

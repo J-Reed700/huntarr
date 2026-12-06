@@ -9,7 +9,13 @@ import unittest
 from pathlib import Path
 
 import huntarr
-from tests.support.repo_files import REPO_ROOT, read, top_level_block, workflow_jobs, workflow_texts
+from tests.support.repo_files import (
+    REPO_ROOT,
+    read,
+    top_level_block,
+    workflow_jobs,
+    workflow_texts,
+)
 
 _SUPPORTED_PYTHONS = ("3.11", "3.12", "3.13", "3.14")
 

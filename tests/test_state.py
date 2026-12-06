@@ -40,9 +40,11 @@ class StateTests(unittest.TestCase):
         self.assertIsNone(self.st.wants.want_by_key("k_blk"))
 
         # sqlite3.Error during has_want/log_event must NOT be swallowed into creating blocked want
-        with mock.patch.object(self.st.wants, "has_want", side_effect=sqlite3.OperationalError("boom")):
-            with self.assertRaises(sqlite3.OperationalError):
-                self.st.wants.upsert_want("k_blk2", "Blocked Artist", "Alb", 2020, 10, "manual", cfg=self.cfg)
+        with (
+            mock.patch.object(self.st.wants, "has_want", side_effect=sqlite3.OperationalError("boom")),
+            self.assertRaises(sqlite3.OperationalError),
+        ):
+            self.st.wants.upsert_want("k_blk2", "Blocked Artist", "Alb", 2020, 10, "manual", cfg=self.cfg)
         self.assertIsNone(self.st.wants.want_by_key("k_blk2"))
 
         # Normal insert, grab, skip, then resurrect clears stale grab metadata
@@ -104,10 +106,9 @@ class StateTests(unittest.TestCase):
         self.assertTrue(self.st.wants.has_want("t1"))
         self.assertTrue(self.st.wants.has_want("t2"))
 
-        with self.assertRaises(RuntimeError):
-            with self.st.transaction():
-                self.st.wants.upsert_want("t3", "E", "F", 2022, 5, "manual", cfg=self.cfg)
-                raise RuntimeError("abort")
+        with self.assertRaises(RuntimeError), self.st.transaction():
+            self.st.wants.upsert_want("t3", "E", "F", 2022, 5, "manual", cfg=self.cfg)
+            raise RuntimeError("abort")
         self.assertFalse(self.st.wants.has_want("t3"))
 
     def test_record_pass_keeps_valid_json_and_peer_guards_prowlarr(self):

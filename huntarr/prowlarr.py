@@ -84,7 +84,7 @@ class ProwlarrClient:
             headers={"X-Api-Key": api_key},
         )
 
-    def __enter__(self) -> "ProwlarrClient":
+    def __enter__(self) -> ProwlarrClient:
         return self
 
     def __exit__(self, *_exc: object) -> None:

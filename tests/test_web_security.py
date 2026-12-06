@@ -9,7 +9,6 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from unittest import mock
 
 from huntarr import audit, throttle
@@ -21,7 +20,7 @@ from huntarr.db import reset_schema_cache
 from huntarr.throttle import Throttle
 from huntarr.web import common, router
 from huntarr.web.identity import RequestIdentity
-from huntarr.web.server import STATIC_DIR, Ctx, start_ui
+from huntarr.web.server import Ctx, start_ui
 
 
 def _http_req(

@@ -302,7 +302,7 @@ class PasswordErrorStreamTests(_CliCase):
         """A-25: a policy error, mismatched prompts and a missing terminal print to stderr."""
         add = ["user", "add", "alice", "--role", "admin"]
         cases = (
-            (add + ["--password-stdin"], _Stdin("short\n", tty=False), []),
+            ([*add, "--password-stdin"], _Stdin("short\n", tty=False), []),
             (add, _Stdin("", tty=False), []),
             (add, _Stdin("", tty=True), ["Passw0rd-one", "Passw0rd-two"]),
         )

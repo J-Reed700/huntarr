@@ -6,8 +6,6 @@ import errno
 import json
 import os
 import stat
-import subprocess
-import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -181,9 +179,8 @@ class LockTests(unittest.TestCase):
                 self.assertTrue(lock.is_locked(lf))
                 holder = lock.read_holder(lf)
                 self.assertIn(f"pid={os.getpid()}", holder)
-                with self.assertRaises(lock.LockBusy):
-                    with lock.hold(lf):
-                        pass
+                with self.assertRaises(lock.LockBusy), lock.hold(lf):
+                    pass
                 # Failed second hold must NOT have truncated the lockfile!
                 self.assertIn(f"pid={os.getpid()}", lock.read_holder(lf))
             self.assertFalse(lock.is_locked(lf))
@@ -212,16 +209,16 @@ class LockTests(unittest.TestCase):
             lf = Path(d) / ".lock"
             with lock.hold_advisory(lf):
                 self.assertTrue(lock.is_locked(lf))
-                with self.assertRaises(lock.LockBusy):
-                    with lock.hold_advisory(lf):
-                        pass
-            with mock.patch("huntarr.lock.fcntl.flock", side_effect=OSError(errno.EIO, os.strerror(errno.EIO))):
-                with self.assertRaises(OSError):
-                    with lock.hold_advisory(lf):
-                        self.fail("ran without a lock after an I/O error")
-            with self.assertRaises(OSError) as raised:
-                with lock.hold_advisory(lf):
-                    raise OSError(errno.ENOLCK, "raised by the locked body")
+                with self.assertRaises(lock.LockBusy), lock.hold_advisory(lf):
+                    pass
+            with (
+                mock.patch("huntarr.lock.fcntl.flock", side_effect=OSError(errno.EIO, os.strerror(errno.EIO))),
+                self.assertRaises(OSError),
+                lock.hold_advisory(lf),
+            ):
+                self.fail("ran without a lock after an I/O error")
+            with self.assertRaises(OSError) as raised, lock.hold_advisory(lf):
+                raise OSError(errno.ENOLCK, "raised by the locked body")
             self.assertIn("raised by the locked body", str(raised.exception))
 
 
