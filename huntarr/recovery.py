@@ -65,17 +65,11 @@ def _est_bytes(length: float, bitrate: int, fmt: str) -> int:
 
 
 def _storage_ok(cfg: HuntarrConfig) -> tuple[bool, str]:
-    """Verify mount liveness and fstype via storage.summary/probe."""
-    if hasattr(cfg, "quarantine_dir"):
-        sg = storage.summary(cfg)
-        if not sg.get("ok"):
-            return False, str(sg.get("error") or "storage check failed")
-    else:
-        eff = getattr(cfg, "storage_fstype", None)
-        p = storage.probe(cfg.music_root)
-        why = p.reason(eff)
-        if why:
-            return False, f"merged: {why}"
+    """Verify mount liveness and fstype (``storage.summary``, which reads the
+    configured mount table), then that the library root has entries."""
+    sg = storage.summary(cfg)
+    if not sg.get("ok"):
+        return False, str(sg.get("error") or "storage check failed")
     root = cfg.music_root
     try:
         if not root.is_dir():
