@@ -44,7 +44,7 @@ const buttonTitled = (root, title) => [...root.querySelectorAll("button")].find(
 // What the next status answer says, taken as the answer refreshStatus would store.
 function setStatus(next) {
   status = next;
-  b.app.store.status = next;
+  b.status.store.status = next;
 }
 const toasts = () => b.$$("#toasts .toast");
 
@@ -85,17 +85,17 @@ test("X4: until status names the open statuses, actions that need the answer are
 test("X4: a view drawn before status names the open statuses is drawn again once it does, and only then", async () => {
   setStatus({ ...STATUS, open_statuses: undefined });
   rows = [want(20, "wanted")];
-  let n = b.calls("/api/wants").length;
-  await b.navigate("#/queue?t=x4d", () => b.calls("/api/wants").length > n && rowOf(20));
-  assert.ok(!buttonTitled(rowOf(20), "drop"), "no open list yet, so no drop");
-  n = b.calls("/api/wants").length;
+  const n = b.calls("/api/wants").length;
+  await b.navigate("#/queue?t=x4d", () => /waiting for status…/.test(b.$("#view").textContent));
+  await tick(5);
+  assert.equal(b.calls("/api/wants").length, n, "R3-6: the queue's default filter is the open list, so it waits for it instead of listing every status");
   setStatus(STATUS);
-  b.app.store.emit();                            // the next status answer names them
+  b.status.store.emit();                            // the next status answer names them
   await tick(20);
   assert.ok(b.calls("/api/wants").length > n && buttonTitled(rowOf(20), "drop"), "X4: the queue drawn before the open statuses were known must be drawn again with them");
   assert.equal(b.calls("/api/wants").at(-1).url.searchParams.get("status"), "wanted,grabbed,exhausted", "X4: the queue's default filter is the server's open list");
   const host = b.$("#view .view-host");
-  b.app.store.emit();
+  b.status.store.emit();
   await tick(10);
   assert.ok(b.$("#view .view-host") === host, "X4: a status answer naming the same open statuses must leave the view as drawn");
 });
@@ -165,11 +165,34 @@ test("X5: a row whose drop dropped nothing stays, reloaded, instead of vanishing
   assert.ok(rowOf(9), "X5: the server dropped nothing, so the row must not be removed");
 });
 
+test("R3-5: an open want that doesn't say whether it is hunted is not called idle", async () => {
+  await showQueue([want(4, "wanted", { active: undefined })], "r35i");
+  assert.ok(!rowOf(4).textContent.includes(IDLE), "R3-5: a queue row without active was called idle");
+  rowOf(4).click();
+  const drawer = await until(() => b.$("#drawer-host .drawer")?.textContent.includes("Retry now") && b.$("#drawer-host .drawer"), { what: "the want drawer" });
+  assert.ok(!drawer.textContent.includes(IDLE), "R3-5: a want drawer without active was called idle");
+});
+
+test("R3-5: the want drawer's Drop closes it only when the want was dropped", async () => {
+  await showQueue([want(10, "wanted")], "r35d");
+  rowOf(10).click();
+  const drawer = await until(() => b.$("#drawer-host .drawer")?.textContent.includes("Retry now") && b.$("#drawer-host .drawer"), { what: "the want drawer" });
+  b.route("/api/drop", () => ({ dropped: 0 }));
+  const loads = b.calls("/api/want").length;
+  b.button("Drop", drawer).click();
+  await until(() => b.calls("/api/want").length > loads && b.button("Drop", drawer), { what: "the drawer to reload" });
+  assert.ok(drawer.isConnected, "R3-5: the server dropped nothing, so the drawer must stay open");
+  b.route("/api/drop", () => ({ dropped: 1 }));
+  b.button("Drop", drawer).click();
+  await until(() => !drawer.isConnected, { what: "the drawer to close once the want is dropped" });
+});
+
 test("X9: YouTube Music is offered by the server's lossless_only, not by the source label", async () => {
-  await showQueue([want(12, "wanted", { source: "upgrade" }), want(13, "wanted", { source: "request", lossless_only: true })], "x9");
+  await showQueue([want(12, "wanted", { source: "upgrade" }), want(13, "wanted", { source: "request", lossless_only: true }), want(14, "wanted", { lossless_only: undefined })], "x9");
   assert.ok(buttonTitled(rowOf(12), "search YouTube Music"), "X9: an upgrade-labelled want the server lets take lossy audio offers YouTube Music");
   assert.ok(!buttonTitled(rowOf(13), "search YouTube Music"), "X9: a lossless-only want hides it, whatever its first link says");
-  for (const [id, offered] of [[12, true], [13, false]]) {
+  assert.ok(!buttonTitled(rowOf(14), "search YouTube Music"), "R3-6: a want that doesn't say it takes lossy audio is not offered YouTube Music");
+  for (const [id, offered] of [[12, true], [13, false], [14, false]]) {
     rowOf(id).click();
     const drawer = await until(() => b.$("#drawer-host .drawer")?.textContent.includes(`Album ${id}`) && b.$("#drawer-host .drawer"), { what: `the drawer of want ${id}` });
     assert.equal(!!b.button("YouTube Music…", drawer), offered, `X9: the drawer of want ${id} must ${offered ? "offer" : "hide"} YouTube Music`);

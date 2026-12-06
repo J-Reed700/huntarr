@@ -189,7 +189,9 @@ class WantsRepo:
         An album already open under another key gains this key as an alias, and each
         source wanting it gains a link, instead of a second want (ACQ-3). Returns True
         when the album enters the queue: a new want, or one this call makes hunted (a
-        source wanting it now, or resurrect=True of a dropped or exhausted want)."""
+        source wanting it now, or resurrect=True of a done, dropped or exhausted want).
+        Only an explicit request resurrects: an automatic source leaves a closed want
+        closed."""
         if _blocklist.is_blocked(artist, cfg):
             has_want_fn = getattr(self._owner, "has_want", self.has_want)
             if not has_want_fn(spotify_album_id):
@@ -231,7 +233,7 @@ class WantsRepo:
                 self._db.execute(
                     f"UPDATE wants SET status='wanted', {_hunt_afresh()}, next_attempt_ts=0,"
                     f" {_UNCLAIM}, drop_window_until=0, note='re-requested', updated_ts=?"
-                    " WHERE id=? AND status IN ('skipped','exhausted')",
+                    " WHERE id=? AND status IN ('done','skipped','exhausted')",
                     (now, want_id),
                 )
             return not was_hunted and self._sources.hunted(want_id)
@@ -750,14 +752,12 @@ class WantsRepo:
     def wants_status_map(self, keys: list[str]) -> dict[str, dict[str, Any]]:
         out: dict[str, dict[str, Any]] = {}
         clean = [k for k in keys if k]
+        cols = f"wants.id, wants.status, wants.attempts, {ACTIVE_WANT_SQL} AS active"
         for sql in (
+            f"SELECT spotify_album_id AS key, {cols} FROM wants WHERE spotify_album_id IN ({{ph}})",
             (
-                "SELECT spotify_album_id AS key, id, status, attempts FROM wants"
-                " WHERE spotify_album_id IN ({ph})"
-            ),
-            (
-                "SELECT a.key, w.id, w.status, w.attempts FROM want_aliases a"
-                " JOIN wants w ON w.id = a.want_id WHERE a.key IN ({ph})"
+                f"SELECT a.key, {cols} FROM want_aliases a"
+                " JOIN wants ON wants.id = a.want_id WHERE a.key IN ({ph})"
             ),
         ):
             for r in self._db.chunked_rows(sql, clean):
@@ -765,6 +765,7 @@ class WantsRepo:
                     "id": r["id"],
                     "status": r["status"],
                     "attempts": r["attempts"],
+                    "active": bool(r["active"]),
                 }
         return out
 

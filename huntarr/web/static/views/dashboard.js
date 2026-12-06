@@ -1,4 +1,6 @@
-import { api, h, mount, fmt, action, link, cover, artUrl, setTopActions, refreshStatusSoon, can, passToast, openCount } from "../app.js";
+import { api, h, mount, fmt, action, link, cover, artUrl, setTopActions, refreshStatusSoon, can } from "../app.js";
+import { openCount } from "../core/status.js";
+import { passToast } from "../core/pass.js";
 import { openWant, openJob, statusBadge, statCard } from "./_shared.js";
 
 export default {
