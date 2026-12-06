@@ -40,7 +40,7 @@ class YtMusicDeferralKeepsTheWant(unittest.TestCase):
         self.st = HuntarrState(self.cfg.state_db)
         self.addCleanup(reset_schema_cache)
         self.addCleanup(self.st.close)
-        self.st.upsert_want("request:u2-war", "U2", "War", 1983, 2, "request")
+        self.st.upsert_want("request:u2-war", "U2", "War", 1983, 2, "request", cfg=self.cfg)
         self.wid = self.st.want_id_by_key("request:u2-war")
 
     def _fallback_raising(self, exc: ytmusic.YtMusicError) -> tuple[str | None, list[str]]:

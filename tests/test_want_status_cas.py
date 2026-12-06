@@ -57,7 +57,7 @@ class WantStatusCasTest(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.cfg = _cfg(Path(self._tmp.name))
         self.st = HuntarrState(self.cfg.state_db)
-        self.st.upsert_want("req:u2", "U2", "War", 1983, 2, "request")
+        self.st.upsert_want("req:u2", "U2", "War", 1983, 2, "request", cfg=self.cfg)
         self.wid = self.st.want_id_by_key("req:u2")
         self.other = sqlite3.connect(self.cfg.state_db)
         self.lib = mock.MagicMock()

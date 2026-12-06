@@ -16,7 +16,10 @@ from huntarr.state import HuntarrState
 from huntarr.web.context import Ctx
 from huntarr.web.routes import core as core_routes
 from huntarr.web.routes import spotify as spotify_routes
+from tests.support.configs import make_cfg
 from tests.support.mountinfo import ROOT_ONLY_MOUNTINFO
+
+CFG = make_cfg()  # no artist blocklist
 
 
 class OpenWantsDefinitionTest(unittest.TestCase):
@@ -25,7 +28,7 @@ class OpenWantsDefinitionTest(unittest.TestCase):
         self.st = HuntarrState(Path(self._tmp.name) / "huntarr.db")
         for status in ("wanted", "grabbed", "exhausted", "skipped", "done"):
             key = f"k-{status}"
-            self.st.upsert_want(key, "Artist", f"Album {status}", 2020, 10, "manual")
+            self.st.upsert_want(key, "Artist", f"Album {status}", 2020, 10, "manual", cfg=CFG)
             self.st._conn.execute("UPDATE wants SET status=? WHERE spotify_album_id=?", (status, key))
         self.st._conn.commit()
 
@@ -45,7 +48,7 @@ class OpenWantsDefinitionTest(unittest.TestCase):
     def test_reconcile_exhausts_an_invalid_upgrade_key_once(self) -> None:
         """WANT-OPEN: reconcile now sees exhausted wants; it must not re-exhaust (and
         re-report) one every pass."""
-        self.st.upsert_want("upgrade:beets:abc", "Artist", "Broken", 2020, 10, "upgrade")
+        self.st.upsert_want("upgrade:beets:abc", "Artist", "Broken", 2020, 10, "upgrade", cfg=CFG)
         lib = mock.MagicMock()
         lib.lookup_owned.return_value.owned = False
         with mock.patch.dict(os.environ, {"HUNTARR_STATE_DIR": self._tmp.name}):

@@ -37,7 +37,7 @@ class DropWindowFallbacksTest(unittest.TestCase):
             )
         self.st = HuntarrState(self.cfg.state_db)
         self.st.follow_artist("mbid-band", "Band")
-        self.st.upsert_want("release:rg:rg-new", "Band", "Brand New", 2026, 10, "drop", source_ref="mbid-band")
+        self.st.upsert_want("release:rg:rg-new", "Band", "Brand New", 2026, 10, "drop", source_ref="mbid-band", cfg=self.cfg)
         self.wid = self.st.want_id_by_key("release:rg:rg-new")
         self.st.open_drop_window(self.wid, self.cfg.drop_window_hours * 3600)
         self.slskd = mock.MagicMock(spec=SlskdClient)

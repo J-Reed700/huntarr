@@ -54,8 +54,8 @@ class LosslessOnlyTest(unittest.TestCase):
 
     def _wants(self) -> tuple[int, int]:
         """An upgrade want, and an ordinary want of another album by the same artist."""
-        self.st.upsert_want("upgrade:beets:9", "Band", "Record", 2000, 10, "upgrade")
-        self.st.upsert_want("sp-other", "Band", "Other", 2000, 10, "saved_albums")
+        self.st.upsert_want("upgrade:beets:9", "Band", "Record", 2000, 10, "upgrade", cfg=self.cfg)
+        self.st.upsert_want("sp-other", "Band", "Other", 2000, 10, "saved_albums", cfg=self.cfg)
         return self.st.want_id_by_key("upgrade:beets:9"), self.st.want_id_by_key("sp-other")
 
     def _with_youtube_music(self) -> None:
@@ -68,12 +68,12 @@ class LosslessOnlyTest(unittest.TestCase):
 
     def test_hunter_never_grabs_a_lossy_copy_for_an_upgrade(self) -> None:
         """R2-3: a 320 kbps copy an ordinary want takes is refused for an upgrade want."""
-        self.st.upsert_want("upgrade:beets:9", "Band", "Record", 2000, 10, "upgrade")
+        self.st.upsert_want("upgrade:beets:9", "Band", "Record", 2000, 10, "upgrade", cfg=self.cfg)
         self._hunt()
         self.slskd.enqueue.assert_not_called()
         self.assertEqual(self.st.want_by_key("upgrade:beets:9").status, "wanted",
                          "R2-3: an upgrade want grabbed a lossy copy")
-        self.st.upsert_want("sp-record", "Band", "Record", 2000, 10, "saved_albums")
+        self.st.upsert_want("sp-record", "Band", "Record", 2000, 10, "saved_albums", cfg=self.cfg)
         self._hunt()
         self.assertEqual(self.slskd.enqueue.call_count, 1, "the lossy copy is not a viable candidate at all")
         self.assertEqual(self.st.want_by_key("sp-record").status, "grabbed")

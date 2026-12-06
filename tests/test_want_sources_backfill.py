@@ -168,12 +168,11 @@ class LegacySourceBackfillTest(unittest.TestCase):
             name=name,
         )
 
-    @staticmethod
-    def _ask(st: HuntarrState, artist: str, album: str) -> tuple[bool, str]:
+    def _ask(self, st: HuntarrState, artist: str, album: str) -> tuple[bool, str]:
         """Ask for an album by name, as ``huntarr add`` does: whether that queued it (a new
         want, or a dropped one revived), and the title of the want the name reaches."""
         key = domain.manual_key(artist, album)
-        new = st.upsert_want(key, artist, album, 0, None, "manual", resurrect=True)
+        new = st.upsert_want(key, artist, album, 0, None, "manual", resurrect=True, cfg=self.cfg)
         return new, st.want_by_key(key).album
 
     @staticmethod
@@ -363,7 +362,7 @@ class LegacySourceBackfillTest(unittest.TestCase):
         )
         self.assertNotEqual(st.want_id_by_key("sp-single"), st.want_id_by_key("sp-album"))
         self.assertTrue(self._hunted("sp-album", st), "R2-1: the legacy single held back its album")
-        st.upsert_want("manual:taylor swift:lover", "Taylor Swift", "Lover", 2019, 18, "manual")
+        st.upsert_want("manual:taylor swift:lover", "Taylor Swift", "Lover", 2019, 18, "manual", cfg=self.cfg)
         self.assertEqual(st.want_id_by_key("manual:taylor swift:lover"), st.want_id_by_key("sp-album"),
                          "R2-1: the album's own listing did not join it")
 
@@ -386,7 +385,7 @@ class LegacySourceBackfillTest(unittest.TestCase):
             for artist, album, year, new in asks:
                 with self.subTest(order=order, album=album):
                     key = domain.manual_key(artist, album)
-                    self.assertEqual(st.upsert_want(key, artist, album, year, None, "manual", resurrect=True), new,
+                    self.assertEqual(st.upsert_want(key, artist, album, year, None, "manual", resurrect=True, cfg=self.cfg), new,
                                      "R2r-1/R3-1: a legacy key answered for another title, or its own was left behind")
                     self.assertEqual(st.want_by_key(key).album, album)
 

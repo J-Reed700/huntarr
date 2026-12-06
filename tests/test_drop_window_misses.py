@@ -35,7 +35,7 @@ class DropWindowMissesTest(unittest.TestCase):
         self.cfg = _cfg(Path(self._tmp.name))
         self.st = HuntarrState(self.cfg.state_db)
         self.st.follow_artist("mbid-band", "Band")
-        self.st.upsert_want("release:rg:rg-new", "Band", "Brand New", 2026, 10, "drop", source_ref="mbid-band")
+        self.st.upsert_want("release:rg:rg-new", "Band", "Brand New", 2026, 10, "drop", source_ref="mbid-band", cfg=self.cfg)
         self.wid = self.st.want_id_by_key("release:rg:rg-new")
         self.slskd = mock.MagicMock(spec=SlskdClient)
         self.slskd.search.return_value = []
@@ -113,7 +113,8 @@ class DropWindowMissesTest(unittest.TestCase):
         exhausts it again after cap misses."""
         afresh = {
             "re-request": lambda: self.st.upsert_want(
-                "release:rg:rg-new", "Band", "Brand New", 2026, 10, "drop", resurrect=True, source_ref="mbid-band"
+                "release:rg:rg-new", "Band", "Brand New", 2026, 10, "drop", resurrect=True, source_ref="mbid-band",
+                cfg=self.cfg
             ),
             "drop window": lambda: self.st.open_drop_window(self.wid, 3600),
             "Retry": lambda: self.st.retry_now(self.wid),

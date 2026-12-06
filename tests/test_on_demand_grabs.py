@@ -37,7 +37,7 @@ class OnDemandGrabsTest(unittest.TestCase):
                 slskd_api_key="k",
             )
         self.st = HuntarrState(self.cfg.state_db)
-        self.st.upsert_want("request:u2-war", "U2", "War", 1983, 2, "request")
+        self.st.upsert_want("request:u2-war", "U2", "War", 1983, 2, "request", cfg=self.cfg)
         self.wid = self.st.want_id_by_key("request:u2-war")
         avail = mock.patch.object(ytmusic, "ytdlp_available", return_value=True)
         avail.start()
@@ -99,7 +99,7 @@ class OnDemandGrabsTest(unittest.TestCase):
         """DATA-8 (R1-E8, R1-E15): a browse download of a folder already being grabbed is
         refused before anything is sent, saying how to proceed."""
         key = "browse:p1:War"
-        self.st.upsert_want(key, "p1", "War", 0, 2, "browse")
+        self.st.upsert_want(key, "p1", "War", 0, 2, "browse", cfg=self.cfg)
         self.assertTrue(self.st.mark_grabbed(self.st.want_id_by_key(key), "p1", "U2/War"))
         body = {"username": "p1", "dir": "U2/War", "label": "p1", "files": [{"filename": "U2/War/01.flac"}]}
         with mock.patch("huntarr.slskd_client.SlskdClient") as client:
@@ -113,7 +113,7 @@ class OnDemandGrabsTest(unittest.TestCase):
         """DATA-8 (R2-3): a browse download claims its want before it enqueues, so the
         hunter cannot grab the album meanwhile."""
         key = "browse:p1:War"
-        self.st.upsert_want(key, "p1", "War", 0, 2, "browse")
+        self.st.upsert_want(key, "p1", "War", 0, 2, "browse", cfg=self.cfg)
         wid = self.st.want_id_by_key(key)
         hunter_claims: list[bool] = []
 
@@ -132,7 +132,7 @@ class OnDemandGrabsTest(unittest.TestCase):
     def test_browse_download_failure_hands_the_want_back(self) -> None:
         """DATA-8 (R1-E8): a browse download slskd refuses releases its claim."""
         key = "browse:p1:War"
-        self.st.upsert_want(key, "p1", "War", 0, 2, "browse")
+        self.st.upsert_want(key, "p1", "War", 0, 2, "browse", cfg=self.cfg)
         self.st.set_status(self.st.want_id_by_key(key), "skipped", "dropped via ui", from_statuses=("wanted",))
         body = {"username": "p1", "dir": "U2/War", "label": "p1", "files": [{"filename": "U2/War/01.flac"}]}
         with mock.patch("huntarr.slskd_client.SlskdClient") as client:
@@ -184,7 +184,7 @@ class OnDemandGrabsTest(unittest.TestCase):
         drop note and spent attempts go. Its failure closes it with a note to download it
         again, since a Discover download is never hunted."""
         key = "browse:p1:War"
-        self.st.upsert_want(key, "p1", "War", 0, 2, "browse")
+        self.st.upsert_want(key, "p1", "War", 0, 2, "browse", cfg=self.cfg)
         wid = self.st.want_id_by_key(key)
         self._spent(wid, "skipped", "dropped via ui")
         body = {"username": "p1", "dir": "U2/War", "label": "p1", "files": [{"filename": "U2/War/01.flac"}]}
@@ -235,7 +235,7 @@ class OnDemandGrabsTest(unittest.TestCase):
 
     def _idle_dropped_want(self, key: str) -> int:
         """A want no source wants, dropped by the user."""
-        self.st.upsert_want(key, "C", key, 2000, 2, "release:C", source_ref="mbid-unfollowed")
+        self.st.upsert_want(key, "C", key, 2000, 2, "release:C", source_ref="mbid-unfollowed", cfg=self.cfg)
         wid = self.st.want_id_by_key(key)
         self.st.set_status(wid, "skipped", "dropped via ui", from_statuses=("wanted",))
         return wid

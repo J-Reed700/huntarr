@@ -675,7 +675,7 @@ def job_result(ctx: Ctx):
 
 @get("/api/library/blocklist")
 def blocklist_get(ctx: Ctx):
-    return ctx.json(200, libops.blocklist_view(ctx.q("q"), ctx.cfg))
+    return ctx.json(200, libops.blocklist_view(ctx.cfg, ctx.q("q")))
 
 
 @get("/api/library/blocklist/check")

@@ -16,7 +16,10 @@ from unittest import mock
 from huntarr import library as lib_mod
 from huntarr import spsync
 from huntarr.state import HuntarrState
+from tests.support.configs import make_cfg
 from tests.test_spotify_sync import _make_cfg
+
+CFG = make_cfg()  # no artist blocklist
 
 _PID = "pl1"
 
@@ -33,7 +36,7 @@ class SpotifyRemovalTest(unittest.TestCase):
         self._tmp.cleanup()
 
     def _want(self, key: str, source: str, **kw) -> int:
-        self.st.upsert_want(key, "Artist", f"Album {key}", 2020, 10, source, **kw)
+        self.st.upsert_want(key, "Artist", f"Album {key}", 2020, 10, source, **kw, cfg=CFG)
         wid = self.st.want_id_by_key(key)
         assert wid is not None
         return wid

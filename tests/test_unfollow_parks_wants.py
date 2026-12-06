@@ -49,7 +49,7 @@ class UnfollowParksWantsTest(unittest.TestCase):
              mock.patch.object(mb, "rg_track_count", return_value=10):
             stats = pipeline.watch_artists(self.cfg, self.st, None, time.time() + 60)
         self.assertEqual(stats["new_wants"], 3)
-        self.st.upsert_want("release:rg:rg-req", "Band", "Requested", 2026, 10, "request", resurrect=True)
+        self.st.upsert_want("release:rg:rg-req", "Band", "Requested", 2026, 10, "request", resurrect=True, cfg=self.cfg)
 
     def tearDown(self) -> None:
         self.st.close()
