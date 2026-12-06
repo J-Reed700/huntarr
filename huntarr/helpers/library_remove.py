@@ -969,9 +969,14 @@ class _Removal:
 
     def _sweep_extras(self) -> None:
         """Move what is left in folders that no longer hold anything beets
-        tracks (at any depth) into quarantine, and prune empty parents."""
+        tracks (at any depth) into quarantine, and prune empty parents. Only
+        folders inside the music root: beets can track a file elsewhere (an
+        in-place import), and what else is in that folder is not the library's."""
         live = _dirs_in_use(self._conn, self._touched)
+        root = self._music_root.resolve()
         for folder in sorted(self._touched - live, key=lambda p: len(p.parts), reverse=True):
+            if not folder.resolve().is_relative_to(root):
+                continue
             files = _leftovers(folder)
             if files is None:
                 continue
