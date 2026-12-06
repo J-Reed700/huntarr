@@ -80,7 +80,7 @@ class SingleSourceDefaultsTests(unittest.TestCase):
             music_root=Path("/data/music"),
             quarantine_dir=Path("/data/quarantine"),
         )
-        argv, _env, _bundled = libops._removal_exec_spec(moved, ["--preflight"])
+        argv, _env = libops._removal_exec_spec(moved, ["--preflight"])
         self.assertEqual(
             (argv[argv.index("--music-root") + 1], argv[argv.index("--quarantine-root") + 1]),
             ("/data/music", "/data/quarantine"),
