@@ -1,4 +1,5 @@
-"""Mirror Spotify playlists and create curated playlists in Navidrome.
+"""Mirror Spotify playlists and create curated playlists in Navidrome, a track's
+radio among them (its AudioMuse sonic neighbours).
 
 For each (non-excluded) Spotify playlist: match its tracks to Navidrome
 songs by search3 + normalized title/artist + duration tolerance, then
@@ -15,6 +16,7 @@ from typing import Any, Protocol
 
 from huntarr.config import HuntarrConfig
 from huntarr.domain import compile_playlist_exclude, norm_artist, normalize
+from huntarr.http_client import HttpError, HttpSession, default_user_agent
 from huntarr.spotify import SpAlbum, SpPlaylist, SpTrack
 from huntarr.state import HuntarrState
 from huntarr.subsonic import HTTP_TIMEOUT, SubsonicClient, SubsonicError
@@ -467,14 +469,47 @@ def mirror_playlists(
     return stats
 
 
+class RadioUnavailable(Exception):
+    """AudioMuse could not give a track's sonic neighbours."""
+
+
+def create_radio_playlist(cfg: HuntarrConfig, title: str, artist: str) -> dict[str, Any]:
+    """A Navidrome playlist of a track's sonic neighbours, as AudioMuse finds them, as
+    ``create_navidrome_playlist`` answers. Raises ``RadioUnavailable`` when AudioMuse
+    fails or has none yet."""
+    try:
+        with HttpSession(timeout=25, user_agent=default_user_agent(cfg)) as http:
+            similar = http.get_json(
+                f"{cfg.audiomuse_url}/api/similar_tracks",
+                params={"title": title, "artist": artist, "n": 40},
+                headers={"Authorization": f"Bearer {cfg.audiomuse_token}"},
+            )
+    except HttpError as exc:
+        if exc.status and exc.status >= 400:
+            raise RadioUnavailable(
+                f"AudioMuse: {exc.status} — track may not be analyzed yet"
+            ) from exc
+        raise RadioUnavailable(f"AudioMuse: {exc}") from exc
+    ids = [
+        str(s["item_id"])
+        for s in (similar if isinstance(similar, list) else [])
+        if isinstance(s, dict) and s.get("item_id")
+    ]
+    if not ids:
+        raise RadioUnavailable("no sonic neighbors yet — analysis still running")
+    return create_navidrome_playlist(cfg, f"Radio · {title[:40]}", song_ids=ids, overwrite=True)
+
+
 __all__ = [
     "DURATION_TOLERANCE_S",
     "HTTP_TIMEOUT",
     "MirrorStats",
+    "RadioUnavailable",
     "SpotifySource",
     "SubsonicClient",
     "SubsonicError",
     "create_navidrome_playlist",
+    "create_radio_playlist",
     "match_song",
     "mirror_playlists",
     "resolve_track",

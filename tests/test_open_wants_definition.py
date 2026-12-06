@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import config, domain, reconcile
+from huntarr import config, domain, reconcile, spotify_views
 from huntarr.audit import RefusalTally
 from huntarr.db import reset_schema_cache
 from huntarr.state import HuntarrState
@@ -70,8 +70,8 @@ class OpenWantsDefinitionTest(unittest.TestCase):
     def test_spotify_views_call_the_same_wants_open(self) -> None:
         """WANT-OPEN (R1-E9): the Spotify playlist filters use the one open definition."""
         rows = [{"owned": False, "want": {"status": s}} for s in domain.WANT_STATUSES]
-        wanted = sorted(r["want"]["status"] for r in spotify_routes._filter_rows(rows, "wanted"))
-        missing = sorted(r["want"]["status"] for r in spotify_routes._filter_rows(rows, "missing"))
+        wanted = sorted(r["want"]["status"] for r in spotify_views.filter_rows(rows, "wanted"))
+        missing = sorted(r["want"]["status"] for r in spotify_views.filter_rows(rows, "missing"))
         self.assertEqual(wanted, sorted(domain.OPEN_STATUSES), "R1-E9: the 'wanted' filter disagrees on open")
         self.assertEqual(missing, ["done", "skipped"], "R1-E9: the 'missing' filter disagrees on open")
 
