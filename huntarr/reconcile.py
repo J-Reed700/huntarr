@@ -4,6 +4,7 @@ Layer 4 — advances open wants to ``done``, ``wanted`` (with backoff), or ``exh
 """
 from __future__ import annotations
 
+import dataclasses
 import errno
 import logging
 import os
@@ -201,6 +202,18 @@ def reconcile(
             log.debug("orphan cancel failed: %s", exc)
 
     def fail_grab(want: Want, *, fast: bool, q_reason: str | None = None) -> None:
+        user = want.grabbed_username
+        if (
+            user
+            and want.grabbed_ts
+            and now_ts - want.grabbed_ts > unsent_after
+            and state.record_sent_claim(want.id, user, want.grabbed_dir, want.grabbed_ts)
+        ):
+            # Sent, past any live sender, with no grab recorded: its process died between
+            # the send and the record. Count the grab now, so it fails like any grab,
+            # spending an attempt on a folder that is not sent again.
+            state.record_peer_grab(user)
+            want = dataclasses.replace(want, attempts=want.attempts + 1)
         if fast:
             state.log_event(
                 "download_failed",

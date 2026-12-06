@@ -31,6 +31,12 @@ _API_COLUMNS = f"{ORIGIN_LABEL_SQL} AS source, {ACTIVE_WANT_SQL} AS active"
 # A claim still held by the bound username/dir, and the fields that end one.
 _CLAIMED_BY = "status='grabbed' AND grabbed_username IS ? AND grabbed_dir IS ?"
 _UNCLAIM = "grabbed_ts=NULL, grabbed_username=NULL, grabbed_dir=NULL"
+# A grab recorded under the want's claim (``record_grab`` since it was claimed).
+_GRAB_RECORDED = (
+    "EXISTS (SELECT 1 FROM attempts a WHERE a.want_id = wants.id"
+    " AND a.username = wants.grabbed_username AND a.dir = wants.grabbed_dir"
+    " AND a.ts >= wants.grabbed_ts)"
+)
 # What a hunt spends on a want; forgetting it hunts the want afresh.
 _HUNT_COUNTERS = ("attempts", "search_misses", "window_misses")
 _EXHAUSTED = "status='exhausted'"
@@ -536,14 +542,27 @@ class WantsRepo:
         grab recorded under it. Unlike a failed grab, no peer is charged (DATA-8)."""
         cur = self._db.execute(
             f"UPDATE wants SET status='wanted', updated_ts=?, {_UNCLAIM}"
-            f" WHERE id=? AND {_CLAIMED_BY} AND grabbed_ts=?"
-            " AND NOT EXISTS (SELECT 1 FROM attempts a WHERE a.want_id = wants.id"
-            "  AND a.username = wants.grabbed_username AND a.dir = wants.grabbed_dir"
-            "  AND a.ts >= wants.grabbed_ts)",
+            f" WHERE id=? AND {_CLAIMED_BY} AND grabbed_ts=? AND NOT {_GRAB_RECORDED}",
             (int(time.time()), want_id, username, dir_, claimed_ts),
         )
         self._db.commit()
         return cur.rowcount > 0
+
+    def record_sent_claim(
+        self, want_id: int, username: str | None, dir_: str | None, claimed_ts: int
+    ) -> bool:
+        """Record the grab of a claim that was sent with nothing recorded under it (its
+        process died between the send and ``record_grab``), as ``record_grab`` would
+        have. False when it is recorded already, or the claim is gone."""
+        with self._db.transaction():
+            claim = self._db.execute(
+                "SELECT grabbed_username, grabbed_dir FROM wants"
+                f" WHERE id=? AND {_CLAIMED_BY} AND grabbed_ts=? AND NOT {_GRAB_RECORDED}",
+                (want_id, username, dir_, claimed_ts),
+            ).fetchone()
+            if claim:
+                self.record_grab(want_id, claim["grabbed_username"], claim["grabbed_dir"])
+        return claim is not None
 
     def set_grab_dir(self, want_id: int, username: str, claimed_dir: str, dir_: str) -> bool:
         """Record where a claimed grab landed, only while the want is still claimed by it."""
