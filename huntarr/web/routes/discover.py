@@ -59,9 +59,9 @@ def artist_albums(ctx: Ctx):
             a["artist"] = name
         albums = common.annotate_owned(ctx.cfg, albums)
         with common.state(ctx.cfg) as st:
-            wm = st.wants_status_map([f"request:rg:{a['rgid']}" for a in albums])
+            wm = st.wants_status_map([domain.request_key(a["rgid"]) for a in albums])
         for a in albums:
-            a["want"] = wm.get(f"request:rg:{a['rgid']}")
+            a["want"] = wm.get(domain.request_key(a["rgid"]))
         return ctx.json(200, {"albums": albums})
     except mb.MBUnavailable:
         return ctx.json(503, {"error": "MusicBrainz is busy", "retry": True})

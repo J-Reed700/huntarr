@@ -126,7 +126,7 @@ def park_keys(plan: dict) -> list[str]:
         ]
     for rgid in all_rgids:
         if rgid:
-            keys.append(f"request:rg:{rgid}")
+            keys.append(domain.request_key(rgid))
             keys.append(f"release:rg:{rgid}")
     return keys
 
