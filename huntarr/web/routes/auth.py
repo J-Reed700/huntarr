@@ -3,16 +3,12 @@ from __future__ import annotations
 
 from huntarr import auth as authmod
 from huntarr.audit import note_refusal, summarize_body
-from huntarr.passwords import AuthError
+from huntarr.refusal import Refusal, Refused
 from huntarr.web import common, cookies
 from huntarr.web.router import get, post
-from huntarr.web.context import Ctx
+from huntarr.web.context import Ctx, refusal_status
 
 log = common.log
-
-
-def _fail(ctx: Ctx, exc: AuthError):
-    return ctx.error(exc.code, str(exc))
 
 
 def _raw_pw(ctx: Ctx, key: str = "password") -> str:
@@ -20,7 +16,7 @@ def _raw_pw(ctx: Ctx, key: str = "password") -> str:
     if val is None:
         return ""
     if not isinstance(val, str):
-        raise AuthError(f"{key} must be a string", 400)
+        raise Refused(Refusal.INVALID, f"{key} must be a string")
     return val
 
 
@@ -58,22 +54,19 @@ def setup(ctx: Ctx):
             return ctx.error(
                 403, "invalid setup token — see the server log or <state>/setup-token"
             )
-        try:
-            pw = _raw_pw(ctx, "password")
-            u = a.create_first_admin(
-                ctx.b("username"), pw, ctx.b("display")
-            )
-            setup_token.discard()  # the admin exists: the token has done its job
-            p, token, max_age = a.authenticate(
-                u["username"],
-                pw,
-                throttle=ctx.throttle,
-                ip=ctx.ip,
-                ua=ctx.header.get("User-Agent", ""),
-                remember=True,
-            )
-        except AuthError as exc:
-            return _fail(ctx, exc)
+        pw = _raw_pw(ctx, "password")
+        u = a.create_first_admin(
+            ctx.b("username"), pw, ctx.b("display")
+        )
+        setup_token.discard()  # the admin exists: the token has done its job
+        p, token, max_age = a.authenticate(
+            u["username"],
+            pw,
+            throttle=ctx.throttle,
+            ip=ctx.ip,
+            ua=ctx.header.get("User-Agent", ""),
+            remember=True,
+        )
         trail.record(p, "auth.setup", u["username"], "admin account created", ctx.ip)
     log.info("setup complete: admin %s created from %s", u["username"], ctx.ip)
     return ctx.json(
@@ -101,12 +94,13 @@ def login(ctx: Ctx):
                 ua=ctx.header.get("User-Agent", ""),
                 remember=ctx.bb("remember"),
             )
-        except AuthError as exc:
-            if exc.code == 401:  # a password checked under the throttle: a row each
+        except Refused as exc:
+            if exc.kind is Refusal.UNAUTHENTICATED:  # a password checked under the throttle: a row each
                 trail.record(None, "auth.login", username[:64], str(exc), ctx.ip, ok=False)
             else:  # malformed, throttled or busy, free to repeat: counted
-                note_refusal(ctx.cfg.state_db, ctx.refusals, f"auth.login {exc.code}")
-            return _fail(ctx, exc)
+                note_refusal(ctx.cfg.state_db, ctx.refusals,
+                             f"auth.login {refusal_status(exc.kind)}")
+            raise
         trail.record(
             p,
             "auth.login",
@@ -160,9 +154,9 @@ def password(ctx: Ctx):
                 throttle=ctx.throttle,
                 ip=ctx.ip,
             )
-        except AuthError as exc:
+        except Refused as exc:
             trail.record(ctx.user, "auth.password", "", str(exc), ctx.ip, ok=False)
-            return _fail(ctx, exc)
+            raise
         trail.record(ctx.user, "auth.password", "", "changed", ctx.ip)
     return ctx.json(200, {"ok": True})
 
@@ -182,10 +176,7 @@ def session_revoke(ctx: Ctx):
     if not ctx.user or ctx.user.via != "cookie":
         return ctx.error(400, "cookie session required")
     with ctx.auth() as a, ctx.audit() as trail:
-        try:
-            n = a.revoke_session(ctx.b("id"), user_id=ctx.user.id)
-        except AuthError as exc:
-            return _fail(ctx, exc)
+        n = a.revoke_session(ctx.b("id"), user_id=ctx.user.id)
         trail.record(
             ctx.user,
             "auth.session.revoke",
@@ -207,18 +198,15 @@ def users(ctx: Ctx):
 @post("/api/users/create", role="admin", audit=False)
 def users_create(ctx: Ctx):
     with ctx.auth() as a, ctx.audit() as trail:
-        try:
-            pw = _raw_pw(ctx, "password")
-            u = a.create_user(
-                ctx.b("username"),
-                pw,
-                ctx.b("role") or "viewer",
-                ctx.b("display"),
-                created_by=ctx.username,
-                must_change_pw=ctx.bb("must_change_pw"),
-            )
-        except AuthError as exc:
-            return _fail(ctx, exc)
+        pw = _raw_pw(ctx, "password")
+        u = a.create_user(
+            ctx.b("username"),
+            pw,
+            ctx.b("role") or "viewer",
+            ctx.b("display"),
+            created_by=ctx.username,
+            must_change_pw=ctx.bb("must_change_pw"),
+        )
         trail.record(ctx.user, "users.create", u["username"], f"role={u['role']}", ctx.ip)
     return ctx.json(200, {"user": u})
 
@@ -237,15 +225,12 @@ def users_update(ctx: Ctx):
         if disabled:
             return ctx.error(409, "you cannot disable yourself")
     with ctx.auth() as a, ctx.audit() as trail:
-        try:
-            u = a.update_user(
-                uid,
-                role=role,
-                display=display if isinstance(display, str) else None,
-                disabled=disabled if isinstance(disabled, bool) else None,
-            )
-        except AuthError as exc:
-            return _fail(ctx, exc)
+        u = a.update_user(
+            uid,
+            role=role,
+            display=display if isinstance(display, str) else None,
+            disabled=disabled if isinstance(disabled, bool) else None,
+        )
         trail.record(
             ctx.user,
             "users.update",
@@ -271,16 +256,13 @@ def users_password(ctx: Ctx):
         u = a.user(uid)
         if not u:
             return ctx.error(404, "unknown user")
-        try:
-            new_pw = _raw_pw(ctx, "new")
-            a.set_password(
-                uid,
-                new_pw,
-                must_change=True,
-                keep_session="",
-            )
-        except AuthError as exc:
-            return _fail(ctx, exc)
+        new_pw = _raw_pw(ctx, "new")
+        a.set_password(
+            uid,
+            new_pw,
+            must_change=True,
+            keep_session="",
+        )
         trail.record(ctx.user, "users.password", u["username"], "reset", ctx.ip)
     return ctx.json(200, {"ok": True})
 
@@ -296,10 +278,7 @@ def users_delete(ctx: Ctx):
         u = a.user(uid)
         if not u:
             return ctx.error(404, "unknown user")
-        try:
-            a.delete_user(uid)
-        except AuthError as exc:
-            return _fail(ctx, exc)
+        a.delete_user(uid)
         trail.record(ctx.user, "users.delete", u["username"], "", ctx.ip)
     return ctx.json(200, {"ok": True})
 

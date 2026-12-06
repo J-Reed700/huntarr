@@ -19,12 +19,12 @@ from typing import Any
 from huntarr import domain
 from huntarr.db import open_huntarr_db
 from huntarr.passwords import (
-    AuthError,
     check_password_policy,
     hash_password,
     rehashed,
     verify_attempt,
 )
+from huntarr.refusal import Refusal, Refused
 from huntarr.throttle import Throttle
 
 log = logging.getLogger("huntarr.auth")
@@ -67,11 +67,11 @@ class Principal:
 def _check_username(username: str) -> str:
     u = (username or "").strip()
     if not (2 <= len(u) <= 32):
-        raise AuthError("username must be 2–32 characters")
+        raise Refused(Refusal.INVALID, "username must be 2–32 characters")
     if not all(c.isalnum() or c in "._-" for c in u):
-        raise AuthError("username may contain letters, digits, . _ -")
+        raise Refused(Refusal.INVALID, "username may contain letters, digits, . _ -")
     if u.lower() in ("token", "system", "anonymous"):
-        raise AuthError("reserved username")
+        raise Refused(Refusal.INVALID, "reserved username")
     return u
 
 
@@ -224,7 +224,7 @@ class Auth:
         username = _check_username(username)
         check_password_policy(password)
         if not self.setup_required:  # cheap refusal before the costly hash
-            raise AuthError("setup already completed", 409)
+            raise Refused(Refusal.CONFLICT, "setup already completed")
         pw_hash = hash_password(password)
         now = int(time.time())
 
@@ -232,7 +232,7 @@ class Auth:
         try:
             if self._conn.execute("SELECT COUNT(*) FROM users").fetchone()[0] > 0:
                 self._conn.rollback()
-                raise AuthError("setup already completed", 409)
+                raise Refused(Refusal.CONFLICT, "setup already completed")
             cur = self._conn.execute(
                 "INSERT INTO users (username, display, role, pw, created_ts,"
                 " updated_ts, must_change_pw, created_by)"
@@ -251,7 +251,7 @@ class Auth:
             self._conn.commit()
         except sqlite3.IntegrityError:
             self._conn.rollback()
-            raise AuthError("setup already completed", 409) from None
+            raise Refused(Refusal.CONFLICT, "setup already completed") from None
         except Exception:
             if self._conn.in_transaction:
                 self._conn.rollback()
@@ -271,7 +271,7 @@ class Auth:
         username = _check_username(username)
         check_password_policy(password)
         if role not in ROLES:
-            raise AuthError(f"role must be one of {', '.join(ROLES)}")
+            raise Refused(Refusal.INVALID, f"role must be one of {', '.join(ROLES)}")
         now = int(time.time())
         pw_hash = hash_password(password)
         try:
@@ -291,7 +291,7 @@ class Auth:
             )
         except sqlite3.IntegrityError:
             self._conn.rollback()  # the INSERT opened a write transaction
-            raise AuthError("username already exists", 409) from None
+            raise Refused(Refusal.CONFLICT, "username already exists") from None
         self._conn.commit()
         log.info("user created: %s (%s) by %s", username, role, created_by or "setup")
         return self.user(cur.lastrowid)  # type: ignore[return-value]
@@ -305,12 +305,12 @@ class Auth:
         disabled: bool | None = None,
     ) -> dict[str, Any]:
         if role is not None and role not in ROLES:
-            raise AuthError("bad role")
+            raise Refused(Refusal.INVALID, "bad role")
         self._conn.execute("BEGIN IMMEDIATE")
         try:
             u = self.user(user_id)
             if not u:
-                raise AuthError("unknown user", 404)
+                raise Refused(Refusal.NOT_FOUND, "unknown user")
             sets: list[str] = []
             args: list[Any] = []
             if role is not None:
@@ -347,7 +347,7 @@ class Auth:
         try:
             u = self.user(user_id)
             if not u:
-                raise AuthError("unknown user", 404)
+                raise Refused(Refusal.NOT_FOUND, "unknown user")
             if u["role"] == "admin":
                 self._ensure_not_last_admin(user_id)
             self._conn.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
@@ -365,7 +365,7 @@ class Auth:
             (user_id,),
         ).fetchone()[0]
         if n == 0:
-            raise AuthError("that would leave no active admin", 409)
+            raise Refused(Refusal.CONFLICT, "that would leave no active admin")
 
     def set_password(
         self,
@@ -377,7 +377,7 @@ class Auth:
     ) -> None:
         check_password_policy(new)
         if not self.user(user_id):
-            raise AuthError("unknown user", 404)
+            raise Refused(Refusal.NOT_FOUND, "unknown user")
         try:
             self._conn.execute(
                 "UPDATE users SET pw=?, must_change_pw=?, updated_ts=? WHERE id=?",
@@ -413,10 +413,10 @@ class Auth:
         pw_ok = verify_attempt(throttle, ip, subject, current or "", r["pw"] if r else None)
         if not r or not pw_ok:
             time.sleep(FAIL_DELAY)
-            raise AuthError("current password is wrong", 403)
+            raise Refused(Refusal.DENIED, "current password is wrong")
         throttle.attempt_succeeded(ip, subject)
         if current == new:
-            raise AuthError("new password must differ")
+            raise Refused(Refusal.INVALID, "new password must differ")
         self.set_password(user_id, new, keep_session=keep_session)
 
     # ---- login / sessions --------------------------------------------------
@@ -439,7 +439,7 @@ class Auth:
         pw_ok = verify_attempt(throttle, ip, username, password or "", r["pw"] if r else None)
         if not r or not pw_ok or r["disabled"]:
             time.sleep(FAIL_DELAY)
-            raise AuthError("invalid credentials", 401)
+            raise Refused(Refusal.UNAUTHENTICATED, "invalid credentials")
 
         throttle.attempt_succeeded(ip, username)
         upgraded_pw = rehashed(r["pw"], password)
@@ -454,7 +454,7 @@ class Auth:
                 "SELECT pw, disabled FROM users WHERE id=?", (r["id"],)
             ).fetchone()
             if cur is None or cur["pw"] != r["pw"] or cur["disabled"]:
-                raise AuthError("invalid credentials", 401)
+                raise Refused(Refusal.UNAUTHENTICATED, "invalid credentials")
             if upgraded_pw:
                 self._conn.execute(
                     "UPDATE users SET pw=? WHERE id=?", (upgraded_pw, r["id"])
@@ -526,7 +526,7 @@ class Auth:
         self, session_id_prefix: str, user_id: int | None = None
     ) -> int:
         if len(session_id_prefix) < 8:
-            raise AuthError("bad session id")
+            raise Refused(Refusal.INVALID, "bad session id")
         sql = "DELETE FROM sessions WHERE id LIKE ? ESCAPE '\\'"
         args: list[Any] = [domain.escape_like(session_id_prefix) + "%"]
         if user_id is not None:

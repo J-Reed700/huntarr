@@ -1,7 +1,6 @@
 """Passwords: scrypt hashing under a process-wide cap, the rehash policy, the
 password policy, and a password check charged to a brute-force throttle.
-AuthError, the refusal the whole auth stack raises, lives here because
-these checks are the lowest layer that raises it.
+Each refuses with ``refusal.Refused``, as the whole auth stack does.
 
 Layer 1 — uses ``huntarr.throttle``.
 """
@@ -13,18 +12,11 @@ import hmac
 import os
 import threading
 
+from huntarr.refusal import Refusal, Refused
 from huntarr.throttle import Throttle
 
 _MIN_PASSWORD = 8
 _MAX_PASSWORD = 256
-
-
-class AuthError(Exception):
-    """User-facing auth failure (message is safe to return)."""
-
-    def __init__(self, msg: str, code: int = 400):
-        super().__init__(msg)
-        self.code = code
 
 
 _SCRYPT_N, _SCRYPT_R, _SCRYPT_P = 2 ** 15, 8, 1
@@ -39,9 +31,9 @@ _HASH_SLOTS = threading.BoundedSemaphore(_HASH_CONCURRENCY)
 
 
 def _scrypt(password: str, salt: bytes, n: int, r: int, p: int) -> bytes:
-    """scrypt within the process-wide cap; 503 if no slot frees up in time."""
+    """scrypt within the process-wide cap; UNAVAILABLE if no slot frees up in time."""
     if not _HASH_SLOTS.acquire(timeout=HASH_WAIT_S):
-        raise AuthError("server busy — try again shortly", 503)
+        raise Refused(Refusal.UNAVAILABLE, "server busy — try again shortly")
     try:
         return hashlib.scrypt(
             password.encode(),
@@ -84,7 +76,7 @@ def rehashed(stored: str, password: str) -> str | None:
         return None
     try:
         return hash_password(password)
-    except AuthError:
+    except Refused:
         return None
 
 
@@ -113,11 +105,11 @@ def _dummy_hash() -> str:
 
 def check_password_policy(password: str) -> None:
     if len(password) < _MIN_PASSWORD:
-        raise AuthError(f"password must be at least {_MIN_PASSWORD} characters")
+        raise Refused(Refusal.INVALID, f"password must be at least {_MIN_PASSWORD} characters")
     if len(password) > _MAX_PASSWORD:
-        raise AuthError("password too long")
+        raise Refused(Refusal.INVALID, "password too long")
     if password.strip() != password:
-        raise AuthError("password must not start or end with whitespace")
+        raise Refused(Refusal.INVALID, "password must not start or end with whitespace")
 
 
 def verify_attempt(
@@ -127,22 +119,21 @@ def verify_attempt(
 
     The reserved charge stands as the failure unless the caller settles a
     success with ``throttle.attempt_succeeded``; only an attempt that reaches
-    no verdict (hashing busy, 503) is refunded here.
+    no verdict (hashing busy) is refunded here.
     """
     rem = throttle.reserve_attempt(ip, subject)
     if rem:
-        raise AuthError(f"too many attempts — try again in {rem} s", 429)
+        raise Refused(Refusal.OVER_QUOTA, f"too many attempts — try again in {rem} s")
     if len(password) > _MAX_PASSWORD:
         return False    # no account has one this long: refuse it unhashed
     try:
         return verify_password(password, _dummy_hash() if stored is None else stored)
-    except AuthError:
+    except Refused:
         throttle.refund_attempt(ip, subject)
         raise
 
 
 __all__ = [
-    "AuthError",
     "check_password_policy",
     "hash_password",
     "rehashed",

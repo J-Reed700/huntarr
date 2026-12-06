@@ -12,7 +12,7 @@ from huntarr import throttle
 from huntarr.audit import AuditLog, RefusalTally, open_audit_log, summarize_body
 from huntarr.auth import Auth
 from huntarr.db import open_huntarr_db, reset_schema_cache
-from huntarr.passwords import AuthError
+from huntarr.refusal import Refusal, Refused
 from huntarr.web.cookies import clear_cookie, session_cookie
 
 
@@ -39,8 +39,8 @@ class AuthTests(unittest.TestCase):
                 try:
                     a.create_first_admin(f"admin{idx}", "supersecret99")
                     res = "ok"
-                except AuthError as exc:
-                    res = f"err:{exc.code}"
+                except Refused as exc:
+                    res = f"err:{exc.kind.value}"
             with lock:
                 outcomes.append(res)
 
@@ -51,7 +51,7 @@ class AuthTests(unittest.TestCase):
             t.join()
 
         self.assertEqual(outcomes.count("ok"), 1)
-        self.assertEqual(outcomes.count("err:409"), 3)
+        self.assertEqual(outcomes.count("err:conflict"), 3)
         with Auth(self.db_path) as a:
             self.assertEqual(a.user_count(), 1)
 
@@ -60,7 +60,7 @@ class AuthTests(unittest.TestCase):
         connection of its own, is written at once, not after the lock times out."""
         with Auth(self.db_path) as a:
             a.create_first_admin("alice", "correct-horse-99")
-            with self.assertRaises(AuthError):
+            with self.assertRaises(Refused):
                 a.create_user("alice", "correct-horse-99", role="viewer")
             with open_audit_log(self.db_path, RefusalTally(), timeout=0.2) as trail:
                 trail.record(None, "user.create", "alice", ok=False)
@@ -76,19 +76,19 @@ class AuthTests(unittest.TestCase):
             a.update_user(u["id"] + 1, disabled=True)
 
             with mock.patch("huntarr.auth.time.sleep"):
-                with self.assertRaises(AuthError) as e_missing:
+                with self.assertRaises(Refused) as e_missing:
                     a.authenticate("nobody", "pw", throttle=self.throttle)
-                with self.assertRaises(AuthError) as e_badpw:
+                with self.assertRaises(Refused) as e_badpw:
                     a.authenticate("alice", "wrongpw", throttle=self.throttle)
-                with self.assertRaises(AuthError) as e_disabled:
+                with self.assertRaises(Refused) as e_disabled:
                     a.authenticate("bob", "correct-horse-99", throttle=self.throttle)
 
             self.assertEqual(str(e_missing.exception), "invalid credentials")
             self.assertEqual(str(e_badpw.exception), "invalid credentials")
             self.assertEqual(str(e_disabled.exception), "invalid credentials")
             self.assertEqual(
-                (e_missing.exception.code, e_badpw.exception.code, e_disabled.exception.code),
-                (401, 401, 401),
+                (e_missing.exception.kind, e_badpw.exception.kind, e_disabled.exception.kind),
+                (Refusal.UNAUTHENTICATED,) * 3,
             )
 
     def test_bounded_lockout_eviction_and_token_throttle(self):

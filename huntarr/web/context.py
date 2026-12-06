@@ -19,6 +19,8 @@ from huntarr.throttle import Throttle
 # The one place a service refusal's kind becomes an HTTP status.
 _REFUSAL_STATUS = {
     Refusal.INVALID: 400,
+    Refusal.UNAUTHENTICATED: 401,
+    Refusal.DENIED: 403,
     Refusal.NOT_FOUND: 404,
     Refusal.CONFLICT: 409,
     Refusal.TOO_LARGE: 413,
