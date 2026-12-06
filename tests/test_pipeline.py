@@ -282,7 +282,7 @@ class TestReconcileHuntWatch(unittest.TestCase):
                 # Want 2: Prowlarr fallback after misses (two distinct has_artist tiers)
                 st.upsert_want("req:pw", "The Air", "Moon Safari", 1998, 2, "request")
                 wid_pw = st.want_id_by_key("req:pw")
-                st.bump_backoff(wid_pw, -100, count_attempt=True)
+                st.bump_backoff(st.get_want(wid_pw), -100, count_attempt=True)
 
                 def slskd_search(text, timeout):
                     if "War" in text:

@@ -164,7 +164,7 @@ def _prowlarr_fallback(
                 best.size >> 20,
                 best.lossless,
             )
-            state.bump_backoff(want.id, max(cfg.interval * 2, 3600), count_attempt=False)
+            state.bump_backoff(want, max(cfg.interval * 2, 3600), count_attempt=False)
             return "would_grab"
         for rel in ranked[:2]:
             if not state.claim_hunted(want.id, *rel.key):
@@ -208,7 +208,8 @@ def _ytmusic_fallback(
     *deadline*.
     Returns ``"grabbed"``, ``"would_grab"``, ``"changed"`` (the want changed during the
     search or the download, so the download is not tracked), ``"unavailable"`` (no
-    download can work this pass: skip the tier from now on), or ``None``.
+    download can work this pass: skip the tier from now on), ``"deferred"`` (the
+    download was put off, so the want is still untried here), or ``None``.
     """
     if want.lossless_only:
         return None
@@ -242,7 +243,7 @@ def _ytmusic_fallback(
             best.score,
             best.playlist_id,
         )
-        state.bump_backoff(want.id, max(cfg.interval * 2, 3600), count_attempt=False)
+        state.bump_backoff(want, max(cfg.interval * 2, 3600), count_attempt=False)
         return "would_grab"
 
     # Claimed under the playlist id; the landed folder is known only after the download.
@@ -266,7 +267,7 @@ def _ytmusic_fallback(
         return "unavailable"
     except ytmusic.YtMusicDeferred as exc:
         log.info("ytmusic download deferred for %s — %s (%s): %s", want.artist, want.album, best.playlist_id, exc)
-        return None
+        return "deferred"
     except ytmusic.YtMusicError as exc:
         log.warning("ytmusic download failed for %s — %s (%s): %s", want.artist, want.album, best.playlist_id, exc)
         state.note_tried(want.id, "ytmusic", best.playlist_id)
@@ -542,14 +543,23 @@ def hunt(
             if pw == "changed":
                 continue
 
+        # A want due for YouTube Music that it could not try this pass (the
+        # per-pass cap is spent, or the download was deferred) is still
+        # untried, so this pass's empty search doesn't count toward exhausting it.
+        yt_untried = False
         yt_used = stats["ytmusic"] if apply else stats["ytmusic_would_grab"]
         if (
             not ranked
             and yt_ready
+            and not want.lossless_only
             and want.search_misses + 1 >= cfg.ytmusic_after_misses
-            and yt_used < cfg.ytmusic_max_per_pass
         ):
-            yt = _ytmusic_fallback(cfg, state, want, apply, tried, deadline=deadline)
+            yt = (
+                _ytmusic_fallback(cfg, state, want, apply, tried, deadline=deadline)
+                if yt_used < cfg.ytmusic_max_per_pass
+                else "deferred"
+            )
+            yt_untried = yt == "deferred"
             if yt == "unavailable":
                 yt_ready = False
             if yt == "grabbed":
@@ -563,9 +573,9 @@ def hunt(
 
         if not ranked:
             state.bump_backoff(
-                want.id,
+                want,
                 _backoff(cfg, domain.counted_misses(want.search_misses, want.window_misses) + 1),
-                count_attempt=apply,
+                count_attempt=apply and not yt_untried,
             )
             stats["no_candidate"] += 1
             log.info(
@@ -585,7 +595,7 @@ def hunt(
                 best.username,
                 best.audio_count,
             )
-            state.bump_backoff(want.id, max(cfg.interval * 2, 3600), count_attempt=False)
+            state.bump_backoff(want, max(cfg.interval * 2, 3600), count_attempt=False)
             stats["would_grab"] += 1
             continue
 
@@ -621,7 +631,7 @@ def hunt(
             break
         else:
             state.bump_backoff(
-                want.id,
+                want,
                 _backoff(cfg, want.attempts + 1),
                 count_attempt=False,
             )

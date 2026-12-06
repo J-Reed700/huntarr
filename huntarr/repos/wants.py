@@ -42,6 +42,8 @@ _GRAB_RECORDED = (
 # What a hunt spends on a want; forgetting it hunts the want afresh.
 _HUNT_COUNTERS = ("attempts", "search_misses", "window_misses")
 _EXHAUSTED = "status='exhausted'"
+_NOT_WANTED = "status<>'wanted'"
+_NOT_BROWSE = f"substr(spotify_album_id, 1, {len(domain.BROWSE_KEY_PREFIX)}) <> '{domain.BROWSE_KEY_PREFIX}'"
 _ID_BY_KEY = (
     "SELECT id FROM wants WHERE spotify_album_id = ?"
     " UNION ALL SELECT want_id FROM want_aliases WHERE key = ? LIMIT 1"
@@ -334,7 +336,8 @@ class WantsRepo:
     def eligible_for_hunt(self, limit: int) -> list[Want]:
         """Due wants that a source hunts, in hunt order (drop window, then the most urgent
         active source, then priority), one per album (ACQ-3): a want for an album already
-        grabbed, or due earlier in the order, waits. Read ``limit`` rows a page."""
+        grabbed, or due earlier in the order, waits. A Discover download's want is never
+        hunted. Read ``limit`` rows a page."""
         now = int(time.time())
         taken = [
             _row_identity(r)
@@ -350,7 +353,7 @@ class WantsRepo:
             rows = self._db.execute(
                 f"{_WANTS} WHERE status='wanted'"
                 " AND (next_attempt_ts <= ? OR drop_window_until > ?)"
-                f" AND {ACTIVE_WANT_SQL}"
+                f" AND {ACTIVE_WANT_SQL} AND {_NOT_BROWSE}"
                 f" ORDER BY CASE WHEN drop_window_until > ? THEN -1 ELSE {HUNT_RANK_SQL} END,"
                 " priority, created_ts, id LIMIT ? OFFSET ?",
                 (now, now, now, limit, offset),
@@ -603,20 +606,28 @@ class WantsRepo:
 
     def bump_backoff(
         self,
-        want_id: int,
+        seen: Want,
         backoff_seconds: int,
         count_attempt: bool = True,
-    ) -> None:
-        """Back the want off; ``count_attempt`` counts the empty search as a miss, and as a
-        drop-window miss while its window is open (ACQ-4)."""
+    ) -> bool:
+        """Back off the want as the hunt read it (*seen*); ``count_attempt`` counts the
+        empty search as a miss, and as a drop-window miss while its window is open
+        (ACQ-4). Compare-and-set: a Retry, re-request or park made during the search
+        wins, and nothing is written. Returns whether the backoff was written."""
         now = int(time.time())
         miss = 1 if count_attempt else 0
-        self._db.execute(
+        cur = self._db.execute(
             "UPDATE wants SET search_misses=search_misses+?,"
             " window_misses=window_misses+CASE WHEN drop_window_until > ? THEN ? ELSE 0 END,"
-            " next_attempt_ts=?, updated_ts=? WHERE id=?",
-            (miss, now, miss, now + backoff_seconds, now, want_id),
+            " next_attempt_ts=?, updated_ts=?"
+            " WHERE id=? AND status='wanted' AND search_misses=? AND window_misses=?"
+            " AND next_attempt_ts=?",
+            (
+                miss, now, miss, now + backoff_seconds, now,
+                seen.id, seen.search_misses, seen.window_misses, seen.next_attempt_ts,
+            ),
         )
+        return cur.rowcount > 0
 
     def tried_candidates(self, want_id: int) -> set[tuple[str, str]]:
         rows = self._db.execute(
@@ -640,11 +651,13 @@ class WantsRepo:
 
     def retry_now(self, want_id: int) -> bool:
         """Search for the want now. One no source wants any more becomes the user's own
-        (a manual link), so it is hunted."""
+        (a manual link), so it is hunted. A want that isn't ``wanted`` starts its
+        hunt afresh: misses it kept from before a grab or a park would otherwise
+        exhaust it before it is searched."""
         with self._db.transaction():
             cur = self._db.execute(
                 "UPDATE wants SET status='wanted', next_attempt_ts=0,"
-                f" {_hunt_afresh(_EXHAUSTED)},"
+                f" {_hunt_afresh(_NOT_WANTED)},"
                 f" {_UNCLAIM}, parked_prev_status='', note='retry forced via ui', updated_ts=?"
                 " WHERE id=? AND status IN ('wanted','grabbed','exhausted','skipped')",
                 (int(time.time()), want_id),

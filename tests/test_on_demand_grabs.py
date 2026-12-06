@@ -181,7 +181,8 @@ class OnDemandGrabsTest(unittest.TestCase):
 
     def test_browse_download_of_a_dropped_want_hunts_it_afresh(self) -> None:
         """DATA-8 (R2-6): downloading a dropped browse folder again is a new request: the
-        drop note and spent attempts go, so its failure is retried, not exhausted."""
+        drop note and spent attempts go. Its failure closes it with a note to download it
+        again, since a Discover download is never hunted."""
         key = "browse:p1:War"
         self.st.upsert_want(key, "p1", "War", 0, 2, "browse")
         wid = self.st.want_id_by_key(key)
@@ -197,7 +198,9 @@ class OnDemandGrabsTest(unittest.TestCase):
         failed = {"total": 1, "succeeded": 0, "errored": 1, "active": 0, "state": "failed"}
         slskd.download_states.return_value = {("p1", "U2/War"): failed}
         reconcile.reconcile(self.cfg, self.st, lib, slskd, now=time.time() + 60)
-        self.assertEqual(self.st.get_want(wid).status, "wanted", "R2-6: the re-requested download's failure exhausted it")
+        want = self.st.get_want(wid)
+        self.assertEqual(want.status, "exhausted", "a failed Discover download went back to the hunt")
+        self.assertIn("download it again from Discover", want.note)
 
     def test_yt_grab_of_an_exhausted_want_hunts_it_afresh(self) -> None:
         """DATA-8 (R2-6): a YouTube Music grab of an exhausted want forgets its spent hunt."""
