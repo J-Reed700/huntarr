@@ -391,6 +391,27 @@ class EntrypointBehaviourTests(unittest.TestCase):
                 )
         self.assertNotIn(str(beside), err, "R3-1: only mounts strictly below the walked directory")
 
+    def test_library_in_a_state_dir_reached_through_a_link_is_not_chowned(self) -> None:
+        """R4-1: the walk runs on the canonical state dir, so the library is pruned by its canonical
+        path, quoted as a find pattern ([1] would match "1"). A mount whose path holds the state
+        dir's further along is not below it."""
+        library = self.state / "music[1]"
+        (library / "album").mkdir(parents=True)
+        (library / "album" / "x.flac").write_text("x", encoding="utf-8")
+        (self.state / "file").write_text("x", encoding="utf-8")
+        state, link = self.state, self.root / "statelink"
+        link.symlink_to(state)
+        self.state, self.music = link, link / library.name
+        elsewhere = Path("/elsewhere", *state.parts[1:], "x")
+        puid, pgid = str(os.getuid() + 1), str(os.getgid() + 1)
+        proc, _out, err, calls = self._run(puid=puid, pgid=pgid, with_socket=False, mounts=(elsewhere,))
+        self.assertEqual(proc.returncode, 0, err)
+        self.assertEqual(
+            self._chowned(calls), {str(state), str(state / "file"), str(self.home)},
+            "R4-1: nothing in the library is chowned, however the state dir is reached",
+        )
+        self.assertNotIn(str(elsewhere), err, "R4-1: only a mount whose path starts with the state dir's is nested")
+
     def test_missing_mountinfo_still_walks_the_state_dir(self) -> None:
         """R3-1: without a mount table the walk runs as before; the log says it was missing."""
         self.state.mkdir()
@@ -523,7 +544,33 @@ class EntrypointBehaviourTests(unittest.TestCase):
         proc, _out, err, calls = self._run(groups=f"0 {_ROOT_GROUPS}", with_socket=False)
         self.assertEqual(proc.returncode, 0, err)
         self.assertEqual(self._addgroups(calls), ["addgroup huntarr root"], "R3-7: group_add 0 is huntarr's too")
-        self.assertIn("WARNING: huntarr joins group root (gid 0) because compose group_add lists it", err)
+        self.assertIn(
+            "WARNING: huntarr joins group root (gid 0) because the container gave it to root (compose group_add or user:)",
+            err, "R4-2: the log cannot know which of the two gave it",
+        )
+
+    def test_group_naming_root_twice_is_still_one_of_roots_groups(self) -> None:
+        """R4-2: Docker gives root each image group that lists it once, however often the member
+        list names root, so a group_add gid among them is still the one repeat."""
+        group = self.etc / "group"
+        group.write_text(_FIXTURE_GROUP.replace("disk:x:6:root,adm", "disk:x:6:root,root,adm"), encoding="utf-8")
+        self.assertEqual(self._group("disk"), ["root", "root", "adm"])
+        for groups, joined in ((_ROOT_GROUPS, []), (f"{_ROOT_GROUPS} 6", ["addgroup huntarr disk"])):
+            with self.subTest(groups=groups):
+                proc, _out, err, calls = self._run(groups=groups, with_socket=False)
+                self.assertEqual(proc.returncode, 0, err)
+                self.assertEqual(self._addgroups(calls), joined, "R4-2: group_add 6 is huntarr's, root's own 6 is not")
+
+    def test_user_with_a_group_gives_root_no_image_groups(self) -> None:
+        """R4-2: for compose `user: "0:2000"` with `group_add: ["10"]` Docker gives root 10 and 2000
+        only. 2000 is passed on; 10, among root's image groups, cannot be told apart and is
+        dropped, as the README says."""
+        proc, _out, err, calls = self._run(groups="10 2000", with_socket=False)
+        self.assertEqual(proc.returncode, 0, err)
+        self.assertEqual(
+            self._addgroups(calls), ["addgroup -S -g 2000 extra2000", "addgroup huntarr extra2000"],
+            "R4-2: the documented user: \"0:G\" behaviour",
+        )
 
     def test_renumbering_on_a_read_only_root_filesystem_stops_with_a_reason(self) -> None:
         """R3-5: sed cannot rewrite a read-only /etc; say what to do instead of dying with

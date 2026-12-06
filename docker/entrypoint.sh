@@ -50,11 +50,13 @@ DOCKER_SOCK="${DOCKER_SOCK:-/var/run/docker.sock}"
 
 # Re-number the build-time account in place (like usermod/groupmod -o).
 if [ "$(id -u huntarr)" != "$PUID" ] || [ "$(id -g huntarr)" != "$PGID" ]; then
-    sed -i "s/^huntarr:x:[0-9]*:[0-9]*:/huntarr:x:${PUID}:${PGID}:/" /etc/passwd &&
-        sed -i "s/^huntarr:x:[0-9]*:/huntarr:x:${PGID}:/" /etc/group || {
+    if ! {
+        sed -i "s/^huntarr:x:[0-9]*:[0-9]*:/huntarr:x:${PUID}:${PGID}:/" /etc/passwd &&
+            sed -i "s/^huntarr:x:[0-9]*:/huntarr:x:${PGID}:/" /etc/group
+    }; then
         log "cannot give huntarr $PUID:$PGID: /etc is read-only; use compose user: instead (see README)"
         exit 1
-    }
+    fi
 fi
 
 # Add huntarr to the group with id $1, creating it as "$2$1" if no group has that
@@ -93,21 +95,23 @@ fi
 
 # Supplementary groups the container was started with (compose `group_add`).
 # su-exec would drop them, so make them huntarr's own. Docker gives root its own
-# groups too: its primary gid and every image group that lists it (on Alpine
-# 0 0 1 2 3 4 6 10 11 20 26 27), and adds the group_add gids without
-# de-duplicating, so a group_add gid root already has is listed once more. What
-# the kernel's list (/proc/self/status; busybox `id -G` hides any repeat of the
-# egid 0) holds beyond root's own is group_add's. A runtime that de-duplicates
-# makes such a gid undetectable, and it is then dropped.
-group_add_gids() {
+# groups too: its primary gid and every image group that lists it, once per
+# group (on Alpine 0 0 1 2 3 4 6 10 11 20 26 27), and adds the group_add gids
+# without de-duplicating, so a group_add gid root already has is listed once
+# more. What the kernel's list (/proc/self/status; busybox `id -G` hides any
+# repeat of the egid 0) holds beyond root's own is passed on. Where that repeat
+# cannot be seen, such a gid is dropped: under a runtime that de-duplicates the
+# list, and when compose `user:` names a group ("0:G"), for which Docker gives
+# root G and none of its image groups.
+extra_gids() {
     awk -F: -v primary="$(id -g root)" '
         BEGIN { own[primary]++ }
-        FILENAME == ARGV[1] { n = split($4, m, ","); for (i = 1; i <= n; i++) if (m[i] == "root") own[$3]++; next }
+        FILENAME == ARGV[1] { n = split($4, m, ","); for (i = 1; i <= n; i++) if (m[i] == "root") { own[$3]++; break }; next }
         $1 == "Groups" { n = split($2, g, " "); for (i = 1; i <= n; i++) if (own[g[i]]-- <= 0) print g[i] }
     ' /etc/group /proc/self/status
 }
-for gid in $(group_add_gids); do
-    join_gid "$gid" extra "because compose group_add lists it"
+for gid in $(extra_gids); do
+    join_gid "$gid" extra "because the container gave it to root (compose group_add or user:)"
 done
 
 # awk helpers: unescape(s, nl) decodes /proc/self/mountinfo's octal escapes,
