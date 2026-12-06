@@ -12,7 +12,7 @@ import logging
 import secrets
 import sqlite3
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -569,21 +569,9 @@ def token_principal() -> Principal:
     return Principal(0, "token", "API token", "admin", "token", "")
 
 
-@dataclass
-class Perm:
-    role: str = "operator"
-    audit: bool = True
-    fields: tuple[str, ...] = field(default_factory=tuple)
-
-    @property
-    def is_public(self) -> bool:
-        return self.role == "public"
-
-
 __all__ = [
     "Auth",
     "FAIL_DELAY",
-    "Perm",
     "Principal",
     "ROLES",
     "SESSION_TTL",

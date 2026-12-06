@@ -11,8 +11,8 @@ from collections.abc import Callable
 from pathlib import Path
 from unittest import mock
 
-from huntarr.auth import Perm
 from huntarr.web import router
+from huntarr.web.router import Perm
 from huntarr.web.routes import recovery as recovery_routes
 from tests.http_harness import TOKEN, LiveServer
 
