@@ -72,7 +72,7 @@ class YtMusicDeferralKeepsTheWant(unittest.TestCase):
     def test_a_deferred_download_hands_the_want_back(self) -> None:
         out, during = self._fallback_raising(ytmusic.YtMusicDeferred("pass deadline too close"))
         self.assertEqual(during, ["grabbed"], "the download ran without a claim")
-        self.assertIsNone(out)
+        self.assertEqual(out, "deferred")
         self._assert_handed_back("deferred")
 
     def test_an_unavailable_download_hands_the_want_back(self) -> None:
