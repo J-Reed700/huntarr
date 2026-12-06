@@ -1,5 +1,5 @@
 /* Shared UI primitives, badges, tabs, inputs, and job-waiter helper. */
-import { api, h, clear, mount, fmt, toast, confirm, artUrl, libArtUrl, sel, setQuery, loadError, sessionScope } from "../app.js";
+import { api, h, clear, mount, fmt, toast, confirm, artUrl, libArtUrl, sel, setQuery, loadError, sessionScope, isOpen } from "../app.js";
 import { invalidateFacetCache } from "./_filters.js";
 
 export const quoteArg = (a) => (a === "" || /[\s"'\\]/.test(a)) ? JSON.stringify(a) : a;
@@ -120,6 +120,11 @@ export async function queueDownload({ title, item_ids = [], album_ids = [], arti
 }
 
 export const statusBadge = (s) => h("span", { class: "badge " + s }, s);
+// An open want that no source wanting it is hunting right now: each is
+// paused, hunt-off or gone. The server says so in `active`; nothing here
+// works it out from the status.
+export const idleBadge = (w) => (w.active === false && isOpen(w.status)
+  ? h("span", { class: "badge warn", title: "every source that wants this album is paused or not hunting" }, "idle — no hunting source") : null);
 export const modeBadge = (m) => h("span", { class: "badge " + (m === "apply" ? "warn" : m === "dry-run" ? "info" : "dim") }, m);
 
 export function covBar(have, expected, { cls = "" } = {}) {
