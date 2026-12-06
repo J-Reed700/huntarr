@@ -35,7 +35,8 @@ class _PrivateFileHandler(logging.FileHandler):
     services and library paths and quote their errors. Created 0600 whatever
     the umask, and tightened if it already exists with wider permissions.
     Where that is refused (another user's file we may write, a filesystem
-    that keeps no modes) it is logged to as it is, and stderr says so."""
+    that keeps no modes) it is logged to as it is, and stderr says so, if
+    stderr can still be written."""
 
     def _open(self):
         fd = os.open(self.baseFilename, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
@@ -51,10 +52,13 @@ class _PrivateFileHandler(logging.FileHandler):
             os.fchmod(fd, 0o600)
         except OSError as exc:
             if os.fstat(fd).st_mode & 0o077:
-                print(
-                    f"warning: log file {self.baseFilename} stays open to other users: {exc}",
-                    file=sys.stderr,
-                )
+                try:
+                    print(
+                        f"warning: log file {self.baseFilename} stays open to other users: {exc}",
+                        file=sys.stderr,
+                    )
+                except (ValueError, OSError):  # stderr closed, or a broken pipe
+                    pass
 
 
 def _setup_logging(cfg: HuntarrConfig, verbose: bool) -> None:
