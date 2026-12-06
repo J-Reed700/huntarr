@@ -10,8 +10,9 @@ read a name the same way:
   are one connector, so "Belle and Sebastian" is "Belle & Sebastian".
 - A featured-artist tail is ignored. A leading "The" is ignored too, unless
   the name is only "The"s ("The The").
-- A trailing parenthetical is an alias: "BTS (방탄소년단)" is "BTS" or
-  "방탄소년단".
+- A trailing parenthetical is an alias when it is written in another script:
+  "BTS (방탄소년단)" is "BTS" or "방탄소년단". One in the same script is a
+  disambiguation, not a name: "Genesis (band)" is not "The Band".
 
 A haystack has no structure, so ``artist_matches`` also accepts each
 credited name of two or more words of a collaboration want ("Tony Bennett"
@@ -24,6 +25,7 @@ entry: "Tina Turner" is not "Ike & Tina Turner".
 from __future__ import annotations
 
 import re
+import unicodedata
 from typing import Literal
 
 from huntarr import domain
@@ -62,12 +64,23 @@ def _credited(name: str) -> list[str]:
     return [part for part in _CREDIT_SEP_RE.split(name) if _key(part)]
 
 
+def _scripts(text: str) -> frozenset[str]:
+    """The scripts (LATIN, HANGUL, CYRILLIC...) of *text*'s letters."""
+    return frozenset(unicodedata.name(c, "?").split()[0] for c in text if c.isalpha())
+
+
 def _aliases(name: str) -> tuple[str, ...]:
     """The names *name* goes by: itself without its feat. tail, or both
-    halves of "Main (Alias)"."""
+    halves of "Main (Alias)" when they are written in different scripts.
+    A parenthetical in the main name's script ("Nirvana (UK)") is a
+    disambiguation, so the name is its main half alone."""
     base = domain.strip_feat(name).strip()
     alias = _ALIAS_RE.fullmatch(base)
-    return (alias["main"], alias["alias"]) if alias else (base,)
+    if not alias:
+        return (base,)
+    if _scripts(alias["main"]) != _scripts(alias["alias"]):
+        return (alias["main"], alias["alias"])
+    return (alias["main"],)
 
 
 def _names(artist: str) -> list[str]:
