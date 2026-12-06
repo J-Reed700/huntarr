@@ -15,8 +15,10 @@ early returns included, carries ``pass_request``:
 from __future__ import annotations
 
 import ast
+import io
 import json
 import sqlite3
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -24,6 +26,8 @@ from unittest import mock
 
 import huntarr
 from huntarr import config, state
+from huntarr.web import common
+from huntarr.web.context import Ctx, Response
 from tests.http_harness import LiveServer
 
 _ARTIST_ID = "aaaaaaaa-0000-0000-0000-000000000001"
@@ -226,6 +230,42 @@ class RoutesReportTheirPassRequest(unittest.TestCase):
                 "error": "a pass is running", "detail": "a pass is running",
                 "pass_request": "not_needed"}))
         self.assertFalse(self._marker().exists(), "R4-1: the route ran a pass and asked for one")
+
+
+class TheFieldNeedsAJsonObjectResponse(unittest.TestCase):
+    """R4-3: the decorator adds ``pass_request`` to the JSON object a route
+    returns, and refuses anything else by name, not with whatever the
+    attempt to add it would raise."""
+
+    def setUp(self) -> None:
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.ctx = SimpleNamespace(cfg=SimpleNamespace(state_dir=Path(tmp)))
+
+    def _handle(self, result: object) -> Response:
+        def route(ctx: object, ask_for_pass: object) -> object:
+            return result
+        return common.reports_pass_request(route)(self.ctx)
+
+    def test_a_json_object_gets_the_field_and_keeps_its_code_and_headers(self) -> None:
+        resp = self._handle(Ctx.json(201, {"a": 1}, {"X-Kept": "yes"}))
+        self.assertEqual((resp.code, resp.headers, json.loads(resp.body)),
+                         (201, {"X-Kept": "yes"}, {"a": 1, "pass_request": "not_needed"}))
+
+    def test_anything_else_is_refused(self) -> None:
+        """Each case fails one check only: the text and the stream would
+        otherwise parse as JSON objects."""
+        for label, result in {
+            "a dict, not a Response": {"ok": True},
+            "None": None,
+            "a JSON list": Ctx.json(200, [1, 2]),
+            "JSON sent as text": Ctx.send(200, b'{"done": true}', "text/plain"),
+            "a stream": Response(200, b"{}", "application/json",
+                                 stream=io.BytesIO(b"{}"), length=2),
+            "a JSON response that is not JSON": Ctx.send(200, b"done", "application/json"),
+        }.items():
+            with self.subTest(label), self.assertRaisesRegex(
+                    TypeError, r"route: reports_pass_request needs a JSON object response$"):
+                self._handle(result)
 
 
 class _Scoped(ast.NodeVisitor):
