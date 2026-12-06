@@ -54,7 +54,7 @@ export async function openWant(id) {
       h("div", { class: "row mb" },
         op ? h("button", { class: "btn sm primary", onClick: action(null, async () => { passToast("Retrying", await api("/api/retry", { id })); refreshStatusSoon(); load(); }) }, "Retry now") : null,
         op ? h("button", { class: "btn sm", onClick: () => pickCandidates(id, { title: `${w.artist} — ${w.album}`, tracks: w.track_count, onChange: load }) }, "Pick source…") : null,
-        op && w.source !== "upgrade" ? h("button", { class: "btn sm", onClick: () => pickYtMusic(id, { title: `${w.artist} — ${w.album}`, artist: w.artist, album: w.album }) }, "YouTube Music…") : null,
+        op && !w.lossless_only ? h("button", { class: "btn sm", onClick: () => pickYtMusic(id, { title: `${w.artist} — ${w.album}`, artist: w.artist, album: w.album }) }, "YouTube Music…") : null,
         op ? h("button", { class: "btn sm", onClick: () => editWant(w, load) }, "Edit") : null,
         h("button", { class: "btn sm ghost", onClick: () => navigate(link("discover", { q: `${w.artist} ${w.album}` })) }, "Search MB"),
         h("span", { class: "ml-auto" }),

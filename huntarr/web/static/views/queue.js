@@ -73,7 +73,7 @@ export default {
         h("td", {}, op ? h("div", { class: "actions" },
           isOpen(w.status) ? h("button", { class: "btn xs", title: "retry now", onClick: action(null, async (e) => { e.stopPropagation(); passToast("Retrying", await api("/api/retry", { id: w.id })); }) }, "↻") : null,
           h("button", { class: "btn xs", title: "pick a source", onClick: (e) => { e.stopPropagation(); pickCandidates(w.id, { title: `${w.artist} — ${w.album}`, tracks: w.track_count, onChange: load }); } }, "Pick"),
-          w.source !== "upgrade" && isOpen(w.status) && w.status !== "grabbed" ? h("button", { class: "btn xs", title: "search YouTube Music", onClick: (e) => { e.stopPropagation(); pickYtMusic(w.id, { title: `${w.artist} — ${w.album}`, artist: w.artist, album: w.album }); } }, "YT") : null,
+          !w.lossless_only && isOpen(w.status) && w.status !== "grabbed" ? h("button", { class: "btn xs", title: "search YouTube Music", onClick: (e) => { e.stopPropagation(); pickYtMusic(w.id, { title: `${w.artist} — ${w.album}`, artist: w.artist, album: w.album }); } }, "YT") : null,
           isOpen(w.status) ? h("button", { class: "btn xs danger", title: "drop", onClick: action(null, async (e) => { e.stopPropagation(); const r = await api("/api/drop", { id: w.id }); if (!r.dropped) { load(); return; } sel.set(w.id, w, false); rows = rows.filter(x => x.id !== w.id); total = Math.max(0, total - 1); paint(); refreshStatusSoon(); }) }, "✕") : null) : null));
       return tr;
     }
