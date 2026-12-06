@@ -5,7 +5,7 @@ Layer 3 — imports Layer 0-1 only (config, domain, http_client).
 Design invariants:
   * Searches YouTube Music official Albums & Singles (never arbitrary YouTube
     videos) and verifies normalized artist + album + track-count fit.
-  * Never satisfies lossless upgrade wants (callers enforce `source != "upgrade"`).
+  * Never satisfies lossless upgrade wants (callers enforce `Want.lossless_only`).
   * Supports optional YouTube Premium sign-in via Netscape `cookies.txt` or a
     pasted `Cookie:` header from `music.youtube.com` (stored `0600` in
     `/state/yt_cookies.txt`, never logged or echoed back).

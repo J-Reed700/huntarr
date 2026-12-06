@@ -65,7 +65,6 @@ def _prowlarr_fallback(
     Returns ``"grabbed"``, ``"would_grab"``, ``"changed"`` (the want changed during the
     search, so nothing was sent), or ``None``.
     """
-    lossless_only = want.bound_kind == "upgrade"
     for text, has_artist in search_texts_for_want(want):
         if not has_artist:
             continue
@@ -79,7 +78,7 @@ def _prowlarr_fallback(
             want.artist,
             want.album,
             prefer_lossless=cfg.prefer_lossless,
-            lossless_only=lossless_only,
+            lossless_only=want.lossless_only,
             tried=tried,
         )
         if not ranked:
@@ -138,7 +137,7 @@ def _ytmusic_fallback(
     Returns ``"grabbed"``, ``"would_grab"``, ``"changed"`` (the want changed during the
     search or the download, so the download is not tracked), or ``None``.
     """
-    if want.bound_kind == "upgrade":
+    if want.lossless_only:
         return None
     from huntarr import ytmusic
 
@@ -244,7 +243,7 @@ def ytmusic_grab_wants(
                 log.warning("want #%d not found — skipping", wid)
                 failed += 1
                 continue
-            if want.bound_kind == "upgrade":
+            if want.lossless_only:
                 log.warning("want #%d (%s — %s) is a lossless upgrade — YouTube Music skipped", wid, want.artist, want.album)
                 failed += 1
                 continue
@@ -437,7 +436,7 @@ def hunt(
                             artist_tokens, domain.normalize(c.dir), require_all=False
                         )
                     ]
-            if want.bound_kind == "upgrade":
+            if want.lossless_only:
                 ranked = [c for c in ranked if c.lossless]
             if ranked:
                 best = ranked[0]
@@ -496,7 +495,7 @@ def hunt(
         if (
             not ranked
             and yt_ready
-            and want.bound_kind != "upgrade"
+            and not want.lossless_only
             and want.search_misses + 1 >= cfg.ytmusic_after_misses
             and yt_used < cfg.ytmusic_max_per_pass
         ):
