@@ -38,6 +38,7 @@ Progress is parsed heuristically from the log tail (``n/m``, ``NN%``,
 """
 from __future__ import annotations
 
+import builtins
 import json
 import logging
 import re
@@ -129,9 +130,7 @@ def _conn(db: Path) -> sqlite3.Connection:
     return huntarr_db.open_huntarr_db(db, timeout=15.0)
 
 
-def _row(r: sqlite3.Row | None) -> dict | None:
-    if r is None:
-        return None
+def _row(r: sqlite3.Row) -> dict:
     d = dict(r)
     try:
         d["argv"] = json.loads(d["argv"])
@@ -203,13 +202,15 @@ class Jobs:
     def get(self, job_id: str) -> dict | None:
         c = _conn(self.db)
         try:
-            return _row(c.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone())
+            r = c.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+            return _row(r) if r else None
         finally:
             c.close()
 
     def list(self, limit: int = 60, kind: str = "", status: str = "",
              offset: int = 0) -> list[dict]:
-        where, args = [], []
+        where: list[str] = []
+        args: list[str | int] = []
         if kind:
             where.append("kind=?")
             args.append(kind)
@@ -231,7 +232,8 @@ class Jobs:
         finally:
             c.close()
 
-    def running(self, kind: str | None = None) -> list[dict]:
+    # Jobs.list shadows the builtin in this class body's annotations from here on.
+    def running(self, kind: str | None = None) -> builtins.list[dict]:
         return [j for j in self.list(limit=50, status="running")
                 if kind is None or j["kind"] == kind]
 
@@ -276,7 +278,7 @@ class Jobs:
         finally:
             c.close()
         if self._finalizers is not None:
-            self._finalize_due(now)
+            self._finalize_due(self._finalizers, now)
 
     @staticmethod
     def _settle(c: sqlite3.Connection, job_id: str, status: str,
@@ -289,10 +291,10 @@ class Jobs:
             (status, code, int(time.time()), job_id))
         c.commit()
 
-    def _finalize_due(self, now: int) -> None:
+    def _finalize_due(self, finalizers: Mapping[str, Finalizer], now: int) -> None:
         """Settled rows of kinds without a finalizer are done; every due row
         of a kind with one gets an attempt."""
-        kinds = sorted(self._finalizers)
+        kinds = sorted(finalizers)
         qmarks = ",".join("?" * len(kinds))
         c = _conn(self.db)
         try:
@@ -316,6 +318,9 @@ class Jobs:
         and only the claimant's outcome lands. Attempts that died with the
         process recorded no outcome; once they reach the cap the row fails
         instead of being claimed again."""
+        if self._finalizers is None:
+            raise RuntimeError("only a Jobs built with finalizers runs them")
+        finalizer = self._finalizers[job["kind"]]
         attempt = _claimed_attempt(job)
         c = _conn(self.db)
         try:
@@ -339,7 +344,7 @@ class Jobs:
             if cur.rowcount != 1:
                 return
             try:
-                self._finalizers[job["kind"]](self, job)
+                finalizer(self, job)
             except FinalizationSuperseded:
                 log.info("finalizer for job %s (%s) was overtaken (attempt %d)",
                          job["id"], job["kind"], attempt)
@@ -473,7 +478,7 @@ class Jobs:
             return self._try_reserve(rec, runner, exclusive_key, finished)[0]
 
     def _try_reserve(self, rec: dict, runner: str, exclusive_key: str | None,
-                     finished: frozenset[str]) -> tuple[str | None, list[sqlite3.Row]]:
+                     finished: frozenset[str]) -> tuple[str | None, builtins.list[sqlite3.Row]]:
         """One guarded insert under BEGIN IMMEDIATE that does not count the
         ``finished`` rows. On refusal it also returns every row that could
         block this start."""
@@ -527,9 +532,12 @@ class Jobs:
             )
             self._prune_history(c)
             c.commit()
-            return _row(c.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone())
+            r = c.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
         finally:
             c.close()
+        if r is None:  # a reservation row is never deleted once it is running
+            raise RuntimeError(f"job {job_id} lost its row as it started")
+        return _row(r)
 
     def _release_reservation(self, job_id: str) -> None:
         c = _conn(self.db)
@@ -541,7 +549,7 @@ class Jobs:
 
     # ---- beets runner ------------------------------------------------------
 
-    def start_beets(self, *, kind: str, title: str, argv: list[str],
+    def start_beets(self, *, kind: str, title: str, argv: builtins.list[str],
                     mode: str = "run", meta: dict | None = None,
                     env: dict[str, str] | None = None,
                     exclusive: str | None = None,
@@ -600,7 +608,7 @@ class Jobs:
 
     # ---- local runner ------------------------------------------------------
 
-    def start_local(self, *, kind: str, title: str, argv: list[str],
+    def start_local(self, *, kind: str, title: str, argv: builtins.list[str],
                     mode: str = "run", meta: dict | None = None,
                     exclusive: str | None = None,
                     origin: str = "ui") -> dict:

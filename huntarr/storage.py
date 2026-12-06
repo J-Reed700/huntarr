@@ -86,8 +86,9 @@ class MountProbe:
 
 
 def _fmt_errno(exc: OSError) -> tuple[int | None, str]:
-    name = _errno.errorcode.get(exc.errno, exc.errno)
-    return exc.errno, f"{name}: {exc.strerror}"
+    code = exc.errno
+    name = code if code is None else _errno.errorcode.get(code, code)
+    return code, f"{name}: {exc.strerror}"
 
 
 def probe(path: str | os.PathLike, *, mountinfo: str = MOUNTINFO) -> MountProbe:
@@ -115,7 +116,7 @@ def probe(path: str | os.PathLike, *, mountinfo: str = MOUNTINFO) -> MountProbe:
 
     mount = enclosing_mount(resolved, mountinfo)
     exists = live = False
-    err_no: int | None = None
+    err_no = None
     error = ""
     free: int | None = None
     probe_at = resolved

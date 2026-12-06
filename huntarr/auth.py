@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from huntarr import domain
-from huntarr.db import open_huntarr_db
+from huntarr.db import inserted_id, open_huntarr_db
 from huntarr.passwords import (
     check_password_policy,
     hash_password,
@@ -211,6 +211,14 @@ class Auth:
         r = self._conn.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
         return self._pub(r) if r else None
 
+    def _written_user(self, user_id: int) -> dict[str, Any]:
+        """The user this connection just wrote, read back; gone only if
+        another connection deleted it in between."""
+        u = self.user(user_id)
+        if u is None:
+            raise Refused(Refusal.NOT_FOUND, "unknown user")
+        return u
+
     def user_by_name(self, username: str) -> dict[str, Any] | None:
         r = self._conn.execute(
             "SELECT * FROM users WHERE username=?", (username.strip(),)
@@ -257,7 +265,7 @@ class Auth:
                 self._conn.rollback()
             raise
         log.info("first admin created: %s", username)
-        return self.user(cur.lastrowid)  # type: ignore[return-value]
+        return self._written_user(inserted_id(cur))
 
     def create_user(
         self,
@@ -294,7 +302,7 @@ class Auth:
             raise Refused(Refusal.CONFLICT, "username already exists") from None
         self._conn.commit()
         log.info("user created: %s (%s) by %s", username, role, created_by or "setup")
-        return self.user(cur.lastrowid)  # type: ignore[return-value]
+        return self._written_user(inserted_id(cur))
 
     def update_user(
         self,
@@ -340,7 +348,7 @@ class Auth:
             if self._conn.in_transaction:
                 self._conn.rollback()
             raise
-        return self.user(user_id)  # type: ignore[return-value]
+        return self._written_user(user_id)
 
     def delete_user(self, user_id: int) -> None:
         self._conn.execute("BEGIN IMMEDIATE")

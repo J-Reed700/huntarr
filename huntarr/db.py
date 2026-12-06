@@ -587,6 +587,14 @@ def is_busy(exc: BaseException) -> bool:
     return isinstance(exc, sqlite3.OperationalError) and code == sqlite3.SQLITE_BUSY
 
 
+def inserted_id(cur: sqlite3.Cursor) -> int:
+    """The rowid of the row the INSERT just run on *cur* added."""
+    rowid = cur.lastrowid
+    if rowid is None:
+        raise sqlite3.InterfaceError("the statement inserted no row")
+    return rowid
+
+
 # The removal finalizer's old ledger beside the job outbox: a meta row per finalized job.
 _LEGACY_FINALIZED_GLOB = "library_job_finalized:*"
 
@@ -855,6 +863,7 @@ def reset_schema_cache(path: Path | None = None) -> None:
 __all__ = [
     "SchemaUpgradeError",
     "backup_sqlite",
+    "inserted_id",
     "is_busy",
     "open_huntarr_db",
     "open_readonly_db",

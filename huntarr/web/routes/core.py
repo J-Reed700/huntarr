@@ -42,7 +42,9 @@ def status(ctx: Ctx):
             heartbeat = {"ts": raw.get("ts"), "status": raw.get("status")}
         else:
             raw = {}
-    sync = raw.get("sync") if isinstance(raw.get("sync"), dict) else {}
+    sync = raw.get("sync")
+    if not isinstance(sync, dict):
+        sync = {}
     sync_err = sync.get("error", "") or ""
     spotify = {
         **cfg.spotify_readiness,

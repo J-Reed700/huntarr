@@ -508,7 +508,7 @@ class HttpSession:
                 continue
 
             if raise_for_status and resp.status_code >= 400:
-                ra = (
+                retry_after = (
                     parse_retry_after(
                         resp.headers.get("Retry-After"), default=0.0, cap=retry_cap
                     )
@@ -520,7 +520,7 @@ class HttpSession:
                 raise HttpError(
                     f"HTTP {status} on {shown}",
                     status=status,
-                    retry_after=ra,
+                    retry_after=retry_after,
                 )
             return resp
 
@@ -559,7 +559,7 @@ class _TimeoutRequestsSession(requests.Session):
         super().__init__()
         self._default_timeout = float(default_timeout)
 
-    def request(self, method: str | bytes, url: str | bytes, *args: Any, **kwargs: Any) -> requests.Response:
+    def request(self, method: str, url: str | bytes, *args: Any, **kwargs: Any) -> requests.Response:
         if kwargs.get("timeout") is None:
             kwargs["timeout"] = self._default_timeout
         return super().request(method, url, *args, **kwargs)
