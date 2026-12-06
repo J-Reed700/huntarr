@@ -184,7 +184,7 @@ export default {
         const ints = Object.entries(c.ints || {}).map(([k, [lo, hi]]) => ({ k, inp: h("input", { class: "input sm", type: "number", placeholder: `${k.slice(2)} (${lo}–${hi})`, style: { maxWidth: "150px" } }) }));
         return h("div", { class: "card" }, h("h3", {}, c.title), h("div", { class: "hint mb" }, c.blurb),
           h("div", { class: "row" }, ...flags.map(x => h("label", { class: "row small mono" }, x.cb, x.f)), ...ints.map(x => x.inp),
-            h("button", { class: "btn sm primary", onClick: action(null, async () => { const r = await api("/api/huntarr/run", { command: c.name, flags: flags.filter(x => x.cb.checked).map(x => x.f), ints: Object.fromEntries(ints.map(x => [x.k, +x.inp.value || 0])) }); if (r.ok) openJob(r.job.id); else toast(r.error, "bad"); }) }, "Run")));
+            h("button", { class: "btn sm primary", onClick: action(null, async () => { const r = await api("/api/huntarr/run", { command: c.name, flags: flags.filter(x => x.cb.checked).map(x => x.f), ints: Object.fromEntries(ints.filter(x => x.inp.value.trim() !== "").map(x => [x.k, Number(x.inp.value)])) }); if (r.ok) openJob(r.job.id); else toast(r.error, "bad"); }) }, "Run")));
       };
       mount(out, h("div", { class: "hint mb" }, "Automation scripts detected in your configured automation directory. Dry-run is the default where supported."),
         h("div", { class: "section-title" }, "beets scripts"),
