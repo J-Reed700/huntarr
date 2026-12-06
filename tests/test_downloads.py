@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import sqlite3
@@ -12,6 +13,7 @@ from unittest import mock
 
 from huntarr import downloads
 from tests.support.bundles import seed_bundles
+from tests.support.configs import make_cfg
 
 
 class DownloadsTests(unittest.TestCase):
@@ -24,18 +26,17 @@ class DownloadsTests(unittest.TestCase):
         self.beets_db = root / "beets.db"
         (self.music_root / "Music" / "Artist").mkdir(parents=True)
         self.state_dir.mkdir(parents=True)
-        self.cfg = SimpleNamespace(
+        self.cfg = make_cfg(
             music_root=self.music_root,
             quarantine_dir=root / "quarantine",
             state_dir=self.state_dir,
-            state_db=self.state_dir / "huntarr.db",
             beets_db=self.beets_db,
             dl_max_bundle_bytes=100 * (1 << 20),
             dl_keep_bytes=200 * (1 << 20),
             dl_ttl_seconds=3600,
             dl_max_files=500,
-            effective_beets_music_root="/merged",
-            effective_beets_quarantine_root="/quarantine",
+            beets_music_root="/merged",
+            beets_quarantine_root="/quarantine",
         )
         self.f1 = self.music_root / "Music" / "Artist" / "01.flac"
         self.f2 = self.music_root / "Music" / "Artist" / "02.flac"
@@ -103,11 +104,11 @@ class DownloadsTests(unittest.TestCase):
                  "files": [{"id": 1, "src": str(self.f1), "arc": "a.flac", "bytes": 11 * (1 << 30)}],
                  "bytes": 11 * (1 << 30), "count": 1, "missing": 0,
              }):
-            big_cfg = SimpleNamespace(**{
-                **self.cfg.__dict__,
-                "dl_max_bundle_bytes": 20 * (1 << 30),
-                "dl_keep_bytes": 30 * (1 << 30),
-            })
+            big_cfg = dataclasses.replace(
+                self.cfg,
+                dl_max_bundle_bytes=20 * (1 << 30),
+                dl_keep_bytes=30 * (1 << 30),
+            )
             with self.assertRaises(downloads.DownloadError) as rv:
                 downloads.create(big_cfg, title="big", requested_by="viewer1", item_ids=[1], role="viewer")
             self.assertIs(rv.exception.code, downloads.DownloadErrorCode.VIEWER_PENDING_QUOTA)
@@ -137,11 +138,11 @@ class DownloadsTests(unittest.TestCase):
                  "files": [{"id": 1, "src": str(self.f1), "arc": "a.flac", "bytes": 6 * (1 << 30)}],
                  "bytes": 6 * (1 << 30), "count": 1, "missing": 0,
              }):
-            big_cfg = SimpleNamespace(**{
-                **self.cfg.__dict__,
-                "dl_max_bundle_bytes": 20 * (1 << 30),
-                "dl_keep_bytes": 30 * (1 << 30),
-            })
+            big_cfg = dataclasses.replace(
+                self.cfg,
+                dl_max_bundle_bytes=20 * (1 << 30),
+                dl_keep_bytes=30 * (1 << 30),
+            )
             with self.assertRaises(downloads.DownloadError) as rv2:
                 downloads.create(big_cfg, title="v_over", requested_by="viewer2", item_ids=[1], role="viewer")
             self.assertIs(rv2.exception.code, downloads.DownloadErrorCode.VIEWER_TOTAL_QUOTA)

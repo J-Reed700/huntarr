@@ -5,10 +5,10 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from unittest import mock
 
 from huntarr import blocklist
+from tests.support.configs import make_cfg
 
 
 class BlocklistTests(unittest.TestCase):
@@ -16,7 +16,7 @@ class BlocklistTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.auto = Path(self.tmp.name)
         (self.auto / "lib").mkdir(parents=True)
-        self.cfg = SimpleNamespace(beets_automation_dir=self.auto)
+        self.cfg = make_cfg(beets_automation_dir=self.auto)
         blocklist.invalidate()
 
     def tearDown(self):
