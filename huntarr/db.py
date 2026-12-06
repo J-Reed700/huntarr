@@ -469,8 +469,10 @@ def _migrate_want_sources(conn: sqlite3.Connection) -> None:
       the user requested or retried. A reseed or failed grab of a paused program waits
       for resume; a release of an artist no longer followed is not hunted (ACQ-10).
     - The old code keyed an album asked for by name without its edition, so an edition
-      held its plain title's key. Each is keyed by ``domain.manual_key`` now; one whose
-      new key another want holds keeps its own.
+      held its plain title's key. Each is keyed by ``domain.manual_key`` now, whichever
+      was made first: a want waits for the one holding its new key to move to its own.
+      Of two titles with one new key, the first to take it keeps it and the other keeps
+      its old key.
 
     One-way (``_back_up_legacy`` copied the DB first). Idempotent: it runs while the
     column exists and drops it, under the write lock, so concurrent openers wait and then
@@ -518,14 +520,19 @@ def _migrate_want_sources(conn: sqlite3.Connection) -> None:
         elif revivable and _parked_by_its_source(want):
             revive.append(want["id"])
     conn.executemany("UPDATE wants SET status = 'wanted' WHERE id = ?", [(i,) for i in revive])
-    conn.executemany(
-        "UPDATE OR IGNORE wants SET spotify_album_id = ? WHERE id = ?",
-        [
-            (domain.manual_key(want["artist"], want["album"]), want["id"])
-            for want in wants
-            if want["spotify_album_id"].startswith(domain.MANUAL_KEY_PREFIX)
-        ],
-    )
+    rekeys = [
+        (domain.manual_key(want["artist"], want["album"]), want["id"])
+        for want in wants
+        if want["spotify_album_id"].startswith(domain.MANUAL_KEY_PREFIX)
+    ]
+    while True:  # a want waits while another holds its new key, until that one moves on
+        before = conn.total_changes
+        conn.executemany(
+            "UPDATE OR IGNORE wants SET spotify_album_id = ?1 WHERE id = ?2 AND spotify_album_id != ?1",
+            rekeys,
+        )
+        if conn.total_changes == before:
+            break
     conn.executemany(
         "INSERT OR IGNORE INTO want_sources (want_id, kind, ref, name) VALUES (?, 'manual', '', '')",
         [(i,) for i in keep_hunting],
