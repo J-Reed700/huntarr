@@ -206,8 +206,8 @@ class SpotifyRepo:
             )
             self._db.execute(
                 "UPDATE playlists SET tracks_state='ok', tracks_synced_ts=?,"
-                " track_count=? WHERE spotify_id=?",
-                (int(time.time()), track_count, playlist_id),
+                " track_count=?, tracks_gen=? WHERE spotify_id=?",
+                (int(time.time()), track_count, gen, playlist_id),
             )
             self._prune_orphan_sp_tracks()
 
@@ -230,9 +230,14 @@ class SpotifyRepo:
         ).fetchall()
 
     def sp_cached_playlists(self) -> list[sqlite3.Row]:
+        """Synced playlists whose links are all from their last complete crawl
+        (``tracks_gen``). A re-crawl in flight, or abandoned part-way, mixes in
+        links of another generation, and the playlist waits for its next full crawl."""
         return self._db.execute(
             "SELECT spotify_id, name, track_count FROM playlists"
-            " WHERE tracks_state='ok' ORDER BY name COLLATE NOCASE"
+            " WHERE tracks_state='ok' AND NOT EXISTS (SELECT 1 FROM sp_playlist_tracks pt"
+            " WHERE pt.playlist_id=playlists.spotify_id AND pt.gen<>playlists.tracks_gen)"
+            " ORDER BY name COLLATE NOCASE"
         ).fetchall()
 
     def sp_upsert_saved_album(
