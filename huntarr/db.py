@@ -588,6 +588,28 @@ def is_busy(exc: BaseException) -> bool:
     )
 
 
+# The removal finalizer's old ledger beside the job outbox: a meta row per finalized job.
+_LEGACY_FINALIZED_GLOB = "library_job_finalized:*"
+
+
+def _has_legacy_finalizations(conn: sqlite3.Connection) -> bool:
+    has_meta = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'").fetchone()
+    return bool(has_meta) and bool(
+        conn.execute("SELECT 1 FROM meta WHERE key GLOB ? LIMIT 1", (_LEGACY_FINALIZED_GLOB,)).fetchone()
+    )
+
+
+def _fold_legacy_finalizations(conn: sqlite3.Connection) -> None:
+    """Mark done each pending job the old ledger finalized, so its finalizer never runs
+    again, then drop the ledger: the outbox is the one record of a finalized job."""
+    conn.execute(
+        "UPDATE jobs SET finalize_state='done' WHERE finalize_state='pending'"
+        " AND id IN (SELECT substr(key, instr(key, ':') + 1) FROM meta WHERE key GLOB ?)",
+        (_LEGACY_FINALIZED_GLOB,),
+    )
+    conn.execute("DELETE FROM meta WHERE key GLOB ?", (_LEGACY_FINALIZED_GLOB,))
+
+
 @dataclass(frozen=True)
 class _Migration:
     """One step of the state DB's upgrade path.
@@ -613,6 +635,7 @@ _MIGRATIONS: tuple[_Migration, ...] = (
     _Migration("indexes", lambda conn: bool(_absent(conn, _INDEXES)), lambda conn: _create(conn, _INDEXES)),
     _Migration("want-sources", _has_legacy_source, _migrate_want_sources,
                backup=True, min_sqlite=(3, 35)),   # DROP COLUMN
+    _Migration("finalization-ledger", _has_legacy_finalizations, _fold_legacy_finalizations),
 )
 
 
