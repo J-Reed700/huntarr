@@ -25,20 +25,30 @@ export default {
       if (!scope.alive()) return;
       const p = a.programs, s = a.settings, lim = a.limits;
       const prog = (title, blurb, body) => h("div", { class: "card" }, h("h3", {}, title), h("div", { class: "hint mb" }, blurb), body);
-      const progCtl = (name, st, cand) => { const open = openCount(st); const parked = st.skipped || 0; return h("div", { class: "stack" },
-        h("div", { class: "row" }, h("span", { class: "badge " + (open ? "ok" : parked ? "warn" : "dim") }, open ? `${open} open` : parked ? "paused" : "not started"), h("span", { class: "muted small" }, `${st.done || 0} done · ${parked} parked · ${st.exhausted || 0} exhausted`, cand !== null && cand !== undefined ? ` · ${cand} candidates in beets` : "")),
-        h("div", { class: "row" },
-          h("button", { class: "btn sm primary", onClick: action(null, async () => { if (await confirm({ title: `Seed ${name}?`, body: `Creates a want for every candidate album (${cand ?? "?"}). Re-running picks up new ones; existing wants are untouched.`, ok: "Seed" })) { const r = await api("/api/automation/program", { program: name, action: "seed" }); toast(`${r.seeded} new wants`, "ok"); refreshStatusSoon(); reload(); } }) }, "Seed / rescan"),
-          open ? h("button", { class: "btn sm", onClick: action(null, async () => { const r = await api("/api/automation/program", { program: name, action: "pause" }); toast(`${r.paused} parked`); reload(); refreshStatusSoon(); }) }, "Pause") : null,
-          parked ? h("button", { class: "btn sm", onClick: action(null, async () => { const r = await api("/api/automation/program", { program: name, action: "resume" }); toast(`${r.resumed} resumed`, "ok"); reload(); refreshStatusSoon(); }) }, "Resume") : null,
-          (open || parked) ? h("button", { class: "btn sm danger", onClick: action(null, async () => { if (await confirm({ title: `Clear all ${name} wants?`, body: CLEAR_SOURCE_EFFECT, ok: "Clear", danger: true, typed: name })) { const r = await api("/api/automation/program", { program: name, action: "clear" }); toast(`${r.cleared} cleared`); reload(); refreshStatusSoon(); } }) }, "Clear") : null)); };
+      // A program's card. Paused is the server's flag: pausing idles a program's
+      // wants without changing their status, so no count can say it.
+      const progCtl = (name, st, cand, paused) => {
+        const open = openCount(st), total = Object.values(st).reduce((n, v) => n + v, 0);
+        const [cls, label] = paused ? ["warn", "paused"] : open ? ["ok", `${open} open`] : open === 0 ? ["dim", total ? "nothing open" : "not started"] : [];
+        // runs one program action and says what came of it
+        const program = async (act, said, kind = "") => { const r = await api("/api/automation/program", { program: name, action: act }); toast(said(r), kind); reload(); refreshStatusSoon(); };
+        const seed = async () => { if (await confirm({ title: `Seed ${name}?`, body: `Creates a want for every candidate album (${cand ?? "?"}). Re-running picks up new ones; existing wants are untouched.`, ok: "Seed" })) await program("seed", (r) => `${r.seeded} new wants`, "ok"); };
+        const clear = async () => { if (await confirm({ title: `Clear program “${name}”?`, body: CLEAR_SOURCE_EFFECT, ok: "Clear", danger: true, typed: name })) await program("clear", (r) => `${r.cleared} wants skipped`); };
+        return h("div", { class: "stack" },
+          h("div", { class: "row" }, label ? h("span", { class: "badge " + cls }, label) : null, h("span", { class: "muted small" }, `${st.done || 0} done · ${st.skipped || 0} skipped · ${st.exhausted || 0} exhausted`, cand !== null && cand !== undefined ? ` · ${cand} candidates in beets` : "")),
+          h("div", { class: "row" },
+            h("button", { class: "btn sm primary", onClick: action(null, seed) }, "Seed / rescan"),
+            open && !paused ? h("button", { class: "btn sm", onClick: action(null, () => program("pause", (r) => `Paused ${name}: ${r.paused} wants idle`)) }, "Pause") : null,
+            paused ? h("button", { class: "btn sm", onClick: action(null, () => program("resume", (r) => `Resumed ${name}: ${r.resumed} wants back in the queue`, "ok")) }, "Resume") : null,
+            open || paused ? h("button", { class: "btn sm danger", onClick: action(null, clear) }, "Clear") : null));
+      };
       const knob = (key, label, hint) => { const spec = lim[key]; const inp = h("input", { class: "input sm", type: "number", value: s[key], min: spec?.[0], max: spec?.[1], style: { maxWidth: "120px" } }); inp.addEventListener("change", action(null, async () => { const r = await api("/api/automation/settings", { [key]: +inp.value }); toast(`${label} → ${r.applied[key]}`, "ok"); })); return field(label, inp, hint + (spec ? ` (${spec[0]}–${spec[1]})` : "")); };
       const boolKnob = (key, label, hint) => { const t = h("button", { class: "toggle" + (s[key] ? " on" : ""), onClick: action(null, async (e) => { const btn = e.currentTarget; const on = !btn.classList.contains("on"); await api("/api/automation/settings", { [key]: on }); btn.classList.toggle("on", on); toast(`${label} ${on ? "on" : "off"}`, "ok"); }) }); return h("div", { class: "toggle-row" }, t, h("div", {}, h("div", { class: "lbl" }, label), h("div", { class: "sub" }, hint))); };
       mount(out,
         h("div", { class: "notice " + (a.apply ? "good" : "warn") + " mb" }, h("div", { class: "body" }, h("b", {}, a.apply ? "LIVE. " : "SHADOW. "), a.apply ? "Passes enqueue downloads and write playlists." : "Passes search and log but enqueue nothing. Flip the pill in the top bar to go live.")),
         h("div", { class: "grid c2 mb" },
-          prog("Gap-fill", "Partial albums in beets (below coverage) become wants carrying the expected track count; a landed download that raises coverage retires them. Requests from album pages ride the same lifecycle at higher priority.", progCtl("gapfill", p.gapfill, p.gapfill_candidates)),
-          prog("Lossless upgrades", "Lossy-only albums become lowest-priority wants that only accept lossless candidates. Retire when the same beets album row holds lossless files; nightly dedup keeps the best master.", progCtl("upgrade", p.upgrade, p.upgrade_candidates)),
+          prog("Gap-fill", "Partial albums in beets (below coverage) become wants carrying the expected track count; a landed download that raises coverage retires them. Requests from album pages ride the same lifecycle at higher priority.", progCtl("gapfill", p.gapfill, p.gapfill_candidates, p.gapfill_paused)),
+          prog("Lossless upgrades", "Lossy-only albums become lowest-priority wants that only accept lossless candidates. Retire when the same beets album row holds lossless files; nightly dedup keeps the best master.", progCtl("upgrade", p.upgrade, p.upgrade_candidates, p.upgrade_paused)),
           prog("Release watch", `${p.release_watch.followed} followed artists checked every ${p.release_watch.check_hours}h on MusicBrainz; new releases matching each artist's type profile auto-want.`, h("a", { class: "btn sm", href: "#/artists" }, "Manage artists")),
           prog("Spotify hunts", `${p.playlist_hunts} playlists hunting. Saved albums ${p.spotify_sync.want_sources.includes("saved_albums") ? "auto-want" : "do not auto-want"} (HUNTARR_WANT_SOURCES).`, h("a", { class: "btn sm", href: "#/spotify" }, "Spotify tab")),
           prog("Prowlarr fallback", `After ${s.prowlarr_after_misses} straight Soulseek misses, search Prowlarr's audio indexers (torrent + usenet); the grab lands in your configured downloads directory for the watcher. ${p.prowlarr.configured ? "" : "PROWLARR_API_KEY not set."}`, h("div", { class: "stack" }, boolKnob("prowlarr_fallback", "Enabled", "Soulseek is always tried first"), knob("prowlarr_after_misses", "After misses", "consecutive Soulseek misses before asking Prowlarr"))),
