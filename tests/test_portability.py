@@ -121,7 +121,7 @@ class PortabilityTests(unittest.TestCase):
             hermetic_from_env(),
         ):
             clear_config_cache()
-            srv = web_server.start_ui(cfg, host="127.0.0.1", port=0)
+            srv = web_server.start_ui(HuntarrConfig.from_env, host="127.0.0.1", port=0)
             self.assertIsNotNone(srv)
             assert srv is not None
             try:
