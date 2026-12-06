@@ -38,7 +38,7 @@ class _SpotifyRouteCase(unittest.TestCase):
         self.addCleanup(self._td.cleanup)
         self.addCleanup(clear_config_cache)
         self.state_dir = Path(self._td.name)
-        patcher = mock.patch("huntarr.web.common.spawn_pass")
+        patcher = mock.patch("huntarr.web.common.request_pass", return_value=True)
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -93,7 +93,7 @@ class SpotifyReadinessFlagTests(_SpotifyRouteCase):
                 spotify_routes.exchange, cfg, "POST", "/api/spotify/exchange",
                 {"url": "http://127.0.0.1/callback?code=abc"},
             )
-        self.assertEqual((code, body), (200, {"api_ready": True, "sync_ready": False}))
+        self.assertEqual((code, body), (200, {"api_ready": True, "sync_ready": False, "pass_request": "queued"}))
         want = {"sync_ready": False, "api_ready": True}
         self.assertEqual(self._flags(self._cfg(**ENV_PAIR)), {"settings": want, "status": want, "overview": want})
 
