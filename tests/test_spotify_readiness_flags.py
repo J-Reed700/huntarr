@@ -52,6 +52,24 @@ class _SpotifyRouteCase(unittest.TestCase):
         resp = handler(Ctx(None, cfg, method, path, {}, body or {}))
         return resp.code, json.loads(resp.body)
 
+    def _post(self, handler, path: str, body: dict | None = None, **env: str) -> tuple[int, dict]:
+        with mock.patch.dict(os.environ, {"HUNTARR_STATE_DIR": str(self.state_dir), **env}, clear=True):
+            return self._call(handler, self._cfg(**env), "POST", path, body)
+
+    def _save_pair(self, client_id: str, **env: str) -> None:
+        body = {"client_id": client_id, "client_secret": f"{client_id}-secret"}
+        self.assertEqual(self._post(spotify_routes.creds, "/api/spotify/creds", body, **env)[0], 200)
+
+    def _clear_pair(self, **env: str) -> tuple[int, dict]:
+        return self._post(spotify_routes.clear_creds, "/api/spotify/creds/clear", **env)
+
+    def _token(self) -> dict:
+        path = self.state_dir / "spotify_token.json"
+        return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+
+    def _write_token(self, **fields: str) -> None:
+        (self.state_dir / "spotify_token.json").write_text(json.dumps(fields), encoding="utf-8")
+
     def _flags(self, cfg: HuntarrConfig) -> dict[str, dict[str, bool]]:
         """sync_ready/api_ready as /api/settings, /api/status and the Spotify tab report them."""
         _, settings = self._call(core_routes.settings, cfg, "GET", "/api/settings")
@@ -125,22 +143,31 @@ class SavedAppCredentialTests(_SpotifyRouteCase):
             logs.output,
         )
 
+    def _creds_saved(self, **env: str) -> bool:
+        _, settings = self._call(core_routes.settings, self._cfg(**env), "GET", "/api/settings")
+        return settings["spotify"]["creds_saved"]
+
+    def test_settings_say_whether_an_app_pair_is_saved_in_the_ui(self) -> None:
+        """/api/settings tells the UI when there is a saved pair to clear."""
+        self.assertIs(self._creds_saved(**ENV_PAIR), False, "an env-only pair reported as saved")
+        self._save_pair("ui-id")
+        self.assertIs(self._creds_saved(), True)
+        self.assertIs(self._creds_saved(**ENV_PAIR), True, "a saved pair hidden by the env pair")
+        self._clear_pair(**ENV_PAIR)
+        self.assertIs(self._creds_saved(**ENV_PAIR), False)
+
+    def test_clearing_without_a_saved_pair_changes_nothing(self) -> None:
+        """With no saved pair the active pair is already the env pair, so a
+        clear leaves the token file alone."""
+        self._write_token(refresh_token="rt", client_id="other-id")
+        self.assertEqual(self._clear_pair(**ENV_PAIR), (200, {"sync_ready": False, "api_ready": False}))
+        self.assertEqual(self._token(), {"refresh_token": "rt", "client_id": "other-id"})
+
 
 class AppPairGrantTests(_SpotifyRouteCase):
     """D-31: a refresh token belongs to one app pair; changing the pair drops it."""
 
     EXCHANGE = {"url": "http://127.0.0.1/callback?code=abc"}
-
-    def _post(self, handler, path: str, body: dict | None = None, **env: str) -> tuple[int, dict]:
-        with mock.patch.dict(os.environ, {"HUNTARR_STATE_DIR": str(self.state_dir), **env}, clear=True):
-            return self._call(handler, self._cfg(**env), "POST", path, body)
-
-    def _save_pair(self, client_id: str, **env: str) -> None:
-        body = {"client_id": client_id, "client_secret": f"{client_id}-secret"}
-        self.assertEqual(self._post(spotify_routes.creds, "/api/spotify/creds", body, **env)[0], 200)
-
-    def _clear_pair(self, **env: str) -> tuple[int, dict]:
-        return self._post(spotify_routes.clear_creds, "/api/spotify/creds/clear", **env)
 
     def _link_app(self, client_id: str, **env: str) -> None:
         """Save *client_id*'s pair in the UI and finish the OAuth exchange with it."""
@@ -148,13 +175,6 @@ class AppPairGrantTests(_SpotifyRouteCase):
         with mock.patch.object(spotify_routes.spotify_mod, "oauth_exchange_code", return_value={"refresh_token": "rt"}):
             code, body = self._post(spotify_routes.exchange, "/api/spotify/exchange", self.EXCHANGE, **env)
         self.assertEqual((code, body["api_ready"]), (200, True))
-
-    def _token(self) -> dict:
-        path = self.state_dir / "spotify_token.json"
-        return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-
-    def _write_token(self, **fields: str) -> None:
-        (self.state_dir / "spotify_token.json").write_text(json.dumps(fields), encoding="utf-8")
 
     def _refresh_succeeds(self, **env: str) -> None:
         """Refresh the OAuth token with the active app; Spotify accepts it."""

@@ -310,9 +310,11 @@ def save_spotify_app(
 
 def delete_spotify_app(cfg: "HuntarrConfig") -> None:
     """Remove the UI-saved ``spotify_app.json``, so the env pair (if any)
-    applies, dropping a stored OAuth refresh token recorded for another app."""
+    applies. When a saved pair was in use, a stored OAuth refresh token
+    recorded for another app than the env one is dropped."""
     with _token_file_lock(cfg.token_file):
-        _hand_grant_to(cfg.token_file, _env_spotify_app()[0])
+        if cfg.spotify_creds_saved:
+            _hand_grant_to(cfg.token_file, _env_spotify_app()[0])
         try:
             (cfg.state_dir / "spotify_app.json").unlink()
         except FileNotFoundError:
@@ -803,6 +805,12 @@ class HuntarrConfig:
         Classic OAuth tokens cannot query the web-player GraphQL that sync
         uses; they only reach the Web API (see ``spotify_api_ready``)."""
         return bool(_read_json_dict(self.token_file).get("sp_dc"))
+
+    @property
+    def spotify_creds_saved(self) -> bool:
+        """True when an app pair saved in the UI (``spotify_app.json``) is in
+        use: it beats the env pair until it is cleared."""
+        return bool(_read_spotify_app(self.state_dir)[0])
 
     @property
     def spotify_api_ready(self) -> bool:
