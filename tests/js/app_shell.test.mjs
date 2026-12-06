@@ -159,3 +159,9 @@ test("R3-1: new open statuses wait for an open drawer to close before the view r
   b.status.store.emit();
   await tick(10);
 });
+
+test("a toast with no message shows no text, not \"undefined\"", async () => {
+  const { toast } = await b.import("../core/toast.js");
+  toast(undefined, "bad");
+  assert.equal(b.$$("#toasts .toast").at(-1).textContent, "", "an answer without an error field was toasted as \"undefined\"");
+});
