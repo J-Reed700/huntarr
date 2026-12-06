@@ -168,9 +168,9 @@ class Request(NamedTuple):
         return self._asdict()
 
     @classmethod
-    def from_record(cls, record: dict | None) -> Request:
-        """The request *record* holds; a part it lacks is empty."""
-        return cls._make((record or {}).get(f) or [] for f in cls._fields)
+    def from_record(cls, record: dict) -> Request:
+        """The request *record* holds, whole: as every writer of one wrote it."""
+        return cls._make(record[f] for f in cls._fields)
 
 
 class RunPlan(NamedTuple):
@@ -183,9 +183,9 @@ class RunPlan(NamedTuple):
         return self._asdict()
 
     @classmethod
-    def from_record(cls, record: dict | None) -> RunPlan:
-        """The plan *record* holds; a part it lacks is None."""
-        return cls._make((record or {}).get(f) for f in cls._fields)
+    def from_record(cls, record: dict) -> RunPlan:
+        """The plan *record* holds, whole: as every writer of one wrote it."""
+        return cls._make(record[f] for f in cls._fields)
 
 
 def _chunks(values: list) -> Iterator[tuple[list, str]]:
@@ -391,14 +391,27 @@ def _run_entries(manifest: dict, run_dir: Path) -> dict:
 
 
 def load_run(manifest_path: Path) -> dict | None:
-    """A removal run's manifest with its journal folded in, or None if unreadable."""
+    """A removal run's manifest with its journal folded in, or None if it is
+    unreadable or not shaped as every helper wrote one."""
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    if not isinstance(manifest, dict):
+    if not _well_formed(manifest):
         return None
     return {**manifest, **_run_entries(manifest, manifest_path.parent)}
+
+
+def _well_formed(manifest: object) -> bool:
+    """Whether *manifest* is an object holding its run's request and plan as
+    whole records, which every helper wrote before any change, and its
+    result, which a run killed before its end lacks, as an object."""
+    if not isinstance(manifest, dict):
+        return False
+    result = manifest.get(Manifest.RESULT)
+    return (all(isinstance(manifest.get(key), dict) and manifest[key].keys() >= set(kind._fields)
+                for key, kind in ((Manifest.TARGETS, Request), (Manifest.PLAN, RunPlan)))
+            and (result is None or isinstance(result, dict)))
 
 
 def _discover_db(explicit: str) -> Path:

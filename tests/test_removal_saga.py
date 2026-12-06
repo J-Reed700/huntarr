@@ -174,7 +174,7 @@ class LibOpsHardeningTests(unittest.TestCase):
             "ts": int(time.time()),
             "requested_by": "admin",
             "plan": {"artists": ["Artist"], "bytes": 10},
-            "targets": {"artists": ["Artist"]},
+            "targets": {"artists": ["Artist"], "album_ids": [], "item_ids": []},
             "items": [{"moved": True}],
             "albums": [],
             "result": {"moved": 1, "albums_removed": 0, "bytes": 10},
