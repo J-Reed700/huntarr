@@ -299,15 +299,13 @@ def run(ctx: Ctx):
     if cmd is None:
         return ctx.error(400, "unknown command")
     if cmd.cls == "mutate" and apply:
-        err = beetsops.guard_mutation(
+        beetsops.guard_mutation(
             cfg,
             _docker(ctx),
             argv,
             allow_all=ctx.bb("allow_all"),
             confirm_count=ctx.bi("confirm_count", -1),
         )
-        if err is not None:
-            return ctx.json(err[0], err[1])
     if ctx.bb("quick") and cmd.quick:
         try:
             res = _quick(ctx, argv)

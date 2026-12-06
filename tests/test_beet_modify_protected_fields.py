@@ -12,7 +12,7 @@ from huntarr import beet_actions, beetcmd
 from huntarr.audit import RefusalTally
 from huntarr.auth import Principal
 from huntarr.throttle import Throttle
-from huntarr.web.context import Ctx
+from huntarr.web.context import Ctx, answer
 from huntarr.web.routes import beets as beets_routes
 from huntarr.web.routes import library as library_routes
 from tests.library_fixture import BeetsLibrary, FakeJobs
@@ -70,7 +70,7 @@ class ModifyRoutesRejectProtectedFieldsTests(unittest.TestCase):
     def test_library_modify_route_returns_400(self) -> None:
         for field in ("path", "id", "album_id", "artpath", "lyricspath"):
             with self.subTest(field=field):
-                res = library_routes.modify(self._ctx("/api/library/modify", {
+                res = answer(library_routes.modify, self._ctx("/api/library/modify", {
                     "item_ids": [1], "mods": {field: "/tmp/evil"}}))
                 self.assertEqual(res.code, 400, f"SEC-8: /api/library/modify accepted {field}=")
         self.assertEqual(self.jobs.started, [])
