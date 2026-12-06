@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import json
 import logging
-import re
 import sqlite3
 import time
 from contextlib import ExitStack
@@ -17,7 +16,7 @@ from typing import Any
 
 from huntarr import db, domain, storage
 from huntarr.config import HuntarrConfig
-from huntarr.http_client import redact_text
+from huntarr.http_client import default_user_agent, redact_text
 from huntarr.hunting import (
     _prowlarr_fallback,
     _ytmusic_fallback,
@@ -227,7 +226,7 @@ def mirror(
         for pid, (_hunt, mirror_on) in state.playlist_flags().items()
         if mirror_on
     }
-    with SubsonicClient(cfg.navidrome_url, cfg.navidrome_user, cfg.navidrome_pass) as subsonic:
+    with SubsonicClient(cfg.navidrome_url, cfg.navidrome_user, cfg.navidrome_pass, cfg=cfg) as subsonic:
         stats = mirror_playlists(
             spotify,
             subsonic,
@@ -314,7 +313,8 @@ def run_pass(
         with hold(_pass_lock(cfg)):
             try:
                 _daily_backup(cfg)
-                notifier = Notifier(cfg.webhook_url, cfg.notify_min_interval, cfg.state_dir)
+                notifier = Notifier(cfg.webhook_url, cfg.notify_min_interval, cfg.state_dir,
+                                    user_agent=default_user_agent(cfg))
                 summary: dict[str, Any] = {"apply": eff_apply}
                 log.info("=== huntarr pass start (apply=%s) ===", eff_apply)
 
@@ -331,13 +331,13 @@ def run_pass(
 
                     with ExitStack() as stack:
                         slskd_cm = (
-                            stack.enter_context(SlskdClient(cfg.slskd_url, cfg.slskd_api_key))
+                            stack.enter_context(SlskdClient(cfg.slskd_url, cfg.slskd_api_key, cfg=cfg))
                             if cfg.slskd_configured
                             else None
                         )
                         prowlarr_cm = (
                             stack.enter_context(
-                                ProwlarrClient(cfg.prowlarr_url, cfg.prowlarr_api_key)
+                                ProwlarrClient(cfg.prowlarr_url, cfg.prowlarr_api_key, cfg=cfg)
                             )
                             if cfg.prowlarr_configured and cfg.prowlarr_fallback
                             else None
@@ -424,7 +424,7 @@ def run_pass(
                                 deadline,
                             )
                         except Exception as exc:           # noqa: BLE001
-                            msg = re.sub(r"\?[^\s'\"]*", "?<query stripped>", str(exc))
+                            msg = redact_text(str(exc))
                             log.error("playlist mirror failed: %s", msg)
                             summary["mirror"] = {"error": msg}
 

@@ -26,6 +26,7 @@ from huntarr.playlist_sync import (
 )
 from huntarr.spotify import SpAlbum, SpPlaylist, SpTrack
 from huntarr.state import HuntarrState
+from tests.support.clients import client_cfg
 
 
 def _resp(status: int = 200, json_data=None, text: str = "", headers: dict | None = None):
@@ -45,7 +46,7 @@ class TestPlaylistSync(unittest.TestCase):
         reset_schema_cache()
 
     def test_subsonic_client_post_form_and_error_redaction(self) -> None:
-        with SubsonicClient("http://nd:4533", "u", "supersecret") as sub:
+        with SubsonicClient("http://nd:4533", "u", "supersecret", cfg=client_cfg()) as sub:
             with patch.object(
                 sub._http,
                 "get_json",

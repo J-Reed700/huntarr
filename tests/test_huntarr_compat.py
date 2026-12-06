@@ -39,7 +39,7 @@ class HuntarrCompatTests(unittest.TestCase):
                 },
                 clear=True,
             ):
-                ua = http_client.default_user_agent()
+                ua = http_client.default_user_agent(config.HuntarrConfig.from_env())
                 self.assertIn("CustomApp-huntarr/", ua)
                 self.assertIn("ops@example.com", ua)
                 self.assertEqual(blocklist.path(), Path(td) / "artist_blocklist.txt")
