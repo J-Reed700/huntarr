@@ -1,6 +1,6 @@
-"""A route that hits a busy or locked SQLite database answers 503 with
-``Retry-After``, for every route, from the router; any other database error
-stays a logged 500."""
+"""A route that hits a busy SQLite database (another connection holds the write
+lock) answers 503 with ``Retry-After``, for every route, from the router; any
+other database error stays a logged 500."""
 from __future__ import annotations
 
 import http.client
@@ -73,10 +73,12 @@ class BusyDatabaseAnswers503Tests(unittest.TestCase):
         self.assertEqual(resp.status, 503, "a busy state DB escaped the router as a server error")
         self.assertTrue(resp.getheader("Retry-After", "").isdigit(), resp.getheaders())
 
-    def test_a_locked_table_answers_503_with_retry_after(self) -> None:
+    def test_a_locked_table_stays_a_server_error(self) -> None:
+        """SQLITE_LOCKED is a conflict on one connection (huntarr shares no cache):
+        a bug a retry repeats, so it is logged as one, not answered as busy."""
         resp = self._route_raising(_locked_table_error())
-        self.assertEqual(resp.status, 503)
-        self.assertTrue(resp.getheader("Retry-After", "").isdigit(), resp.getheaders())
+        self.assertEqual(resp.status, 500, "a code bug was answered as a busy DB to retry")
+        self.assertIsNone(resp.getheader("Retry-After"))
 
     def test_a_database_that_cannot_be_written_stays_a_server_error(self) -> None:
         """A read-only or broken DB is no busy DB: a retry would not clear it."""

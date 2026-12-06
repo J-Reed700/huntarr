@@ -579,13 +579,11 @@ def _migrate_want_sources(conn: sqlite3.Connection) -> None:
 
 
 def is_busy(exc: BaseException) -> bool:
-    """True when *exc* is SQLite's BUSY or LOCKED: another connection holds the
-    lock, so the same statement may succeed on a retry."""
+    """True when *exc* is SQLite's BUSY: another connection held the write lock past
+    busy_timeout, so the same statement may succeed on a retry. LOCKED is not busy:
+    huntarr shares no cache, so it is a conflict on one connection that a retry repeats."""
     code = getattr(exc, "sqlite_errorcode", 0) & 0xFF
-    return isinstance(exc, sqlite3.OperationalError) and code in (
-        sqlite3.SQLITE_BUSY,
-        sqlite3.SQLITE_LOCKED,
-    )
+    return isinstance(exc, sqlite3.OperationalError) and code == sqlite3.SQLITE_BUSY
 
 
 # The removal finalizer's old ledger beside the job outbox: a meta row per finalized job.
