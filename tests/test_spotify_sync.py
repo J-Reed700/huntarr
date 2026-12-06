@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -251,8 +252,8 @@ class TestSpotifyClient(unittest.TestCase):
 
 class RefreshRecordsGrantTests(unittest.TestCase):
     """What a successful OAuth refresh writes to the token file (D-33): the
-    app that refreshed, and a rotated token, but never over a change another
-    writer made while the refresh was in flight (Review D-34)."""
+    app that refreshed, and a rotated token, and a change another writer asks
+    for while the refresh is in flight waits for it and survives (Review D-34)."""
 
     NO_ROTATION: ClassVar[dict[str, object]] = {"access_token": "acc", "expires_in": 3600}
     ROTATION: ClassVar[dict[str, object]] = {**NO_ROTATION, "refresh_token": "R2-this-process"}
@@ -264,17 +265,26 @@ class RefreshRecordsGrantTests(unittest.TestCase):
         self.token_file = Path(self._td.name) / "spotify_token.json"
 
     def _refresh_while(self, start: dict, other_writer, body: dict) -> dict | None:
-        """Refresh with app "cid"; *other_writer* changes the token file while
-        Spotify is answering. Returns the token file afterwards (None if gone)."""
+        """Refresh with app "cid"; *other_writer*, on another thread, tries to
+        change the token file while Spotify is answering. The refresh holds the
+        token-file lock, so the writer waits for it and its change lands last.
+        Returns the token file afterwards (None if gone)."""
         self.token_file.write_text(json.dumps(start), encoding="utf-8")
+        writer = threading.Thread(target=other_writer or (lambda _f: None), args=(self.token_file,))
 
         def post(*_args, **_kwargs):
-            other_writer(self.token_file)
+            if other_writer is None:
+                return _resp(200, body)
+            writer.start()
+            writer.join(0.3)
+            self.assertTrue(writer.is_alive(), "a token write ran in the middle of a refresh")
             return _resp(200, body)
 
         with SpotifyClient("cid", "csec", self.token_file, proxy="") as sp, \
                 patch.object(sp._http, "post", side_effect=post):
             sp._refresh()
+        if writer.ident is not None:
+            writer.join(10)
         return json.loads(self.token_file.read_text(encoding="utf-8")) if self.token_file.exists() else None
 
     def test_a_change_made_during_the_refresh_survives_it(self) -> None:
@@ -295,7 +305,7 @@ class RefreshRecordsGrantTests(unittest.TestCase):
     def test_an_undisturbed_refresh_records_its_app_and_rotation(self) -> None:
         for body, token in ((self.NO_ROTATION, "R0"), (self.ROTATION, "R2-this-process")):
             with self.subTest(token=token):
-                after = self._refresh_while({"refresh_token": "R0", "sp_dc": ""}, lambda f: None, body)
+                after = self._refresh_while({"refresh_token": "R0", "sp_dc": ""}, None, body)
                 self.assertEqual(after, {"refresh_token": token, "client_id": "cid", "sp_dc": ""})
 
     def test_a_failed_refresh_records_nothing(self) -> None:
