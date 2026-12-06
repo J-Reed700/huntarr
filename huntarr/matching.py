@@ -34,11 +34,17 @@ _ALIAS_RE = re.compile(r"(?P<main>.*?\S)\s*[(\[](?P<alias>[^()\[\]]+)[)\]]\s*")
 _CREDIT_SEP_RE = re.compile(r",|;|&|\+|\s+x\s+|\b(?:and|feat|ft|featuring)\b\.?", re.IGNORECASE)
 
 
+def _read(text: str) -> str:
+    """*text* (a name or a haystack) as matching reads it: connectors folded to
+    "and" (``domain.fold_and``), then normalized."""
+    return domain.normalize(domain.fold_and(text))
+
+
 def _words(name: str) -> list[str]:
-    """Normalized words of one name. An inner "and" is dropped ("&" and "+"
-    are punctuation already), and so is a leading "the" unless only "the"s
-    would remain."""
-    words = domain.normalize(name).split()
+    """Normalized words of one name. An inner connector is dropped, so a
+    haystack that lost one to punctuation ("Hall_&_Oates") still matches, and
+    so is a leading "the" unless only "the"s would remain."""
+    words = _read(name).split()
     words = [w for i, w in enumerate(words) if w != "and" or i in (0, len(words) - 1)]
     if words[:1] == ["the"] and any(w != "the" for w in words):
         words = words[1:]
@@ -103,7 +109,7 @@ def artist_matches(want_artist: str, candidate: str) -> bool:
     Attraction"), and a dotted initialism matches its joined form ("REM").
     A name of only "the"s must appear as written, since nearly every band
     name contains "the". Fails closed on empty input."""
-    hay = domain.normalize(candidate)
+    hay = _read(candidate)
     for name in _names(want_artist):
         words = _words(name)
         if set(words) == {"the"}:
