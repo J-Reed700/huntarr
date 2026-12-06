@@ -18,7 +18,7 @@ from tests.beets_library import create_beets_db
 class RerecordedVersionTest(unittest.TestCase):
     def test_norm_album_keeps_a_possessive_version(self) -> None:
         self.assertNotEqual(domain.norm_album("Speak Now (Taylor's Version)"), domain.norm_album("Speak Now"))
-        self.assertNotEqual(domain.norm_album("Red (Taylor’s Version)"), domain.norm_album("Red"))
+        self.assertNotEqual(domain.norm_album("Red (Taylor\u2019s Version)"), domain.norm_album("Red"))
         self.assertEqual(
             domain.norm_album("Speak Now (Taylor's Version) [Deluxe Edition]"),
             domain.norm_album("Speak Now (Taylor's Version)"),
