@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from huntarr.repos.artists import ArtistsRepo
 from huntarr.repos.base import StateDB
+from huntarr.repos.bundles import BundlesRepo
 from huntarr.repos.events import EventsRepo
 from huntarr.repos.peers import PeersRepo
 from huntarr.repos.sources import SourcesRepo
@@ -14,6 +15,7 @@ from huntarr.repos.wants import Want, WantsRepo
 
 __all__ = [
     "ArtistsRepo",
+    "BundlesRepo",
     "EventsRepo",
     "PeersRepo",
     "SourcesRepo",

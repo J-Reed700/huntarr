@@ -246,6 +246,13 @@ CREATE TABLE IF NOT EXISTS audit (
 );
 CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit(ts DESC);
 
+-- Download bundles (huntarr.downloads): the bundle is a JSON object.
+CREATE TABLE IF NOT EXISTS download_bundles (
+    id TEXT PRIMARY KEY,
+    created_ts INTEGER NOT NULL DEFAULT 0,
+    bundle TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS jobs (
     id TEXT PRIMARY KEY,
     kind TEXT NOT NULL,

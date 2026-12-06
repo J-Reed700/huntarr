@@ -10,6 +10,7 @@ from unittest import mock
 from huntarr import downloads
 from huntarr.web.routes.downloads import _ERROR_STATUS
 from tests.http_harness import LiveServer
+from tests.support.bundles import seed_bundles
 
 _GB = 1 << 30
 
@@ -42,7 +43,7 @@ class DownloadErrorStatusOverHttp(unittest.TestCase):
             self.assertEqual(self._post(srv, _selection(0, n_files=0) | {"count": 0}), 400)
             self.assertEqual(self._post(srv, _selection(10_000 * _GB)), 413)
             self.assertEqual(self._post(srv, _selection(10, n_files=downloads.MAX_FILES + 1)), 413)
-            downloads._save(srv.cfg, [   # the harness authenticates with the API token
+            seed_bundles(srv.cfg, [   # the harness authenticates with the API token
                 {"id": f"q{i}", "requested_by": "token", "status": "queued",
                  "bytes_total": 1, "bytes_done": 0, "created_ts": 1}
                 for i in range(downloads.MAX_ACTIVE_PER_USER)
@@ -60,7 +61,8 @@ class DownloadErrorCodes(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.cfg = SimpleNamespace(state_dir=Path(self.tmp.name), dl_max_bundle_bytes=100 * _GB,
+        self.cfg = SimpleNamespace(state_dir=Path(self.tmp.name), state_db=Path(self.tmp.name) / "huntarr.db",
+                                   dl_max_bundle_bytes=100 * _GB,
                                    dl_keep_bytes=200 * _GB, dl_ttl_seconds=3600, dl_max_files=500)
 
     def _code(self, sel: dict, *, role: str = "", statvfs=_plenty_of_space):
@@ -82,11 +84,11 @@ class DownloadErrorCodes(unittest.TestCase):
         self.assertIs(self._code(_selection(10), statvfs=lambda _p: SimpleNamespace(f_bavail=1, f_frsize=1)),
                       codes.INSUFFICIENT_SPACE)
         self.assertIs(self._code(_selection(11 * _GB), role="viewer"), codes.VIEWER_PENDING_QUOTA)
-        downloads._save(self.cfg, [{"id": "r1", "requested_by": "v", "status": "ready",
+        seed_bundles(self.cfg, [{"id": "r1", "requested_by": "v", "status": "ready",
                                     "bytes_total": 15 * _GB, "bytes_done": 15 * _GB,
                                     "created_ts": 1, "expires_ts": 0}])
         self.assertIs(self._code(_selection(6 * _GB), role="viewer"), codes.VIEWER_TOTAL_QUOTA)
-        downloads._save(self.cfg, [
+        seed_bundles(self.cfg, [
             {"id": f"q{i}", "requested_by": "v", "status": "queued", "bytes_total": 1,
              "bytes_done": 0, "created_ts": 1}
             for i in range(downloads.MAX_ACTIVE_PER_USER)
