@@ -40,7 +40,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import re
 import shlex
 import signal
@@ -632,9 +631,8 @@ class Jobs:
                       f"# started {time.strftime('%F %T')}\n"
                       f"# argv: {shlex.join(argv)}\n").encode())
             fh.flush()
-            proc = proc_registry.spawn(argv, tag=_proc_tag(job_id), stdout=fh,
-                                       stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                                       start_new_session=True)
+            proc = proc_registry.spawn_group(argv, tag=_proc_tag(job_id), stdout=fh,
+                                             stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
             job = self._activate_reservation(job_id, pid=proc.pid,
                                              pid_identity=self._pid_identity(proc.pid))
         except OSError as exc:
@@ -720,17 +718,9 @@ class Jobs:
             else:
                 return {"ok": False, "error": "the job's process is gone"}
             try:
-                os.killpg(int(pid), sig_num)
+                proc_registry.signal_group(int(pid), sig_num)
             except ProcessLookupError:
                 return {"ok": False, "error": f"process group {pid} not found"}
-            except PermissionError:
-                try:
-                    if proc is not None:
-                        (proc.kill if force else proc.terminate)()
-                    else:
-                        os.kill(int(pid), sig_num)
-                except OSError as exc:
-                    return {"ok": False, "error": str(exc)}
             except OSError as exc:
                 return {"ok": False, "error": str(exc)}
             return {"ok": True, "signal": sig}
