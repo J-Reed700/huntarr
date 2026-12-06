@@ -393,7 +393,10 @@ class HuntarrConfig:
             return val if isinstance(val, bool) else default
 
         def tunable_int(key: str, env_name: str, default: int) -> int:
-            lo, hi = cls.UI_TUNABLE[key]
+            bounds = cls.UI_TUNABLE[key]
+            if bounds is None:
+                raise TypeError(f"{key} is a boolean tunable")
+            lo, hi = bounds
             return ovi(key, envparse.env_int(env_name, default, lo, hi))
 
         # Pair-consistent Spotify app credentials: the pair saved from the UI

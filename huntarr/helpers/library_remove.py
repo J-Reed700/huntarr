@@ -446,7 +446,7 @@ def _discover_db(explicit: str) -> Path:
             return p
     # Try beets's own config inside the container if installed.
     try:
-        from beets import config as beets_config  # type: ignore
+        from beets import config as beets_config  # type: ignore[import-not-found]  # beets is installed only in its own container
         lib_path = beets_config["library"].as_filename()
         if lib_path and Path(lib_path).is_file():
             return Path(lib_path)
@@ -1003,6 +1003,8 @@ def _insert_row(conn: sqlite3.Connection, table: str, row_dict: dict) -> int:
         f"INSERT INTO {table} ({col_sql}) VALUES ({','.join('?' * len(vals))})",
         list(vals.values()),
     )
+    if cur.lastrowid is None:
+        raise sqlite3.InterfaceError(f"the INSERT into {table} added no row")
     return cur.lastrowid
 
 
@@ -1129,6 +1131,8 @@ class _Undo:
         """The album id a restored item belongs under now: where its own album
         came back, or wherever the album it was taken from is now."""
         aid = row.get("album_id")
+        if aid is None:
+            return None
         if not aid or aid in self._album_ids:
             return self._album_ids.get(aid, aid)
         if Entry.ALBUM not in entry:    # recorded before the journal: the id, and the track's own tags
@@ -1155,7 +1159,8 @@ class _Undo:
                 self._restore_file(entry[Entry.SRC], entry[Entry.DST])
             return
         row = _dec_row(entry[Entry.ROW])
-        album = self._waiting.get(row.get("album_id"))
+        aid = row.get("album_id")
+        album = None if aid is None else self._waiting.get(aid)
         if album is None:
             row["album_id"] = self._album_for(entry, row)
         if entry[Entry.MOVED]:

@@ -6,6 +6,7 @@ import secrets
 import sqlite3
 import threading
 import time
+from typing import Any
 
 from huntarr import db, domain, ui_settings
 from huntarr.config import HuntarrConfig
@@ -219,7 +220,7 @@ def backups(ctx: Ctx):
         ("beets", cfg.beets_automation_dir / "backups"),
     ):
         try:
-            rows = []
+            rows: list[dict[str, Any]] = []
             for p in d.iterdir():
                 if p.is_file():
                     st = p.stat()

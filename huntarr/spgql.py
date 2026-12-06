@@ -138,7 +138,7 @@ class SpotifyGQL:
             if isinstance(final_url, str) and final_url and not _is_allowed_bundle_url(final_url):
                 log.warning("skipping redirected untrusted bundle URL: %s", final_url)
                 return None
-            cl = (resp.headers or {}).get("Content-Length")
+            cl = resp.headers.get("Content-Length")
             if cl:
                 try:
                     if int(cl) > _MAX_BUNDLE_BYTES:

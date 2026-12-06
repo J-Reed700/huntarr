@@ -8,6 +8,7 @@ import contextlib
 import os
 import re
 from pathlib import Path
+from typing import Any
 
 from huntarr import domain
 from huntarr.beets_watcher import cache
@@ -105,7 +106,7 @@ def quarantine_entries(
     d = domain.resolve_under(qroot, qroot / bucket / reason)
     if d is None or not d.is_dir():
         return None
-    rows = []
+    rows: list[dict[str, Any]] = []
     try:
         with os.scandir(d) as it:
             for e in it:

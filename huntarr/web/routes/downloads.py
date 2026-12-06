@@ -15,8 +15,9 @@ def _sel(ctx: Ctx) -> dict:
 
 
 def _may_touch(ctx: Ctx, b: dict) -> bool:
-    return bool(ctx.user) and (
-        ctx.user.role == "admin" or ctx.user.username == b.get("requested_by")
+    user = ctx.user
+    return user is not None and (
+        user.role == "admin" or user.username == b.get("requested_by")
     )
 
 

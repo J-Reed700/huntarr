@@ -1,6 +1,8 @@
 """Jobs: list, detail + live log tail, cancel, re-run, huntarr CLI launcher."""
 from __future__ import annotations
 
+from typing import NotRequired, TypedDict
+
 from huntarr import beetsops
 from huntarr.dockerctl import DockerClient
 from huntarr.jobs import PASS_EXCLUSIVE, huntarr_args, huntarr_argv
@@ -79,7 +81,14 @@ def prune_logs(ctx: Ctx):
 
 # ---- huntarr CLI launcher --------------------------------------------------
 
-_HUNTARR_CMDS = {
+class _HuntarrCommand(TypedDict):
+    title: str
+    blurb: str
+    flags: NotRequired[list[str]]                # the flags the UI may pass
+    ints: NotRequired[dict[str, tuple[int, int]]]  # integer options and their bounds
+
+
+_HUNTARR_CMDS: dict[str, _HuntarrCommand] = {
     "status": {
         "title": "huntarr status",
         "blurb": "Counts + open wants, as the CLI prints them.",

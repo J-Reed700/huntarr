@@ -49,3 +49,5 @@ allowed-confusables = ["–", "×"]
 
 [tool.mypy]
 python_version = "3.11"
+# An ignore that no longer hides an error is an error, so none outlives its reason.
+warn_unused_ignores = true

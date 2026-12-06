@@ -328,31 +328,31 @@ def cmd_user(cfg: HuntarrConfig, args: argparse.Namespace) -> int:
                 row = ("cli.user.add", u["username"], f"role={u['role']}")
                 print(f"created {u['username']} ({u['role']})")
             else:
-                u = a.user_by_name(name)
-                if not u:
+                target = a.user_by_name(name)
+                if not target:
                     print(f"no such user {name!r}", file=sys.stderr)
                     return 1
                 if sub == "passwd":
-                    a.set_password(u["id"], read_pw())
+                    a.set_password(target["id"], read_pw())
                     print(f"password set for {name}; all sessions revoked")
                 elif sub == "role":
                     role = args.role_flag or args.role_pos
                     if role not in ROLES:
                         print(f"role must be one of {', '.join(ROLES)}", file=sys.stderr)
                         return 2
-                    a.update_user(u["id"], role=role)
+                    a.update_user(target["id"], role=role)
                     print(f"{name} is now {role}")
                 elif sub == "enable":
-                    a.update_user(u["id"], disabled=False)
+                    a.update_user(target["id"], disabled=False)
                     print(f"{name} enabled")
                 elif sub == "disable":
-                    a.update_user(u["id"], disabled=True)
+                    a.update_user(target["id"], disabled=True)
                     print(f"{name} disabled; sessions revoked")
                 elif sub == "delete":
-                    a.delete_user(u["id"])
+                    a.delete_user(target["id"])
                     print(f"{name} deleted")
                 elif sub == "revoke":
-                    n = a.revoke_all(u["id"])
+                    n = a.revoke_all(target["id"])
                     print(f"{n} session(s) revoked for {name}")
                 row = (f"cli.user.{sub}", name, "via huntarr CLI")
         except Refused as exc:

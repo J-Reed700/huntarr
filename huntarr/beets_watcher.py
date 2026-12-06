@@ -10,6 +10,7 @@ import os
 import re
 import time
 from pathlib import Path
+from typing import Any
 
 from huntarr import domain
 from huntarr.config import HuntarrConfig
@@ -317,7 +318,7 @@ def read_log(
 
 def maintenance_reports(cfg: HuntarrConfig) -> list[dict]:
     d = cfg.beets_automation_dir / "logs"
-    out = []
+    out: list[dict[str, Any]] = []
     try:
         entries = list(d.iterdir())
     except OSError:

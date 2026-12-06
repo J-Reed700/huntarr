@@ -31,7 +31,7 @@ import threading
 import time
 import uuid
 import zipfile
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager, suppress
 from pathlib import Path
 
@@ -147,8 +147,8 @@ def _unique_arc(arc: str, used: set[str]) -> str:
 # selection → files
 # --------------------------------------------------------------------------
 
-def resolve(cfg: HuntarrConfig, *, item_ids: list[int] = (), album_ids: list[int] = (),
-            artists: list[str] = ()) -> dict:
+def resolve(cfg: HuntarrConfig, *, item_ids: Sequence[int] = (), album_ids: Sequence[int] = (),
+            artists: Sequence[str] = ()) -> dict:
     """Files for a selection, with the archive path each should get
     (``Artist/Album (Year)/NN - Title.ext``, mirroring beets' layout)."""
     max_files = cfg.dl_max_files

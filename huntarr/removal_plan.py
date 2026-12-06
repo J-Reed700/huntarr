@@ -11,6 +11,8 @@ Layer 2.
 """
 from __future__ import annotations
 
+import sqlite3
+
 from huntarr import blocklist, domain, libquery, removal_helper
 from huntarr.config import HuntarrConfig
 from huntarr.helpers.library_remove import HUGE, Request, Targets, fingerprint
@@ -20,7 +22,7 @@ TYPED_CONFIRM_TRACKS = 30         # UI: ask to type the name above this
 
 # What build reads of each track and album a removal touches.
 _PLAN_ITEM_COLUMNS = ("album_id", "albumartist", "artist", "album", "length", "bitrate", "format")
-_PLAN_ALBUM_COLUMNS = ("albumartist", "album", "year")
+_PLAN_ALBUM_COLUMNS = ("albumartist", "album", "year", "mb_releasegroupid", "artpath")
 
 
 def build(cfg: HuntarrConfig, artists: list[str], album_ids: list[int],
@@ -59,11 +61,11 @@ def _removal_request(artists: list[str], album_ids: list[int], item_ids: list[in
                    sorted({int(i) for i in item_ids if int(i) > 0})[:HUGE + 1])
 
 
-def _is_lossless(item: dict) -> bool:
+def _is_lossless(item: sqlite3.Row) -> bool:
     return (item["format"] or "").upper() in domain.LOSSLESS_FORMATS
 
 
-def _est_bytes(item: dict) -> float:
+def _est_bytes(item: sqlite3.Row) -> float:
     """A track's size from its length and bitrate (a typical one when beets has none)."""
     bitrate = item["bitrate"] or (900_000 if _is_lossless(item) else 256_000)
     return (item["length"] or 0) * bitrate / 8.0
@@ -93,16 +95,18 @@ def _album_rows(targets: Targets) -> list[dict]:
 
 
 def _album_row(targets: Targets, aid: int, artist: str | None, name: str | None, total: int | None) -> dict:
-    album = targets.albums.get(aid, {})
-    return {"album_id": aid, "artist": artist or "", "album": name, "year": album.get("year"),
-            "rgid": album.get("rgid"), "has_art": album.get("has_art"),
+    album = targets.albums.get(aid)
+    return {"album_id": aid, "artist": artist or "", "album": name,
+            "year": album["year"] if album else None,
+            "rgid": album["mb_releasegroupid"] if album else None,
+            "has_art": bool(album["artpath"]) if album else None,
             "tracks": 0, "bytes": 0.0, "full": aid in targets.full, "total": total}
 
 
 def _release_groups(targets: Targets) -> list[str]:
     """The release groups of the albums a removal empties."""
-    return sorted({str(targets.albums[aid]["rgid"]) for aid in targets.full
-                   if targets.albums.get(aid, {}).get("rgid")})
+    albums = [targets.albums[aid] for aid in targets.full if aid in targets.albums]
+    return sorted({str(a["mb_releasegroupid"]) for a in albums if a["mb_releasegroupid"]})
 
 
 def park_keys(plan: dict) -> list[str]:
