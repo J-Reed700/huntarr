@@ -58,7 +58,7 @@ export async function openWant(id) {
         op ? h("button", { class: "btn sm", onClick: () => editWant(w, load) }, "Edit") : null,
         h("button", { class: "btn sm ghost", onClick: () => navigate(link("discover", { q: `${w.artist} ${w.album}` })) }, "Search MB"),
         h("span", { class: "ml-auto" }),
-        op && isOpen(w.status) ? h("button", { class: "btn sm danger", onClick: action(null, async () => { await api("/api/drop", { id }); toast("Dropped"); refreshStatusSoon(); d.close(); }) }, "Drop") : null),
+        op && isOpen(w.status) ? h("button", { class: "btn sm danger", onClick: action(null, async () => { const r = await api("/api/drop", { id }); toast(`${r.dropped} dropped`); refreshStatusSoon(); if (r.dropped) d.close(); else load(); }) }, "Drop") : null),
       w.note ? h("div", { class: "notice info mb" }, h("div", { class: "body" }, w.note)) : null,
       h("dl", { class: "kv card tight mb" },
         h("dt", {}, "key"), h("dd", { class: "mono" }, w.spotify_album_id),

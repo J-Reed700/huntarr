@@ -1,5 +1,5 @@
 import { api, h, mount, fmt, toast, action, busy, sel, setQuery, confirm, refreshStatusSoon, setTopActions, store, can, passToast, isOpen, openStatuses } from "../app.js";
-import { openWant, pickCandidates, pickYtMusic, openJob, statusBadge, idleBadge, debouncedInput } from "./_shared.js";
+import { openWant, pickCandidates, pickYtMusic, openJob, statusBadge, idleBadge, debouncedInput, CLEAR_SOURCE_EFFECT } from "./_shared.js";
 
 const STATUSES = ["wanted", "grabbed", "exhausted", "done", "skipped"];
 
@@ -26,7 +26,7 @@ export default {
     sel.configure("wants", [
       { label: "Retry", role: "operator", onClick: async (items) => { const r = await api("/api/retry", { ids: items.map(w => w.id) }); passToast(`${r.retried} retried`, r); sel.clear(); load(); } },
       { label: "Try YouTube Music", role: "operator", onClick: async (items) => { const r = await api("/api/ytmusic/grab", { ids: items.map(w => w.id) }); toast(`Queued ${r.queued} YouTube Music grab${r.queued === 1 ? "" : "s"}${r.skipped_upgrades ? ` (${r.skipped_upgrades} lossless upgrade skipped)` : ""}`, "ok"); sel.clear(); if (r.job?.id) openJob(r.job.id); } },
-      { label: "Drop", cls: "danger", role: "operator", onClick: async (items) => { if (!(await confirm({ title: `Drop ${items.length} wants?`, body: "They become skipped; a later request resurrects them.", ok: "Drop", danger: true }))) return; await api("/api/drop", { ids: items.map(w => w.id) }); toast("Dropped"); sel.clear(); load(); refreshStatusSoon(); } },
+      { label: "Drop", cls: "danger", role: "operator", onClick: async (items) => { if (!(await confirm({ title: `Drop ${items.length} wants?`, body: "They become skipped; a later request resurrects them.", ok: "Drop", danger: true }))) return; const r = await api("/api/drop", { ids: items.map(w => w.id) }); toast(`${r.dropped} dropped`); sel.clear(); load(); refreshStatusSoon(); } },
     ]);
 
     let dl = {};
@@ -53,7 +53,7 @@ export default {
     }
     function paint() {
       mount(head, h("span", { class: "muted small" }, `${fmt.num(rows.length)} of ${fmt.num(total)}`),
-        op && source ? h("button", { class: "btn xs danger", onClick: action(null, async () => { if (await confirm({ title: `Clear every open ${source} want?`, body: "Done wants stay. This is the bulk 'stop this program' switch.", ok: "Clear", danger: true, typed: source })) { const r = await api("/api/drop_source", { source }); toast(`${r.dropped} wants skipped`); sel.clear(); load(); refreshStatusSoon(); } }) }, `Clear source “${source}”`) : null);
+        op && source ? h("button", { class: "btn xs danger", onClick: action(null, async () => { if (await confirm({ title: `Clear source “${source}”?`, body: CLEAR_SOURCE_EFFECT, ok: "Clear", danger: true, typed: source })) { const r = await api("/api/drop_source", { source }); toast(`${r.dropped} wants skipped`); sel.clear(); load(); refreshStatusSoon(); } }) }, `Clear source “${source}”`) : null);
       if (!rows.length) { mount(table, h("div", { class: "empty" }, h("div", { class: "big" }, "≡"), "No wants match.")); return; }
       mount(table, h("div", { class: "table-wrap" }, h("table", { class: "table" },
         h("thead", {}, h("tr", {}, op ? h("th", {}) : null, h("th", {}, "Status"), h("th", {}, "Album"), h("th", {}, "Source"), h("th", { class: "num" }, "Tracks"), h("th", { class: "num" }, "Tries"), h("th", {}, "Updated"), h("th", {}))),
@@ -74,7 +74,7 @@ export default {
           isOpen(w.status) ? h("button", { class: "btn xs", title: "retry now", onClick: action(null, async (e) => { e.stopPropagation(); passToast("Retrying", await api("/api/retry", { id: w.id })); }) }, "↻") : null,
           h("button", { class: "btn xs", title: "pick a source", onClick: (e) => { e.stopPropagation(); pickCandidates(w.id, { title: `${w.artist} — ${w.album}`, tracks: w.track_count }); } }, "Pick"),
           w.source !== "upgrade" && isOpen(w.status) && w.status !== "grabbed" ? h("button", { class: "btn xs", title: "search YouTube Music", onClick: (e) => { e.stopPropagation(); pickYtMusic(w.id, { title: `${w.artist} — ${w.album}`, artist: w.artist, album: w.album }); } }, "YT") : null,
-          isOpen(w.status) ? h("button", { class: "btn xs danger", title: "drop", onClick: action(null, async (e) => { e.stopPropagation(); await api("/api/drop", { id: w.id }); sel.set(w.id, w, false); rows = rows.filter(x => x.id !== w.id); total = Math.max(0, total - 1); paint(); refreshStatusSoon(); }) }, "✕") : null) : null));
+          isOpen(w.status) ? h("button", { class: "btn xs danger", title: "drop", onClick: action(null, async (e) => { e.stopPropagation(); const r = await api("/api/drop", { id: w.id }); if (!r.dropped) { load(); return; } sel.set(w.id, w, false); rows = rows.filter(x => x.id !== w.id); total = Math.max(0, total - 1); paint(); refreshStatusSoon(); }) }, "✕") : null) : null));
       return tr;
     }
     await load();

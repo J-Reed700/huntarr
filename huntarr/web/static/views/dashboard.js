@@ -57,7 +57,7 @@ export default {
       // sources breakdown
       const src = p.sources || {};
       const srcCard = h("div", { class: "card" }, h("h3", {}, "Programs", op ? h("a", { class: "right", href: "#/settings?tab=automation" }, "manage →") : null),
-        h("div", { class: "bars" }, ...Object.entries(src).sort((a, b) => sum(b[1]) - sum(a[1])).map(([name, st]) => { const open = openCount(st) ?? "—"; const tot = sum(st); return h("div", { class: "bar" }, h("a", { class: "lbl", href: link("queue", { source: name }) }, name), h("div", { class: "progress info" }, h("div", { style: { width: (tot ? 100 * (st.done || 0) / tot : 0) + "%" } })), h("span", { class: "n", title: `${open} open · ${st.done || 0} done · ${st.skipped || 0} parked` }, `${open}/${tot}`)); })));
+        h("div", { class: "bars" }, ...Object.entries(src).sort((a, b) => sum(b[1]) - sum(a[1])).map(([name, st]) => { const open = openCount(st) ?? "—"; const tot = sum(st); return h("div", { class: "bar" }, h("a", { class: "lbl", href: link("queue", { source: name }) }, name), h("div", { class: "progress info" }, h("div", { style: { width: (tot ? 100 * (st.done || 0) / tot : 0) + "%" } })), h("span", { class: "n", title: `${open} open · ${st.done || 0} done · ${st.skipped || 0} skipped` }, `${open}/${tot}`)); })));
 
       mount(left, dlCard, passCard, doneCard);
       mount(right, jobsCard, srcCard, actCard, svcCard);

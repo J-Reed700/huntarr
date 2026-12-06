@@ -125,6 +125,11 @@ export const statusBadge = (s) => h("span", { class: "badge " + s }, s);
 // works it out from the status.
 export const idleBadge = (w) => (w.active === false && isOpen(w.status)
   ? h("span", { class: "badge warn", title: "every source that wants this album is paused or not hunting" }, "idle — no hunting source") : null);
+
+// What clearing a source does, said the same by every Clear: a program's, and
+// the queue's for any other source (a playlist, an artist, requests).
+export const CLEAR_SOURCE_EFFECT = "Clearing unlinks this source from all its wants: done albums stay done, and open wants no other source wants are skipped.";
+
 export const modeBadge = (m) => h("span", { class: "badge " + (m === "apply" ? "warn" : m === "dry-run" ? "info" : "dim") }, m);
 
 export function covBar(have, expected, { cls = "" } = {}) {

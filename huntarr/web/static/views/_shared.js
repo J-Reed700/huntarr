@@ -11,6 +11,7 @@ export {
   queueDownload,
   statusBadge,
   idleBadge,
+  CLEAR_SOURCE_EFFECT,
   modeBadge,
   covBar,
   qualityBadge,

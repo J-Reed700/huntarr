@@ -42,6 +42,7 @@ function setStatus(next) {
   status = next;
   b.app.store.status = next;
 }
+const toasts = () => b.$$("#toasts .toast");
 
 test("X3: an open want no source is hunting says so, in its queue row and in its drawer", async () => {
   await showQueue([want(1, "wanted", { active: false }), want(2, "wanted"), want(3, "done", { active: false })], "x3");
@@ -118,4 +119,44 @@ test("X4: an open-want count nobody knows yet says —, and a known zero says 0"
   assert.equal(bar("gapfill"), "2/3", "X4: once the open list is known the dashboard is drawn again with it");
   assert.equal(bar("upgrade"), "0/3", "X4: a program with nothing open has a known zero");
   assert.equal(sidePanel(), "Open wants0");
+});
+
+test("X5: clearing a source says what Clear now does", async () => {
+  await showQueue([want(6, "wanted")], "x5", "status=wanted&source=gapfill");
+  const clear = b.$$("#view button").find((x) => x.textContent.startsWith("Clear source"));
+  clear.click();
+  const dialog = await until(() => b.$("#modal-host .modal"), { what: "the Clear confirm" });
+  assert.equal(dialog.querySelector("p.hint").textContent, "Clearing unlinks this source from all its wants: done albums stay done, and open wants no other source wants are skipped.",
+    "X5: Clear unlinks the source; only open wants no other source wants are skipped");
+  b.$$("#modal-host .modal input").forEach((i) => b.input(i, "gapfill"));
+  b.route("/api/drop_source", () => ({ dropped: 2 }));
+  const n = toasts().length;
+  b.button("Clear", dialog).click();
+  const t = await until(() => toasts().length > n && toasts().at(-1), { what: "the Clear toast" });
+  assert.equal(t.textContent, "2 wants skipped");
+  assert.deepEqual(b.calls("/api/drop_source").at(-1).body, { source: "gapfill" });
+});
+
+test("X5: a drop says how many wants it actually dropped", async () => {
+  await showQueue([want(7, "wanted"), want(8, "wanted")], "x5d");
+  b.route("/api/drop", () => ({ dropped: 1 }));
+  b.app.sel.set(7, rows[0], true);
+  b.app.sel.set(8, rows[1], true);
+  b.button("Drop", b.$("#selbar")).click();
+  const dialog = await until(() => b.$("#modal-host .modal"), { what: "the Drop confirm" });
+  const n = toasts().length;
+  b.button("Drop", dialog).click();
+  const t = await until(() => toasts().length > n && toasts().at(-1), { what: "the Drop toast" });
+  assert.equal(t.textContent, "1 dropped", "X5: dropped counts only the open wants the server actually dropped");
+});
+
+test("X5: a row whose drop dropped nothing stays, reloaded, instead of vanishing", async () => {
+  await showQueue([want(9, "wanted")], "x5r");
+  b.route("/api/drop", () => ({ dropped: 0 }));
+  rows = [want(9, "done")];             // it finished before the drop landed
+  const n = b.calls("/api/wants").length;
+  buttonTitled(rowOf(9), "drop").click();
+  await until(() => b.calls("/api/drop").length && (b.calls("/api/wants").length > n || !rowOf(9)), { what: "the drop to land" });
+  await tick(10);
+  assert.ok(rowOf(9), "X5: the server dropped nothing, so the row must not be removed");
 });
