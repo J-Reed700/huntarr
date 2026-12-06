@@ -22,8 +22,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, ClassVar
 
-from huntarr import lock
-from huntarr.domain import atomic_write_json, atomic_write_text, env_get, env_present
+from huntarr import lock, storage
+from huntarr.domain import atomic_write_json, atomic_write_text, env_get
 
 log = logging.getLogger("huntarr.config")
 
@@ -48,6 +48,10 @@ _DEFAULT_TRUSTED_PROXIES = (
     "192.168.0.0/16",
 )
 _DEFAULT_BACKOFF = (86_400, 259_200, 604_800)
+# Yes/no words for boolean settings, matched case-insensitively; env vars and web forms share them.
+TRUE_WORDS = frozenset({"1", "true", "yes", "on", "y", "enable", "enabled"})
+FALSE_WORDS = frozenset({"0", "false", "no", "off", "n", "disable", "disabled"})
+_CONVENTIONAL_QUARANTINE = Path("/quarantine")
 
 _WRITE_LOCK = threading.Lock()
 _CACHE_LOCK = threading.Lock()
@@ -64,6 +68,10 @@ def _env_str(name: str, default: str) -> str:
     return stripped if stripped else default
 
 
+def _rejected(name: str, raw: str, problem: str, default: Any) -> None:
+    log.warning("%s=%r ignored (%s); using the built-in default %r", name, raw, problem, default)
+
+
 def _env_int(name: str, default: int, minimum: int, maximum: int) -> int:
     raw = (env_get(name) or "").strip()
     if not raw:
@@ -71,8 +79,12 @@ def _env_int(name: str, default: int, minimum: int, maximum: int) -> int:
     try:
         value = int(raw)
     except ValueError:
+        _rejected(name, raw, "not an integer", default)
         return default
-    return default if (value < minimum or value > maximum) else value
+    if not minimum <= value <= maximum:
+        _rejected(name, raw, f"outside {minimum}-{maximum}", default)
+        return default
+    return value
 
 
 def _env_float(name: str, default: float, minimum: float, maximum: float) -> float:
@@ -82,8 +94,10 @@ def _env_float(name: str, default: float, minimum: float, maximum: float) -> flo
     try:
         value = float(raw)
     except ValueError:
+        _rejected(name, raw, "not a number", default)
         return default
-    if not math.isfinite(value) or value < minimum or value > maximum:
+    if not (math.isfinite(value) and minimum <= value <= maximum):
+        _rejected(name, raw, f"outside {minimum}-{maximum}", default)
         return default
     return value
 
@@ -92,7 +106,11 @@ def _env_bool(name: str, default: bool) -> bool:
     raw = (env_get(name) or "").strip()
     if not raw:
         return default
-    return raw.lower() in ("1", "true", "yes", "on")
+    word = raw.lower()
+    if word in TRUE_WORDS or word in FALSE_WORDS:
+        return word in TRUE_WORDS
+    _rejected(name, raw, "not a yes/no word", default)
+    return default
 
 
 def _env_int_tuple(
@@ -112,8 +130,10 @@ def _env_int_tuple(
         try:
             v = int(part)
         except ValueError:
+            _rejected(name, raw, f"{part!r} is not an integer", default)
             return default
-        if v < minimum or v > maximum:
+        if not minimum <= v <= maximum:
+            _rejected(name, raw, f"{v} is outside {minimum}-{maximum}", default)
             return default
         out.append(v)
     return tuple(out) if out else default
@@ -125,6 +145,15 @@ def _env_csv(name: str, default: tuple[str, ...]) -> tuple[str, ...]:
         return default
     items = tuple(p.strip() for p in raw.split(",") if p.strip())
     return items if items else default
+
+
+def _env_quarantine() -> tuple[Path, bool]:
+    """(quarantine_dir, enabled). An explicit HUNTARR_QUARANTINE_DIR is always enabled;
+    unset or empty falls back to the conventional mount, enabled only when it exists."""
+    raw = _env_str("HUNTARR_QUARANTINE_DIR", "")
+    if raw:
+        return Path(raw), True
+    return _CONVENTIONAL_QUARANTINE, _CONVENTIONAL_QUARANTINE.exists()
 
 
 def _read_json_dict(path: Path) -> dict[str, Any]:
@@ -290,29 +319,26 @@ def delete_spotify_token(target: "Path | HuntarrConfig") -> None:
 
 
 # --- Normalized beets-container accessors (also accept SimpleNamespace) ---
+# A blank or missing value falls back to the HuntarrConfig field default.
 
-def beets_python_bin(cfg: Any = None) -> str:
-    val = getattr(cfg, "beets_python", None) if cfg is not None else None
-    return val.strip() if isinstance(val, str) and val.strip() else "python3"
-
-
-def beets_automation_dir_str(cfg: Any = None) -> str:
-    val = getattr(cfg, "beets_automation_container_dir", None) if cfg is not None else None
-    if isinstance(val, str) and val.strip():
-        return val.strip().rstrip("/") or "/config/automation"
-    return "/config/automation"
-
-
-def beets_quarantine_root_str(cfg: Any = None) -> str:
-    val = getattr(cfg, "beets_quarantine_root", None) if cfg is not None else None
-    if isinstance(val, str) and val.strip():
-        return val.strip().rstrip("/") or "/quarantine"
-    return "/quarantine"
-
-
-def beets_exec_user_str(cfg: Any = None) -> str:
-    val = getattr(cfg, "beets_exec_user", "") if cfg is not None else ""
+def _stripped(cfg: Any, name: str) -> str:
+    val = getattr(cfg, name, None)
     return val.strip() if isinstance(val, str) else ""
+
+
+def beets_python_bin(cfg: Any) -> str:
+    return _stripped(cfg, "beets_python") or HuntarrConfig.beets_python
+
+
+def beets_automation_dir_str(cfg: Any) -> str:
+    return (
+        _stripped(cfg, "beets_automation_container_dir").rstrip("/")
+        or HuntarrConfig.beets_automation_container_dir
+    )
+
+
+def beets_exec_user_str(cfg: Any) -> str:
+    return _stripped(cfg, "beets_exec_user")
 
 
 def beets_job_script(cfg: Any, name: str) -> str:
@@ -387,15 +413,19 @@ class HuntarrConfig:
     pass_deadline: int                   # wall-clock budget for one pass
 
     # --- beets console -----------------------------------------------------
-    docker_sock: str                     # /var/run/docker.sock (ro mount)
+    docker_sock: str                     # Docker API unix socket (or a socket proxy's)
     beets_container: str                 # container name for exec
     beets_exec_user: str                 # user for docker exec ("" = default)
     beets_automation_dir: Path           # ro mount of beets automation dir
     music_root: Path                     # ro mount of the music library
 
     # --- Layer 0/1 additions (defaulted for SimpleNamespace/ctor compat) ---
+    # These defaults are the single source: from_env() reads them back as its
+    # fallbacks, so HuntarrConfig(...) and an empty environment agree on every
+    # field but quarantine_enabled, which from_env() probes (/quarantine mounted?).
     spotify_proxy: str = ""
     storage_fstype: str | None = None
+    mountinfo: str = storage.MOUNTINFO   # mount table storage health reads; constructor only
     trusted_proxies: tuple[str, ...] = _DEFAULT_TRUSTED_PROXIES
     app_name: str = "Huntarr"
     user_agent_contact: str = ""
@@ -404,9 +434,9 @@ class HuntarrConfig:
     dl_keep_bytes: int = 60 * (1 << 30)
     dl_ttl_seconds: int = 24 * 3600
     dl_max_files: int = 20_000
-    quarantine_enabled: bool = True
-    beets_music_root: str = ""
-    beets_quarantine_root: str = ""
+    quarantine_enabled: bool = True      # False: none configured and /quarantine not mounted
+    beets_music_root: str = ""           # beets' path for music_root; "" = the same path
+    beets_quarantine_root: str = ""      # beets' path for quarantine_dir; "" = the same path
     beets_python: str = "python3"
     beets_cli: tuple[str, ...] = ("beet",)
     beets_automation_container_dir: str = "/config/automation"
@@ -422,9 +452,9 @@ class HuntarrConfig:
     ytmusic_drop_dir: Path | None = None
     ytmusic_proxy: str = ""
     ytmusic_sleep_seconds: float = 2.0
-    ytmusic_cookies_file: Path | None = None
 
-    # Knobs the web UI may override live via /state/settings.json.
+    # Knobs the web UI may override live via /state/settings.json; the bounds also
+    # bound the matching env var in from_env().
     UI_TUNABLE: ClassVar[dict[str, tuple[int, int] | None]] = {
         "interval": (300, 86_400),
         "max_grabs_per_pass": (1, 50),
@@ -456,18 +486,14 @@ class HuntarrConfig:
                 if k == "DOCKER_SOCK" or k.startswith(_ENV_PREFIXES)
             )
         )
-        q_exists = (
-            Path("/quarantine").exists()
-            if not env_present("HUNTARR_QUARANTINE_DIR")
-            else None
-        )
+        quarantine = _env_quarantine()
         db_sig = (
             (state_dir / "huntarr.db").exists(),
             (state_dir / "hunter.db").exists(),
         )
         cache_key = (
             env_sig,
-            q_exists,
+            quarantine,
             db_sig,
             _stat_sig(settings_path),
             _stat_sig(apply_path),
@@ -477,13 +503,18 @@ class HuntarrConfig:
             if _CONFIG_CACHE is not None and _CONFIG_CACHE[0] == cache_key:
                 return _CONFIG_CACHE[1]
 
-        cfg = cls._build_from_env(state_dir, settings_path)
+        cfg = cls._build_from_env(state_dir, settings_path, quarantine)
         with _CACHE_LOCK:
             _CONFIG_CACHE = (cache_key, cfg)
         return cfg
 
     @classmethod
-    def _build_from_env(cls, state_dir: Path, settings_path: Path) -> "HuntarrConfig":
+    def _build_from_env(
+        cls,
+        state_dir: Path,
+        settings_path: Path,
+        quarantine: tuple[Path, bool],
+    ) -> "HuntarrConfig":
         ov = _read_json_dict(settings_path)
 
         def ovi(key: str, default: int) -> int:
@@ -503,6 +534,10 @@ class HuntarrConfig:
             except ValueError:
                 return default
             return val if isinstance(val, bool) else default
+
+        def tunable_int(key: str, env_name: str, default: int) -> int:
+            lo, hi = cls.UI_TUNABLE[key]
+            return ovi(key, _env_int(env_name, default, lo, hi))
 
         # Pair-consistent Spotify app credentials: env pair OR file pair,
         # never mixed across the two sources.
@@ -531,39 +566,24 @@ class HuntarrConfig:
         sources = tuple(s for s in raw_sources if s in _VALID_WANT_SOURCES)
 
         # Empty or unset HUNTARR_STORAGE_FSTYPE disables fstype checking.
-        storage_fstype: str | None = (
-            (env_get("HUNTARR_STORAGE_FSTYPE") or "").strip() or None
-        )
+        storage_fstype = _env_str("HUNTARR_STORAGE_FSTYPE", "") or None
 
         music_root = Path(_env_str("HUNTARR_MUSIC_ROOT", "/music"))
-        if env_present("HUNTARR_QUARANTINE_DIR"):
-            q_raw = (env_get("HUNTARR_QUARANTINE_DIR") or "").strip()
-            quarantine_enabled = bool(q_raw)
-            quarantine_dir = Path(q_raw) if q_raw else Path("/quarantine")
-        else:
-            quarantine_dir = Path("/quarantine")
-            quarantine_enabled = quarantine_dir.exists()
+        quarantine_dir, quarantine_enabled = quarantine
 
-        beets_music_root = (
-            _env_str("HUNTARR_BEETS_MUSIC_ROOT", str(music_root)).rstrip("/") or "/"
-        )
-        beets_quarantine_root = (
-            _env_str("HUNTARR_BEETS_QUARANTINE_ROOT", str(quarantine_dir)).rstrip("/")
-            or "/"
-        )
         raw_cli = _env_str("BEETS_CLI", "")
+        beets_cli = cls.beets_cli
         if raw_cli:
             try:
-                beets_cli = tuple(shlex.split(raw_cli)) or ("beet",)
-            except ValueError:
-                beets_cli = ("beet",)
-        else:
-            beets_cli = ("beet",)
+                beets_cli = tuple(shlex.split(raw_cli)) or cls.beets_cli
+            except ValueError as exc:
+                _rejected("BEETS_CLI", raw_cli, str(exc), cls.beets_cli)
         raw_sched = _env_str("HUNTARR_SCHEDULE_FILE", "")
         schedule_file = Path(raw_sched) if raw_sched else None
 
         dl_max_bundle_default = int(
-            _env_float("HUNTARR_DL_MAX_GB", 30.0, 0.1, 500.0) * (1 << 30)
+            _env_float("HUNTARR_DL_MAX_GB", cls.dl_max_bundle_bytes / (1 << 30), 0.1, 500.0)
+            * (1 << 30)
         )
         dl_max_bundle_bytes = _env_int(
             "HUNTARR_DL_MAX_BUNDLE_BYTES",
@@ -572,7 +592,8 @@ class HuntarrConfig:
             500 * (1 << 30),
         )
         dl_keep_default = int(
-            _env_float("HUNTARR_DL_KEEP_GB", 60.0, 0.1, 2000.0) * (1 << 30)
+            _env_float("HUNTARR_DL_KEEP_GB", cls.dl_keep_bytes / (1 << 30), 0.1, 2000.0)
+            * (1 << 30)
         )
         dl_keep_bytes = _env_int(
             "HUNTARR_DL_KEEP_BYTES",
@@ -581,7 +602,7 @@ class HuntarrConfig:
             2000 * (1 << 30),
         )
         dl_ttl_default = int(
-            _env_float("HUNTARR_DL_TTL_HOURS", 24.0, 0.1, 720.0) * 3600
+            _env_float("HUNTARR_DL_TTL_HOURS", cls.dl_ttl_seconds / 3600, 0.1, 720.0) * 3600
         )
         dl_ttl_seconds = _env_int(
             "HUNTARR_DL_TTL_SECONDS",
@@ -599,23 +620,17 @@ class HuntarrConfig:
             slskd_url=_env_str("SLSKD_URL", "http://slskd:5030").rstrip("/"),
             slskd_api_key=_env_str("SLSKD_API_KEY", ""),
             search_timeout=_env_int("HUNTARR_SEARCH_TIMEOUT", 45, 10, 300),
-            max_grabs_per_pass=ovi(
-                "max_grabs_per_pass",
-                _env_int("HUNTARR_MAX_GRABS_PER_PASS", 4, 1, 50),
-            ),
+            max_grabs_per_pass=tunable_int("max_grabs_per_pass", "HUNTARR_MAX_GRABS_PER_PASS", 4),
             min_candidate_ratio=_env_float("HUNTARR_MIN_CANDIDATE_RATIO", 0.8, 0.1, 1.0),
             max_candidate_ratio=_env_float("HUNTARR_MAX_CANDIDATE_RATIO", 2.5, 1.0, 10.0),
             prefer_lossless=ovb(
                 "prefer_lossless",
                 _env_bool("HUNTARR_PREFER_LOSSLESS", True),
             ),
-            min_bitrate=ovi("min_bitrate", _env_int("HUNTARR_MIN_BITRATE", 192, 0, 1500)),
+            min_bitrate=tunable_int("min_bitrate", "HUNTARR_MIN_BITRATE", 192),
             owned_coverage=_env_float("HUNTARR_OWNED_COVERAGE", 0.8, 0.1, 1.0),
-            max_attempts=ovi("max_attempts", _env_int("HUNTARR_MAX_ATTEMPTS", 3, 1, 10)),
-            search_miss_cap=ovi(
-                "search_miss_cap",
-                _env_int("HUNTARR_SEARCH_MISS_CAP", 8, 1, 100),
-            ),
+            max_attempts=tunable_int("max_attempts", "HUNTARR_MAX_ATTEMPTS", 3),
+            search_miss_cap=tunable_int("search_miss_cap", "HUNTARR_SEARCH_MISS_CAP", 8),
             peer_ban_strikes=_env_int("HUNTARR_PEER_BAN_STRIKES", 3, 1, 20),
             drop_window_hours=_env_int("HUNTARR_DROP_WINDOW_HOURS", 48, 0, 336),
             backoff_seconds=_env_int_tuple(
@@ -639,7 +654,7 @@ class HuntarrConfig:
             ui_port=_env_int("HUNTARR_UI_PORT", 8080, 0, 65535),
             ui_token=_env_str("HUNTARR_UI_TOKEN", ""),
             apply=_resolve_apply(state_dir),
-            interval=ovi("interval", _env_int("HUNTARR_INTERVAL", 1800, 300, 86_400)),
+            interval=tunable_int("interval", "HUNTARR_INTERVAL", 1800),
             beets_db=Path(_env_str("HUNTARR_BEETS_DB", "/beets/musiclibrary.db")),
             navidrome_db=Path(_env_str("HUNTARR_NAVIDROME_DB", "/navidrome/navidrome.db")),
             audiomuse_url=_env_str("AUDIOMUSE_URL", "http://audiomuse:8000").rstrip("/"),
@@ -650,9 +665,8 @@ class HuntarrConfig:
                 "prowlarr_fallback",
                 _env_bool("HUNTARR_PROWLARR_FALLBACK", True),
             ),
-            prowlarr_after_misses=ovi(
-                "prowlarr_after_misses",
-                _env_int("HUNTARR_PROWLARR_AFTER_MISSES", 2, 1, 20),
+            prowlarr_after_misses=tunable_int(
+                "prowlarr_after_misses", "HUNTARR_PROWLARR_AFTER_MISSES", 2
             ),
             quarantine_dir=quarantine_dir,
             state_dir=state_dir,
@@ -671,58 +685,71 @@ class HuntarrConfig:
                 _env_str("HUNTARR_BEETS_AUTOMATION", "/beets-automation")
             ),
             music_root=music_root,
-            spotify_proxy=_env_str("SPOTIFY_PROXY", ""),
+            spotify_proxy=_env_str("SPOTIFY_PROXY", cls.spotify_proxy),
             storage_fstype=storage_fstype,
             trusted_proxies=_env_csv("HUNTARR_TRUSTED_PROXIES", _DEFAULT_TRUSTED_PROXIES),
-            app_name=_env_str("HUNTARR_APP_NAME", "Huntarr"),
-            user_agent_contact=_env_str("HUNTARR_USER_AGENT_CONTACT", ""),
+            app_name=_env_str("HUNTARR_APP_NAME", cls.app_name),
+            user_agent_contact=_env_str("HUNTARR_USER_AGENT_CONTACT", cls.user_agent_contact),
             miss_retry_seconds=_env_int(
-                "HUNTARR_MISS_RETRY_SECONDS", 259_200, 60, 30 * 86_400
+                "HUNTARR_MISS_RETRY_SECONDS", cls.miss_retry_seconds, 60, 30 * 86_400
             ),
             dl_max_bundle_bytes=dl_max_bundle_bytes,
             dl_keep_bytes=dl_keep_bytes,
             dl_ttl_seconds=dl_ttl_seconds,
-            dl_max_files=_env_int("HUNTARR_DL_MAX_FILES", 20_000, 100, 200_000),
+            dl_max_files=_env_int("HUNTARR_DL_MAX_FILES", cls.dl_max_files, 100, 200_000),
             quarantine_enabled=quarantine_enabled,
-            beets_music_root=beets_music_root,
-            beets_quarantine_root=beets_quarantine_root,
-            beets_python=_env_str("BEETS_PYTHON", "python3"),
+            beets_music_root=_env_str("HUNTARR_BEETS_MUSIC_ROOT", cls.beets_music_root),
+            beets_quarantine_root=_env_str(
+                "HUNTARR_BEETS_QUARANTINE_ROOT", cls.beets_quarantine_root
+            ),
+            beets_python=_env_str("BEETS_PYTHON", cls.beets_python),
             beets_cli=beets_cli,
             beets_automation_container_dir=(
                 _env_str(
-                    "HUNTARR_BEETS_AUTOMATION_CONTAINER_DIR", "/config/automation"
+                    "HUNTARR_BEETS_AUTOMATION_CONTAINER_DIR", cls.beets_automation_container_dir
                 ).rstrip("/")
-                or "/config/automation"
+                or cls.beets_automation_container_dir
             ),
-            huntarr_container=_env_str("HUNTARR_CONTAINER", "huntarr"),
-            slskd_container=_env_str("SLSKD_CONTAINER", "slskd"),
-            navidrome_container=_env_str("NAVIDROME_CONTAINER", "navidrome"),
-            prowlarr_container=_env_str("PROWLARR_CONTAINER", "prowlarr"),
-            services=_env_csv("HUNTARR_SERVICES", ()),
+            huntarr_container=_env_str("HUNTARR_CONTAINER", cls.huntarr_container),
+            slskd_container=_env_str("SLSKD_CONTAINER", cls.slskd_container),
+            navidrome_container=_env_str("NAVIDROME_CONTAINER", cls.navidrome_container),
+            prowlarr_container=_env_str("PROWLARR_CONTAINER", cls.prowlarr_container),
+            services=_env_csv("HUNTARR_SERVICES", cls.services),
             schedule_file=schedule_file,
             ytmusic_fallback=ovb(
                 "ytmusic_fallback",
-                _env_bool("HUNTARR_YTMUSIC_FALLBACK", False),
+                _env_bool("HUNTARR_YTMUSIC_FALLBACK", cls.ytmusic_fallback),
             ),
-            ytmusic_after_misses=ovi(
-                "ytmusic_after_misses",
-                _env_int("HUNTARR_YTMUSIC_AFTER_MISSES", 6, 1, 20),
+            ytmusic_after_misses=tunable_int(
+                "ytmusic_after_misses", "HUNTARR_YTMUSIC_AFTER_MISSES", cls.ytmusic_after_misses
             ),
-            ytmusic_max_per_pass=ovi(
-                "ytmusic_max_per_pass",
-                _env_int("HUNTARR_YTMUSIC_MAX_PER_PASS", 2, 1, 10),
+            ytmusic_max_per_pass=tunable_int(
+                "ytmusic_max_per_pass", "HUNTARR_YTMUSIC_MAX_PER_PASS", cls.ytmusic_max_per_pass
             ),
             ytmusic_drop_dir=(
                 Path(_env_str("HUNTARR_YTMUSIC_DROP_DIR", ""))
                 if _env_str("HUNTARR_YTMUSIC_DROP_DIR", "")
                 else None
             ),
-            ytmusic_proxy=_env_str("HUNTARR_YTMUSIC_PROXY", ""),
+            ytmusic_proxy=_env_str("HUNTARR_YTMUSIC_PROXY", cls.ytmusic_proxy),
             ytmusic_sleep_seconds=_env_float(
-                "HUNTARR_YTMUSIC_SLEEP_SECONDS", 2.0, 0.0, 30.0
+                "HUNTARR_YTMUSIC_SLEEP_SECONDS", cls.ytmusic_sleep_seconds, 0.0, 30.0
             ),
-            ytmusic_cookies_file=state_dir / "yt_cookies.txt",
         )
+
+    @property
+    def effective_beets_music_root(self) -> str:
+        """Where the beets container sees ``music_root`` (beets' library paths start here)."""
+        return _beets_side(self.beets_music_root, self.music_root)
+
+    @property
+    def effective_beets_quarantine_root(self) -> str:
+        """Where the beets container sees ``quarantine_dir``."""
+        return _beets_side(self.beets_quarantine_root, self.quarantine_dir)
+
+    @property
+    def ytmusic_cookies_file(self) -> Path:
+        return self.state_dir / "yt_cookies.txt"
 
     @property
     def beets_console_available(self) -> bool:
@@ -758,13 +785,18 @@ class HuntarrConfig:
         return self.ytmusic_drop_dir is not None and self.ytmusic_drop_dir.is_dir()
 
 
+def _beets_side(beets_root: str, huntarr_side: Path) -> str:
+    return (beets_root.strip() or str(huntarr_side)).rstrip("/") or "/"
+
+
 __all__ = [
+    "FALSE_WORDS",
     "HuntarrConfig",
+    "TRUE_WORDS",
     "beets_automation_dir_str",
     "beets_exec_user_str",
     "beets_job_script",
     "beets_python_bin",
-    "beets_quarantine_root_str",
     "clear_config_cache",
     "delete_spotify_token",
     "parse_tunable",

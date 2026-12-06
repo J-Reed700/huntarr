@@ -33,11 +33,13 @@ from huntarr import (
 from huntarr.web import common, start_ui
 from huntarr.web.routes import beets as beets_routes
 from huntarr.web.routes import library as library_routes
+from tests.support.mountinfo import ROOT_ONLY_MOUNTINFO, hermetic_from_env
 
 
 def _cfg(**overrides) -> config.HuntarrConfig:
     with mock.patch.dict(os.environ, {}, clear=True):
         base = config.HuntarrConfig.from_env()
+    overrides.setdefault("mountinfo", ROOT_ONLY_MOUNTINFO)
     if "state_dir" in overrides and "state_db" not in overrides:
         overrides["state_db"] = Path(overrides["state_dir"]) / "huntarr.db"
     return dataclasses.replace(base, **overrides)
@@ -523,6 +525,9 @@ class WebSecurityAndRoutesRegressions(unittest.TestCase):
             clear=False,
         )
         self._env_patch.start()
+        hermetic = hermetic_from_env()
+        hermetic.start()
+        self.addCleanup(hermetic.stop)
         self._reset_caches()
 
         self.cfg = config.HuntarrConfig.from_env()
