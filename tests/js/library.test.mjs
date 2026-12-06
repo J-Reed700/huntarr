@@ -146,3 +146,41 @@ test("R2-6: a batch sent one request at a time words the pass by its worst answe
   assert.equal(t.textContent, "Saved, but no pass could be queued — see the logs", "R2-6: one request of the batch could not queue its pass");
   assert.ok(t.classList.contains("warn"));
 });
+
+// Confirms an undo from `undo`, lets its job finish, and counts the genre/type
+// facet fetches while it runs and after it is done.
+async function facetFetchesAroundUndo(undo) {
+  const result = deferred();
+  b.route("/api/library/job_result", () => result.promise);
+  b.route("/api/jobs/tail", (url) => ({ job: { id: url.searchParams.get("id"), title: "undo", status: "running", argv: [] }, text: "", progress: {} }));
+  b.route("/api/library/removal/undo", () => ({ ok: true, job: { id: "u1" } }));
+  const facets = await b.import("_filters.js");
+  await facets.genreOptions();
+  const fetches = () => b.calls("/api/library/genres").length, since = b.requests.length;
+  undo.click();
+  b.button("Undo", await until(() => b.$("#modal-host .modal"), { what: "the undo confirm" })).click();
+  await until(() => b.calls("/api/library/removal/undo", since).length, { what: "the undo" });
+  await tick(10);
+  await facets.genreOptions();                   // a view drawn while the undo runs
+  const during = fetches();
+  result.resolve({ job: { status: "done", exit_code: 0 }, result: null });
+  await tick(20);
+  await facets.genreOptions();
+  b.overlay.closeAllOverlays();
+  return { during, after: fetches() };
+}
+
+test("R2-5: undoing a removal from the removals list refreshes the facets once the undo is done", async () => {
+  b.route("/api/library/removals", () => ({ removals: [REMOVAL] }));
+  await b.navigate("#/library?tab=removed&r25=1", () => b.button("Undo", b.$("#view")));
+  const n = await facetFetchesAroundUndo(b.button("Undo", b.$("#view")));
+  assert.equal(n.after, n.during + 1, "R2-5: the restored albums must count in the genre/type facets once the undo is done");
+});
+
+test("R2-5: undoing a removal from its drawer refreshes the facets once the undo is done, not when it starts", async () => {
+  b.route("/api/library/removal", () => REMOVAL);
+  const { openRemoval } = await b.import("_library_drawers.js");
+  openRemoval("r1");
+  const n = await facetFetchesAroundUndo(await until(() => b.button("Undo removal"), { what: "the removal drawer" }));
+  assert.equal(n.after, n.during + 1, "R2-5: facets read while the undo ran were kept after it, without the restored albums");
+});

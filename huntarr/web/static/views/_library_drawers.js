@@ -1,7 +1,6 @@
 /* Library drawers & guarded dialogs: album, track, modify tags, remove, block, removal manifest. */
-import { api, h, mount, fmt, toast, busy, action, drawer, modal, confirm, cover, artUrl, libArtUrl, navigate, link, refreshStatusSoon, store, can, loadError, sessionScope, passToast } from "../app.js";
-import { invalidateFacetCache } from "./_filters.js";
-import { statusBadge, covBar, qualityBadge, queueDownload, waitForJob } from "./_primitives.js";
+import { api, h, mount, fmt, toast, busy, action, drawer, modal, confirm, cover, artUrl, libArtUrl, navigate, link, refreshStatusSoon, store, can, loadError, passToast } from "../app.js";
+import { statusBadge, covBar, qualityBadge, queueDownload, libraryJobDone, runBeetAction } from "./_primitives.js";
 import { openJob } from "./_jobs_drawer.js";
 import { wantBadge } from "./_want_drawer.js";
 
@@ -11,7 +10,7 @@ export async function openAlbum(albumId) {
   const d = drawer({ title: "Album", wide: true, body: h("div", { class: "skel" }, h("div"), h("div"), h("div")) });
   let a;
   const load = async () => { a = await api(`/api/library/album?id=${encodeURIComponent(albumId)}`); if (d.scope.alive()) render(); };
-  const beet = async (btn, act, extra = {}) => { const r = await busy(btn, api("/api/library/beet", { action: act, album_id: albumId, ...extra })); if (r.ok) { toast(`${act} started`, "ok"); openJob(r.job.id); } else toast(r.error, "bad"); };
+  const beet = async (btn, act, extra = {}) => { const r = await busy(btn, runBeetAction({ action: act, album_id: albumId, ...extra })); if (r.ok) { toast(`${act} started`, "ok"); openJob(r.job.id); } else toast(r.error, "bad"); };
   const op = can("operator");
   const render = () => {
     d.setTitle(`${a.artist} — ${a.album}`);
@@ -82,8 +81,8 @@ export function openTrack(itemId) {
     mount(d.body,
       h("div", { class: "row mb" },
         op ? h("button", { class: "btn sm primary", onClick: () => modifyDialog({ scope: d.scope, itemIds: [itemId], current: { title: t.title, artist: t.artist, genre: t.genre, track: t.track, bpm: t.bpm }, after: load }) }, "Edit tags…") : null,
-        op ? h("button", { class: "btn sm", onClick: action(null, async () => { const r = await api("/api/library/beet", { action: "write", item_id: itemId }); if (r.ok) openJob(r.job.id); else toast(r.error, "bad"); }) }, "Write") : null,
-        op ? h("button", { class: "btn sm", onClick: action(null, async () => { const r = await api("/api/library/beet", { action: "fingerprint", item_id: itemId }); if (r.ok) openJob(r.job.id); else toast(r.error, "bad"); }) }, "Fingerprint") : null,
+        op ? h("button", { class: "btn sm", onClick: action(null, async () => { const r = await runBeetAction({ action: "write", item_id: itemId }); if (r.ok) openJob(r.job.id); else toast(r.error, "bad"); }) }, "Write") : null,
+        op ? h("button", { class: "btn sm", onClick: action(null, async () => { const r = await runBeetAction({ action: "fingerprint", item_id: itemId }); if (r.ok) openJob(r.job.id); else toast(r.error, "bad"); }) }, "Fingerprint") : null,
         h("a", { class: "btn sm", href: `/api/dl/track?id=${encodeURIComponent(itemId)}`, download: "" }, "Download"),
         h("button", { class: "btn sm ghost", onClick: () => d.close().then(() => openAlbum(t.album_id)) }, "Album"),
         op ? h("button", { class: "btn sm danger ml-auto", onClick: () => removeDialog({ scope: d.scope, itemIds: [itemId], title: `${t.artist} — ${t.title}`, after: () => d.close() }) }, "Remove…") : null),
@@ -125,7 +124,7 @@ export function modifyDialog({ scope, albumId = null, itemIds = null, query = ""
     if (!r.ok) throw new Error(r.error);
     toast(apply ? "modify running — check the job log" : "dry-run started — review the log, then Run for real", apply ? "ok" : "");
     // the outcome outlives this modal and the sheet it came from; only `after` belongs to the caller
-    if (apply) waitForJob(sessionScope(), r.job.id).then((res) => { if (!res) return; invalidateFacetCache(); if (after && scope.alive()) after(r, res); });
+    if (apply) libraryJobDone(r.job.id).then((res) => { if (res && after && scope.alive()) after(r, res); });
     return r.job.id;
   };
   // The job drawer opens once this modal is gone, so it lands on top with its own history entry.
@@ -159,11 +158,10 @@ export function removeDialog({ scope, artists = [], albumIds = [], itemIds = [],
       toast(`Removal started${side.wants_parked ? ` · ${side.wants_parked} wants parked until it finishes` : ""}`, "ok");
       refreshStatusSoon(); openJob(r.job.id);
       // the outcome outlives this modal and the sheet it came from; only `after` belongs to the caller
-      waitForJob(sessionScope(), r.job.id).then((res) => {
+      libraryJobDone(r.job.id).then((res) => {
         if (!res) return;
         const j = res.job || {}, out = res.result || {};
         const good = out.ok === true || j.exit_code === 0 || j.status === "ok" || j.status === "done";
-        invalidateFacetCache();
         toast(good ? `Removal finished · ${fmt.num(out.moved ?? 0)} files → quarantine · ${fmt.num(out.albums_removed ?? 0)} albums${out.errors ? ` · ${out.errors} errors` : ""}` : `Removal ended: ${j.status || "unknown"} — check the job log`, good && !out.errors ? "ok" : "warn", 7000);
         refreshStatusSoon();
         if (after && scope.alive()) after(r, res);
@@ -230,6 +228,14 @@ export function confirmUndoRemoval(tracks) {
   return confirm({ title: "Undo this removal?", body: `Moves ${fmt.num(tracks)} files back to their original paths (never overwriting) and re-inserts the exact beets rows. The import blocklist is not changed: if you blocked the artist, unblock it on the Blocklist page.`, ok: "Undo" });
 }
 
+// Starts undoing a removal and resolves its job id.
+export async function undoRemoval(id) {
+  const j = await api("/api/library/removal/undo", { id }); if (!j.ok) throw new Error(j.error);
+  libraryJobDone(j.job.id);
+  toast("Undo started", "ok");
+  return j.job.id;
+}
+
 export async function openRemoval(id) {
   const d = drawer({ title: "Removal", wide: true, body: h("div", { class: "skel" }, h("div"), h("div")) });
   let r;
@@ -239,9 +245,8 @@ export async function openRemoval(id) {
   const op = can("operator");
   const undoBtn = r.undone_ts || !op ? null : h("button", { class: "btn sm primary", onClick: action(null, async () => {
     if (!(await confirmUndoRemoval(r.tracks))) return;
-    const j = await api("/api/library/removal/undo", { id: r.id }); if (!j.ok) throw new Error(j.error);
-    invalidateFacetCache();
-    toast("Undo started", "ok"); d.close().then(() => openJob(j.job.id));
+    const job = await undoRemoval(r.id);
+    d.close().then(() => openJob(job));
   }) }, "Undo removal");
   mount(d.body,
     h("div", { class: "row mb" }, r.undone_ts ? h("span", { class: "badge ok" }, `undone ${fmt.datetime(r.undone_ts)}`) : h("span", { class: "badge bad" }, "in quarantine"), r.errors ? h("span", { class: "badge warn" }, `${r.errors} errors`) : null, h("span", { class: "muted small" }, `${fmt.datetime(r.ts)} · by ${r.requested_by || "?"}${r.reason ? ` · ${r.reason}` : ""}`), h("span", { class: "ml-auto" }), undoBtn),
