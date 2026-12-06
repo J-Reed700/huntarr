@@ -166,7 +166,7 @@ class ShutdownSummaryTests(unittest.TestCase):
     def test_a_store_that_will_not_open_is_logged_and_survived(self) -> None:
         """A-04: the summary is best-effort like any audit row: a store that
         will not open costs a logged error naming the counts, not the stop."""
-        self.refusals.add("cross-origin refused", time.monotonic())
+        self.refusals.count("cross-origin refused", time.monotonic())
         locked = sqlite3.OperationalError("database is locked")
         with (
             mock.patch.object(audit, "open_huntarr_db", side_effect=locked),
@@ -179,7 +179,7 @@ class ShutdownSummaryTests(unittest.TestCase):
         """R2 accepted risk 2: the stop waits at most 3 s for a locked store,
         inside Docker's 10 s stop grace, so the summary cannot get the
         process killed mid-shutdown."""
-        self.refusals.add("cross-origin refused", time.monotonic())
+        self.refusals.count("cross-origin refused", time.monotonic())
         with mock.patch.object(audit, "open_huntarr_db", wraps=open_huntarr_db) as store:
             audit.write_refusal_tally(self.db_path, self.refusals)
         self.assertLessEqual(
@@ -194,7 +194,7 @@ class ShutdownSummaryTests(unittest.TestCase):
         self.addCleanup(holder.close)
         holder.execute("BEGIN IMMEDIATE")
         self.addCleanup(holder.rollback)
-        self.refusals.add("cross-origin refused", time.monotonic())
+        self.refusals.count("cross-origin refused", time.monotonic())
         with (
             mock.patch.object(audit, "_SHUTDOWN_WAIT_S", 0.1),
             self.assertLogs("huntarr.audit", "ERROR") as logs,
@@ -355,7 +355,7 @@ class RefusalTallyBoundTests(unittest.TestCase):
         tally = audit.RefusalTally()
         viewer = Principal(3, "view1", "view1", "viewer", "cookie", "", False)
         for i in range(5000):
-            tally.add(f"GET /api/art/{i} needs admin", 0.0, viewer)
+            tally.count(f"GET /api/art/{i} needs admin", 0.0, viewer)
         closed = tally.take_closed(float("inf"))
         self.assertIsNotNone(closed)
         [(user, role, detail)] = closed[1]
@@ -371,7 +371,7 @@ class RefusalTallyBoundTests(unittest.TestCase):
         viewer = Principal(3, "view1", "view1", "viewer", "cookie", "", False)
         for i in range(audit._MAX_USER_REASONS):
             for _ in range(i + 1):
-                tally.add(f"GET /api/{'x' * 40}/{i:02d} needs admin", 0.0, viewer)
+                tally.count(f"GET /api/{'x' * 40}/{i:02d} needs admin", 0.0, viewer)
         [(_user, _role, detail)] = tally.take_closed(float("inf"))[1]
         self.assertLessEqual(len(detail), audit._DETAIL_MAX)
         *entries, last = detail.split(", ")

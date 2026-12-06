@@ -78,26 +78,37 @@ class RefusalTally:
         self._since = 0  # its wall-clock start, for the summary rows
         self._counts: dict[tuple[str, str], dict[str, int]] = {}  # (user, role) → reason → n
 
-    def add(self, reason: str, now: float, user: Actor | None = None) -> None:
+    def count(
+        self, reason: str, now: float, user: Actor | None = None
+    ) -> tuple[int, list[tuple[str, str, str]]] | None:
+        """Count a refusal at *now* and, in the same step, close the window it
+        ends: that window (as ``take_closed``) if it had run its course, the
+        refusal then opening the next; else None."""
         with self._lock:
+            closed = self._take_closed(now)
             if self._opened is None:
                 self._opened, self._since = now, int(time.time())
             counts = self._counts.setdefault((user.username, user.role) if user else ("system", ""), {})
             if user and reason not in counts and len(counts) >= _MAX_USER_REASONS:
                 reason = "other"
             counts[reason] = counts.get(reason, 0) + 1
+            return closed
 
     def take_closed(self, now: float) -> tuple[int, list[tuple[str, str, str]]] | None:
         """``(window start, [(user, role, "reason=count, …"), …])`` of a
         window that has run its course, which is then forgotten; None while
         it is still open."""
         with self._lock:
-            if self._opened is None or now - self._opened < _REFUSAL_WINDOW_S:
-                return None
-            rows = [(user, role, _summary(counts)) for (user, role), counts in sorted(self._counts.items())]
-            since = self._since
-            self._opened, self._counts = None, {}
-            return since, rows
+            return self._take_closed(now)
+
+    def _take_closed(self, now: float) -> tuple[int, list[tuple[str, str, str]]] | None:
+        """``take_closed``, with the lock held."""
+        if self._opened is None or now - self._opened < _REFUSAL_WINDOW_S:
+            return None
+        rows = [(user, role, _summary(counts)) for (user, role), counts in sorted(self._counts.items())]
+        since = self._since
+        self._opened, self._counts = None, {}
+        return since, rows
 
 
 def _summary(counts: dict[str, int]) -> str:
@@ -296,9 +307,7 @@ def note_refusal(
     """Count a refusal that gets no row of its own (see ``RefusalTally``), under
     *user* if signed in. It is counted in memory: the store is opened only to
     write a window that has run its course, so a flood costs no database work."""
-    now = time.monotonic()
-    closed = refusals.take_closed(now)
-    refusals.add(reason, now, user)
+    closed = refusals.count(reason, time.monotonic(), user)
     if closed is not None:
         _write_window(db_path, refusals, closed)
 
