@@ -21,6 +21,7 @@ from huntarr.web.context import Ctx
 from huntarr.web.routes import artists as artists_routes
 from huntarr.web.routes import automation as automation_routes
 from huntarr.web.routes import spotify as spotify_routes
+from huntarr.web.routes import wants as wants_routes
 
 _BASE_SCHEMA = (Path(__file__).with_name("base_f3384de_schema.sql")).read_text(encoding="utf-8")
 
@@ -127,8 +128,8 @@ class LegacySourceBackfillTest(unittest.TestCase):
         config.clear_config_cache()
         self._tmp.cleanup()
 
-    def _post(self, handler, body: dict) -> dict:
-        return json.loads(handler(Ctx(mock.Mock(), self.cfg, "POST", "/", {}, body)).body)
+    def _post(self, handler, body: dict, cfg: config.HuntarrConfig | None = None) -> dict:
+        return json.loads(handler(Ctx(mock.Mock(), cfg or self.cfg, "POST", "/", {}, body)).body)
 
     def _toggle_hunt(self, pid: str, value: bool) -> None:
         self._post(spotify_routes.playlist_toggle, {"id": pid, "field": "hunt", "value": value})
@@ -153,6 +154,31 @@ class LegacySourceBackfillTest(unittest.TestCase):
         st = HuntarrState(path)
         self.addCleanup(st.close)
         return st
+
+    def _legacy_by_name(self, name: str, *wants: tuple[str, str, str]) -> HuntarrState:
+        """Another legacy DB holding wants asked for by name, each (old key, artist, album),
+        made in the order given; upgraded."""
+        def sql(text: str) -> str:
+            return "'" + text.replace("'", "''") + "'"
+
+        return self._open_legacy(
+            "INSERT INTO wants (spotify_album_id, artist, album, source, created_ts, updated_ts) VALUES "
+            + ", ".join(f"({sql(key)}, {sql(artist)}, {sql(album)}, 'manual', 1, 1)" for key, artist, album in wants)
+            + ";",
+            name=name,
+        )
+
+    @staticmethod
+    def _ask(st: HuntarrState, artist: str, album: str) -> tuple[bool, str]:
+        """Ask for an album by name, as ``huntarr add`` does: whether that queued it (a new
+        want, or a dropped one revived), and the title of the want the name reaches."""
+        key = domain.manual_key(artist, album)
+        new = st.upsert_want(key, artist, album, 0, None, "manual", resurrect=True)
+        return new, st.want_by_key(key).album
+
+    @staticmethod
+    def _titled(st: HuntarrState, album: str) -> int:
+        return st._conn.execute("SELECT id FROM wants WHERE album = ?", (album,)).fetchone()[0]
 
     def test_legacy_playlist_labels_become_playlist_links(self) -> None:
         """ACQ-3: backfilled wants follow playlists by id, including hunted playlists the
@@ -340,14 +366,15 @@ class LegacySourceBackfillTest(unittest.TestCase):
                     self.assertEqual(st.want_by_key(key).album, album)
 
     def test_legacy_titles_sharing_one_new_key_both_survive(self) -> None:
-        """ACQ-3 (R3-2, K1): "Rock & Roll" and "Rock and Roll" had two keys in the old
-        release and share one now; the upgrade opens the DB and keeps both wants, one
-        under the new key and the other under its old one."""
+        """ACQ-3 (R3-2, K1, R4-1): "Rock & Roll" and "Rock and Roll" had two keys in the old
+        release and share one now; the upgrade opens the DB and keeps both wants. The one
+        already holding the shared key keeps it; the other is still listed and handled by
+        id, but no name reaches it: not its title, nor the title its old key now means."""
         try:
-            st = self._open_legacy(
-                "INSERT INTO wants (spotify_album_id, artist, album, source, created_ts, updated_ts) VALUES"
-                " ('manual:band r:rock roll', 'Band R', 'Rock & Roll', 'manual', 1, 1),"
-                " ('manual:band r:rock and roll', 'Band R', 'Rock and Roll', 'manual', 1, 1);"
+            st = self._legacy_by_name(
+                "shared.db",
+                ("manual:band r:rock roll", "Band R", "Rock & Roll"),
+                ("manual:band r:rock and roll", "Band R", "Rock and Roll"),
             )
         except sqlite3.IntegrityError as exc:
             self.fail(f"R3-2/K1: the upgrade could not open a DB whose titles share a new key: {exc}")
@@ -357,6 +384,65 @@ class LegacySourceBackfillTest(unittest.TestCase):
         }
         self.assertEqual(set(keys), {"Rock & Roll", "Rock and Roll"}, "R3-2/K1: the upgrade lost a want")
         self.assertEqual(len(set(keys.values())), 2)
+        dup = self._titled(st, "Rock & Roll")
+        cfg = dataclasses.replace(self.cfg, state_db=self.state_dir / "shared.db")
+        listed = json.loads(wants_routes.wants(Ctx(mock.Mock(), cfg, "GET", "/", {}, {})).body)["wants"]
+        self.assertIn(dup, [w["id"] for w in listed], "R4-1: the duplicate is not listed")
+        self.assertEqual(self._post(wants_routes.drop, {"id": dup}, cfg), {"dropped": 1})
+        self.assertEqual(self._ask(st, "Band R", "Rock & Roll"), (False, "Rock and Roll"))
+        self.assertEqual(self._ask(st, "Band R", "Rock Roll"), (True, "Rock Roll"),
+                         "R4-1: the duplicate's old key answered for another title")
+        spelled = keys["Rock & Roll"].rsplit(":", 1)[1]  # its key's title part, as typed
+        self.assertNotEqual(self._ask(st, "Band R", spelled)[1], "Rock & Roll", "R4-1: a title reached the duplicate")
+        self.assertEqual(st.get_want(dup).status, "skipped", "R4-1: asking by name brought back the dropped duplicate")
+        self.assertEqual(self._post(wants_routes.retry, {"id": dup}, cfg), {"retried": 1})
+        self.assertEqual(st.get_want(dup).status, "wanted")
+
+    def test_a_title_behind_two_spellings_of_one_edition_is_keyed_by_its_title(self) -> None:
+        """ACQ-3 (R4-1): "Dont Stop (Deluxe)" and "Dont Stop Deluxe" share one new key, and
+        the old key of the one that does not keep it is "Don't Stop"'s new key. Whichever
+        order they were made in, asking for "Don't Stop" finds it, never the dropped
+        edition."""
+        wants = (
+            ("manual:band d:don t stop", "Band D", "Don't Stop"),
+            ("manual:band d:dont stop", "Band D", "Dont Stop (Deluxe)"),
+            ("manual:band d:dont stop deluxe", "Band D", "Dont Stop Deluxe"),
+        )
+        for order, made in (("ascending", wants), ("descending", wants[::-1])):
+            with self.subTest(order):
+                st = self._legacy_by_name(f"s5-{order}.db", *made)
+                deluxe = self._titled(st, "Dont Stop (Deluxe)")
+                st.set_status(deluxe, "skipped", "dropped via ui", from_statuses=domain.OPEN_STATUSES)
+                self.assertEqual(self._ask(st, "Band D", "Don't Stop"), (False, "Don't Stop"),
+                                 "R4-1: a title stuck behind a duplicate answered for another")
+                self.assertEqual(self._ask(st, "Band D", "Dont Stop Deluxe"), (False, "Dont Stop Deluxe"))
+                self.assertEqual(st.get_want(deluxe).status, "skipped", "R4-1: asking by name brought back a dropped edition")
+
+    def test_a_chain_of_three_titles_is_keyed_by_its_titles(self) -> None:
+        """ACQ-3 (R4-1): each of three wants holds, as its old key, the new key of the next;
+        whichever order they were made in, each is keyed by its own title."""
+        wants = (
+            ("manual:band c:rock roll", "Band C", "Rock & Roll"),
+            ("manual:band c:rock and roll", "Band C", "Rock and Roll (Deluxe)"),
+            ("manual:band c:rock and roll deluxe", "Band C", "Rock and Roll Deluxe (Remastered)"),
+        )
+        for order, made in (("ascending", wants), ("descending", wants[::-1])):
+            st = self._legacy_by_name(f"chain-{order}.db", *made)
+            for _, artist, album in wants:
+                with self.subTest(order=order, album=album):
+                    self.assertEqual(self._ask(st, artist, album), (False, album), "R4-1: a chained title answered for another")
+
+    def test_two_wants_holding_each_others_new_keys_are_keyed_by_their_titles(self) -> None:
+        """ACQ-3 (R4-1): a cycle, made by hand (the old release's keys cannot make one):
+        each want holds the other's new key. Each is keyed by its own title."""
+        st = self._legacy_by_name(
+            "cycle.db",
+            ("manual:band c:rock and roll deluxe", "Band C", "Rock & Roll"),
+            ("manual:band c:rock and roll", "Band C", "Rock and Roll (Deluxe)"),
+        )
+        for album in ("Rock & Roll", "Rock and Roll (Deluxe)"):
+            with self.subTest(album):
+                self.assertEqual(self._ask(st, "Band C", album), (False, album), "R4-1: a title in a cycle answered for another")
 
     def test_backfill_keeps_explicit_skips(self) -> None:
         """ACQ-3: a legacy user drop or blocklist skip does not return with its playlist."""
