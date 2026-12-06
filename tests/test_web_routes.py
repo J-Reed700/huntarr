@@ -608,8 +608,8 @@ class WebRoutesTest(unittest.TestCase):
             "too_many": False,
         }
         with (
-            mock.patch("huntarr.web.routes.library.libops.removal_plan", return_value=fake_plan),
-            mock.patch("huntarr.web.routes.library.libops.removal_preflight", return_value={"ok": True}) as m_pf,
+            mock.patch("huntarr.removal_plan.build", return_value=fake_plan),
+            mock.patch("huntarr.removal_helper.preflight", return_value={"ok": True}) as m_pf,
         ):
             st_p, _, _ = _http_req(
                 self.port,

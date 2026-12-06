@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import libops, libquery_ops
+from huntarr import libquery_ops, removal_plan
 from huntarr.helpers import library_remove
 from tests.library_fixture import BeetsLibrary
 
@@ -55,7 +55,7 @@ class RowReadTests(unittest.TestCase):
         traced, statements = self._traced(libquery_ops.connect)
 
         with mock.patch.object(libquery_ops, "connect", traced):
-            plan = libops.removal_plan(self.lib.cfg(), ["A"], [], [])
+            plan = removal_plan.build(self.lib.cfg(), ["A"], [], [])
 
         self.assertTrue(statements, "the trace saw no statement")
         self.assertEqual([s for s in statements if _WHOLE_ROW.search(s)], [],
@@ -71,7 +71,7 @@ class RowReadTests(unittest.TestCase):
         traced, statements = self._traced(libquery_ops.connect)
 
         with mock.patch.object(libquery_ops, "connect", traced):
-            libops.removal_plan(self.lib.cfg(), ["A"], [], [])
+            removal_plan.build(self.lib.cfg(), ["A"], [], [])
 
         selected = [m.group(1).split(", ") for s in statements if (m := _COLUMNS.match(s))]
         self.assertTrue(selected, "the trace saw no select")

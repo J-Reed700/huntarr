@@ -3,12 +3,23 @@ from __future__ import annotations
 
 import shlex
 
-from huntarr import beetcmd, beetsops, blocklist, domain, libops, libquery
+from huntarr import (
+    beetcmd,
+    beetsops,
+    blocklist,
+    blocklist_admin,
+    domain,
+    libquery,
+    removal_helper,
+    removal_plan,
+    removal_runs,
+    removal_saga,
+)
 from huntarr.dockerctl import DockerClient
-from huntarr.helpers.library_remove import Request
+from huntarr.helpers.library_remove import HUGE, Request
 from huntarr.web import common
-from huntarr.web.router import get, post
 from huntarr.web.context import Ctx
+from huntarr.web.router import get, post
 
 log = common.log
 
@@ -517,7 +528,7 @@ def _targets(ctx: Ctx) -> tuple[list[str], list[int], list[int]]:
     return (
         ctx.blist("artists", str, 50),
         ctx.blist("album_ids", int, 2000),
-        ctx.blist("item_ids", int, libops.HUGE + 1),
+        ctx.blist("item_ids", int, HUGE + 1),
     )
 
 
@@ -526,10 +537,10 @@ def remove_plan(ctx: Ctx):
     artists_t, album_ids_t, item_ids_t = _targets(ctx)
     if not (artists_t or album_ids_t or item_ids_t):
         return ctx.error(400, "artists, album_ids or item_ids required")
-    plan = libops.removal_plan(ctx.cfg, artists_t, album_ids_t, item_ids_t)
+    plan = removal_plan.build(ctx.cfg, artists_t, album_ids_t, item_ids_t)
     with common.state(ctx.cfg) as st:
         names = Request.from_record(plan["targets"]).artists
-        keys = libops.plan_park_keys(plan)
+        keys = removal_plan.park_keys(plan)
         plan["open_wants"] = len(st.wants_for_artists_and_keys(names, keys))
         low = {n.casefold() for n in names}
         plan["followed"] = [
@@ -539,7 +550,7 @@ def remove_plan(ctx: Ctx):
         ]
     plan["console"] = ctx.cfg.beets_console_available
     plan["preflight"] = (
-        libops.removal_preflight(ctx.cfg, need_bytes=plan.get("est_bytes", 0))
+        removal_helper.preflight(ctx.cfg, need_bytes=plan.get("est_bytes", 0))
         if plan["console"]
         else None
     )
@@ -553,10 +564,10 @@ def remove(ctx: Ctx):
     artists_t, album_ids_t, item_ids_t = _targets(ctx)
     if not (artists_t or album_ids_t or item_ids_t):
         return ctx.error(400, "artists, album_ids or item_ids required")
-    plan = libops.removal_plan(ctx.cfg, artists_t, album_ids_t, item_ids_t)
+    plan = removal_plan.build(ctx.cfg, artists_t, album_ids_t, item_ids_t)
     if plan["empty"]:
         return ctx.error(400, "nothing matched — exact names/ids only")
-    pf = libops.removal_preflight(
+    pf = removal_helper.preflight(
         ctx.cfg, force=True, need_bytes=plan.get("est_bytes", 0)
     )
     if not pf.get("ok"):
@@ -595,9 +606,9 @@ def remove(ctx: Ctx):
     if plan["too_many"] and not ctx.bb("allow_huge"):
         return ctx.error(
             400,
-            f"{plan['tracks']} tracks exceeds {libops.HUGE}; confirm allow_huge to proceed",
+            f"{plan['tracks']} tracks exceeds {HUGE}; confirm allow_huge to proceed",
         )
-    res = libops.start_removal(
+    res = removal_saga.start_removal(
         ctx.cfg,
         common.jobs(ctx.cfg),
         plan,
@@ -621,15 +632,15 @@ def removals(ctx: Ctx):
     return ctx.json(
         200,
         {
-            "removals": libops.removals(ctx.cfg, ctx.qi("limit", 60, 1, 200)),
-            "root": str(libops.prune_root(ctx.cfg)) if is_op else "",
+            "removals": removal_runs.removals(ctx.cfg, ctx.qi("limit", 60, 1, 200)),
+            "root": str(removal_runs.prune_root(ctx.cfg)) if is_op else "",
         },
     )
 
 
 @get("/api/library/removal")
 def removal(ctx: Ctx):
-    res = libops.removal(ctx.cfg, ctx.q("id"))
+    res = removal_runs.removal(ctx.cfg, ctx.q("id"))
     if not res:
         return ctx.error(404, "unknown removal")
     if ctx.user and ctx.user.can("operator"):
@@ -648,7 +659,7 @@ def removal(ctx: Ctx):
 def removal_undo(ctx: Ctx):
     if not ctx.cfg.beets_console_available:
         return ctx.error(503, "docker socket not mounted")
-    pf = libops.removal_preflight(ctx.cfg, force=True)
+    pf = removal_helper.preflight(ctx.cfg, force=True)
     if not pf.get("ok"):
         return ctx.json(
             409,
@@ -657,7 +668,7 @@ def removal_undo(ctx: Ctx):
                 "preflight": pf,
             },
         )
-    res = libops.start_undo(
+    res = removal_saga.start_undo(
         ctx.cfg, common.jobs(ctx.cfg), ctx.b("id"), ctx.username
     )
     return ctx.json(200 if res["ok"] else 409, res)
@@ -668,14 +679,14 @@ def job_result(ctx: Ctx):
     job = common.jobs(ctx.cfg).get(ctx.q("id"))
     if not job:
         return ctx.error(404, "unknown job")
-    return ctx.json(200, {"job": job, "result": libops.job_result(job)})
+    return ctx.json(200, {"job": job, "result": removal_helper.job_result(job)})
 
 
 # ---- blocklist -------------------------------------------------------------------
 
 @get("/api/library/blocklist")
 def blocklist_get(ctx: Ctx):
-    return ctx.json(200, libops.blocklist_view(ctx.cfg, ctx.q("q")))
+    return ctx.json(200, blocklist_admin.view(ctx.cfg, ctx.q("q")))
 
 
 @get("/api/library/blocklist/check")
@@ -691,12 +702,12 @@ def blocklist_post(ctx: Ctx):
     add, remove_ = ctx.blist("add", str, 200), ctx.blist("remove", str, 200)
     if not (add or remove_):
         return ctx.error(400, "add or remove required")
-    res = libops.blocklist_edit(
+    res = blocklist_admin.edit(
         ctx.cfg, DockerClient(ctx.cfg.docker_sock), add=add, remove=remove_
     )
     if not res.get("ok"):
         return ctx.json(502, res)
-    res["wants_parked"] = libops.blocklist_delta_for_wants(
+    res["wants_parked"] = blocklist_admin.park_wants(
         ctx.cfg, res.get("added", [])
     )
     with common.state(ctx.cfg) as st:

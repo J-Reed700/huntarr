@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from types import MappingProxyType
 
-from huntarr import beets_watcher, libops, library
+from huntarr import beets_watcher, library, removal_saga
 from huntarr.jobs import Finalizer, Jobs
 
 
@@ -26,7 +26,7 @@ def _refresh_library_views(_jobs: Jobs, job: dict) -> None:
 
 def _library_job(jobs: Jobs, job: dict) -> None:
     _refresh_library_views(jobs, job)
-    libops.on_library_job(jobs, job)
+    removal_saga.on_library_job(jobs, job)
 
 
 REGISTRY: Mapping[str, Finalizer] = MappingProxyType({

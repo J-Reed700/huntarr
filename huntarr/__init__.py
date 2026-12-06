@@ -18,13 +18,14 @@ Strict 6-layer DAG architecture (enforced by tests/test_architecture.py):
              libquery_common.py, libquery_albums.py, libquery_artists.py,
              libquery_tracks.py, libquery_facets.py, libquery_hygiene.py,
              libquery_ops.py, libquery_stats.py, libquery.py,
-             helpers/library_remove.py
+             helpers/library_remove.py, removal_helper.py, removal_plan.py,
+             removal_runs.py, blocklist_admin.py
     Layer 3  slskd_client.py, prowlarr.py, spotify.py, spgql.py, mb.py,
              listenbrainz.py, subsonic.py, ytmusic_errors.py, ytmusic_cookies.py,
              ytdlp.py, ytmusic_account.py, ytmusic_search.py, ytmusic_download.py
     Layer 4  spsync.py, playlist_sync.py, seeding.py, reconcile.py, hunting.py,
              pipeline.py, beetcmd.py, beets_watcher.py, beets_quarantine.py,
-             beets_scripts.py, beetsops.py, jobs.py, job_finalizers.py, libops.py,
+             beets_scripts.py, beetsops.py, jobs.py, job_finalizers.py, removal_saga.py,
              downloads.py, recovery.py, count_backfill.py
     Layer 5  __main__.py, cli.py, scheduler.py,
              web/ (context, router, cookies, common, server, framing,
@@ -84,6 +85,10 @@ LAYER_MAP: dict[str, int] = {
     "huntarr.libquery": 2,
     "huntarr.helpers": 2,
     "huntarr.helpers.library_remove": 2,
+    "huntarr.removal_helper": 2,
+    "huntarr.removal_plan": 2,
+    "huntarr.removal_runs": 2,
+    "huntarr.blocklist_admin": 2,
     # Layer 3 — external service clients (zero state/library orchestration)
     "huntarr.slskd_client": 3,
     "huntarr.prowlarr": 3,
@@ -112,7 +117,7 @@ LAYER_MAP: dict[str, int] = {
     "huntarr.beetsops": 4,
     "huntarr.jobs": 4,
     "huntarr.job_finalizers": 4,
-    "huntarr.libops": 4,
+    "huntarr.removal_saga": 4,
     "huntarr.downloads": 4,
     "huntarr.recovery": 4,
     "huntarr.count_backfill": 4,

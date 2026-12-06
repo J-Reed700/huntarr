@@ -31,7 +31,7 @@ that a job was finalized. Delivery is at-least-once, so a hook either writes
 its effects through ``Jobs.complete(job)``, which commits them with the
 ``done`` mark so they land once, or is idempotent. That is how a removal's
 huntarr-side bookkeeping follows the job's OUTCOME rather than its start
-(libops.start_removal).
+(removal_saga.start_removal).
 
 Progress is parsed heuristically from the log tail (``n/m``, ``NN%``,
 ``[n/m]``) — good enough for a progress bar, never load-bearing.

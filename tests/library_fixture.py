@@ -15,7 +15,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from unittest import mock
 
-from huntarr import config, libops
+from huntarr import config, removal_helper
 from huntarr.helpers import library_remove
 from huntarr.state import HuntarrState
 from tests.support.mountinfo import ROOT_ONLY_MOUNTINFO
@@ -111,7 +111,7 @@ class BeetsLibrary:
                 "--quarantine-root", str(self.quarantine),
                 *args,
             ])
-        return rc, libops._parse_result_json(out.getvalue())
+        return rc, removal_helper._parse_result_json(out.getvalue())
 
     def manifest(self) -> Path:
         (only,) = self.quarantine.glob("library_prune/*/manifest.json")
