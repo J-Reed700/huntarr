@@ -147,7 +147,7 @@ class UndoAlbumIdentityTests(unittest.TestCase):
         """R3-m3 (O16, m1): an album is made with the first of its tracks to
         come back, in one commit; when that track's row cannot be written,
         no empty album is left behind."""
-        aid, tracks = self._album(2)
+        aid, _ = self._album(2)
         run = self._remove(f"--album-id={aid}")
         self.lib.sql("CREATE TRIGGER no_items BEFORE INSERT ON items BEGIN SELECT RAISE(ABORT, 'disk full'); END")
 
