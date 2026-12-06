@@ -221,7 +221,7 @@ def add(ctx: Ctx, ask_for_pass: common.PassAsker):
     if year < 0 or tracks < 0:
         return ctx.error(400, "year and tracks must be non-negative")
     if not ctx.bb("force"):
-        have = common.already_have(cfg, artist, album)
+        have = common.already_have(cfg, artist, album, total=tracks or None)
         if have:
             return ctx.json(200, {"added": False, **common.owned_payload(have)})
     with common.state(cfg) as st:
