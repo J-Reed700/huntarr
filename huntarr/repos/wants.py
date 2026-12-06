@@ -42,6 +42,7 @@ _GRAB_RECORDED = (
 # What a hunt spends on a want; forgetting it hunts the want afresh.
 _HUNT_COUNTERS = ("attempts", "search_misses", "window_misses")
 _EXHAUSTED = "status='exhausted'"
+_NOT_WANTED = "status<>'wanted'"
 _ID_BY_KEY = (
     "SELECT id FROM wants WHERE spotify_album_id = ?"
     " UNION ALL SELECT want_id FROM want_aliases WHERE key = ? LIMIT 1"
@@ -640,11 +641,13 @@ class WantsRepo:
 
     def retry_now(self, want_id: int) -> bool:
         """Search for the want now. One no source wants any more becomes the user's own
-        (a manual link), so it is hunted."""
+        (a manual link), so it is hunted. A want that isn't ``wanted`` starts its
+        hunt afresh: misses it kept from before a grab or a park would otherwise
+        exhaust it before it is searched."""
         with self._db.transaction():
             cur = self._db.execute(
                 "UPDATE wants SET status='wanted', next_attempt_ts=0,"
-                f" {_hunt_afresh(_EXHAUSTED)},"
+                f" {_hunt_afresh(_NOT_WANTED)},"
                 f" {_UNCLAIM}, parked_prev_status='', note='retry forced via ui', updated_ts=?"
                 " WHERE id=? AND status IN ('wanted','grabbed','exhausted','skipped')",
                 (int(time.time()), want_id),

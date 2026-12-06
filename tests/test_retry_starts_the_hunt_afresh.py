@@ -1,0 +1,59 @@
+"""Retry starts a grabbed or parked want's hunt afresh.
+
+A want that missed enough searches before it was grabbed or parked keeps
+those misses. Retry set it back to ``wanted`` with them, so the next
+reconcile flipped it straight to ``exhausted`` without a search.
+"""
+from __future__ import annotations
+
+import tempfile
+import unittest
+from pathlib import Path
+
+from huntarr import domain
+from huntarr.state import HuntarrState
+
+_CAP = 8
+
+
+class RetryStartsAfreshTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.st = HuntarrState(Path(self._tmp.name) / "huntarr.db")
+        self.st.upsert_want("req:u2", "U2", "War", 1983, 2, "request")
+        want = self.st.want_by_key("req:u2")
+        assert want is not None
+        self.wid = want.id
+        for _ in range(_CAP):
+            self.st.bump_backoff(self.wid, 0)
+
+    def tearDown(self) -> None:
+        self.st.close()
+        self._tmp.cleanup()
+
+    def _retry_from(self, status: str) -> None:
+        self.assertTrue(self.st.set_status(self.wid, status, "", from_statuses=("wanted",)))
+        self.assertTrue(self.st.retry_now(self.wid))
+        want = self.st.get_want(self.wid)
+        assert want is not None
+        self.assertEqual(want.status, "wanted")
+        self.assertFalse(
+            domain.misses_exhausted(
+                want.search_misses, want.window_misses, in_drop_window=False, cap=_CAP
+            ),
+            f"a want retried from {status} is exhausted before it is searched",
+        )
+        self.assertEqual(want.attempts, 0)
+
+    def test_retry_from_grabbed(self) -> None:
+        self._retry_from("grabbed")
+
+    def test_retry_from_skipped(self) -> None:
+        self._retry_from("skipped")
+
+    def test_retry_from_exhausted(self) -> None:
+        self._retry_from("exhausted")
+
+
+if __name__ == "__main__":
+    unittest.main()
