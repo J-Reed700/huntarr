@@ -336,7 +336,7 @@ def _atomic_write_json(path: Path, data: dict) -> None:
     fd, tmp = tempfile.mkstemp(prefix=".manifest.", suffix=".tmp", dir=str(path.parent))
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(data, fh, ensure_ascii=False, indent=1)
+            json.dump(data, fh, indent=1)  # ASCII escapes keep undecodable path bytes writable
             fh.flush()
             os.fsync(fh.fileno())
         os.replace(tmp, path)
