@@ -144,9 +144,9 @@ class LegacySourceBackfillTest(unittest.TestCase):
         st._conn.commit()
         return wid in {w.id for w in st.eligible_for_hunt(1000)}
 
-    def _open_legacy(self, rows: str) -> HuntarrState:
+    def _open_legacy(self, rows: str, name: str = "other.db") -> HuntarrState:
         """Another DB as the f3384de release left it, holding only ``rows``, upgraded."""
-        path = self.state_dir / "other.db"
+        path = self.state_dir / name
         conn = sqlite3.connect(path)
         conn.executescript(_BASE_SCHEMA + rows)
         conn.close()
@@ -317,21 +317,27 @@ class LegacySourceBackfillTest(unittest.TestCase):
                          "R2-1: the album's own listing did not join it")
 
     def test_legacy_wants_asked_for_by_name_are_keyed_by_their_titles(self) -> None:
-        """ACQ-3 (R2r-1): the old release keyed a want asked for by name without its
+        """ACQ-3 (R2r-1, R3-1): the old release keyed a want asked for by name without its
         edition, so an edition held the plain title's key. The upgrade keys each as
         manual_key reads its title: the plain album asked for after its edition is a want
-        of its own, and a title asked for again is the want it was."""
-        st = self._open_legacy(
-            "INSERT INTO wants (spotify_album_id, artist, album, year, source, status, created_ts, updated_ts) VALUES"
-            " ('manual:taylor swift:fearless', 'Taylor Swift', 'Fearless (Taylor''s Version)', 2021, 'manual', 'done', 1, 1),"
-            " ('manual:x:don t stop', 'X', 'Don''t Stop', 0, 'manual', 'wanted', 1, 1);"
-        )
-        for artist, album, year, new in (("Taylor Swift", "Fearless", 2008, True), ("X", "Don't Stop", 0, False)):
-            with self.subTest(album):
-                key = domain.manual_key(artist, album)
-                self.assertEqual(st.upsert_want(key, artist, album, year, None, "manual", resurrect=True), new,
-                                 "R2r-1: a legacy key answered for another title")
-                self.assertEqual(st.want_by_key(key).album, album)
+        of its own, and a title asked for again is the want it was, whichever was made
+        first of two wants where one's new key is the other's old one."""
+        fearless = "'manual:taylor swift:fearless', 'Taylor Swift', 'Fearless (Taylor''s Version)', 2021, 'done'"
+        dont_stop = "'manual:x:don t stop', 'X', 'Don''t Stop', 0, 'wanted'"
+        deluxe = "'manual:x:dont stop', 'X', 'Dont Stop (Deluxe)', 0, 'wanted'"
+        asks = (("Taylor Swift", "Fearless", 2008, True), ("X", "Don't Stop", 0, False), ("X", "Dont Stop (Deluxe)", 0, False))
+        for order, rows in (("plain-first", (fearless, dont_stop, deluxe)), ("deluxe-first", (fearless, deluxe, dont_stop))):
+            st = self._open_legacy(
+                "INSERT INTO wants (spotify_album_id, artist, album, year, status, source, created_ts, updated_ts)"
+                " VALUES " + ", ".join(f"({row}, 'manual', 1, 1)" for row in rows) + ";",
+                name=f"{order}.db",
+            )
+            for artist, album, year, new in asks:
+                with self.subTest(order=order, album=album):
+                    key = domain.manual_key(artist, album)
+                    self.assertEqual(st.upsert_want(key, artist, album, year, None, "manual", resurrect=True), new,
+                                     "R2r-1/R3-1: a legacy key answered for another title, or its own was left behind")
+                    self.assertEqual(st.want_by_key(key).album, album)
 
     def test_backfill_keeps_explicit_skips(self) -> None:
         """ACQ-3: a legacy user drop or blocklist skip does not return with its playlist."""
