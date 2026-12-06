@@ -29,6 +29,12 @@ def album_item_paths(cfg: HuntarrConfig, album_id: int) -> list[Any]:
         conn.close()
 
 
+# What a removal's preview shows of its tracks and albums, besides what
+# resolving the removal reads.
+_PREVIEW_ITEM_COLUMNS = ("artist", "album", "length", "bitrate", "format")
+_PREVIEW_ALBUM_COLUMNS = ("album", "year", "mb_releasegroupid", "artpath")
+
+
 def removal_targets(
     cfg: HuntarrConfig,
     artists_list: list[str],
@@ -40,7 +46,8 @@ def removal_targets(
     dicts; albums gain ``rgid`` (release group) and ``has_art``."""
     conn = connect(cfg)
     try:
-        t = resolve_targets(conn, artists_list, album_ids_list, item_ids_list)
+        t = resolve_targets(conn, artists_list, album_ids_list, item_ids_list,
+                            item_columns=_PREVIEW_ITEM_COLUMNS, album_columns=_PREVIEW_ALBUM_COLUMNS)
     finally:
         conn.close()
     return t._replace(
