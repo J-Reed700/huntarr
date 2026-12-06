@@ -44,7 +44,7 @@ const buttonTitled = (root, title) => [...root.querySelectorAll("button")].find(
 // What the next status answer says, taken as the answer refreshStatus would store.
 function setStatus(next) {
   status = next;
-  b.app.store.status = next;
+  b.status.store.status = next;
 }
 const toasts = () => b.$$("#toasts .toast");
 
@@ -90,12 +90,12 @@ test("X4: a view drawn before status names the open statuses is drawn again once
   await tick(5);
   assert.equal(b.calls("/api/wants").length, n, "R3-6: the queue's default filter is the open list, so it waits for it instead of listing every status");
   setStatus(STATUS);
-  b.app.store.emit();                            // the next status answer names them
+  b.status.store.emit();                            // the next status answer names them
   await tick(20);
   assert.ok(b.calls("/api/wants").length > n && buttonTitled(rowOf(20), "drop"), "X4: the queue drawn before the open statuses were known must be drawn again with them");
   assert.equal(b.calls("/api/wants").at(-1).url.searchParams.get("status"), "wanted,grabbed,exhausted", "X4: the queue's default filter is the server's open list");
   const host = b.$("#view .view-host");
-  b.app.store.emit();
+  b.status.store.emit();
   await tick(10);
   assert.ok(b.$("#view .view-host") === host, "X4: a status answer naming the same open statuses must leave the view as drawn");
 });

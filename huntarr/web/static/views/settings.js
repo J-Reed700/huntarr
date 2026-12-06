@@ -1,4 +1,7 @@
-import { api, h, mount, fmt, toast, action, confirm, refreshStatusSoon, session, can, isAdmin, logout, modal, uid, isSafeHref, passToast, openCount } from "../app.js";
+import { api, h, mount, fmt, action, confirm, refreshStatusSoon, session, can, isAdmin, logout, modal, uid, isSafeHref } from "../app.js";
+import { openCount } from "../core/status.js";
+import { toast } from "../core/toast.js";
+import { passToast } from "../core/pass.js";
 import { field, blockButton, createTabs, debouncedInput, CLEAR_SOURCE_EFFECT } from "./_shared.js";
 
 // Spotify sync runs only on the sp_dc cookie (sync_ready); a developer app's

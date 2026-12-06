@@ -1,5 +1,7 @@
 /* Interactive source pickers: Soulseek candidate picker + YouTube Music picker. */
-import { api, h, mount, fmt, toast, errToast, busy, action, drawer, confirm, cover, refreshStatusSoon, passToast } from "../app.js";
+import { api, h, mount, fmt, busy, action, drawer, confirm, cover, refreshStatusSoon } from "../app.js";
+import { toast, errToast } from "../core/toast.js";
+import { passToast } from "../core/pass.js";
 import { openJob } from "./_jobs_drawer.js";
 
 // `onChange` reloads whatever opened the picker once the want has moved on:

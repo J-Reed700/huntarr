@@ -1,6 +1,7 @@
 /* Downloads — bundles built from selections (tracks / albums / artists),
    progress while they build, Save when ready, expiry + disk budget. */
-import { api, h, mount, fmt, toast, action, confirm, setTopActions, session } from "../app.js";
+import { api, h, mount, fmt, action, confirm, setTopActions, session } from "../app.js";
+import { toast } from "../core/toast.js";
 
 export default {
   async render(root, r, scope) {

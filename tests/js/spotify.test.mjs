@@ -89,12 +89,12 @@ test("X4: a track whose album the server counts as open is not offered to hunt a
 
 test("X4: before status names the open statuses, no track is offered to hunt", async () => {
   const unknown = { ...STATUS, open_statuses: undefined };
-  b.app.store.status = unknown;
+  b.status.store.status = unknown;
   b.route("/api/status", () => unknown);
   try {
     assert.ok(!b.button("Hunt album", await trackRow(null, "unknown")), "X4: whether the album is wanted already is unknown, so Hunt is left out");
   } finally {
-    b.app.store.status = STATUS;
+    b.status.store.status = STATUS;
     b.route("/api/status", () => STATUS);
   }
 });

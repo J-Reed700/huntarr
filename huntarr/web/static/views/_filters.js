@@ -3,7 +3,8 @@
    drill-in view over the server's /groups endpoints, and "select all N
    matching" across the whole filtered set. Every list view (artists, albums,
    tracks) is built from these so they behave identically. */
-import { api, h, mount, fmt, toast, busy, sel, setQuery, qs } from "../app.js";
+import { api, h, mount, fmt, busy, sel, setQuery, qs } from "../app.js";
+import { toast } from "../core/toast.js";
 
 const FACET_CACHE_TTL_MS = 5 * 60 * 1000;
 let _facetCache = null;
