@@ -63,24 +63,24 @@ Another agent reviewed PR #4. Its claims were checked against the code.
 - Unsaving an album, or dropping it from a playlist, unlinks that source after the next complete crawl. The want and its files stay; re-saving links it again.
 - The downloads registry is the `download_bundles` table, edited in write transactions. A legacy `downloads/index.json` is imported once at startup and removed.
 
-**Reported, not yet checked.** Verify each with a failing test before fixing; drop any that don't reproduce.
-- Processes:
-  - `Jobs.cancel()` doesn't check `pid_identity` (recycled PIDs).
-  - Reaped `Popen`s kept in `proc_registry` can starve the PID-1 reaper.
-  - Shutdown can take longer than Docker's 10 s stop timeout.
+**Fixed on `fix/process-and-security`** (one commit each, with a test that failed first):
+- `Jobs.cancel()` signals a local job's PID only while the process identity recorded at spawn still matches.
+- A shutdown during a timed-out pass's 10 s `TIMEOUT_GRACE` cuts it to `STOP_GRACE`; that path took up to 12.2 s.
+- The PID-1 reaper reaps an orphan that reuses the PID of a tracked child already collected, instead of asking the stale `Popen`.
 - `throttle.py`:
-  - It evicts active lockouts at 10k entries.
-  - It runs scrypt on unbounded input.
-- `HUNTARR_ALLOWED_HOSTS="https://…"` silently refuses all traffic.
+  - Live lockouts are never evicted. A table holding only lockouts refuses new keys until one expires.
+  - A sign-in password over `MAX_PASSWORD` (256) fails unhashed and still counts against the throttle.
+- `HUNTARR_ALLOWED_HOSTS` reads a URL as its host and port; an entry that is still not a host is logged and matches nothing.
+- `/api/radio` uses `HttpSession`, whose errors are redacted.
+- A crashed pass's error is redacted (`http_client.redact_text`) in `heartbeat.json` and the pass history; viewers get pass stats with error texts reduced to "error".
+- `start_ui` takes one config source, asked at start and on every request.
+
+**Reported, not yet checked.** Verify each with a failing test before fixing; drop any that don't reproduce.
 - UI:
   - `#/jobs?id=<id>` opens a drawer that can't be closed.
   - "Run for real"/"Re-run" fails for `smart_merge` (`--apply` unreachable), `resilient_import` and `yt-grab`.
   - A blank optional int in Beets → Scripts → huntarr CLI sends `0` (HTTP 400).
   - `skipped`/`done` wants hide Complete/Upgrade/Request in Library views.
-- Secrets:
-  - `/api/radio` uses raw `requests.get`.
-  - Crash strings in `heartbeat.json` are unredacted and visible to viewers.
-- Config: `start_ui(cfg)` drops its `cfg`; the server reloads config from the environment per request.
 
 **Owner decisions** (both taken as recommended):
 - **Downloads registry:** move it into SQLite.
