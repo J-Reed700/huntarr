@@ -90,7 +90,7 @@ def cmd_add(cfg: HuntarrConfig, args: argparse.Namespace) -> int:
         except Exception as exc:                   # noqa: BLE001
             log.debug("owned-gate skipped (%s)", exc)
 
-    key = f"manual:{domain.norm_artist(args.artist)}:{domain.norm_album(args.album)}"
+    key = domain.manual_key(args.artist, args.album)
     with HuntarrState(cfg.state_db) as state:
         is_new = state.upsert_want(
             key, args.artist, args.album, 0, None, "manual", resurrect=True, cfg=cfg

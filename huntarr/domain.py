@@ -185,6 +185,13 @@ def identity_name(text: str | None) -> str:
     return normalize(" ".join("and" if w in _AND_WORDS else w for w in words))
 
 
+def manual_key(artist: str, album: str) -> str:
+    """The want key of an album asked for by name rather than by id. Its title is read as
+    album identity reads it (``identity_name``), so an edition (Taylor's Version, a
+    Platinum Edition) is its own want. Keys made before keep naming their wants."""
+    return f"manual:{norm_artist(artist)}:{identity_name(album)}"
+
+
 def blocklist_norm(text: str | None) -> str:
     """Canonical blocklist key matching beets' normalization rules:
     strip feat. tail, NFKD+casefold, map English number words 0..12,
@@ -577,6 +584,7 @@ __all__ = [
     "grab_provider",
     "identity_name",
     "is_external_grab",
+    "manual_key",
     "misses_exhausted",
     "norm_album",
     "norm_artist",
