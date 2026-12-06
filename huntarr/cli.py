@@ -134,11 +134,11 @@ def cmd_add(cfg: HuntarrConfig, args: argparse.Namespace) -> int:
 
     key = domain.manual_key(args.artist, args.album)
     with HuntarrState(cfg.state_db) as state:
-        is_new = state.upsert_want(
+        is_new = state.wants.upsert_want(
             key, args.artist, args.album, 0, None, "manual", resurrect=True, cfg=cfg
         )
-        state.log_event("request", args.artist, args.album, "added via cli")
-        counts = state.counts()
+        state.events.log_event("request", args.artist, args.album, "added via cli")
+        counts = state.want_queries.counts()
     print(
         f"{'added' if is_new else 'already tracked'}: "
         f"{args.artist} — {args.album}\ncounts: {counts}"
@@ -151,13 +151,13 @@ def cmd_drop(cfg: HuntarrConfig, args: argparse.Namespace) -> int:
         print('usage: huntarr drop "Artist" ["Album"] [--source SRC] (SQL LIKE patterns)')
         return 2
     with HuntarrState(cfg.state_db) as state:
-        dropped = state.drop_wants(
+        dropped = state.want_status.drop_wants(
             args.artist or "%",
             args.album or "%",
             args.source,
             literal=False,
         )
-        counts = state.counts()
+        counts = state.want_queries.counts()
     print(
         f"dropped {dropped} want(s) matching "
         f"{args.artist!r} — {args.album!r} (source {args.source!r})\ncounts: {counts}"
@@ -196,7 +196,7 @@ def cmd_seed_gaps(cfg: HuntarrConfig, args: argparse.Namespace) -> int:
             apply=True,
             rows=rows,
         )
-        counts = state.counts()
+        counts = state.want_queries.counts()
     print(
         f"seeded {new} new gap-fill wants ({len(rows)} qualifying partial albums, "
         f"{missing_total} missing tracks)\ncounts: {counts}"
@@ -225,7 +225,7 @@ def cmd_seed_upgrades(cfg: HuntarrConfig, args: argparse.Namespace) -> int:
             apply=True,
             rows=rows,
         )
-        counts = state.counts()
+        counts = state.want_queries.counts()
     print(f"seeded {new} upgrade wants ({len(rows)} lossy-only albums)\ncounts: {counts}")
     return 0
 
@@ -237,8 +237,8 @@ def cmd_status(cfg: HuntarrConfig, _args: argparse.Namespace) -> int:
             f"{'configured' if cfg.spotify_configured else 'NOT CONFIGURED'}   "
             f"slskd: {'configured' if cfg.slskd_configured else 'NOT CONFIGURED'}"
         )
-        print(f"counts: {state.counts()}")
-        for row in state.recent_open(limit=40):
+        print(f"counts: {state.want_queries.counts()}")
+        for row in state.want_queries.recent_open(limit=40):
             print(
                 f"  [{row['status']:>9}] {row['artist']} — {row['album']}"
                 f"  (src={row['source']}, attempts={row['attempts']}, {row['upd']})"

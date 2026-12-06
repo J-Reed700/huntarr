@@ -50,7 +50,7 @@ def watcher_restart(ctx: Ctx):
     res = beetsops.restart_watcher(ctx.cfg, d)
     if res.get("ok"):
         with common.state(ctx.cfg) as st:
-            st.log_event("automation", detail="beets watcher bounced via ui")
+            st.events.log_event("automation", detail="beets watcher bounced via ui")
     return ctx.json(200 if res["ok"] else 502, res)
 
 
@@ -319,7 +319,7 @@ def run(ctx: Ctx):
     )
     if res["ok"] and cmd.cls == "mutate" and apply:
         with common.state(cfg) as st:
-            st.log_event(
+            st.events.log_event(
                 "automation", detail=f"beet {shlex.join(argv)} started via console"
             )
     return ctx.json(200 if res["ok"] else 409, res)

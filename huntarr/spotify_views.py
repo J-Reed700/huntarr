@@ -59,7 +59,7 @@ def _wanted(row: Row) -> bool:
 
 def _with_wants(st: HuntarrState, tracks: list[Row]) -> None:
     """Each track's want key and its want's status, if it has one."""
-    wm = st.wants_status_map([_track_key(t) for t in tracks])
+    wm = st.want_queries.wants_status_map([_track_key(t) for t in tracks])
     for t in tracks:
         k = _track_key(t)
         t["want_key"] = k
@@ -93,10 +93,10 @@ def _page(rows: list[Row], filt: str, offset: int) -> tuple[list[Row], int]:
 def playlist_tracks(cfg: HuntarrConfig, st: HuntarrState, playlist_id: str) -> Row | None:
     """A cached playlist: its tracks, its albums (tracks grouped by want key) and a
     summary of what is owned and wanted; None for an unknown playlist."""
-    meta = st.playlist_meta(playlist_id)
+    meta = st.spotify.playlist_meta(playlist_id)
     if not meta:
         return None
-    tracks = [_liked_flag(dict(r)) for r in st.sp_playlist_track_rows(playlist_id)]
+    tracks = [_liked_flag(dict(r)) for r in st.spotify.sp_playlist_track_rows(playlist_id)]
     _with_wants(st, tracks)
     annotate_sp_owned(cfg, tracks)
     albums: dict[str, Row] = {}
@@ -148,11 +148,11 @@ def saved_albums(
 ) -> tuple[list[Row], int]:
     """A page of saved albums and the total, filtered by ``filt`` when given."""
     if filt:
-        rows, total = st.sp_saved_album_rows(q, sort, _FILTER_SAVED_ALBUMS, 0)
+        rows, total = st.spotify.sp_saved_album_rows(q, sort, _FILTER_SAVED_ALBUMS, 0)
     else:
-        rows, total = st.sp_saved_album_rows(q, sort, _PAGE, offset)
+        rows, total = st.spotify.sp_saved_album_rows(q, sort, _PAGE, offset)
     albums = [dict(r) for r in rows]
-    wm = st.wants_status_map([a["album_id"] for a in albums])
+    wm = st.want_queries.wants_status_map([a["album_id"] for a in albums])
     annotate_sp_owned(cfg, albums, album_key="name")
     for a in albums:
         a["want_key"] = a["album_id"]
@@ -165,9 +165,9 @@ def liked(
 ) -> tuple[list[Row], int]:
     """A page of liked tracks and the total, filtered by ``filt`` when given."""
     if filt:
-        rows, total = st.sp_liked_rows(q, _FILTER_LIKED, 0)
+        rows, total = st.spotify.sp_liked_rows(q, _FILTER_LIKED, 0)
     else:
-        rows, total = st.sp_liked_rows(q, _PAGE, offset)
+        rows, total = st.spotify.sp_liked_rows(q, _PAGE, offset)
     tracks = [{**r, "liked": True} for r in map(dict, rows)]
     _with_wants(st, tracks)
     annotate_sp_owned(cfg, tracks)
@@ -177,8 +177,8 @@ def liked(
 def artists(cfg: HuntarrConfig, st: HuntarrState, q: str) -> list[Row]:
     """Followed Spotify artists, with whether huntarr follows each (and its MBID) and,
     with the library available, how many albums of theirs it has."""
-    rows = st.sp_artist_rows(q)
-    followed = {norm_artist(r["name"]): r["mbid"] for r in st.followed_artists()}
+    rows = st.spotify.sp_artist_rows(q)
+    followed = {norm_artist(r["name"]): r["mbid"] for r in st.artists.followed_artists()}
     out = []
     for r in rows:
         n = norm_artist(r["name"])
@@ -201,7 +201,7 @@ def artists(cfg: HuntarrConfig, st: HuntarrState, q: str) -> list[Row]:
 
 def album_tracks(st: HuntarrState, album_id: str) -> list[Row]:
     """The cached tracks of one Spotify album."""
-    return [_liked_flag(dict(r)) for r in st.sp_album_track_rows(album_id)]
+    return [_liked_flag(dict(r)) for r in st.spotify.sp_album_track_rows(album_id)]
 
 
 __all__ = [

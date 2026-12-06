@@ -153,11 +153,11 @@ def preview(cfg: HuntarrConfig, artists: list[str], album_ids: list[int],
     with HuntarrState(cfg.state_db) as st:
         names = Request.from_record(plan["targets"]).artists
         keys = park_keys(plan)
-        plan["open_wants"] = len(st.wants_for_artists_and_keys(names, keys))
+        plan["open_wants"] = len(st.want_queries.wants_for_artists_and_keys(names, keys))
         low = {n.casefold() for n in names}
         plan["followed"] = [
             r["name"]
-            for r in st.followed_artists()
+            for r in st.artists.followed_artists()
             if r["name"].casefold() in low
         ]
     plan["console"] = cfg.beets_console_available

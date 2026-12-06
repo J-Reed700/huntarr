@@ -94,7 +94,7 @@ def _register_playlist(cfg: HuntarrConfig, playlist_id: str) -> Resolution:
         with _spotify_client(cfg) as client:
             pl = client.playlist_info(playlist_id)
         with HuntarrState(cfg.state_db) as st:
-            st.upsert_playlist(pl.id, pl.name, pl.track_count)
+            st.spotify.upsert_playlist(pl.id, pl.name, pl.track_count)
     except spotify.SpotifyError as exc:
         raise _spotify_failed(exc) from exc
     return Resolution("playlist", detail=(
@@ -147,7 +147,7 @@ def _resolve_spotify_album(cfg: HuntarrConfig, sp_kind: str, sp_id: str) -> Reso
         if res.outcome is Outcome.BLOCKED:
             raise blocklist.refusal(sp_album.artist)
         # Logged whether the album was added or wanted already.
-        st.log_event(
+        st.events.log_event(
             "request", sp_album.artist, sp_album.name, "spotify url, no MB match — free-text want"
         )
     return Resolution("queued", detail=(

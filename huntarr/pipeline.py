@@ -83,7 +83,7 @@ def watch_artists(
     from huntarr import mb
 
     stats = {"checked": 0, "new_wants": 0}
-    due = state.artists_due_check(
+    due = state.artists.artists_due_check(
         int(time.time()) - cfg.artist_check_hours * 3600,
         limit=20,
     )
@@ -120,7 +120,7 @@ def watch_artists(
                 and not secondary
                 and domain.period_end(rg["date"]) >= _date_minus_days(90)
             ):
-                state.upsert_calendar(
+                state.artists.upsert_calendar(
                     rg["rgid"],
                     artist["mbid"],
                     artist["name"],
@@ -142,7 +142,7 @@ def watch_artists(
                 continue
 
             key = f"release:rg:{rg['rgid']}"
-            if state.has_want(key):
+            if state.wants.has_want(key):
                 continue
 
             if lib is not None and lib.already_have(
@@ -165,7 +165,7 @@ def watch_artists(
                 continue
 
             src = "drop" if (fresh and cfg.drop_window_hours) else f"release:{artist['name']}"
-            new = state.upsert_want(
+            new = state.wants.upsert_want(
                 key,
                 artist["name"],
                 rg["album"],
@@ -177,12 +177,12 @@ def watch_artists(
             )
             if src == "drop":
                 # Also when the release joined an album already wanted under another key.
-                wid = state.want_id_by_key(key)
+                wid = state.wants.want_id_by_key(key)
                 if wid:
-                    state.open_drop_window(wid, cfg.drop_window_hours * 3600)
+                    state.hunt_queue.open_drop_window(wid, cfg.drop_window_hours * 3600)
             if new:
                 stats["new_wants"] += 1
-                state.log_event(
+                state.events.log_event(
                     "release",
                     artist["name"],
                     rg["album"],
@@ -198,7 +198,7 @@ def watch_artists(
                 )
         if hit_deadline:
             break
-        state.mark_artist_checked(artist["mbid"])
+        state.artists.mark_artist_checked(artist["mbid"])
         stats["checked"] += 1
     return stats
 
@@ -215,7 +215,7 @@ def mirror(
 
     allowed = {
         pid
-        for pid, (_hunt, mirror_on) in state.playlist_flags().items()
+        for pid, (_hunt, mirror_on) in state.spotify.playlist_flags().items()
         if mirror_on
     }
     with SubsonicClient(cfg.navidrome_url, cfg.navidrome_user, cfg.navidrome_pass, cfg=cfg) as subsonic:
@@ -424,14 +424,14 @@ def run_pass(
                     if reseeded:
                         summary["reseed"] = reseeded
 
-                    summary["counts"] = state.counts()
+                    summary["counts"] = state.want_queries.counts()
                     log.info("=== pass done: %s ===", json.dumps(summary, default=str))
                     degraded = any(
                         isinstance(v, dict) and ("error" in v or v.get("ok") is False)
                         for v in summary.values()
                     )
                     _write_heartbeat(cfg, "degraded" if degraded else "ok", summary)
-                    state.record_pass(
+                    state.events.record_pass(
                         int(started_ts),
                         time.time() - started_ts,
                         eff_apply,
@@ -464,7 +464,7 @@ def run_pass(
                 _write_heartbeat(cfg, "crashed", {"apply": eff_apply, "error": error})
                 try:
                     with HuntarrState(cfg.state_db) as st:
-                        st.record_pass(
+                        st.events.record_pass(
                             int(started_ts),
                             time.time() - started_ts,
                             eff_apply,

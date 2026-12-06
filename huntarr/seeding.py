@@ -64,7 +64,7 @@ def seed_gaps(
     with state.transaction():
         for album_id, artist, album, year, _have, expected in rows:
             new += int(
-                state.upsert_want(
+                state.wants.upsert_want(
                     f"gapfill:beets:{album_id}",
                     artist,
                     album,
@@ -96,7 +96,7 @@ def seed_upgrades(
     with state.transaction():
         for album_id, artist, album, year, n in rows:
             new += int(
-                state.upsert_want(
+                state.wants.upsert_want(
                     f"upgrade:beets:{album_id}",
                     artist,
                     album,
@@ -112,20 +112,20 @@ def seed_upgrades(
 def auto_reseed(cfg: HuntarrConfig, state: HuntarrState) -> dict[str, int] | None:
     """Weekly maintenance re-scan of beets for running (started, not paused) programs."""
     try:
-        last = float(state.get_meta("last_reseed", "0"))
+        last = float(state.events.get_meta("last_reseed", "0"))
     except ValueError:
         last = 0.0
     if time.time() - last < 7 * 86_400:
         return None
     out: dict[str, int] = {}
-    if state.program_running("gapfill"):
+    if state.sources.program_running("gapfill"):
         out["gapfill"] = seed_gaps(cfg, state, coverage=cfg.owned_coverage, apply=True)
-    if state.program_running("upgrade"):
+    if state.sources.program_running("upgrade"):
         out["upgrade"] = seed_upgrades(cfg, state, apply=True)
-    state.set_meta("last_reseed", str(time.time()))
+    state.events.set_meta("last_reseed", str(time.time()))
     if any(out.values()):
         log.info("auto-reseed: %s", out)
-        state.log_event("reseed", detail=json.dumps(out))
+        state.events.log_event("reseed", detail=json.dumps(out))
     return out
 
 
@@ -161,7 +161,7 @@ def apply_play_weights(cfg: HuntarrConfig, state: HuntarrState) -> int:
         return 0
 
     pairs: list[tuple[int, int]] = []
-    for want in state.open_wants_only_from(("gapfill", "upgrade", "saved", "saved_albums")):
+    for want in state.want_queries.open_wants_only_from(("gapfill", "upgrade", "saved", "saved_albums")):
         if want.priority <= domain.PRIORITY_OPERATOR:
             continue
         n = plays.get((domain.norm_artist(want.artist), domain.norm_album(want.album)), 0)
@@ -170,7 +170,7 @@ def apply_play_weights(cfg: HuntarrConfig, state: HuntarrState) -> int:
             pairs.append((want.id, prio))
     if not pairs:
         return 0
-    return state.bulk_set_priority(pairs)
+    return state.wants.bulk_set_priority(pairs)
 
 
 # The wants an operator can ask for on a library album.
@@ -196,11 +196,11 @@ def request_album(cfg: HuntarrConfig, album_id: int, kind: str, expected: int) -
     with HuntarrState(cfg.state_db) as st, st.transaction():
         # The program's album, and the user's own request: hunted while the program is
         # paused, kept when it is cleared.
-        added = st.upsert_want(*album, kind, resurrect=True, cfg=cfg)
-        added = st.upsert_want(*album, "request", cfg=cfg) or added
+        added = st.wants.upsert_want(*album, kind, resurrect=True, cfg=cfg)
+        added = st.wants.upsert_want(*album, "request", cfg=cfg) or added
         if added:
-            st.set_priority(key, domain.PRIORITY_OPERATOR)
-            st.log_event(
+            st.wants.set_priority(key, domain.PRIORITY_OPERATOR)
+            st.events.log_event(
                 "request", a["artist"], a["album"], f"{kind} from library via ui"
             )
     return {"added": bool(added)}

@@ -105,7 +105,7 @@ def park_wants(cfg: HuntarrConfig, names: list[str]) -> int:
     if not norm_keys:
         return 0
     with HuntarrState(cfg.state_db) as st:
-        return st.drop_wants_for_blocked(norm_keys)
+        return st.want_status.drop_wants_for_blocked(norm_keys)
 
 
 def apply_edit(cfg: HuntarrConfig, *, add: list[str], remove: list[str], by: str) -> dict:
@@ -118,14 +118,14 @@ def apply_edit(cfg: HuntarrConfig, *, add: list[str], remove: list[str], by: str
     res["wants_parked"] = park_wants(cfg, res.get("added", []))
     with HuntarrState(cfg.state_db) as st:
         for n in res.get("added", []):
-            st.log_event(
+            st.events.log_event(
                 "blocked",
                 n,
                 "",
                 f"added to the import blocklist by {by}",
             )
         for n in res.get("removed", []):
-            st.log_event(
+            st.events.log_event(
                 "unblocked",
                 n,
                 "",

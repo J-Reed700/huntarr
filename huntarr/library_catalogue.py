@@ -27,7 +27,7 @@ def _attach_wants(cfg: HuntarrConfig, rows: list[dict]) -> None:
         if r.get("rgid"):
             keys.append(domain.request_key(r["rgid"]))
     with HuntarrState(cfg.state_db) as st:
-        wm = st.wants_status_map(keys)
+        wm = st.want_queries.wants_status_map(keys)
     for r in rows:
         r["wants"] = {
             k: v
@@ -63,7 +63,7 @@ def _artist_filters(cfg: HuntarrConfig, filt: str, **filters: Any) -> dict[str, 
     names_not_in: list[str] | None = None
     if any(f in _HUNTARR_ARTIST_FLAGS for f in parts):
         with HuntarrState(cfg.state_db) as st:
-            followed_cf = {r["name"].casefold() for r in st.followed_artists()}
+            followed_cf = {r["name"].casefold() for r in st.artists.followed_artists()}
         snap = blocklist.snapshot(cfg)
         all_names = [
             a["name"]
@@ -97,7 +97,7 @@ def artists(cfg: HuntarrConfig, *, offset: int, limit: int, sort: str, filt: str
         cfg, offset=offset, limit=limit, sort=sort, **_artist_filters(cfg, filt, **filters)
     )
     with HuntarrState(cfg.state_db) as st:
-        followed = {r["name"].casefold(): r["mbid"] for r in st.followed_artists()}
+        followed = {r["name"].casefold(): r["mbid"] for r in st.artists.followed_artists()}
     blocked = blocklist.blocked_set([r["name"] for r in res["artists"]], cfg)
     for r in res["artists"]:
         r["followed"] = r["name"].casefold() in followed
@@ -126,12 +126,12 @@ def artist(cfg: HuntarrConfig, name: str) -> dict[str, Any] | None:
         f = next(
             (
                 dict(r)
-                for r in st.followed_artists()
+                for r in st.artists.followed_artists()
                 if r["name"].casefold() == name.casefold()
             ),
             None,
         )
-        res["open_wants"] = st.open_wants_count_for_artists([name])
+        res["open_wants"] = st.want_queries.open_wants_count_for_artists([name])
     res["followed"] = f
     res["blocked"] = blocklist.is_blocked(name, cfg)
     return res

@@ -57,7 +57,7 @@ def artist_albums(ctx: Ctx):
             a["artist"] = name
         albums = common.annotate_owned(ctx.cfg, albums)
         with common.state(ctx.cfg) as st:
-            wm = st.wants_status_map([domain.request_key(a["rgid"]) for a in albums])
+            wm = st.want_queries.wants_status_map([domain.request_key(a["rgid"]) for a in albums])
         for a in albums:
             a["want"] = wm.get(domain.request_key(a["rgid"]))
         return ctx.json(200, {"albums": albums})
@@ -69,7 +69,7 @@ def artist_albums(ctx: Ctx):
 def calendar(ctx: Ctx):
     with common.state(ctx.cfg) as st:
         since = time.strftime("%Y-%m-%d", time.localtime(time.time() - 120 * 86_400))
-        rows = [dict(r) for r in st.calendar_rows(since, "9999")]
+        rows = [dict(r) for r in st.artists.calendar_rows(since, "9999")]
     today = time.strftime("%Y-%m-%d")
     upcoming = [r for r in rows if r["date"][:10] > today]
     recent = [r for r in rows if r["date"][:10] <= today][::-1]
@@ -93,7 +93,7 @@ def _unknown_day_note(mb_date: str) -> str:
 def calendar_ics(ctx: Ctx):
     today = time.strftime("%Y-%m-%d")
     with common.state(ctx.cfg) as st:
-        rows = st.calendar_rows(today, "9999")
+        rows = st.artists.calendar_rows(today, "9999")
     ev = []
     for r in rows:
         # A year- or month-precision release whose period has begun is due
@@ -124,8 +124,8 @@ def slskd_search(ctx: Ctx):
     from huntarr.slskd_client import SlskdClient, candidate_to_dict, rank_candidates
 
     with common.state(cfg) as st:
-        banned = st.banned_peers()
-        rep = st.peer_reputation()
+        banned = st.peers.banned_peers()
+        rep = st.peers.peer_reputation()
     with SlskdClient(cfg.slskd_url, cfg.slskd_api_key, cfg=cfg) as slskd:
         responses = slskd.search(q, min(cfg.search_timeout, 30))
     ranked = rank_candidates(
@@ -171,21 +171,21 @@ def slskd_download(ctx: Ctx):
         # Tracked as a want claimed before the enqueue, so a grab already in flight is
         # never overwritten and a refused enqueue hands the want back (DATA-8).
         with st.transaction():
-            st.upsert_want(key, label or username, leaf, 0, len(files), "browse", cfg=cfg)
-            w = st.want_by_key(key)
+            st.wants.upsert_want(key, label or username, leaf, 0, len(files), "browse", cfg=cfg)
+            w = st.wants.want_by_key(key)
             if w is not None and w.status == "grabbed":
                 return ctx.error(409, f"already grabbed from {w.grabbed_username} — Retry to release it first")
-            if w is not None and not st.claim_grab(w.id, username, dir_, from_statuses=(w.status,)):
+            if w is not None and not st.grabs.claim_grab(w.id, username, dir_, from_statuses=(w.status,)):
                 return ctx.error(409, "want changed meanwhile — reload and try again")
         if w is None:  # a blocked artist: downloaded as asked, but not tracked
             enqueue()
         else:
-            with st.claim_held(w.id, username, dir_, to_status=w.status):
+            with st.grabs.claim_held(w.id, username, dir_, to_status=w.status):
                 enqueue()
         if w is not None:
-            st.record_grab(w.id, username, dir_)
+            st.grabs.record_grab(w.id, username, dir_)
         try:
-            st.record_peer_grab(username)
+            st.peers.record_peer_grab(username)
         except sqlite3.OperationalError as exc:
             # Sent already: a busy DB loses only the count. The retryable 503 it would
             # answer re-sends a blocked artist's download, which no claim tracks.

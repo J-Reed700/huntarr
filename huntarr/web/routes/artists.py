@@ -24,8 +24,8 @@ def _clean_want_types(raw: object) -> str:
 @get("/api/artists")
 def artists(ctx: Ctx):
     with common.state(ctx.cfg) as st:
-        rows = [dict(r) for r in st.followed_artists()]
-        counts = st.open_wants_by_artist()
+        rows = [dict(r) for r in st.artists.followed_artists()]
+        counts = st.want_queries.open_wants_by_artist()
     for r in rows:
         r["open_wants"] = counts.get(r["name"], 0)
         r["want_types"] = r.get("want_types") or "album,ep"
@@ -41,10 +41,10 @@ def follow(ctx: Ctx):
         return ctx.error(400, "id and name required")
     wt = _clean_want_types(ctx.body.get("want_types"))
     with common.state(ctx.cfg) as st:
-        added = st.follow_artist(artist_id, name)
+        added = st.artists.follow_artist(artist_id, name)
         if added:
-            st.log_event("follow", name, "", "via ui")
-        st.set_artist_option(artist_id, None, wt)
+            st.events.log_event("follow", name, "", "via ui")
+        st.artists.set_artist_option(artist_id, None, wt)
     log.info("following artist: %s (%s)", name, artist_id)
     return ctx.json(200, {"added": added, "want_types": wt})
 
@@ -62,10 +62,10 @@ def follow_by_name(ctx: Ctx):
         return ctx.error(404, "no MusicBrainz artist match")
     hit = hits[0]
     with common.state(ctx.cfg) as st:
-        added = st.follow_artist(hit["id"], hit["name"])
+        added = st.artists.follow_artist(hit["id"], hit["name"])
         if added:
-            st.log_event("follow", hit["name"], "", "from library via ui")
-        row = st.artist_by_mbid(hit["id"])
+            st.events.log_event("follow", hit["name"], "", "from library via ui")
+        row = st.artists.artist_by_mbid(hit["id"])
     return ctx.json(
         200,
         {
@@ -86,12 +86,12 @@ def artist_option(ctx: Ctx):
     raw_wt = ctx.body.get("want_types")
     want_types = _clean_want_types(raw_wt) if raw_wt is not None else None
     with common.state(ctx.cfg) as st:
-        ok = st.set_artist_option(
+        ok = st.artists.set_artist_option(
             mbid,
             monitored if isinstance(monitored, bool) else None,
             want_types,
         )
-        row = st.artist_by_mbid(mbid)
+        row = st.artists.artist_by_mbid(mbid)
     return ctx.json(
         200 if ok else 404,
         {
@@ -104,7 +104,7 @@ def artist_option(ctx: Ctx):
 @post("/api/unfollow")
 def unfollow(ctx: Ctx):
     with common.state(ctx.cfg) as st:
-        removed = st.unfollow_artist(ctx.b("id"))
+        removed = st.artists.unfollow_artist(ctx.b("id"))
     return ctx.json(200, {"removed": removed})
 
 
@@ -114,7 +114,7 @@ def artist_check(ctx: Ctx, ask_for_pass: common.PassAsker):
     """Force a release check for one followed artist on the next pass."""
     mbid = ctx.b("mbid")
     with common.state(ctx.cfg) as st:
-        ok = st.reset_artist_check(mbid)
+        ok = st.artists.reset_artist_check(mbid)
     if ok:
         ask_for_pass()
     return ctx.json(200 if ok else 404, {"queued": ok})
@@ -140,10 +140,10 @@ def canon(ctx: Ctx):
         if not mbid:
             return ctx.json(200, {"canon": [], "note": "no MusicBrainz artist match"})
         if not name:
-            followed_row = st.artist_by_mbid(mbid)
+            followed_row = st.artists.artist_by_mbid(mbid)
             if followed_row:
                 name = followed_row["name"] or ""
-        if st.canon_age(mbid) > 604_800 or allow_refresh:
+        if st.artists.canon_age(mbid) > 604_800 or allow_refresh:
             if not name:
                 try:
                     art = mb.mb_get(f"/artist/{mbid}", {}, cfg=cfg)
@@ -159,7 +159,7 @@ def canon(ctx: Ctx):
             if complete:
                 with st.transaction():
                     for c in scores:
-                        st.upsert_canon(
+                        st.artists.upsert_canon(
                             c["rgid"],
                             mbid,
                             name,
@@ -168,10 +168,10 @@ def canon(ctx: Ctx):
                             c["score"],
                             "",
                         )
-        rows = st.canon_for_artist(mbid)
+        rows = st.artists.canon_for_artist(mbid)
         if not name and rows:
             name = rows[0]["artist"] or ""
-        wm = st.wants_status_map([domain.request_key(r["rgid"]) for r in rows])
+        wm = st.want_queries.wants_status_map([domain.request_key(r["rgid"]) for r in rows])
 
     lib = common.library(cfg)
     out = []

@@ -206,27 +206,27 @@ def reconcile(
         if (
             user
             and claim_age(want) > unsent_after
-            and state.record_sent_claim(want.id, user, want.grabbed_dir, want.grabbed_ts)
+            and state.grabs.record_sent_claim(want.id, user, want.grabbed_dir, want.grabbed_ts)
         ):
             # Sent, past any live sender, with no grab recorded: its process died between
             # the send and the record. Count the grab now, so it fails like any grab,
             # spending an attempt on a folder that is not sent again.
-            state.record_peer_grab(user)
+            state.peers.record_peer_grab(user)
             want = dataclasses.replace(want, attempts=want.attempts + 1)
         if fast:
-            state.log_event(
+            state.events.log_event(
                 "download_failed",
                 want.artist,
                 want.album,
                 f"peer {want.grabbed_username}: transfer errored",
             )
             if want.grabbed_username and not domain.is_external_grab(want.grabbed_username):
-                state.record_peer_outcome(want.grabbed_username, False)
+                state.peers.record_peer_outcome(want.grabbed_username, False)
         elif q_reason:
             stats["quarantined"] += 1
-            state.log_event("import_failed", want.artist, want.album, q_reason)
+            state.events.log_event("import_failed", want.artist, want.album, q_reason)
         elif want.grabbed_username and not domain.is_external_grab(want.grabbed_username):
-            state.record_peer_outcome(want.grabbed_username, False)
+            state.peers.record_peer_outcome(want.grabbed_username, False)
 
         abandon(want)
         browse = want.bound_kind == "browse"
@@ -237,7 +237,7 @@ def reconcile(
                 else (f"quarantined by beets: {q_reason}" if q_reason else "never landed")
             )
             outcome = "exhausted"
-            moved = state.set_status(
+            moved = state.want_status.set_status(
                 want.id,
                 "exhausted",
                 f"Discover download: {why} — download it again from Discover"
@@ -248,7 +248,7 @@ def reconcile(
             )
         else:
             outcome = "failed_fast" if fast else "reverted"
-            moved = state.release_grab(
+            moved = state.grabs.release_grab(
                 want.id,
                 want.grabbed_username,
                 want.grabbed_dir,
@@ -276,7 +276,7 @@ def reconcile(
             if _is_fast_fail(dl, want.track_count, cfg.owned_coverage):
                 # Failed while its sender may still record the grab: wait for that record,
                 # or for the bound past any sender, so the failure is counted once.
-                if claim_age(want) > unsent_after or state.grab_recorded(
+                if claim_age(want) > unsent_after or state.grabs.grab_recorded(
                     want.id, want.grabbed_username, want.grabbed_dir, want.grabbed_ts
                 ):
                     fail_grab(want, fast=True)
@@ -285,7 +285,7 @@ def reconcile(
             want.status == "grabbed"
             and claim_age(want) > unsent_after
             and (no_transfer(want) or (dl_states is None and claim_age(want) > stale_after))
-            and state.release_unsent_claim(
+            and state.grabs.release_unsent_claim(
                 want.id, want.grabbed_username, want.grabbed_dir, want.grabbed_ts
             )
         ):
@@ -307,7 +307,7 @@ def reconcile(
             in_drop_window=want.in_drop_window(now_ts),
             cap=cfg.search_miss_cap,
         ):
-            if not state.set_status(want.id, "exhausted", miss_reason, from_statuses=("wanted",)):
+            if not state.want_status.set_status(want.id, "exhausted", miss_reason, from_statuses=("wanted",)):
                 return
             stats["exhausted"] += 1
             if log_unfindable:
@@ -318,13 +318,13 @@ def reconcile(
                     want.search_misses,
                 )
 
-    for want in state.all_open():
+    for want in state.want_queries.all_open():
         # --- Upgrade wants ---------------------------------------------------
         if want.spotify_album_id.startswith("upgrade:beets:"):
             try:
                 album_id = int(want.spotify_album_id.rsplit(":", 1)[1])
             except ValueError:
-                if state.set_status(
+                if state.want_status.set_status(
                     want.id,
                     "exhausted",
                     "invalid upgrade album key",
@@ -335,7 +335,7 @@ def reconcile(
 
             ac = lib.album_coverage(album_id, want.track_count, cfg.owned_coverage)
             if ac is None:
-                if state.set_status(
+                if state.want_status.set_status(
                     want.id,
                     "done",
                     f"beets album {album_id} removed or merged",
@@ -347,12 +347,12 @@ def reconcile(
             lossless = lib.lossless_count(album_id)
             target = max(1, int((want.track_count or ac.expected or 1) * cfg.owned_coverage))
             if lossless >= target:
-                if not state.set_status(
+                if not state.want_status.set_status(
                     want.id, "done", f"upgraded: {lossless} lossless tracks", from_statuses=(want.status,)
                 ):
                     continue
                 if want.status == "grabbed" and want.grabbed_username:
-                    state.record_peer_outcome(want.grabbed_username, True)
+                    state.peers.record_peer_outcome(want.grabbed_username, True)
                 stats["done"] += 1
                 log.info("UPGRADED %s — %s (%d lossless tracks)", want.artist, want.album, lossless)
                 continue
@@ -371,7 +371,7 @@ def reconcile(
             if aid is not None:
                 ac = lib.album_coverage(aid, want.track_count, cfg.owned_coverage)
                 if ac is None:
-                    if state.set_status(
+                    if state.want_status.set_status(
                         want.id,
                         "done",
                         f"beets album {aid} removed or merged",
@@ -380,7 +380,7 @@ def reconcile(
                         stats["done"] += 1
                     continue
                 if ac.owned:
-                    if not state.set_status(
+                    if not state.want_status.set_status(
                         want.id,
                         "done",
                         f"gap filled: {ac.item_count}/{ac.expected} ({ac.coverage:.0%})",
@@ -388,7 +388,7 @@ def reconcile(
                     ):
                         continue
                     if want.status == "grabbed" and want.grabbed_username:
-                        state.record_peer_outcome(want.grabbed_username, True)
+                        state.peers.record_peer_outcome(want.grabbed_username, True)
                     stats["done"] += 1
                     log.info(
                         "DONE(gapfill) %s — %s (%d/%d, %.0f%%)",
@@ -405,7 +405,7 @@ def reconcile(
         # transfer finishes, and never handed to the hunt.
         if want.bound_kind == "browse":
             if want.status == "wanted":
-                if state.set_status(
+                if state.want_status.set_status(
                     want.id,
                     "exhausted",
                     "Discover download not sent — download it again from Discover",
@@ -421,14 +421,14 @@ def reconcile(
                 and not _is_fast_fail(dl, want.track_count, cfg.owned_coverage)
             )
             if want.status == "grabbed" and finished:
-                if state.set_status(
+                if state.want_status.set_status(
                     want.id,
                     "done",
                     f"downloaded from {want.grabbed_username}",
                     from_statuses=("grabbed",),
                     grabbed_by=(want.grabbed_username, want.grabbed_dir),
                 ):
-                    state.record_peer_outcome(want.grabbed_username, True)
+                    state.peers.record_peer_outcome(want.grabbed_username, True)
                     stats["done"] += 1
                 continue
             reconcile_grab_or_misses(want, "")
@@ -447,7 +447,7 @@ def reconcile(
             if want.bound_kind == "recovery" and result.album_id is not None:
                 disk_ok = _recovery_files_present(cfg, result.album_id, want.track_count)
             if disk_ok:
-                if not state.set_status(
+                if not state.want_status.set_status(
                     want.id,
                     "done",
                     f"beets album {result.album_id} ({result.item_count} items)",
@@ -455,7 +455,7 @@ def reconcile(
                 ):
                     continue
                 if want.status == "grabbed" and want.grabbed_username:
-                    state.record_peer_outcome(want.grabbed_username, True)
+                    state.peers.record_peer_outcome(want.grabbed_username, True)
                 stats["done"] += 1
                 log.info(
                     "DONE %s — %s (beets album %s, coverage %.0f%%)",

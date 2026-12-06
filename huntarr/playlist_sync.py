@@ -142,7 +142,7 @@ def _resolve_track_checked(
 ) -> tuple[str | None, bool, bool]:
     """Return ``(song_id, did_lookup, failed)``. Cache-first; falls back to
     title-only search whenever ``title artist`` returns no match."""
-    cached, song_id = state.get_track_match(track.id, miss_retry_s=miss_retry_s)
+    cached, song_id = state.spotify.get_track_match(track.id, miss_retry_s=miss_retry_s)
     if cached:
         return song_id, False, False
     try:
@@ -154,7 +154,7 @@ def _resolve_track_checked(
     except SubsonicError as exc:
         log.warning("subsonic lookup failed for %r: %s", track.title, exc)
         return None, True, True
-    state.set_track_match(track.id, song_id)
+    state.spotify.set_track_match(track.id, song_id)
     return song_id, True, False
 
 
@@ -174,14 +174,14 @@ def resolve_track(
 
 def _load_owned_playlists(state: HuntarrState) -> dict[str, str]:
     try:
-        raw = json.loads(state.get_meta("nd_playlists", "{}"))
+        raw = json.loads(state.events.get_meta("nd_playlists", "{}"))
         return {str(k): str(v) for k, v in raw.items()} if isinstance(raw, dict) else {}
     except ValueError:
         return {}
 
 
 def _save_owned_playlists(state: HuntarrState, owned: dict[str, str]) -> None:
-    state.set_meta("nd_playlists", json.dumps(owned))
+    state.events.set_meta("nd_playlists", json.dumps(owned))
 
 
 def _record_playlist_ownership(
@@ -387,7 +387,7 @@ def mirror_playlists(
                 or time.time() > deadline
                 or consec_errors >= _MAX_CONSECUTIVE_LOOKUP_ERRORS
             ):
-                cached, song_id = state.get_track_match(
+                cached, song_id = state.spotify.get_track_match(
                     track.id, miss_retry_s=miss_retry_s
                 )
                 if not cached:
@@ -449,10 +449,10 @@ def mirror_playlists(
                     or "not found" in err_s
                     or "'code': 70" in err_s
                     or '"code": 70' in err_s
-                ) and hasattr(state, "invalidate_track_match"):
+                ) and hasattr(state.spotify, "invalidate_track_match"):
                     with state.transaction():
                         for t in tracks:
-                            state.invalidate_track_match(t.id)
+                            state.spotify.invalidate_track_match(t.id)
         else:
             log.info(
                 "[dry-run] playlist %r: would write %d/%d tracks",

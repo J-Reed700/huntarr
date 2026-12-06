@@ -28,7 +28,7 @@ def status(ctx: Ctx):
     cfg = ctx.cfg
     is_op = bool(ctx.user and ctx.user.can("operator"))
     with common.state(cfg) as st:
-        counts = st.counts()
+        counts = st.want_queries.counts()
     heartbeat = None
     raw: dict = {}
     hb_file = cfg.state_dir / "heartbeat.json"
@@ -110,13 +110,13 @@ def pulse(ctx: Ctx):
     cfg = ctx.cfg
     is_op = bool(ctx.user and ctx.user.can("operator"))
     with common.state(cfg) as st:
-        counts = st.counts()
-        sc = st.source_counts()
-        passes = _passes_for(ctx, st.recent_passes_parsed(12))
-        events = [dict(r) for r in st.events(limit=12)]
+        counts = st.want_queries.counts()
+        sc = st.sources.source_counts()
+        passes = _passes_for(ctx, st.events.recent_passes_parsed(12))
+        events = [dict(r) for r in st.events.events(limit=12)]
         recent_done = [
             dict(r)
-            for r in st.wants_query(
+            for r in st.want_queries.wants_query(
                 statuses=["done"], source="", text="", sort="updated", limit=8
             )
         ]
@@ -153,7 +153,7 @@ def transfers(ctx: Ctx):
     with common.state(cfg) as st:
         grabbed = [
             dict(r)
-            for r in st.wants_query(
+            for r in st.want_queries.wants_query(
                 statuses=["grabbed"], source="", text="", sort="updated", limit=200, offset=0
             )
         ]
@@ -190,7 +190,7 @@ def transfers(ctx: Ctx):
 @get("/api/pass_history")
 def pass_history(ctx: Ctx):
     with common.state(ctx.cfg) as st:
-        rows = _passes_for(ctx, st.recent_passes_parsed(ctx.qi("limit", 40, 1, 200)))
+        rows = _passes_for(ctx, st.events.recent_passes_parsed(ctx.qi("limit", 40, 1, 200)))
     return ctx.json(200, {"passes": rows})
 
 
@@ -200,8 +200,8 @@ def events(ctx: Ctx):
     limit = ctx.qi("limit", 100, 1, 500)
     offset = ctx.qi("offset", 0, 0)
     with common.state(ctx.cfg) as st:
-        rows = st.events(limit=limit, offset=offset, kind=kind)
-        kinds = st.event_kinds()
+        rows = st.events.events(limit=limit, offset=offset, kind=kind)
+        kinds = st.events.event_kinds()
     return ctx.json(200, {"events": [dict(r) for r in rows], "kinds": kinds})
 
 
