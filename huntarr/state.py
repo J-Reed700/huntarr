@@ -14,6 +14,7 @@ from typing import Any
 
 from huntarr.repos import (
     ArtistsRepo,
+    BundlesRepo,
     EventsRepo,
     PeersRepo,
     SourcesRepo,
@@ -35,6 +36,8 @@ class HuntarrState:
         self.peers = PeersRepo(self.db)
         self.artists = ArtistsRepo(self.db)
         self.spotify = SpotifyRepo(self.db)
+        # Reached directly, not through the facade below.
+        self.bundles = BundlesRepo(self.db)
         self._repos: tuple[Any, ...] = (
             self.wants,
             self.sources,

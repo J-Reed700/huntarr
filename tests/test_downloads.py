@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from huntarr import downloads
+from tests.support.bundles import seed_bundles
 
 
 class DownloadsTests(unittest.TestCase):
@@ -27,6 +28,7 @@ class DownloadsTests(unittest.TestCase):
             music_root=self.music_root,
             quarantine_dir=root / "quarantine",
             state_dir=self.state_dir,
+            state_db=self.state_dir / "huntarr.db",
             beets_db=self.beets_db,
             dl_max_bundle_bytes=100 * (1 << 20),
             dl_keep_bytes=200 * (1 << 20),
@@ -60,7 +62,7 @@ class DownloadsTests(unittest.TestCase):
         self.assertTrue(all("2-00 - SameTitle.flac" in f["arc"] for f in sel["files"]))
 
         dl_dir = downloads._dir(self.cfg)
-        downloads._save(self.cfg, [{"id": "b1", "status": "building", "path": str(dl_dir / "b1.zip")}])
+        seed_bundles(self.cfg, [{"id": "b1", "status": "building", "path": str(dl_dir / "b1.zip")}])
         downloads._write_manifest(self.cfg, "b1", sel["files"])
         downloads._build(self.cfg, "b1")
 
@@ -112,7 +114,7 @@ class DownloadsTests(unittest.TestCase):
             self.assertIn("viewer", str(rv.exception))
 
         # Pending bytes of queued/building bundles subtract from free-space headroom
-        downloads._save(self.cfg, [{
+        seed_bundles(self.cfg, [{
             "id": "existing_q", "status": "queued", "requested_by": "other",
             "bytes_total": 9 * (1 << 30), "bytes_done": 0,
         }])
@@ -125,7 +127,7 @@ class DownloadsTests(unittest.TestCase):
             self.assertIn("free space", str(r_pending.exception))
 
         # Viewer total disk cap (20 GB) counts existing ready bundles
-        downloads._save(self.cfg, [{
+        seed_bundles(self.cfg, [{
             "id": "ready_1", "status": "ready", "requested_by": "viewer2",
             "bytes_total": 15 * (1 << 30), "bytes_done": 15 * (1 << 30),
         }])
@@ -150,7 +152,7 @@ class DownloadsTests(unittest.TestCase):
         (dl_dir / "b_stuck.zip.part").write_bytes(b"partial")
         (dl_dir / "orphan.zip").write_bytes(b"orphan")
         (dl_dir / "b_stuck.files.json").write_text("[]")
-        downloads._save(self.cfg, [{"id": "b_stuck", "status": "building"}])
+        seed_bundles(self.cfg, [{"id": "b_stuck", "status": "building"}])
 
         res = downloads.recover_on_startup(self.cfg)
         self.assertEqual(res["failed"], 1)
