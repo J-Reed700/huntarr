@@ -59,7 +59,7 @@ class ManualKeysTest(unittest.TestCase):
         client = mock.MagicMock()
         client.__enter__.return_value.album.return_value = SpAlbum("sp1", artist, album, year, 13)
         with (
-            mock.patch.object(config.HuntarrConfig, "spotify_configured", new_callable=mock.PropertyMock, return_value=True),
+            mock.patch.object(config.HuntarrConfig, "spotify_api_ready", new_callable=mock.PropertyMock, return_value=True),
             mock.patch("huntarr.spotify.SpotifyClient", return_value=client),
             mock.patch("huntarr.mb.search", return_value=[]),
         ):
