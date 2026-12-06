@@ -106,11 +106,14 @@ def request_album(
     force: bool = False,
     count_tracks: bool = True,
 ) -> RequestResult:
-    """Want ``ask`` for ``source``, resurrecting a closed want for it. ``force`` skips the
+    """Want ``ask`` for ``source``, resurrecting a closed want for it; a blocked artist
+    is ``Outcome.BLOCKED``, and a negative year or track count is refused. ``force`` skips the
     owned gate; ``note`` is the request event's detail, logged when the album is added;
     ``count_tracks`` backfills an added release group's track count."""
     if blocklist.is_blocked(ask.artist, cfg):
         return RequestResult(Outcome.BLOCKED)
+    if ask.year < 0 or (ask.tracks or 0) < 0:
+        raise Refused(Refusal.INVALID, "year and tracks must be non-negative")
     if not force:
         have = already_have(cfg, ask.artist, ask.album, rgid=ask.rgid, total=ask.tracks)
         if have:

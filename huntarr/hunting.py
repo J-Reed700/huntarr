@@ -109,34 +109,43 @@ def find_candidates(
 
 
 @dataclass(frozen=True)
-class OnDemandSearch:
-    """The user's candidate search for one want, and what was tried for it already."""
+class HuntHistory:
+    """What a search for one want weighs, read from the state: the want, the
+    candidates tried for it, the banned peers and each peer's reputation."""
 
-    search: CandidateSearch
+    want: Want
     tried: set[tuple[str, str]]
+    banned: set[str]
+    reputation: dict[str, float]
 
 
-def search_on_demand(
-    cfg: HuntarrConfig, state: HuntarrState, want_id: int, text: str | None = None
-) -> OnDemandSearch | None:
-    """Search slskd for a want's candidates as the hunter would (``find_candidates``),
-    for the user to pick from, on a shorter timeout; None for an unknown want."""
+def hunt_history(state: HuntarrState, want_id: int) -> HuntHistory | None:
+    """``want_id``'s ``HuntHistory``; None for an unknown want."""
     want = state.get_want(want_id)
     if want is None:
         return None
-    tried = state.tried_candidates(want_id)
+    return HuntHistory(
+        want, state.tried_candidates(want_id), state.banned_peers(), state.peer_reputation()
+    )
+
+
+def search_on_demand(
+    cfg: HuntarrConfig, history: HuntHistory, text: str | None = None
+) -> CandidateSearch:
+    """Search slskd for a want's candidates as the hunter would (``find_candidates``),
+    for the user to pick from, on a shorter timeout. It takes the history already
+    read, so no state is held open across the search."""
     with slskd_client.SlskdClient(cfg.slskd_url, cfg.slskd_api_key, cfg=cfg) as slskd:
-        search = find_candidates(
+        return find_candidates(
             cfg,
             slskd,
-            want,
-            tried=tried,
-            banned=state.banned_peers(),
-            reputation=state.peer_reputation(),
+            history.want,
+            tried=history.tried,
+            banned=history.banned,
+            reputation=history.reputation,
             timeout=min(cfg.search_timeout, 30),
             text=text,
         )
-    return OnDemandSearch(search, tried)
 
 
 def grab_on_demand(
@@ -707,12 +716,13 @@ def hunt(
 
 
 __all__ = [
-    "OnDemandSearch",
+    "HuntHistory",
     "_prowlarr_fallback",
     "_ytmusic_fallback",
     "_ytmusic_grab_dir",
     "grab_on_demand",
     "hunt",
+    "hunt_history",
     "search_on_demand",
     "search_texts_for_want",
     "ytmusic_grab_wants",
