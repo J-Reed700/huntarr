@@ -65,7 +65,7 @@ def seed_gaps(
         for album_id, artist, album, year, _have, expected in rows:
             new += int(
                 state.wants.upsert_want(
-                    f"gapfill:beets:{album_id}",
+                    domain.library_want_key("gapfill", cfg.library_backend, album_id),
                     artist,
                     album,
                     year or 0,
@@ -97,7 +97,7 @@ def seed_upgrades(
         for album_id, artist, album, year, n in rows:
             new += int(
                 state.wants.upsert_want(
-                    f"upgrade:beets:{album_id}",
+                    domain.library_want_key("upgrade", cfg.library_backend, album_id),
                     artist,
                     album,
                     year or 0,
@@ -191,7 +191,7 @@ def request_album(cfg: HuntarrConfig, album_id: int, kind: str, expected: int) -
         return {"added": False, "detail": "album is already complete"}
     if kind == "upgrade" and (a.get("lossless_share") or 0) >= 1:
         return {"added": False, "detail": "album is already lossless"}
-    key = f"{kind}:beets:{album_id}"
+    key = domain.library_want_key(kind, cfg.library_backend, album_id)
     album = (key, a["artist"], a["album"], a.get("year") or 0, total)
     with HuntarrState(cfg.state_db) as st, st.transaction():
         # The program's album, and the user's own request: hunted while the program is

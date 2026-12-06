@@ -6,8 +6,11 @@ Verifies across ALL ``huntarr/**/*.py`` (including lazy/function-level and relat
   3. Zero circular imports (full directed-graph cycle detection).
   4. Zero ``web/routes/*`` imports of ``huntarr.web.server``.
   5. Zero sideways ``scheduler.py`` imports of ``huntarr.web.common``.
-  6. Zero raw beets SQL (``FROM items`` / ``FROM albums``) outside
-     ``libquery*``, ``library.py``, and standalone ``helpers/library_remove.py``.
+  6. Zero raw beets SQL (``FROM items`` / ``FROM albums``) outside the beets
+     backend modules (``libquery_*``, ``library_backends.beets*``) and
+     standalone ``helpers/library_remove.py``.
+  7. Zero direct imports of concrete ``BeetsLibrary`` or ``library_backends.beets*``
+     from Layer 4/5 modules (orchestrators/CLI/web must use the data-layer facades).
 """
 from __future__ import annotations
 
@@ -22,8 +25,8 @@ PKG_ROOT = Path(huntarr.__file__).resolve().parent
 
 _RAW_BEETS_SQL_RE = re.compile(r"\bFROM\s+(?:items|albums)\b", re.IGNORECASE)
 _BEETS_SQL_ALLOWED_PREFIXES = (
-    "huntarr.libquery",
-    "huntarr.library",
+    "huntarr.libquery_",
+    "huntarr.library_backends.beets",
     "huntarr.helpers.library_remove",
 )
 
@@ -93,7 +96,13 @@ def _resolve_import_targets(
                     targets.add(cand)
                     matched_sub = True
             # Don't add package root 'huntarr' when importing e.g. `from huntarr import domain`
-            package_root = matched_sub and base in ("huntarr", "huntarr.web", "huntarr.repos", "huntarr.web.routes")
+            package_root = matched_sub and base in (
+                "huntarr",
+                "huntarr.web",
+                "huntarr.repos",
+                "huntarr.web.routes",
+                "huntarr.library_backends",
+            )
             if base in known_modules and (not matched_sub or base != "huntarr") and not package_root:
                 targets.add(base)
 
@@ -190,8 +199,34 @@ class ArchitectureTests(unittest.TestCase):
         self.assertEqual(
             leaks,
             [],
-            "Raw beets SQL leaked outside libquery*/library/library_remove:\n  "
+            "Raw beets SQL leaked outside beets backend modules:\n  "
             + "\n  ".join(leaks),
+        )
+
+    def test_upper_layers_do_not_couple_directly_to_beets_data_backend(self) -> None:
+        violations: list[str] = []
+        for mod, path in sorted(self.modules.items()):
+            if huntarr.LAYER_MAP[mod] < 4:
+                continue
+            deps = self.graph.get(mod, set())
+            for tgt in sorted(deps):
+                if (
+                    tgt.startswith("huntarr.library_backends.beets")
+                    or tgt.startswith("huntarr.library_backends.navidrome")
+                    or tgt.startswith("huntarr.libquery_")
+                ):
+                    violations.append(f"{mod} -> {tgt}")
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.ImportFrom) and node.module == "huntarr.library":
+                    for alias in node.names:
+                        if alias.name == "BeetsLibrary":
+                            violations.append(f"{mod}:{node.lineno} imports BeetsLibrary directly")
+        self.assertEqual(
+            violations,
+            [],
+            "Layer 4/5 modules coupled directly to concrete beets data backend:\n  "
+            + "\n  ".join(violations),
         )
 
 

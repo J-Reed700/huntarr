@@ -16,7 +16,7 @@ from huntarr import domain, libquery
 from huntarr.config import HuntarrConfig
 from huntarr.helpers.library_remove import PRUNE_SUBDIR
 from huntarr.notify import Notifier
-from huntarr.ports import LibraryOracle, TransferClient
+from huntarr.ports import LibraryBackendError, LibraryOracle, TransferClient
 from huntarr.slskd_client import SlskdError, norm_dir
 from huntarr.state import HuntarrState, Want
 from huntarr.ytmusic_download import MAX_DOWNLOAD_SECONDS
@@ -100,7 +100,7 @@ def _recovery_files_present(
     ``source == 'recovery'`` want to be marked ``done``."""
     try:
         paths = libquery.album_item_paths(cfg, album_id)
-    except (sqlite3.Error, OSError):
+    except (LibraryBackendError, sqlite3.Error, OSError):
         return False
 
     if not paths:
@@ -317,12 +317,13 @@ def reconcile(
                     want.search_misses,
                 )
 
+    active_backend = cfg.library_backend
+
     for want in state.want_queries.all_open():
         # --- Upgrade wants ---------------------------------------------------
-        if want.spotify_album_id.startswith("upgrade:beets:"):
-            try:
-                album_id = int(want.spotify_album_id.rsplit(":", 1)[1])
-            except ValueError:
+        if want.spotify_album_id.startswith("upgrade:"):
+            parsed_up = domain.parse_library_want_key(want.spotify_album_id, "upgrade")
+            if parsed_up is None:
                 if state.want_status.set_status(
                     want.id,
                     "exhausted",
@@ -332,20 +333,35 @@ def reconcile(
                     stats["exhausted"] += 1
                 continue
 
-            ac = lib.album_coverage(album_id, want.track_count, cfg.owned_coverage)
-            if ac is None:
-                if state.want_status.set_status(
-                    want.id,
-                    "done",
-                    f"beets album {album_id} removed or merged",
-                    from_statuses=(want.status,),
-                ):
-                    stats["done"] += 1
-                continue
+            key_backend, album_id = parsed_up
+            if key_backend == active_backend:
+                ac = lib.album_coverage(album_id, want.track_count, cfg.owned_coverage)
+                if ac is None:
+                    if state.want_status.set_status(
+                        want.id,
+                        "done",
+                        f"{active_backend} album {album_id} removed or merged",
+                        from_statuses=(want.status,),
+                    ):
+                        stats["done"] += 1
+                    continue
+                target_aid: int | None = album_id
+                expected_cnt = want.track_count or ac.expected or 1
+            else:
+                # Cross-backend upgrade want (e.g. seeded under beets, now running
+                # navidrome): never index the active backend by another backend's ID.
+                looked = lib.lookup_owned(
+                    want.artist,
+                    want.album,
+                    expected_tracks=want.track_count,
+                    min_coverage=cfg.owned_coverage,
+                )
+                target_aid = looked.album_id
+                expected_cnt = want.track_count or looked.expected or 1
 
-            lossless = lib.lossless_count(album_id)
-            target = max(1, int((want.track_count or ac.expected or 1) * cfg.owned_coverage))
-            if lossless >= target:
+            lossless = lib.lossless_count(target_aid) if target_aid is not None else 0
+            target = max(1, int(expected_cnt * cfg.owned_coverage))
+            if target_aid is not None and lossless >= target:
                 if not state.want_status.set_status(
                     want.id, "done", f"upgraded: {lossless} lossless tracks", from_statuses=(want.status,)
                 ):
@@ -362,18 +378,16 @@ def reconcile(
             continue
 
         # --- Gap-fill wants --------------------------------------------------
-        if want.spotify_album_id.startswith("gapfill:beets:"):
-            try:
-                aid = int(want.spotify_album_id.rsplit(":", 1)[1])
-            except ValueError:
-                aid = None
-            if aid is not None:
+        if want.spotify_album_id.startswith("gapfill:"):
+            parsed_gap = domain.parse_library_want_key(want.spotify_album_id, "gapfill")
+            if parsed_gap is not None and parsed_gap[0] == active_backend:
+                aid = parsed_gap[1]
                 ac = lib.album_coverage(aid, want.track_count, cfg.owned_coverage)
                 if ac is None:
                     if state.want_status.set_status(
                         want.id,
                         "done",
-                        f"beets album {aid} removed or merged",
+                        f"{active_backend} album {aid} removed or merged",
                         from_statuses=(want.status,),
                     ):
                         stats["done"] += 1
@@ -449,7 +463,7 @@ def reconcile(
                 if not state.want_status.set_status(
                     want.id,
                     "done",
-                    f"beets album {result.album_id} ({result.item_count} items)",
+                    f"{active_backend} album {result.album_id} ({result.item_count} items)",
                     from_statuses=(want.status,),
                 ):
                     continue
@@ -457,9 +471,10 @@ def reconcile(
                     state.peers.record_peer_outcome(want.grabbed_username, True)
                 stats["done"] += 1
                 log.info(
-                    "DONE %s — %s (beets album %s, coverage %.0f%%)",
+                    "DONE %s — %s (%s album %s, coverage %.0f%%)",
                     want.artist,
                     want.album,
+                    active_backend,
                     result.album_id,
                     result.coverage * 100,
                 )

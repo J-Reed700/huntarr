@@ -31,6 +31,7 @@ _REFUSAL_STATUS = {
     Refusal.CONFLICT: 409,
     Refusal.TOO_LARGE: 413,
     Refusal.OVER_QUOTA: 429,
+    Refusal.UNSUPPORTED: 501,
     Refusal.UPSTREAM_FAILED: 502,
     Refusal.UNAVAILABLE: 503,
     Refusal.NO_SPACE: 507,
