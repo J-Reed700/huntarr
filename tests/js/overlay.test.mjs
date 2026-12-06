@@ -201,6 +201,19 @@ test("R2-1: picking a page in the phone menu leaves no dead Back press", async (
   await until(() => b.location.hash === hash, { what: "R2-1: one Back to return to the previous view" });
 });
 
+test("R2-1: picking the page already shown in the phone menu only closes the menu", async () => {
+  await b.navigate("#/jobs", () => b.$("#view .view-host"));
+  await tick(5);
+  const view = b.$("#view .view-host"), loads = b.calls("/api/jobs").length, start = b.history.index;
+  b.$("#tabbar button.more").click();
+  follow(b.$$("#nav .nav-item").find((a) => a.getAttribute("href") === "#/jobs"));
+  await until(() => !b.$("#sidebar").classList.contains("open"), { what: "the menu to close" });
+  await tick(10);
+  assert.ok(b.$("#view .view-host") === view, "R2-1: picking the page already shown drew it again");
+  assert.equal(b.calls("/api/jobs").length, loads, "R2-1: picking the page already shown fetched it again");
+  assert.equal(b.history.index, start);
+});
+
 function spyFocus(el) {
   const seen = [];
   const focus = el.focus;
