@@ -16,6 +16,7 @@ from contextlib import ExitStack
 from unittest import mock
 
 from huntarr.auth import Perm
+from huntarr.config import clear_config_cache
 from huntarr.web import router
 from huntarr.web import server as server_mod
 from huntarr.web.context import Ctx, Response
@@ -35,7 +36,7 @@ class _AdmissionCase(_LiveServer):
 
     def _start_with(self, **limits: float) -> None:
         for name, value in limits.items():
-            self.stack.enter_context(mock.patch.object(server_mod, name, value, create=True))
+            self.stack.enter_context(mock.patch.object(server_mod, name, value))
         self._start()
 
     def _route(self, path: str, fn) -> None:
@@ -152,8 +153,6 @@ class ConnectionCapTests(_AdmissionCase):
     def test_untrusted_peer_connections_are_still_capped(self) -> None:
         """A-02: the per-peer connection cap still binds peers that are not proxies."""
         with mock.patch.dict("os.environ", {"HUNTARR_TRUSTED_PROXIES": "10.9.9.9/32"}):
-            from huntarr.config import clear_config_cache
-
             clear_config_cache()
             self._start_with(_MAX_CONNECTIONS_PER_IP=2, _IDLE_TIMEOUT_S=5.0)
             self._connect()

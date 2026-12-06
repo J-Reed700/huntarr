@@ -28,7 +28,7 @@ class AnonymousRetentionTests(unittest.TestCase):
         admin = Principal(1, "admin1", "admin1", "admin", "cookie", "", False)
         with (
             mock.patch.object(authmod, "_AUDIT_KEEP", 50),
-            mock.patch.object(authmod, "_AUDIT_KEEP_ANONYMOUS", 20, create=True),
+            mock.patch.object(authmod, "_AUDIT_KEEP_ANONYMOUS", 20),
             Auth(Path(tmp.name) / "state.db") as a,
         ):
             for i in range(30):
@@ -64,9 +64,7 @@ class RefusalTallyTests(_WithUsers):
     def test_refusal_flood_writes_one_summary_row_per_window(self) -> None:
         """A-04: anonymous cross-origin refusals and throttled (429) sign-ins write
         no row each; each window's counts land in one summary row."""
-        tally = getattr(authmod, "_refusals", None)  # process-wide; absent before A-04
-        if tally is not None:
-            tally.clear()
+        authmod._refusals.clear()  # process-wide
         clock = [time.monotonic()]
         frozen = types.SimpleNamespace(time=time.time, sleep=time.sleep, monotonic=lambda: clock[0])
         evil, own = "http://evil.example", f"http://127.0.0.1:{self.port}"
@@ -93,9 +91,7 @@ class RefusalTallyTests(_WithUsers):
     def test_server_shutdown_writes_the_window_still_open(self) -> None:
         """A-04: refusals counted in a window still open when the server stops
         get their summary row then, not lost with the process."""
-        tally = getattr(authmod, "_refusals", None)  # process-wide; absent before A-04
-        if tally is not None:
-            tally.clear()
+        authmod._refusals.clear()  # process-wide
         evil = "http://evil.example"
         self.assertEqual({self._login(evil, "x") for _ in range(5)}, {403})
         self.server.shutdown()

@@ -23,7 +23,7 @@ from huntarr import auth as authmod
 from huntarr.auth import Auth
 from huntarr.config import HuntarrConfig, clear_config_cache
 from huntarr.db import reset_schema_cache
-from huntarr.web import common, server as server_mod
+from huntarr.web import common, identity, server as server_mod
 from huntarr.web.server import start_ui
 
 
@@ -178,7 +178,7 @@ class BodyAfterAuthTests(_WithUsers):
     def test_unparsable_target_cannot_smuggle_its_body(self) -> None:
         """SEC-BODY: a request that fails early still frames (and closes on) its body."""
         smuggled = b"GET /healthz HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
-        with mock.patch.object(server_mod, "_IDLE_TIMEOUT_S", 0.5, create=True):
+        with mock.patch.object(server_mod, "_IDLE_TIMEOUT_S", 0.5):
             got, closed = self._exchange(
                 b"POST http://[/a HTTP/1.1\r\nHost: 127.0.0.1\r\n"
                 b"Content-Type: application/json\r\n"
@@ -205,7 +205,7 @@ class BodyAfterAuthTests(_WithUsers):
         """SEC-BODY: a header line without a colon ends Python's header parse, so
         a later Content-Length is lost and the body would be read as a request."""
         smuggled = b"GET /api/second-request-from-body HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
-        with mock.patch.object(server_mod, "_IDLE_TIMEOUT_S", 0.5, create=True):
+        with mock.patch.object(server_mod, "_IDLE_TIMEOUT_S", 0.5):
             got, closed = self._exchange(
                 b"POST /api/apply HTTP/1.1\r\nHost: 127.0.0.1\r\nBroken header line\r\n"
                 b"Content-Type: application/json\r\n"
@@ -510,16 +510,8 @@ def _header_message(headers: dict[str, str] | list[tuple[str, str]]) -> http.cli
 
 
 class TrustedProxyDefaultTests(_LiveServer):
-    def setUp(self) -> None:
-        super().setUp()
-        # Imported here, not at module level, so the rest of the file also
-        # runs against commits that predate web/identity.py.
-        from huntarr.web import identity
-
-        self.identity = identity
-
     def _identity(self, peer: str, headers: dict[str, str] | list[tuple[str, str]]):
-        return self.identity.RequestIdentity.resolve(
+        return identity.RequestIdentity.resolve(
             _header_message(headers), peer, tls=False, cfg=self.cfg
         )
 
@@ -536,7 +528,7 @@ class TrustedProxyDefaultTests(_LiveServer):
         self.assertEqual(lan.client_ip, "192.168.1.20", "SEC-2: LAN peer can spoof its address")
         self.assertFalse(lan.https, "SEC-2: LAN peer can forge X-Forwarded-Proto")
         self.assertEqual(lan.host, "huntarr.lan:8080", "SEC-2: LAN peer can forge X-Forwarded-Host")
-        self.assertFalse(self.identity.same_origin(_header_message(headers), lan))
+        self.assertFalse(identity.same_origin(_header_message(headers), lan))
 
         loop = self._identity("127.0.0.1", {"X-Forwarded-For": "203.0.113.9"})
         self.assertEqual(loop.client_ip, "203.0.113.9")
