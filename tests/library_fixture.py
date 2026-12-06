@@ -11,11 +11,13 @@ import io
 import os
 import sqlite3
 import time
+from collections.abc import Iterator
 from pathlib import Path
 from unittest import mock
 
 from huntarr import config, libops
 from huntarr.helpers import library_remove
+from huntarr.state import HuntarrState
 from tests.support.mountinfo import ROOT_ONLY_MOUNTINFO
 
 # beets' own flex-attribute tables carry UNIQUE(entity_id, key) ON CONFLICT REPLACE.
@@ -141,7 +143,8 @@ class BeetsLibrary:
 
 
 class FakeJobs:
-    """Records what would have been started in the beets container."""
+    """Records what would have been started in the beets container. Its jobs have no
+    rows, so ``complete`` commits a hook's effects without a done mark."""
 
     def __init__(self, cfg: config.HuntarrConfig) -> None:
         self.cfg = cfg
@@ -153,3 +156,8 @@ class FakeJobs:
     def start_beets(self, **kw) -> dict:
         self.started.append(kw)
         return {"ok": True, "job": {"id": kw.get("job_id") or "beet_job", "title": kw["title"]}}
+
+    @contextlib.contextmanager
+    def complete(self, job: dict) -> Iterator[HuntarrState]:
+        with HuntarrState(self.cfg.state_db) as st, st.transaction():
+            yield st

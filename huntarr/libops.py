@@ -326,20 +326,6 @@ def _run_for_job(cfg: HuntarrConfig, job: dict, side: dict) -> dict | None:
     return None
 
 
-def _finalized_key(job_id: str) -> str:
-    return f"library_job_finalized:{job_id}"
-
-
-def _claim_finalization(st: HuntarrState, job_id: str) -> bool:
-    """Inside the finalizer's transaction: True only for the first run for
-    *job_id*. Jobs may run a finalizer more than once; its effects land once."""
-    key = _finalized_key(job_id)
-    if st.get_meta(key):
-        return False
-    st.set_meta(key, str(int(time.time())))
-    return True
-
-
 def _block_artists(cfg: HuntarrConfig, job: dict, artists: list[str]) -> bool:
     """Blocklist the removed artists (native, or the automation directory's).
     Adding a name already listed is a no-op, so a retried finalizer is safe."""
@@ -413,27 +399,22 @@ def _compensate(st: HuntarrState, job: dict, side: dict, result: dict) -> None:
     log.warning("removal %s failed: %s (%d wants restored)", job["id"], why, restored)
 
 
-def _finish_removal(cfg: HuntarrConfig, job: dict, meta: dict) -> str | None:
+def _finish_removal(jobs: Jobs, job: dict, meta: dict) -> str | None:
     """Confirm or compensate a finished removal. Returns the id of a
     compensated run that may have left files in quarantine (killed between
     moving a track and dropping its beets row), for the caller to undo."""
+    cfg = jobs.cfg
     side = meta.get("side") or {}
     result = job_result(job) or {}
     run = None if result else _run_for_job(cfg, job, side)
     confirmed = _changed_library(result, run)
-    from huntarr.state import HuntarrState
-    with HuntarrState(cfg.state_db) as st:
-        if st.get_meta(_finalized_key(job["id"])):
-            return None
-        # outside the transaction: it may exec into the beets container
-        blocked = confirmed and _asks_block(side) and _block_artists(cfg, job, side["artists"])
-        with st.transaction():
-            if not _claim_finalization(st, job["id"]):
-                return None
-            if confirmed:
-                _confirm(st, job, side, result, blocked)
-            else:
-                _compensate(st, job, side, result)
+    # before the transaction: it may exec into the beets container
+    blocked = confirmed and _asks_block(side) and _block_artists(cfg, job, side["artists"])
+    with jobs.complete(job) as st:
+        if confirmed:
+            _confirm(st, job, side, result, blocked)
+        else:
+            _compensate(st, job, side, result)
     _invalidate_library()
     blocklist.invalidate()
     return run["id"] if run and not confirmed and run.get("unconfirmed_moves") else None
@@ -454,16 +435,13 @@ def _put_back(jobs: Jobs, job: dict, run_id: str) -> None:
                      f" — undo run {run_id} in Library → Removed ({res.get('error')})")
 
 
-def _finish_undo(cfg: HuntarrConfig, job: dict, meta: dict) -> None:
+def _finish_undo(jobs: Jobs, job: dict, meta: dict) -> None:
     result = job_result(job) or {}
     run_id = meta.get("removal") or ""
     who = meta.get("requested_by") or "ui"
-    s = removal(cfg, run_id) or {}
+    s = removal(jobs.cfg, run_id) or {}
     names = s.get("artists") or [run_id]
-    from huntarr.state import HuntarrState
-    with HuntarrState(cfg.state_db) as st, st.transaction():
-        if not _claim_finalization(st, job["id"]):
-            return
+    with jobs.complete(job) as st:
         if job["status"] == "ok" and result.get(Result.OK):
             for name in names:
                 st.log_event("restored", name, "",
@@ -483,11 +461,11 @@ def on_library_job(jobs: Jobs, job: dict) -> None:
     meta = job.get("meta") or {}
     op = meta.get("op")
     if op == "remove":
-        run_id = _finish_removal(jobs.cfg, job, meta)
+        run_id = _finish_removal(jobs, job, meta)
         if run_id:
             _put_back(jobs, job, run_id)
     elif op == "undo":
-        _finish_undo(jobs.cfg, job, meta)
+        _finish_undo(jobs, job, meta)
 
 
 # --------------------------------------------------------------------------

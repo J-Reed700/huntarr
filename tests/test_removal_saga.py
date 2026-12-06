@@ -11,6 +11,7 @@ from unittest import mock
 from huntarr import libops
 from huntarr.jobs import Jobs
 from huntarr.state import HuntarrState
+from tests.library_fixture import FakeJobs
 
 
 def _want(st, key, artist, album, status="wanted"):
@@ -88,7 +89,7 @@ class FinishRemovalTests(unittest.TestCase):
 
     def test_refusal_compensates(self):
         job = self._job("failed", 3, {"ok": False, "error": "quarantine: unreachable"})
-        libops._finish_removal(self.cfg, job, job["meta"])
+        libops._finish_removal(FakeJobs(self.cfg), job, job["meta"])
         row = self.st._conn.execute("SELECT status FROM wants WHERE spotify_album_id='k1'").fetchone()
         self.assertEqual(row["status"], "wanted")
         self.assertIn(("removal_failed", "Drake"), self._events())
@@ -97,7 +98,7 @@ class FinishRemovalTests(unittest.TestCase):
     def test_success_confirms(self):
         job = self._job("ok", 0, {"ok": True, "moved": 227, "albums_removed": 31, "run_dir": "/q/x",
                                   "blocked": ["Drake"], "errors": 0})
-        libops._finish_removal(self.cfg, job, job["meta"])
+        libops._finish_removal(FakeJobs(self.cfg), job, job["meta"])
         row = self.st._conn.execute("SELECT status FROM wants WHERE spotify_album_id='k1'").fetchone()
         self.assertEqual(row["status"], "skipped")
         self.assertIn(("removed", "Drake"), self._events())
