@@ -41,7 +41,6 @@ class SpotifyRepo:
             " last_seen_ts=excluded.last_seen_ts",
             (spotify_id, name, track_count, now),
         )
-        self._db.commit()
 
     def playlists(self) -> list[sqlite3.Row]:
         return self._db.execute(
@@ -73,7 +72,6 @@ class SpotifyRepo:
             f"UPDATE playlists SET {field}=? WHERE spotify_id=?",
             (1 if value else 0, spotify_id),
         )
-        self._db.commit()
         row = self._db.execute(
             "SELECT name FROM playlists WHERE spotify_id=?", (spotify_id,)
         ).fetchone()
@@ -93,7 +91,6 @@ class SpotifyRepo:
             "UPDATE playlists SET gen=?, owner=? WHERE spotify_id=?",
             (gen, owner, spotify_id),
         )
-        self._db.commit()
 
     def _prune_orphan_sp_tracks(self) -> None:
         self._db.execute(
@@ -149,7 +146,6 @@ class SpotifyRepo:
             " WHERE spotify_id=?",
             (playlist_id,),
         )
-        self._db.commit()
 
     def sp_upsert_track(
         self,
@@ -188,7 +184,6 @@ class SpotifyRepo:
                 liked_gen or 0,
             ),
         )
-        self._db.commit()
 
     def sp_link_track(
         self, playlist_id: str, track_id: str, pos: int, gen: int
@@ -200,7 +195,6 @@ class SpotifyRepo:
             " pos=excluded.pos, gen=excluded.gen",
             (playlist_id, track_id, pos, gen),
         )
-        self._db.commit()
 
     def sp_playlist_done(
         self, playlist_id: str, gen: int, track_count: int
@@ -258,13 +252,11 @@ class SpotifyRepo:
             " total_tracks=excluded.total_tracks, gen=excluded.gen",
             (album_id, artist, name, year, total_tracks, gen),
         )
-        self._db.commit()
 
     def sp_sweep_saved_albums(self, gen: int) -> int:
         cur = self._db.execute(
             "DELETE FROM sp_saved_albums WHERE gen != ?", (gen,)
         )
-        self._db.commit()
         return cur.rowcount
 
     def sp_upsert_artist(
@@ -277,13 +269,11 @@ class SpotifyRepo:
             " genres=excluded.genres, gen=excluded.gen",
             (artist_id, name, genres, gen),
         )
-        self._db.commit()
 
     def sp_sweep_artists(self, gen: int) -> int:
         cur = self._db.execute(
             "DELETE FROM sp_artists WHERE gen != ?", (gen,)
         )
-        self._db.commit()
         return cur.rowcount
 
     def sp_sweep_liked(self, gen: int) -> int:
@@ -411,14 +401,12 @@ class SpotifyRepo:
             " matched_ts=excluded.matched_ts",
             (spotify_track_id, song_id, int(time.time())),
         )
-        self._db.commit()
 
     def invalidate_track_match(self, spotify_track_id: str) -> None:
         self._db.execute(
             "DELETE FROM track_matches WHERE spotify_track_id=?",
             (spotify_track_id,),
         )
-        self._db.commit()
 
 
 __all__ = ["SpotifyRepo"]
