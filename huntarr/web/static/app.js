@@ -319,11 +319,20 @@ class Selection {
 export const sel = new Selection();
 
 // ---------- cover ----------
-export function cover(src, { size = "", fallback = "♪", alt = "" } = {}) {
+export function cover(src, { size = "", fallback = "♪", alt = "", fallbackSrc = "" } = {}) {
   const box = h("div", { class: "cover " + size });
   const ph = h("div", { class: "ph" }, fallback);
   box.appendChild(ph);
-  if (src) { const img = h("img", { alt, loading: "lazy", src }); img.addEventListener("load", () => ph.remove()); img.addEventListener("error", () => img.remove()); box.appendChild(img); }
+  if (src) {
+    let next = fallbackSrc && fallbackSrc !== src ? fallbackSrc : "";
+    const img = h("img", { alt, loading: "lazy", src });
+    img.addEventListener("load", () => ph.remove());
+    img.addEventListener("error", () => {
+      if (next) { const fb = next; next = ""; img.setAttribute("src", fb); }
+      else img.remove();
+    });
+    box.appendChild(img);
+  }
   return box;
 }
 

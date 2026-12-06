@@ -131,6 +131,36 @@ def pulse(ctx: Ctx):
         common.log.debug("pulse library counts unavailable: %s", exc)
         lib = None
 
+    oracle = common.library(cfg)
+    for r in recent_done:
+        want_rgid = (
+            r.get("ident_rgid")
+            or domain.extract_rgid_from_key(r.get("spotify_album_id") or "")
+            or ""
+        )
+        r["rgid"] = want_rgid
+        if oracle is None:
+            continue
+        res = oracle.lookup_owned(
+            r.get("artist") or "",
+            r.get("album") or "",
+            rgid=want_rgid or None,
+            expected_tracks=r.get("track_count"),
+            min_coverage=cfg.owned_coverage,
+        )
+        if res.album_id is not None:
+            r["album_id"] = res.album_id
+            meta = common.owned_album_summary(cfg, res.album_id)
+            if meta:
+                r["has_art"] = meta["has_art"]
+                r["rgid"] = meta["rgid"] or want_rgid
+                r["formats"] = meta["formats"]
+                r["lossless"] = meta["lossless"]
+                r["lossless_share"] = meta["lossless_share"]
+                r["tracks"] = meta["tracks"]
+                r["max_bitrate"] = meta["max_bitrate"]
+                r["max_bitdepth"] = meta["max_bitdepth"]
+
     jobs_out = common.jobs(cfg).list(limit=6) if is_op else []
     return ctx.json(
         200,

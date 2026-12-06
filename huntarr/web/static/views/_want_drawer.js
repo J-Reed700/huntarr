@@ -3,7 +3,7 @@ import { api, h, mount, fmt, busy, action, drawer, modal, confirm, cover, artUrl
 import { isOpen, requestable } from "../core/status.js";
 import { toast } from "../core/toast.js";
 import { passToast } from "../core/pass.js";
-import { statusBadge, idleBadge, ownedBadge, field } from "./_primitives.js";
+import { statusBadge, idleBadge, ownedBadge, field, coverArt, qualityBadge } from "./_primitives.js";
 import { pickCandidates, pickYtMusic } from "./_pickers.js";
 import { openAlbum } from "./_library_drawers.js";
 
@@ -47,13 +47,21 @@ export async function openWant(id) {
     if (!d.scope.alive()) return;
     const w = data.want;
     d.setTitle(`${w.artist} — ${w.album}`);
-    const rg = w.spotify_album_id?.startsWith("request:rg:") || w.spotify_album_id?.startsWith("release:rg:") ? w.spotify_album_id.slice(11) : "";
+    const rg = data.owned?.rgid || w.ident_rgid || (w.spotify_album_id?.startsWith("request:rg:") || w.spotify_album_id?.startsWith("release:rg:") ? w.spotify_album_id.slice(11) : "");
+    const ownedMeta = data.owned?.album_id ? [
+      data.owned.max_bitrate ? `${Math.round(data.owned.max_bitrate / 1000)} kbps` : "",
+      data.owned.genre || "",
+      data.owned.label || "",
+      data.owned.mb_albumid ? "MusicBrainz tagged" : "",
+    ].filter(Boolean) : [];
     mount(d.body,
-      h("div", { class: "row mb" }, rg ? cover(artUrl(rg), { size: "lg" }) : cover("", { size: "lg" }),
+      h("div", { class: "row mb" }, coverArt({ album_id: data.owned?.album_id, has_art: data.owned?.has_art, rgid: rg }, { size: "lg" }),
         h("div", { class: "stack gap-xs" }, h("div", { class: "row" }, statusBadge(w.status), idleBadge(w), w.source ? h("span", { class: "badge dim" }, w.source) : null, w.year ? h("span", { class: "muted" }, w.year) : null),
           h("div", { class: "muted small" }, `${w.track_count ? w.track_count + " tracks · " : ""}${w.attempts} grab${w.attempts === 1 ? "" : "s"} · ${w.search_misses || 0} search misses · priority ${w.priority ?? 0}`),
           data.owned ? h("div", { class: "row small" }, data.owned.owned ? h("span", { class: "badge ok" }, `owned ${data.owned.have}/${data.owned.expected || "?"}`) : h("span", { class: "badge dim" }, `library: ${data.owned.have}/${data.owned.expected || "?"}`),
-            data.owned.album_id ? h("a", { class: "btn xs ghost", href: "#", onClick: (e) => { e.preventDefault(); d.close().then(() => openAlbum(data.owned.album_id)); } }, "Open in library") : null) : null)),
+            data.owned.formats ? qualityBadge(data.owned) : null,
+            data.owned.album_id ? h("a", { class: "btn xs ghost", href: "#", onClick: (e) => { e.preventDefault(); d.close().then(() => openAlbum(data.owned.album_id)); } }, "Open in library") : null) : null,
+          ownedMeta.length ? h("div", { class: "muted xs" }, ownedMeta.join(" · ")) : null)),
       h("div", { class: "row mb" },
         op ? h("button", { class: "btn sm primary", onClick: action(null, async () => { passToast("Retrying", await api("/api/retry", { id })); refreshStatusSoon(); load(); }) }, "Retry now") : null,
         op ? h("button", { class: "btn sm", onClick: () => pickCandidates(id, { title: `${w.artist} — ${w.album}`, tracks: w.track_count, onChange: load }) }, "Pick source…") : null,
