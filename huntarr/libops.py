@@ -33,8 +33,8 @@ from huntarr import beetcmd, blocklist, config as huntarr_config, domain, libque
 from huntarr.config import HuntarrConfig
 from huntarr.dockerctl import DockerClient, DockerError
 from huntarr.helpers.library_remove import (
-    HUGE, MANIFEST_NAME, PRUNE_SUBDIR, RUN_ID_RE, Entry, Manifest, Request, Result, RunPlan, fingerprint,
-    load_run, space_needed,
+    HUGE, MANIFEST_NAME, PRUNE_SUBDIR, RUN_ID_RE, Entry, Manifest, Request, Result, RunPlan, Targets,
+    fingerprint, load_run, space_needed,
 )
 
 if TYPE_CHECKING:
@@ -105,63 +105,80 @@ def removal_plan(cfg: HuntarrConfig, artists: list[str], album_ids: list[int],
     """What a removal would touch. Pure read (mode=ro). Sizes are estimated
     from bitrate x length — a stat() per file over remote or FUSE storage would
     make a 2000-track artist plan take seconds; the job reports real bytes."""
-    artists = [a for a in dict.fromkeys(a.strip() for a in artists) if a][:50]
-    album_ids = sorted({int(a) for a in album_ids if int(a) > 0})[:2000]
-    item_ids = sorted({int(i) for i in item_ids if int(i) > 0})[:HUGE + 1]
-    targets = libquery.removal_targets(cfg, artists, album_ids, item_ids)
-    items, albums, full, partial, counts_by_aid = targets
-
-    by_album: dict[int, dict] = {}
-    est_bytes = 0.0
-    lossless = 0
-    for r in items.values():
-        is_ll = (r["format"] or "").upper() in domain.LOSSLESS_FORMATS
-        if is_ll:
-            lossless += 1
-        br = r["bitrate"] or (900_000 if is_ll else 256_000)
-        b = (r["length"] or 0) * br / 8.0
-        est_bytes += b
-        aid = r["album_id"] or 0
-        a = by_album.setdefault(aid, {
-            "album_id": aid, "artist": r["albumartist"] or r["artist"] or "",
-            "album": r["album"], "year": albums.get(aid, {}).get("year"),
-            "rgid": albums.get(aid, {}).get("rgid"),
-            "has_art": albums.get(aid, {}).get("has_art"),
-            "tracks": 0, "bytes": 0.0, "full": aid in full,
-            "total": counts_by_aid.get(aid) if aid in partial else None,
-        })
-        a["tracks"] += 1
-        a["bytes"] += b
-    for aid in full:
-        if aid not in by_album and aid in albums:
-            ar = albums[aid]
-            by_album[aid] = {"album_id": aid, "artist": ar["albumartist"] or "",
-                             "album": ar["album"], "year": ar["year"],
-                             "rgid": ar["rgid"], "has_art": ar["has_art"],
-                             "tracks": 0, "bytes": 0.0, "full": True, "total": 0}
-    rows = sorted(by_album.values(), key=lambda a: (str(a["artist"] or "").casefold(),
-                                                     a["year"] or 0, str(a["album"] or "").casefold()))
-    for a in rows:
-        a["bytes"] = int(a["bytes"])
-    artist_names = sorted({str(a["artist"]) for a in rows if a.get("artist")} | set(artists),
+    request = _removal_request(artists, album_ids, item_ids)
+    targets = libquery.removal_targets(cfg, request.artists, request.album_ids, request.item_ids)
+    items, full = targets.items, targets.full
+    rows = _album_rows(targets)
+    artist_names = sorted({str(a["artist"]) for a in rows if a["artist"]} | set(request.artists),
                           key=str.casefold)
-    all_rgids = sorted(
-        {str(albums[aid]["rgid"]) for aid in full if albums.get(aid, {}).get("rgid")}
-    )
-    plan = {
-        "targets": Request(artists, album_ids, item_ids).to_record(),
+    return {
+        "targets": request.to_record(),
         "artists": artist_names,
-        "tracks": len(items), "album_rows": len(full), "partial_albums": len(partial),
-        "lossless": lossless, "est_bytes": int(est_bytes),
-        "albums": rows[:sample], "all_album_ids": sorted(full), "all_rgids": all_rgids,
+        "tracks": len(items), "album_rows": len(full), "partial_albums": len(targets.partial),
+        "lossless": sum(map(_is_lossless, items.values())),
+        "est_bytes": int(sum(map(_est_bytes, items.values()))),
+        "albums": rows[:sample], "all_album_ids": sorted(full), "all_rgids": _release_groups(targets),
         "albums_total": len(rows),
         "fingerprint": fingerprint(targets),
         "too_many": len(items) > HUGE,
-        "typed_confirm": bool(artists) or len(items) > TYPED_CONFIRM_TRACKS,
+        "typed_confirm": bool(request.artists) or len(items) > TYPED_CONFIRM_TRACKS,
         "blocked": sorted(blocklist.blocked_set(artist_names, cfg), key=str.casefold),
         "empty": not items and not full,
     }
-    return plan
+
+
+def _removal_request(artists: list[str], album_ids: list[int], item_ids: list[int]) -> Request:
+    """A removal request as a plan keeps it: names trimmed, ids positive,
+    each list without repeats and capped."""
+    return Request([a for a in dict.fromkeys(a.strip() for a in artists) if a][:50],
+                   sorted({int(a) for a in album_ids if int(a) > 0})[:2000],
+                   sorted({int(i) for i in item_ids if int(i) > 0})[:HUGE + 1])
+
+
+def _is_lossless(item: dict) -> bool:
+    return (item["format"] or "").upper() in domain.LOSSLESS_FORMATS
+
+
+def _est_bytes(item: dict) -> float:
+    """A track's size from its length and bitrate (a typical one when beets has none)."""
+    bitrate = item["bitrate"] or (900_000 if _is_lossless(item) else 256_000)
+    return (item["length"] or 0) * bitrate / 8.0
+
+
+def _album_rows(targets: Targets) -> list[dict]:
+    """A plan's row per album the removal touches (0: tracks with no album),
+    by artist, year and title: the tracks it loses and their estimated
+    bytes, whether it goes whole, and if not how many tracks beets has."""
+    rows: dict[int, dict] = {}
+    for item in targets.items.values():
+        aid = item["album_id"] or 0
+        if aid not in rows:
+            total = targets.counts.get(aid) if aid in targets.partial else None
+            rows[aid] = _album_row(targets, aid, item["albumartist"] or item["artist"], item["album"], total)
+        rows[aid]["tracks"] += 1
+        rows[aid]["bytes"] += _est_bytes(item)
+    for aid in targets.full:
+        if aid not in rows and aid in targets.albums:
+            album = targets.albums[aid]
+            rows[aid] = _album_row(targets, aid, album["albumartist"], album["album"], 0)
+    ordered = sorted(rows.values(), key=lambda a: (str(a["artist"] or "").casefold(),
+                                                    a["year"] or 0, str(a["album"] or "").casefold()))
+    for a in ordered:
+        a["bytes"] = int(a["bytes"])
+    return ordered
+
+
+def _album_row(targets: Targets, aid: int, artist: str | None, name: str | None, total: int | None) -> dict:
+    album = targets.albums.get(aid, {})
+    return {"album_id": aid, "artist": artist or "", "album": name, "year": album.get("year"),
+            "rgid": album.get("rgid"), "has_art": album.get("has_art"),
+            "tracks": 0, "bytes": 0.0, "full": aid in targets.full, "total": total}
+
+
+def _release_groups(targets: Targets) -> list[str]:
+    """The release groups of the albums a removal empties."""
+    return sorted({str(targets.albums[aid]["rgid"]) for aid in targets.full
+                   if targets.albums.get(aid, {}).get("rgid")})
 
 
 # --------------------------------------------------------------------------
