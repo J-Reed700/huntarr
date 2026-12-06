@@ -117,7 +117,7 @@ class RemovalResultContractTests(unittest.TestCase):
         """R4-n2: a manifest whose targets, plan or result was not an object
         crashed the removals listing, and the job finalizer that searches it.
         Every helper wrote targets and plan whole before any change, artists
-        and ids as lists and bytes as a number, and a result, if any, as an
+        and ids as lists and bytes as an integer, and a result, if any, as an
         object; a run whose manifest is otherwise is listed as broken, and
         the rest of the listing stands: a null artists in targets crashed the
         finalizer once from_record read records whole."""
@@ -132,7 +132,8 @@ class RemovalResultContractTests(unittest.TestCase):
                         {"artists": None, "album_ids": [], "item_ids": []},
                         {"artists": ["A"], "album_ids": [], "item_ids": 5}),
             "plan": (None, {}, {"artists": ["A"]}, {"artists": None, "bytes": 5}, {"artists": ["A"], "bytes": "x"},
-                     {"artists": ["A"], "bytes": None}),
+                     {"artists": ["A"], "bytes": None}, {"artists": ["A"], "bytes": 1.5},
+                     {"artists": ["A"], "bytes": True}),
         }
 
         for key in ("targets", "plan", "result"):

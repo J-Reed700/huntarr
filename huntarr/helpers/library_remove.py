@@ -47,7 +47,7 @@ import time
 from collections import Counter
 from collections.abc import Iterable, Iterator, Sequence
 from pathlib import Path
-from typing import NamedTuple
+from typing import NamedTuple, get_origin, get_type_hints
 
 HUGE = 5000
 # Every run lives in <quarantine>/PRUNE_SUBDIR/<run id>, named as RUN_ID_RE
@@ -176,7 +176,7 @@ class Request(NamedTuple):
     def is_record(cls, record: object) -> bool:
         """Whether *record* is a request's record as every writer wrote one:
         an object holding each part as a list."""
-        return isinstance(record, dict) and all(isinstance(record.get(f), list) for f in cls._fields)
+        return _holds_its_fields(cls, record)
 
 
 class RunPlan(NamedTuple):
@@ -196,9 +196,23 @@ class RunPlan(NamedTuple):
     @classmethod
     def is_record(cls, record: object) -> bool:
         """Whether *record* is a plan's record as every writer wrote one: an
-        object holding its artists as a list and its bytes as a number."""
-        return (isinstance(record, dict) and isinstance(record.get("artists"), list)
-                and isinstance(record.get("bytes"), int))
+        object holding its artists as a list and its bytes as an integer."""
+        return _holds_its_fields(cls, record)
+
+
+def _holds_its_fields(record_type: type, record: object) -> bool:
+    """Whether *record* is an object holding every field of *record_type*
+    with the kind its annotation names: a list for ``list[...]``, an integer
+    (never a bool, which JSON keeps apart) for ``int``. The annotations are
+    the one statement of a record's shape, so from_record and this check
+    cannot drift apart."""
+    if not isinstance(record, dict):
+        return False
+    for name, hint in get_type_hints(record_type).items():
+        kind, value = get_origin(hint) or hint, record.get(name)
+        if not isinstance(value, kind) or (isinstance(value, bool) and kind is not bool):
+            return False
+    return True
 
 
 def _chunks(values: list) -> Iterator[tuple[list, str]]:
