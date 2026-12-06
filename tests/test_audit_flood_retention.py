@@ -50,7 +50,7 @@ class RefusalTallyTests(_WithUsers):
             conn.row_factory = sqlite3.Row
             return conn.execute(f"SELECT * FROM audit WHERE {where}", args).fetchall()
 
-    def _login(self, origin: str, password: str) -> int:
+    def _login(self, origin: str, password: object) -> int:
         st, _h, _d = _http_req(
             self.port,
             "POST",
@@ -100,6 +100,35 @@ class RefusalTallyTests(_WithUsers):
             len(summaries), 1, "A-04: refusals of the open window were lost at shutdown"
         )
         self.assertIn("cross-origin refused=5", summaries[0]["detail"])
+
+    def test_malformed_sign_ins_are_counted_not_written(self) -> None:
+        """A-27: a sign-in refused before the throttle (400: the password is
+        not a string) costs nothing to repeat, so it is counted like a 429: a
+        flood of them writes no row and leaves the earlier failed sign-ins."""
+        audit._refusals.clear()  # process-wide
+        own = f"http://127.0.0.1:{self.port}"
+        with (
+            mock.patch.object(authmod, "FAIL_DELAY", 0),
+            mock.patch.object(audit, "_AUDIT_KEEP_ANONYMOUS", 10),
+        ):
+            for _ in range(3):
+                self.assertEqual(self._login(own, "wrong-pass-0000"), 401)
+            self.assertEqual({self._login(own, 0) for _ in range(200)}, {400})
+        self.assertEqual(
+            [r["detail"] for r in self._rows("ok=0 AND detail != 'invalid credentials'")],
+            [],
+            "A-27: each malformed sign-in wrote an audit row",
+        )
+        self.assertEqual(
+            len(self._rows("action='auth.login' AND ok=0")),
+            3,
+            "A-27: malformed sign-ins pushed the failed sign-ins out of the trail",
+        )
+        self.server.shutdown()
+        self.server.server_close()
+        summaries = self._rows("action='audit.refusals'")
+        self.assertEqual(len(summaries), 1)
+        self.assertIn("auth.login 400=200", summaries[0]["detail"])
 
 
 class ShutdownSummaryTests(unittest.TestCase):

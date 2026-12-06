@@ -52,8 +52,8 @@ class Actor(Protocol):
 
 class _RefusalTally:
     """Counts, by reason, refusals that cost the sender nothing to repeat:
-    throttled or busy sign-ins (429, 503), anonymous cross-origin POSTs and
-    locked-out UI tokens.
+    sign-ins refused for anything but a wrong password (malformed, throttled
+    or busy), anonymous cross-origin POSTs and locked-out UI tokens.
 
     A row each would let a flood push the real trail out of the audit table,
     so they are counted here and written as one summary row per window
