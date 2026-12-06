@@ -15,6 +15,7 @@ from huntarr import config, hunting, reconcile, ytmusic
 from huntarr.db import reset_schema_cache
 from huntarr.slskd_client import SlskdClient, SlskdError
 from huntarr.state import HuntarrState
+from huntarr.web import common
 from huntarr.web.context import Ctx
 from huntarr.web.routes import discover as discover_routes
 from huntarr.web.routes import wants as wants_routes
@@ -221,18 +222,26 @@ class OnDemandGrabsTest(unittest.TestCase):
         w = self.st.get_want(self.wid)
         self.assertEqual((w.attempts, w.search_misses, w.note), (2, 2, ""))
 
-    def _manual_grab(self, wid: int, *, refused: bool) -> int:
+    def _manual_grab(self, wid: int, *, send=None) -> int:
+        """The UI's grab of one folder for want ``wid``; ``send`` is what slskd does while
+        it enqueues the folder (an exception refuses it)."""
         body = {"id": wid, "username": "p2", "dir": "U2/War", "files": [{"filename": "U2/War/01.flac"}]}
         with mock.patch("huntarr.slskd_client.SlskdClient") as client:
-            if refused:
-                client.return_value.__enter__.return_value.enqueue.side_effect = SlskdError("refused")
+            client.return_value.__enter__.return_value.enqueue.side_effect = send
             return self._post(wants_routes.grab, body)[0]
+
+    def _idle_dropped_want(self, key: str) -> int:
+        """A want no source wants, dropped by the user."""
+        self.st.upsert_want(key, "C", key, 2000, 2, "release:C", source_ref="mbid-unfollowed")
+        wid = self.st.want_id_by_key(key)
+        self.st.set_status(wid, "skipped", "dropped via ui", from_statuses=("wanted",))
+        return wid
 
     def test_refused_on_demand_grab_leaves_the_want_as_it_was(self) -> None:
         """DATA-8 (R2r-4): an on-demand grab slskd refuses asks for nothing: an exhausted
         want keeps its reason and its spent hunt."""
         self._spent(self.wid, "exhausted", "3 attempts, never landed")
-        self.assertEqual(self._manual_grab(self.wid, refused=True), 502)
+        self.assertEqual(self._manual_grab(self.wid, send=SlskdError("refused")), 502)
         w = self.st.get_want(self.wid)
         self.assertEqual(
             (w.status, w.note, w.attempts, w.search_misses, w.window_misses),
@@ -244,17 +253,15 @@ class OnDemandGrabsTest(unittest.TestCase):
         """DATA-8 (R2r-4): a want a removal job parked, grabbed on demand and refused,
         is still the job's to hand back when the removal fails."""
         self.st.park_wants(["U2"], [], "removal job 7")
-        self.assertEqual(self._manual_grab(self.wid, refused=True), 502)
+        self.assertEqual(self._manual_grab(self.wid, send=SlskdError("refused")), 502)
         self.assertEqual(self.st.restore_parked("removal job 7"), 1, "R2r-4: the refused grab took the park from its job")
         self.assertEqual(self.st.get_want(self.wid).status, "wanted")
 
     def test_failed_on_demand_grab_of_an_idle_want_is_hunted(self) -> None:
         """DATA-8 (R2r-4): a want no source wants, dropped and then grabbed on demand,
         is the user's own like a Retry's: when the grab fails, it is hunted."""
-        self.st.upsert_want("rg:idle", "C", "Idle", 2000, 2, "release:C", source_ref="mbid-unfollowed")
-        wid = self.st.want_id_by_key("rg:idle")
-        self.st.set_status(wid, "skipped", "dropped via ui", from_statuses=("wanted",))
-        self.assertEqual(self._manual_grab(wid, refused=False), 200)
+        wid = self._idle_dropped_want("rg:idle")
+        self.assertEqual(self._manual_grab(wid), 200)
         lib = mock.MagicMock()
         lib.lookup_owned.return_value.owned = False
         slskd = mock.MagicMock(spec=SlskdClient)
@@ -265,6 +272,28 @@ class OnDemandGrabsTest(unittest.TestCase):
         self.st._conn.commit()
         self.assertEqual(self.st.get_want(wid).status, "wanted")
         self.assertIn(wid, {w.id for w in self.st.eligible_for_hunt(100)}, "R2r-4: the re-requested want is not hunted")
+
+    def test_a_want_changed_during_its_on_demand_send_is_not_re_requested(self) -> None:
+        """DATA-8 (R3-2, K6): a want the user drops or retries while its on-demand grab is
+        sent is no longer under that claim; the completed send leaves the user's choice
+        alone and does not make a dropped want the user's own."""
+        for action, handler, note in (
+            ("drop", wants_routes.drop, "dropped via ui"),
+            ("retry", wants_routes.retry, "retry forced via ui"),
+        ):
+            with self.subTest(action), mock.patch.object(common, "spawn_pass"):
+                wid = self._idle_dropped_want(f"rg:{action}")
+
+                def user_acts(*_args, handler=handler, wid=wid) -> None:
+                    self.assertEqual(self._post(handler, {"id": wid})[0], 200)
+
+                self.assertEqual(self._manual_grab(wid, send=user_acts), 200)
+                self.assertEqual(self.st.get_want(wid).note, note, "R3-2/K6: the send re-requested a want the user changed")
+                if action == "drop":
+                    linked = self.st._conn.execute(
+                        "SELECT kind FROM want_sources WHERE want_id=?", (wid,)
+                    ).fetchall()
+                    self.assertNotIn("manual", [row[0] for row in linked], "R3-2/K6: a dropped want became the user's own")
 
 
 if __name__ == "__main__":

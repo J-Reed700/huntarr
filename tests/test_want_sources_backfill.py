@@ -339,6 +339,25 @@ class LegacySourceBackfillTest(unittest.TestCase):
                                      "R2r-1/R3-1: a legacy key answered for another title, or its own was left behind")
                     self.assertEqual(st.want_by_key(key).album, album)
 
+    def test_legacy_titles_sharing_one_new_key_both_survive(self) -> None:
+        """ACQ-3 (R3-2, K1): "Rock & Roll" and "Rock and Roll" had two keys in the old
+        release and share one now; the upgrade opens the DB and keeps both wants, one
+        under the new key and the other under its old one."""
+        try:
+            st = self._open_legacy(
+                "INSERT INTO wants (spotify_album_id, artist, album, source, created_ts, updated_ts) VALUES"
+                " ('manual:band r:rock roll', 'Band R', 'Rock & Roll', 'manual', 1, 1),"
+                " ('manual:band r:rock and roll', 'Band R', 'Rock and Roll', 'manual', 1, 1);"
+            )
+        except sqlite3.IntegrityError as exc:
+            self.fail(f"R3-2/K1: the upgrade could not open a DB whose titles share a new key: {exc}")
+        keys = {
+            row["album"]: row["spotify_album_id"]
+            for row in st._conn.execute("SELECT album, spotify_album_id FROM wants")
+        }
+        self.assertEqual(set(keys), {"Rock & Roll", "Rock and Roll"}, "R3-2/K1: the upgrade lost a want")
+        self.assertEqual(len(set(keys.values())), 2)
+
     def test_backfill_keeps_explicit_skips(self) -> None:
         """ACQ-3: a legacy user drop or blocklist skip does not return with its playlist."""
         self._toggle_hunt("pl-off", True)

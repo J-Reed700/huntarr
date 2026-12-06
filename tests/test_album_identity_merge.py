@@ -113,9 +113,10 @@ class AlbumIdentityMergeTest(unittest.TestCase):
     def test_a_title_track_single_and_its_album_stay_apart(self) -> None:
         """ACQ-3 (R2-1, R2r-5): 'Lover' the single (1 track) and 'Lover' the album (18), in
         the same year, are two albums, whichever is wanted first; so are an EP and an
-        album, and a maxi-single (the title track and its remixes) and its album."""
+        album, and a maxi-single (the title track and its remixes) and its album, or any
+        two listings where the smaller has under three quarters of the larger's tracks."""
         cases = {"single first": (1, 18), "album first": (18, 1), "EP and album": (6, 14),
-                 "maxi-single and album": (6, 11)}
+                 "maxi-single and album": (6, 11), "just under three quarters": (11, 15)}
         for n, (name, sizes) in enumerate(cases.items()):
             with self.subTest(name):
                 keys = [f"sp-{n}-{tracks}" for tracks in sizes]
@@ -136,8 +137,13 @@ class AlbumIdentityMergeTest(unittest.TestCase):
         self.assertIn("sp-album", due, "R2-1: the album was held back by its single's grab")
 
     def test_comparable_or_unknown_sizes_still_merge(self) -> None:
-        """ACQ-3 (R2-1, R2r-5): one album listed with 10 tracks in one place and 12 or 13
-        in others (bonus tracks), or with its size unknown, is one want."""
+        """ACQ-3 (R2-1, R2r-5, R3-2/K4): one album listed with 10 tracks in one place and
+        12 or 13 in others (bonus tracks), or with its size unknown, is one want; so is
+        one whose smaller listing has exactly three quarters of the larger's tracks."""
+        self.st.upsert_want("sp-y12", "Artist Y", "Deluxe Record", 2026, 12, "saved_albums")
+        self.st.upsert_want("sp-y16", "Artist Y", "Deluxe Record", 2026, 16, "saved_albums")
+        self.assertEqual(self.st.want_by_key("sp-y16").id, self.st.want_by_key("sp-y12").id,
+                         "R3-2/K4: 12 and 16 tracks, three quarters exactly, were kept apart")
         self.st.upsert_want("sp-12", "Artist Z", "New Record", 2026, 12, "saved_albums")
         self.st.upsert_want("sp-13", "Artist Z", "New Record", 2026, 13, "saved_albums")
         self.st.upsert_want("sp-10", "Artist Z", "New Record", 2026, 10, "saved_albums")
