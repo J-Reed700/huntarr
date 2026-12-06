@@ -15,8 +15,8 @@ import threading
 
 from huntarr.throttle import Throttle
 
-MIN_PASSWORD = 8
-MAX_PASSWORD = 256
+_MIN_PASSWORD = 8
+_MAX_PASSWORD = 256
 
 
 class AuthError(Exception):
@@ -33,9 +33,9 @@ _SCRYPT_N, _SCRYPT_R, _SCRYPT_P = 2 ** 15, 8, 1
 # trigger one each. The cap must be process-wide because the memory is: each
 # request opens its own Auth (web.context.Ctx.auth) and the CLI hashes too, so
 # no single owner could hold an injected limiter.
-HASH_CONCURRENCY = 2
+_HASH_CONCURRENCY = 2
 HASH_WAIT_S = 5.0
-_HASH_SLOTS = threading.BoundedSemaphore(HASH_CONCURRENCY)
+_HASH_SLOTS = threading.BoundedSemaphore(_HASH_CONCURRENCY)
 
 
 def _scrypt(password: str, salt: bytes, n: int, r: int, p: int) -> bytes:
@@ -112,9 +112,9 @@ def _dummy_hash() -> str:
 
 
 def check_password_policy(password: str) -> None:
-    if len(password) < MIN_PASSWORD:
-        raise AuthError(f"password must be at least {MIN_PASSWORD} characters")
-    if len(password) > MAX_PASSWORD:
+    if len(password) < _MIN_PASSWORD:
+        raise AuthError(f"password must be at least {_MIN_PASSWORD} characters")
+    if len(password) > _MAX_PASSWORD:
         raise AuthError("password too long")
     if password.strip() != password:
         raise AuthError("password must not start or end with whitespace")
@@ -132,7 +132,7 @@ def verify_attempt(
     rem = throttle.reserve_attempt(ip, subject)
     if rem:
         raise AuthError(f"too many attempts — try again in {rem} s", 429)
-    if len(password) > MAX_PASSWORD:
+    if len(password) > _MAX_PASSWORD:
         return False    # no account has one this long: refuse it unhashed
     try:
         return verify_password(password, _dummy_hash() if stored is None else stored)
@@ -145,8 +145,6 @@ __all__ = [
     "AuthError",
     "check_password_policy",
     "hash_password",
-    "needs_rehash",
     "rehashed",
     "verify_attempt",
-    "verify_password",
 ]

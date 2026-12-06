@@ -32,9 +32,9 @@ log = logging.getLogger("huntarr.auth")
 ROLES = ("viewer", "operator", "admin")
 _RANK = {r: i for i, r in enumerate(ROLES)}
 
-SESSION_TTL = 12 * 3600            # plain login
-SESSION_TTL_REMEMBER = 30 * 86_400  # "remember me"
-SESSION_TOUCH_EVERY = 300           # write last_seen at most this often
+_SESSION_TTL = 12 * 3600            # plain login
+_SESSION_TTL_REMEMBER = 30 * 86_400  # "remember me"
+_SESSION_TOUCH_EVERY = 300           # write last_seen at most this often
 
 FAIL_DELAY = 0.3
 
@@ -64,7 +64,7 @@ class Principal:
         }
 
 
-def check_username(username: str) -> str:
+def _check_username(username: str) -> str:
     u = (username or "").strip()
     if not (2 <= len(u) <= 32):
         raise AuthError("username must be 2–32 characters")
@@ -154,7 +154,7 @@ class Auth:
             self._conn.commit()
 
     def _session_ttl(self, remember: bool) -> int:
-        ttl = SESSION_TTL_REMEMBER if remember else SESSION_TTL
+        ttl = _SESSION_TTL_REMEMBER if remember else _SESSION_TTL
         return ttl if self._lifetime is None else min(ttl, self._lifetime)
 
     def close(self) -> None:
@@ -221,7 +221,7 @@ class Auth:
         self, username: str, password: str, display: str = ""
     ) -> dict[str, Any]:
         """Atomically create the initial admin user under BEGIN IMMEDIATE."""
-        username = check_username(username)
+        username = _check_username(username)
         check_password_policy(password)
         if not self.setup_required:  # cheap refusal before the costly hash
             raise AuthError("setup already completed", 409)
@@ -268,7 +268,7 @@ class Auth:
         created_by: str = "",
         must_change_pw: bool = False,
     ) -> dict[str, Any]:
-        username = check_username(username)
+        username = _check_username(username)
         check_password_policy(password)
         if role not in ROLES:
             raise AuthError(f"role must be one of {', '.join(ROLES)}")
@@ -498,7 +498,7 @@ class Auth:
         ).fetchone()
         if not r or r["expires_ts"] <= now or r["disabled"]:
             return None
-        if now - r["last_seen_ts"] > SESSION_TOUCH_EVERY:
+        if now - r["last_seen_ts"] > _SESSION_TOUCH_EVERY:
             renewed = now + self._session_ttl(bool(r["remember"]))
             if self._lifetime is not None:
                 renewed = min(renewed, r["session_created_ts"] + self._lifetime)
@@ -571,12 +571,8 @@ def token_principal() -> Principal:
 
 __all__ = [
     "Auth",
-    "FAIL_DELAY",
     "Principal",
     "ROLES",
-    "SESSION_TTL",
-    "SESSION_TTL_REMEMBER",
     "SetupToken",
-    "check_username",
     "token_principal",
 ]
