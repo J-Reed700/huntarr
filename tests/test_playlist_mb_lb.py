@@ -126,11 +126,11 @@ class TestPlaylistSync(unittest.TestCase):
                     RuntimeError("spotify read failed"),
                     [t3],
                 ]
-                st.set_track_match("t3", "nd-3")  # already cached
+                st.spotify.set_track_match("t3", "nd-3")  # already cached
 
                 sub = MagicMock(spec=SubsonicClient)
                 sub.playlists_multi.return_value = {"Truncated": ["nd-pl-1"]}
-                st.set_meta("nd_playlists", '{"Truncated": "nd-pl-1"}')
+                st.events.set_meta("nd_playlists", '{"Truncated": "nd-pl-1"}')
                 sub.search_songs.return_value = [
                     {"id": "nd-1", "title": "One", "artist": "Art", "duration": 180}
                 ]
@@ -161,13 +161,13 @@ class TestPlaylistSync(unittest.TestCase):
 
                 sub = MagicMock(spec=SubsonicClient)
                 sub.playlists_multi.return_value = {"Mix": ["nd-mix"]}
-                st.set_meta("nd_playlists", '{"Mix": "nd-mix"}')
+                st.events.set_meta("nd_playlists", '{"Mix": "nd-mix"}')
                 sub.search_songs.side_effect = [
                     [{"id": "nd-1", "title": "One", "artist": "Art", "duration": 180}],
                     SubsonicError("transient timeout"),
                 ]
 
-                with patch.object(st, "get_track_match", wraps=st.get_track_match) as mock_gtm:
+                with patch.object(st.spotify, "get_track_match", wraps=st.spotify.get_track_match) as mock_gtm:
                     mirror_playlists(
                         spotify,
                         sub,

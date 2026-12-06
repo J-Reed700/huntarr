@@ -56,9 +56,9 @@ class LosslessOnlyTest(unittest.TestCase):
 
     def _wants(self) -> tuple[int, int]:
         """An upgrade want, and an ordinary want of another album by the same artist."""
-        self.st.upsert_want("upgrade:beets:9", "Band", "Record", 2000, 10, "upgrade", cfg=self.cfg)
-        self.st.upsert_want("sp-other", "Band", "Other", 2000, 10, "saved_albums", cfg=self.cfg)
-        return self.st.want_id_by_key("upgrade:beets:9"), self.st.want_id_by_key("sp-other")
+        self.st.wants.upsert_want("upgrade:beets:9", "Band", "Record", 2000, 10, "upgrade", cfg=self.cfg)
+        self.st.wants.upsert_want("sp-other", "Band", "Other", 2000, 10, "saved_albums", cfg=self.cfg)
+        return self.st.wants.want_id_by_key("upgrade:beets:9"), self.st.wants.want_id_by_key("sp-other")
 
     def _with_youtube_music(self) -> None:
         drop = Path(self._tmp.name) / "yt"
@@ -70,15 +70,15 @@ class LosslessOnlyTest(unittest.TestCase):
 
     def test_hunter_never_grabs_a_lossy_copy_for_an_upgrade(self) -> None:
         """R2-3: a 320 kbps copy an ordinary want takes is refused for an upgrade want."""
-        self.st.upsert_want("upgrade:beets:9", "Band", "Record", 2000, 10, "upgrade", cfg=self.cfg)
+        self.st.wants.upsert_want("upgrade:beets:9", "Band", "Record", 2000, 10, "upgrade", cfg=self.cfg)
         self._hunt()
         self.slskd.enqueue.assert_not_called()
-        self.assertEqual(self.st.want_by_key("upgrade:beets:9").status, "wanted",
+        self.assertEqual(self.st.wants.want_by_key("upgrade:beets:9").status, "wanted",
                          "R2-3: an upgrade want grabbed a lossy copy")
-        self.st.upsert_want("sp-record", "Band", "Record", 2000, 10, "saved_albums", cfg=self.cfg)
+        self.st.wants.upsert_want("sp-record", "Band", "Record", 2000, 10, "saved_albums", cfg=self.cfg)
         self._hunt()
         self.assertEqual(self.slskd.enqueue.call_count, 1, "the lossy copy is not a viable candidate at all")
-        self.assertEqual(self.st.want_by_key("sp-record").status, "grabbed")
+        self.assertEqual(self.st.wants.want_by_key("sp-record").status, "grabbed")
 
     def _api(self, handler, method: str, query: dict, body: dict) -> dict:
         with (
@@ -94,7 +94,7 @@ class LosslessOnlyTest(unittest.TestCase):
         upgrade, _ = self._wants()
         self._api(automation_routes.program, "POST", {}, {"program": "upgrade", "action": "clear"})
         self._api(wants_routes.retry, "POST", {}, {"id": upgrade})
-        self.assertEqual(self.st.get_want(upgrade).status, "wanted")
+        self.assertEqual(self.st.wants.get_want(upgrade).status, "wanted")
         rows = self._api(wants_routes.wants, "GET", {}, {})["wants"]
         listed = {w["spotify_album_id"]: w.get("lossless_only") for w in rows}
         self.assertEqual(listed, {"upgrade:beets:9": True, "sp-other": False}, "R2-lossless: /api/wants")
@@ -110,7 +110,7 @@ class LosslessOnlyTest(unittest.TestCase):
             client.search.return_value = [
                 prowlarr.Release(f"Band - {album} (2000) [MP3 320]", "g", 1, "idx", "usenet", 100 << 20, None, False, 1.0)
             ]
-            got = hunting._prowlarr_fallback(self.cfg, client, self.st, self.st.get_want(wid), True, set())
+            got = hunting._prowlarr_fallback(self.cfg, client, self.st, self.st.wants.get_want(wid), True, set())
             self.assertEqual(got, outcome, f"R2-lossless: Prowlarr for {album}")
         self.assertEqual(client.grab.call_count, 1)
 
@@ -172,7 +172,7 @@ class LosslessOnlyTest(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(grab(upgrade, "p1", files), 400, "E-n1/R4-2: an upgrade grabbed a copy that is not lossless")
                 self.slskd.enqueue.assert_not_called()
-                self.assertEqual(self.st.get_want(upgrade).status, "wanted")
+                self.assertEqual(self.st.wants.get_want(upgrade).status, "wanted")
         self.assertEqual(grab(upgrade, "p2", self._folder(".flac") + extras), 200,
                          "R4-2: an upgrade refused a lossless folder for its art, cue sheet or log")
         self.assertEqual(grab(other, "p1", self._folder(".mp3")), 200)

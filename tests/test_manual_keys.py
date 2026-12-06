@@ -72,7 +72,7 @@ class ManualKeysTest(unittest.TestCase):
         rows = self.st._conn.execute(
             "SELECT spotify_album_id FROM wants WHERE artist = ? AND album = ?", (artist, album)
         ).fetchall()
-        return [self.st.want_by_key(r[0]) for r in rows]
+        return [self.st.wants.want_by_key(r[0]) for r in rows]
 
     def test_an_edition_asked_for_by_name_is_its_own_want(self) -> None:
         """ACQ-3 (R2-7): after 'Fearless' is done, asking by name for 'Fearless (Taylor's

@@ -42,7 +42,7 @@ class CrashTextTest(unittest.TestCase):
     def test_the_recorded_crash_is_redacted(self) -> None:
         heartbeat = (self.cfg.state_dir / "heartbeat.json").read_text(encoding="utf-8")
         with HuntarrState(self.cfg.state_db) as st:
-            stored = json.dumps(st.recent_passes_parsed(1))
+            stored = json.dumps(st.events.recent_passes_parsed(1))
         for where, text in (("heartbeat.json", heartbeat), ("pass history", stored)):
             self.assertNotIn("hunter2", text, f"{where} kept the URL's password")
             self.assertNotIn("k3y", text, f"{where} kept the URL's query")

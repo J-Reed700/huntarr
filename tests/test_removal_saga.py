@@ -46,12 +46,12 @@ class ParkRestoreTests(unittest.TestCase):
         _want(self.st, "gapfill:beets:7", "Someone", "Album 7")
         _want(self.st, "k4", "Other", "Untouched")
         _want(self.st, "k5", "Other", "Parked by hand", status="skipped")
-        n = self.st.park_wants(["Drake"], ["gapfill:beets:7"], "parked by removal job J")
+        n = self.st.want_status.park_wants(["Drake"], ["gapfill:beets:7"], "parked by removal job J")
         self.assertEqual(n, 2)
         self.assertEqual(tuple(self._status("k1")), ("skipped", "parked by removal job J"))
         self.assertEqual(self._status("k2")["status"], "wanted")
         self.assertEqual(self._status("gapfill:beets:7")["status"], "skipped")
-        restored = self.st.restore_parked("parked by removal job J")
+        restored = self.st.want_status.restore_parked("parked by removal job J")
         self.assertEqual(restored, 2)
         self.assertEqual(tuple(self._status("k1")), ("wanted", ""))
         self.assertEqual(self._status("k5")["status"], "skipped")   # someone else's park survives
@@ -69,7 +69,7 @@ class FinishRemovalTests(unittest.TestCase):
         (Path(d) / "q").mkdir()
         self.st = HuntarrState(self.cfg.state_db)
         _want(self.st, "k1", "Drake", "Scorpion")
-        self.st.park_wants(["Drake"], [], "parked by removal job J")
+        self.st.want_status.park_wants(["Drake"], [], "parked by removal job J")
 
     def tearDown(self):
         self.st.close()
@@ -89,7 +89,7 @@ class FinishRemovalTests(unittest.TestCase):
                                                    "label": "Drake", "requested_by": "admin"}}}
 
     def _events(self):
-        return [(r["kind"], r["artist"]) for r in self.st.events(20)]
+        return [(r["kind"], r["artist"]) for r in self.st.events.events(20)]
 
     def test_refusal_compensates(self):
         job = self._job("failed", 3, {"ok": False, "error": "quarantine: unreachable"})

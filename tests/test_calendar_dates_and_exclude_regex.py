@@ -48,11 +48,11 @@ class CalendarDatePrecisionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             cfg = _cfg(td)
             with HuntarrState(cfg.state_db) as st:
-                st.follow_artist(MBID, "Band")
+                st.artists.follow_artist(MBID, "Band")
                 with mock.patch.object(mb, "artist_release_groups", return_value=rgs), \
                      mock.patch.object(mb, "rg_track_count", return_value=None):
                     pipeline.watch_artists(cfg, st, None, time.time() + 60)
-                stored = {r["rgid"] for r in st.calendar_rows("0000", "9999")}
+                stored = {r["rgid"] for r in st.artists.calendar_rows("0000", "9999")}
         self.assertIn("rg-year", stored, "ACQ-9: a year-only release date dropped out of the calendar")
         self.assertIn("rg-month", stored, "ACQ-9: a year-month release date dropped out of the calendar")
         self.assertNotIn("rg-old", stored)
@@ -71,7 +71,7 @@ class CalendarRouteDatePrecisionTests(unittest.TestCase):
                 ("rg-next", str(year + 1)),
                 ("rg-gone", str(year - 2)),
             ]:
-                st.upsert_calendar(rgid, MBID, "Band", rgid, date, "album")
+                st.artists.upsert_calendar(rgid, MBID, "Band", rgid, date, "album")
         patcher = mock.patch("huntarr.web.common.annotate_owned", lambda *_a, **_k: None)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -101,7 +101,7 @@ class CalendarRouteDatePrecisionTests(unittest.TestCase):
         unknown unless the date is a full one."""
         next_year = int(time.strftime("%Y")) + 1
         with HuntarrState(self.cfg.state_db) as st:
-            st.upsert_calendar("rg-day", MBID, "Band", "rg-day", f"{next_year}-03-15", "album")
+            st.artists.upsert_calendar("rg-day", MBID, "Band", "rg-day", f"{next_year}-03-15", "album")
         body = discover.calendar_ics(Ctx(None, self.cfg, "GET", "/calendar.ics", {}, {}, throttle=Throttle(), refusals=RefusalTally())).body.decode()
         events = {}
         for block in body.split("BEGIN:VEVENT")[1:]:
@@ -151,8 +151,8 @@ class InvalidExcludeRegexTests(unittest.TestCase):
             with HuntarrState(cfg.state_db) as st, \
                  mock.patch("huntarr.playlist_sync.SubsonicClient", return_value=sub), \
                  self.assertLogs("huntarr", "WARNING") as logs:
-                st.upsert_playlist("p1", "Mix", 1)
-                st.set_playlist_flag("p1", "mirror", True)
+                st.spotify.upsert_playlist("p1", "Mix", 1)
+                st.spotify.set_playlist_flag("p1", "mirror", True)
                 try:
                     stats = pipeline.mirror(cfg, spotify, st, True, time.time() + 60)
                 except Exception as exc:  # noqa: BLE001

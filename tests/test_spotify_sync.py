@@ -460,8 +460,8 @@ class TestSpSync(unittest.TestCase):
             cfg.token_file.write_text(json.dumps({"sp_dc": "cookie"}), encoding="utf-8")
 
             with HuntarrState(cfg.state_db) as st:
-                st.upsert_playlist("p1", "Beta", 1)
-                st.upsert_playlist("p2", "Alpha", 1)
+                st.spotify.upsert_playlist("p1", "Beta", 1)
+                st.spotify.upsert_playlist("p2", "Alpha", 1)
 
             # First run: rate-limit on p2 after completing p1 (or p2 first, then p1 renamed)
             with patch("huntarr.spgql.SpotifyGQL") as mock_gql_cls, \
@@ -553,9 +553,9 @@ class TestSpSync(unittest.TestCase):
                 job2 = spsync.run_sync_job(cfg, scope="albums", ignore_cooldown=True)
                 self.assertEqual(job2["status"], "done")
             with HuntarrState(cfg.state_db) as st:
-                w = st.want_by_key("alb1")
+                w = st.wants.want_by_key("alb1")
                 self.assertIsNotNone(w)
-                self.assertEqual(st.want_row(w.id)["source"], "saved_albums")
+                self.assertEqual(st.want_queries.want_row(w.id)["source"], "saved_albums")
                 ov = spsync.overview(st, cfg)
                 self.assertFalse(ov["busy"])
 
@@ -592,8 +592,8 @@ class TestSpSync(unittest.TestCase):
             cfg = _make_cfg(tmp)
             cfg.token_file.write_text(json.dumps({"sp_dc": "cookie"}), encoding="utf-8")
             with HuntarrState(cfg.state_db) as st:
-                st.upsert_playlist("pl_aa", "Collab Mix", 1)
-                st.set_playlist_flag("pl_aa", "hunt", True)
+                st.spotify.upsert_playlist("pl_aa", "Collab Mix", 1)
+                st.spotify.set_playlist_flag("pl_aa", "hunt", True)
 
             with patch("huntarr.spgql.SpotifyGQL") as mock_gql_cls, \
                  patch.object(lib_mod, "get_cached_library", return_value=None):
@@ -623,7 +623,7 @@ class TestSpSync(unittest.TestCase):
                 self.assertEqual(job["status"], "done")
 
             with HuntarrState(cfg.state_db) as st:
-                w = st.want_by_key("alb_aa")
+                w = st.wants.want_by_key("alb_aa")
                 self.assertIsNotNone(w)
                 self.assertEqual(w.artist, "Main Album Artist")
 

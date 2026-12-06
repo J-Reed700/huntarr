@@ -19,7 +19,7 @@ from huntarr.state import HuntarrState
 
 def _owned(cfg: HuntarrConfig) -> dict[str, str]:
     with HuntarrState(cfg.state_db) as st:
-        return json.loads(st.get_meta("nd_playlists", "{}"))
+        return json.loads(st.events.get_meta("nd_playlists", "{}"))
 
 
 class NavidromeOwnershipRaceTests(unittest.TestCase):
@@ -46,14 +46,14 @@ class NavidromeOwnershipRaceTests(unittest.TestCase):
         def create_or_replace(name: str, _ids: list[str], _existing: str | None) -> str:
             # The web UI records its own playlist while the mirror is mid-write.
             with HuntarrState(self.cfg.state_db) as web:
-                web.set_meta("nd_playlists", json.dumps({**json.loads(web.get_meta("nd_playlists", "{}")), "Web Mix": "nd-web"}))
+                web.events.set_meta("nd_playlists", json.dumps({**json.loads(web.events.get_meta("nd_playlists", "{}")), "Web Mix": "nd-web"}))
             return "nd-road"
 
         sub.create_or_replace.side_effect = create_or_replace
         with HuntarrState(self.cfg.state_db) as st, \
              mock.patch("huntarr.playlist_sync.SubsonicClient", return_value=sub):
-            st.upsert_playlist("p1", "Road Trip", 1)
-            st.set_playlist_flag("p1", "mirror", True)
+            st.spotify.upsert_playlist("p1", "Road Trip", 1)
+            st.spotify.set_playlist_flag("p1", "mirror", True)
             pipeline.mirror(self.cfg, spotify, st, True, time.time() + 60)
         self.assertEqual(
             _owned(self.cfg),

@@ -41,8 +41,8 @@ class UpstreamFailureTests(unittest.TestCase):
             lib.cfg(docker_sock=str(sock)), slskd_url="http://slskd.test", slskd_api_key="k"
         )
         with HuntarrState(self.cfg.state_db) as st:
-            st.upsert_want("request:x", "A", "B", 2000, 1, "request", cfg=self.cfg)
-            self.want_id = st.want_id_by_key("request:x")
+            st.wants.upsert_want("request:x", "A", "B", 2000, 1, "request", cfg=self.cfg)
+            self.want_id = st.wants.want_id_by_key("request:x")
 
     def _answer(self, route, body=None, query=None) -> tuple[int, dict]:
         user = Principal(id=1, username="op", display="op", role="admin")

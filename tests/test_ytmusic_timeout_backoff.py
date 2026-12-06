@@ -109,8 +109,8 @@ class YtMusicTimeoutBackoffTests(unittest.TestCase):
     def _want(self, key: str) -> int:
         # One album per key: the same artist and title under a second key
         # would join the first want (ACQ-3).
-        self.st.upsert_want(key, "Artist", f"Album {key}", 2024, 2, "saved_albums", cfg=self.cfg)
-        want = self.st.want_by_key(key)
+        self.st.wants.upsert_want(key, "Artist", f"Album {key}", 2024, 2, "saved_albums", cfg=self.cfg)
+        want = self.st.wants.want_by_key(key)
         assert want is not None
         return want.id
 
@@ -121,7 +121,7 @@ class YtMusicTimeoutBackoffTests(unittest.TestCase):
             return hunting.hunt(self.cfg, self.st, slskd, None, True, 2, deadline)
 
     def _assert_backed_off_once(self, want_id: int) -> None:
-        want = self.st.get_want(want_id)
+        want = self.st.wants.get_want(want_id)
         assert want is not None
         self.assertEqual(want.search_misses, 1)
         self.assertGreater(want.next_attempt_ts, time.time())
@@ -129,7 +129,7 @@ class YtMusicTimeoutBackoffTests(unittest.TestCase):
     def _assert_backed_off_untried(self, want_id: int) -> None:
         """A deferred download backs the want off without counting a miss:
         YouTube Music has not tried it yet."""
-        want = self.st.get_want(want_id)
+        want = self.st.wants.get_want(want_id)
         assert want is not None
         self.assertEqual(want.search_misses, 0)
         self.assertGreater(want.next_attempt_ts, time.time())
@@ -142,8 +142,8 @@ class YtMusicTimeoutBackoffTests(unittest.TestCase):
         with mock.patch.dict(os.environ, install_fake_ytdlp(self.bin, WRITE_ONE_TRACK)):
             stats = self._hunt(time.time() + 600)
         self.assertEqual(stats["ytmusic"], 1)
-        grabbed, capped = sorted((first, second), key=lambda i: self.st.get_want(i).status != "grabbed")
-        self.assertEqual(self.st.get_want(grabbed).status, "grabbed")
+        grabbed, capped = sorted((first, second), key=lambda i: self.st.wants.get_want(i).status != "grabbed")
+        self.assertEqual(self.st.wants.get_want(grabbed).status, "grabbed")
         self._assert_backed_off_untried(capped)
 
     def test_unrunnable_ytdlp_is_a_ytmusic_miss_not_a_hunt_crash(self) -> None:
@@ -160,7 +160,7 @@ class YtMusicTimeoutBackoffTests(unittest.TestCase):
         self.assertEqual(stats["no_candidate"], 2)
         for want_id in (first, second):
             self._assert_backed_off_once(want_id)
-            self.assertEqual(self.st.tried_candidates(want_id), set())
+            self.assertEqual(self.st.grabs.tried_candidates(want_id), set())
         self.assertEqual(list(self.drop.glob(".huntarr_yt_*")), [])
 
     def test_unrunnable_ytdlp_warns_once_and_skips_the_tier_for_the_pass(self) -> None:
@@ -209,7 +209,7 @@ class YtMusicTimeoutBackoffTests(unittest.TestCase):
                 self._hunt(time.time() + 600)
         finally:
             self.drop.chmod(0o755)
-        self.assertEqual(self.st.tried_candidates(want_id), set())
+        self.assertEqual(self.st.grabs.tried_candidates(want_id), set())
         self._assert_backed_off_once(want_id)
 
     def test_local_error_after_download_fails_the_candidate_not_the_hunt(self) -> None:
@@ -230,7 +230,7 @@ class YtMusicTimeoutBackoffTests(unittest.TestCase):
         self.assertEqual(stats["no_candidate"], 2)
         for want_id in (first, second):
             self._assert_backed_off_once(want_id)
-            self.assertEqual(self.st.tried_candidates(want_id), {("ytmusic", PLAYLIST_ID)})
+            self.assertEqual(self.st.grabs.tried_candidates(want_id), {("ytmusic", PLAYLIST_ID)})
 
     def test_long_non_ascii_names_fit_the_filename_limit(self) -> None:
         """ACQ-1: folder names are cut by bytes, so a long Cyrillic artist and
@@ -263,7 +263,7 @@ class YtMusicTimeoutBackoffTests(unittest.TestCase):
             started.exists(),
             "ACQ-1: yt-dlp was started although the pass deadline leaves no time to finish",
         )
-        self.assertEqual(self.st.tried_candidates(want_id), set())
+        self.assertEqual(self.st.grabs.tried_candidates(want_id), set())
         self._assert_backed_off_untried(want_id)
         self.assertEqual(list(self.drop.glob(".huntarr_yt_*")), [])
 
@@ -288,7 +288,7 @@ class YtMusicTimeoutBackoffTests(unittest.TestCase):
         self.assertTrue(gone(ytdlp_pid), "ACQ-1: yt-dlp survived its timeout")
         self.assertTrue(gone(grandchild_pid), "ACQ-1: yt-dlp's child survived the timeout")
         self.assertEqual(list(self.drop.glob(".huntarr_yt_*")), [])
-        self.assertEqual(self.st.tried_candidates(want_id), set())
+        self.assertEqual(self.st.grabs.tried_candidates(want_id), set())
         self._assert_backed_off_untried(want_id)
 
     def test_timeout_with_a_distant_deadline_fails_the_candidate(self) -> None:
@@ -305,7 +305,7 @@ class YtMusicTimeoutBackoffTests(unittest.TestCase):
         ):
             self._hunt(time.time() + 600)
         self.pids += list(_read_pids(pids_file))
-        self.assertEqual(self.st.tried_candidates(want_id), {("ytmusic", PLAYLIST_ID)})
+        self.assertEqual(self.st.grabs.tried_candidates(want_id), {("ytmusic", PLAYLIST_ID)})
         self.assertTrue(any("timed out" in line for line in logs.output), logs.output)
         self.assertEqual(list(self.drop.glob(".huntarr_yt_*")), [])
 

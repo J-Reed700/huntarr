@@ -189,25 +189,25 @@ class TestPipelineQueriesAndWeights(unittest.TestCase):
 
             with HuntarrState(cfg.state_db) as st:
                 # Paused upgrade program (all skipped) -> auto_reseed must NOT reseed it
-                st.upsert_want("upgrade:beets:99", "Old", "OldAlb", 2019, 4, "upgrade", cfg=cfg)
-                st.pause_program("upgrade")
+                st.wants.upsert_want("upgrade:beets:99", "Old", "OldAlb", 2019, 4, "upgrade", cfg=cfg)
+                st.sources.pause_program("upgrade")
                 reseeded = pipeline.auto_reseed(cfg, st)
                 self.assertEqual(reseeded, {})
 
                 # Play weights: sum duplicates (5 + 7 = 12), update continuously (-5 -> -12),
                 # include saved_albums, protect operator (-50) & non-backlog sources
-                st.upsert_want("gapfill:beets:1", "Band", "Alb1", 2020, 8, "gapfill", cfg=cfg)
-                st.set_priority("gapfill:beets:1", -5)  # already weighted once -> still updates to -12
-                st.upsert_want("saved:1", "Band", "Alb1", 2020, 8, "saved_albums", cfg=cfg)
-                st.upsert_want("gapfill:beets:2", "Band", "Alb1", 2020, 8, "gapfill", cfg=cfg)
-                st.set_priority("gapfill:beets:2", -50)  # operator priority preserved
-                st.upsert_want("manual:band:alb2", "Band", "Alb2", 2020, 8, "manual", cfg=cfg)
+                st.wants.upsert_want("gapfill:beets:1", "Band", "Alb1", 2020, 8, "gapfill", cfg=cfg)
+                st.wants.set_priority("gapfill:beets:1", -5)  # already weighted once -> still updates to -12
+                st.wants.upsert_want("saved:1", "Band", "Alb1", 2020, 8, "saved_albums", cfg=cfg)
+                st.wants.upsert_want("gapfill:beets:2", "Band", "Alb1", 2020, 8, "gapfill", cfg=cfg)
+                st.wants.set_priority("gapfill:beets:2", -50)  # operator priority preserved
+                st.wants.upsert_want("manual:band:alb2", "Band", "Alb2", 2020, 8, "manual", cfg=cfg)
                 changed = pipeline.apply_play_weights(cfg, st)
                 self.assertEqual(changed, 2)
-                self.assertEqual(st.want_by_key("gapfill:beets:1").priority, -12)
-                self.assertEqual(st.want_by_key("saved:1").priority, -12)
-                self.assertEqual(st.want_by_key("gapfill:beets:2").priority, -50)
-                self.assertEqual(st.want_by_key("manual:band:alb2").priority, 0)
+                self.assertEqual(st.wants.want_by_key("gapfill:beets:1").priority, -12)
+                self.assertEqual(st.wants.want_by_key("saved:1").priority, -12)
+                self.assertEqual(st.wants.want_by_key("gapfill:beets:2").priority, -50)
+                self.assertEqual(st.wants.want_by_key("manual:band:alb2").priority, 0)
 
 
 class TestReconcileHuntWatch(unittest.TestCase):
@@ -253,19 +253,19 @@ class TestReconcileHuntWatch(unittest.TestCase):
             slskd.cancel_dir.return_value = 1
 
             with HuntarrState(cfg.state_db) as st:
-                st.upsert_want("recovery:1", "RecArt", "MissingAlb", 2020, 1, "recovery", cfg=cfg)
-                st.upsert_want("recovery:2", "RecArt2", "RestoredAlb", 2020, 1, "recovery", cfg=cfg)
-                st.upsert_want("upgrade:beets:999", "Gone", "DeletedAlb", 2020, 4, "upgrade", cfg=cfg)
-                st.upsert_want("req:fastfail", "Band", "Partial", 2020, 10, "request", cfg=cfg)
-                wid_ff = st.want_id_by_key("req:fastfail")
-                st.mark_grabbed(wid_ff, "peer_partial", r"dir\partial")
+                st.wants.upsert_want("recovery:1", "RecArt", "MissingAlb", 2020, 1, "recovery", cfg=cfg)
+                st.wants.upsert_want("recovery:2", "RecArt2", "RestoredAlb", 2020, 1, "recovery", cfg=cfg)
+                st.wants.upsert_want("upgrade:beets:999", "Gone", "DeletedAlb", 2020, 4, "upgrade", cfg=cfg)
+                st.wants.upsert_want("req:fastfail", "Band", "Partial", 2020, 10, "request", cfg=cfg)
+                wid_ff = st.wants.want_id_by_key("req:fastfail")
+                st.grabs.mark_grabbed(wid_ff, "peer_partial", r"dir\partial")
 
                 stats = pipeline.reconcile(cfg, st, lib, slskd, now=time.time())
                 # Missing recovery stays wanted; restored recovery & deleted upgrade -> done; partial-error -> failed_fast
-                self.assertEqual(st.want_by_key("recovery:1").status, "wanted")
-                self.assertEqual(st.want_by_key("recovery:2").status, "done")
-                self.assertEqual(st.want_by_key("upgrade:beets:999").status, "done")
-                self.assertEqual(st.want_by_key("req:fastfail").status, "wanted")
+                self.assertEqual(st.wants.want_by_key("recovery:1").status, "wanted")
+                self.assertEqual(st.wants.want_by_key("recovery:2").status, "done")
+                self.assertEqual(st.wants.want_by_key("upgrade:beets:999").status, "done")
+                self.assertEqual(st.wants.want_by_key("req:fastfail").status, "wanted")
                 self.assertEqual(stats["failed_fast"], 1)
                 self.assertEqual(stats["done"], 2)
 
@@ -278,11 +278,11 @@ class TestReconcileHuntWatch(unittest.TestCase):
 
             with HuntarrState(cfg.state_db) as st:
                 # Want 1: enqueue fails -> search_misses MUST stay 0!
-                st.upsert_want("req:u2", "U2", "War", 1983, 2, "request", cfg=cfg)
+                st.wants.upsert_want("req:u2", "U2", "War", 1983, 2, "request", cfg=cfg)
                 # Want 2: Prowlarr fallback after misses (two distinct has_artist tiers)
-                st.upsert_want("req:pw", "The Air", "Moon Safari", 1998, 2, "request", cfg=cfg)
-                wid_pw = st.want_id_by_key("req:pw")
-                st.bump_backoff(st.get_want(wid_pw), -100, count_attempt=True)
+                st.wants.upsert_want("req:pw", "The Air", "Moon Safari", 1998, 2, "request", cfg=cfg)
+                wid_pw = st.wants.want_id_by_key("req:pw")
+                st.hunt_queue.bump_backoff(st.wants.get_want(wid_pw), -100, count_attempt=True)
 
                 def slskd_search(text, timeout):
                     if "War" in text:
@@ -307,9 +307,9 @@ class TestReconcileHuntWatch(unittest.TestCase):
 
                 stats = pipeline.hunt(cfg, st, slskd, prowlarr, True, 2, time.time() + 60)
                 self.assertEqual(stats["enqueue_error"], 1)
-                self.assertEqual(st.want_by_key("req:u2").search_misses, 0)
+                self.assertEqual(st.wants.want_by_key("req:u2").search_misses, 0)
                 # Tier 2 ran after tier 1 error, tried rel1 and failed -> recorded in attempts
-                self.assertIn(("prowlarr:RED", rel1.title), st.tried_candidates(wid_pw))
+                self.assertIn(("prowlarr:RED", rel1.title), st.grabs.tried_candidates(wid_pw))
 
     def test_watch_artists_dates_secondary_types_and_owned_gate(self) -> None:
         with tempfile.TemporaryDirectory() as d:
@@ -332,7 +332,7 @@ class TestReconcileHuntWatch(unittest.TestCase):
             today = time.strftime("%Y-%m-%d")
 
             with HuntarrState(cfg.state_db) as st:
-                st.follow_artist("mbid-1", "Band")
+                st.artists.follow_artist("mbid-1", "Band")
                 st._conn.execute(
                     "UPDATE artists SET followed_ts=?, last_check_ts=0, want_types='album,ep,live'",
                     (followed_ts,),
@@ -356,11 +356,11 @@ class TestReconcileHuntWatch(unittest.TestCase):
                     stats = pipeline.watch_artists(cfg, st, lib, time.time() + 60)
 
                 self.assertEqual(stats["new_wants"], 1)
-                self.assertIsNotNone(st.want_by_key("release:rg:rg-new"))
-                self.assertIsNone(st.want_by_key("release:rg:rg-yearonly"))
-                self.assertIsNone(st.want_by_key("release:rg:rg-livecomp"))
-                self.assertIsNone(st.want_by_key("release:rg:rg-livesingle"))
-                self.assertIsNone(st.want_by_key("release:rg:rg-owned"))
+                self.assertIsNotNone(st.wants.want_by_key("release:rg:rg-new"))
+                self.assertIsNone(st.wants.want_by_key("release:rg:rg-yearonly"))
+                self.assertIsNone(st.wants.want_by_key("release:rg:rg-livecomp"))
+                self.assertIsNone(st.wants.want_by_key("release:rg:rg-livesingle"))
+                self.assertIsNone(st.wants.want_by_key("release:rg:rg-owned"))
 
     def test_run_pass_heartbeat_storage_failure_and_notify(self) -> None:
         with tempfile.TemporaryDirectory() as d:

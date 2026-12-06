@@ -54,8 +54,8 @@ class CandidateRouteFilterTests(unittest.TestCase):
 
     def _want(self, artist: str, album: str, source: str) -> int:
         with HuntarrState(self.cfg.state_db) as st:
-            st.upsert_want(f"{source}:1", artist, album, 1992, 3, source, cfg=self.cfg)
-            want_id = st.want_id_by_key(f"{source}:1")
+            st.wants.upsert_want(f"{source}:1", artist, album, 1992, 3, source, cfg=self.cfg)
+            want_id = st.wants.want_id_by_key(f"{source}:1")
         assert want_id is not None
         return want_id
 
