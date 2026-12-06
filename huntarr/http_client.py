@@ -29,8 +29,8 @@ _URLLIB3_TARGET_RE = re.compile(r"(\burl: )\S+")
 # Failures whose text is about the proxy rather than the target: a proxy URL
 # urllib3 cannot parse (InvalidURL, which a target URL that fails to parse
 # raises too) and a proxy it cannot use (ProxyError, which wraps urllib3's).
-# A password holding an unencoded "/" cuts a proxy URL short, so the host and
-# port named there are the user name and the password.
+# A password holding an unencoded "/", "?", "#" or backslash cuts a proxy URL
+# short, so the host and port named there are the user name and the password.
 _PROXY_FAILURES = (requests.exceptions.InvalidURL, requests.exceptions.ProxyError)
 
 
@@ -321,7 +321,7 @@ class HttpSession:
                 resp = self._session.request(
                     method, url, timeout=eff_timeout, **kwargs
                 )
-            except requests.RequestException as exc:
+            except (requests.RequestException, ValueError) as exc:
                 if attempt + 1 < attempts:
                     time.sleep(min(2.0 ** min(attempt, 30), retry_cap))
                     continue
@@ -329,11 +329,17 @@ class HttpSession:
                 # trimmed, out of the URL pattern's reach, and an invalid header's
                 # value (an API key?); urllib3 names the host and port it split
                 # from the target URL or a proxy's, which for a malformed one
-                # may be userinfo. The raw exception is not chained.
+                # may be userinfo. A ValueError requests lets through (urllib3
+                # refusing a host label, credentials that are not Latin-1)
+                # quotes what it choked on. The raw exception is not chained.
                 echoed = url.strip()
                 if isinstance(exc, requests.exceptions.InvalidHeader):
                     detail = "invalid header value"
-                elif shown.endswith("://…") or isinstance(exc, _PROXY_FAILURES):
+                elif (
+                    shown.endswith("://…")
+                    or isinstance(exc, _PROXY_FAILURES)
+                    or not isinstance(exc, requests.RequestException)
+                ):
                     detail = type(exc).__name__
                 elif echoed:
                     detail = str(exc).replace(echoed, redact_url(echoed))
