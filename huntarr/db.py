@@ -10,6 +10,8 @@ import secrets
 import sqlite3
 import threading
 import time
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 from huntarr import domain
@@ -43,6 +45,8 @@ CREATE TABLE IF NOT EXISTS wants (
     updated_ts INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_wants_status ON wants(status);
+CREATE INDEX IF NOT EXISTS idx_wants_ident_rgid ON wants(ident_rgid);
+CREATE INDEX IF NOT EXISTS idx_wants_ident_names ON wants(ident_names);
 
 -- Every source that wants an album: its kind ('playlist', 'release', 'drop',
 -- 'saved_albums', 'request', ...), its stable id when it has one (Spotify playlist id,
@@ -278,13 +282,38 @@ CREATE TABLE IF NOT EXISTS jobs (
 CREATE INDEX IF NOT EXISTS idx_jobs_started ON jobs(started_ts DESC);
 """
 
-# Created after the column migrations, which add the identity columns to legacy wants.
-_WANTS_IDENT_INDEXES = (
-    "CREATE INDEX IF NOT EXISTS idx_wants_ident_rgid ON wants(ident_rgid)",
-    "CREATE INDEX IF NOT EXISTS idx_wants_ident_names ON wants(ident_names)",
-)
+_CREATE = re.compile(r"CREATE (TABLE|INDEX) IF NOT EXISTS (\w+)")
 
-# Per-column idempotent migrations for existing huntarr.db instances.
+
+def _schema_statements(kind: str) -> dict[str, str]:
+    """``_SCHEMA``'s statements that create a *kind* (``TABLE`` or ``INDEX``), by the
+    name of what each creates, in order."""
+    statements = {}
+    for statement in _SCHEMA.split(";"):
+        created = _CREATE.search(statement)
+        if created and created.group(1) == kind:
+            statements[created.group(2)] = statement
+    return statements
+
+
+_TABLES = _schema_statements("TABLE")
+_INDEXES = _schema_statements("INDEX")
+
+
+def _absent(conn: sqlite3.Connection, statements: dict[str, str]) -> list[str]:
+    """The statements of *statements* whose table or index the DB lacks."""
+    present = {name for (name,) in conn.execute("SELECT name FROM sqlite_master")}
+    return [sql for name, sql in statements.items() if name not in present]
+
+
+def _create(conn: sqlite3.Connection, statements: dict[str, str]) -> None:
+    """Run the statements whose table or index the DB lacks, one by one: ``executescript``
+    would commit the runner's transaction first."""
+    for sql in _absent(conn, statements):
+        conn.execute(sql)
+
+
+# Columns added since a table was first created; a table created now has them all.
 _COLUMN_MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("wants", "search_misses", "INTEGER NOT NULL DEFAULT 0"),
     ("wants", "window_misses", "INTEGER NOT NULL DEFAULT 0"),
@@ -308,8 +337,7 @@ _COLUMN_MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("jobs", "finalize_error", "TEXT NOT NULL DEFAULT ''"),
 )
 
-# One-time data fixes that run only in the migration that adds the column,
-# and commit with it (see ``_migrate_columns``).
+# One-time data fixes that run only in the step that adds the column, and commit with it.
 _COLUMN_BACKFILLS: dict[tuple[str, str], str] = {
     # A synced playlist whose links are one generation was crawled completely.
     ("playlists", "tracks_gen"): (
@@ -327,6 +355,8 @@ _COLUMN_BACKFILLS: dict[tuple[str, str], str] = {
 
 
 def _missing_columns(conn: sqlite3.Connection) -> list[tuple[str, str, str]]:
+    """The columns existing tables lack. A missing table is not here: the tables step
+    creates it whole."""
     cols_by_table: dict[str, set[str]] = {}
     missing = []
     for table, col, col_def in _COLUMN_MIGRATIONS:
@@ -334,22 +364,12 @@ def _missing_columns(conn: sqlite3.Connection) -> list[tuple[str, str, str]]:
             cols_by_table[table] = {
                 r[1] for r in conn.execute(f"PRAGMA table_info({table})")
             }
-        if col not in cols_by_table[table]:
+        if cols_by_table[table] and col not in cols_by_table[table]:
             missing.append((table, col, col_def))
     return missing
 
 
-def _migrate_columns(conn: sqlite3.Connection) -> None:
-    """Add the missing columns and run their backfills in one write
-    transaction, which the caller commits. A crash part-way leaves the
-    tables as they were, so the next open redoes the whole migration.
-
-    Double-checked: an up-to-date database is detected without a lock, so
-    opening it never waits on a busy writer. Otherwise the columns are read
-    again under the write lock, so two processes cannot both add one."""
-    if not _missing_columns(conn):
-        return
-    conn.execute("BEGIN IMMEDIATE")
+def _add_columns(conn: sqlite3.Connection) -> None:
     for table, col, col_def in _missing_columns(conn):
         conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {col_def}")
         backfill = _COLUMN_BACKFILLS.get((table, col))
@@ -361,37 +381,8 @@ class SchemaUpgradeError(RuntimeError):
     """The state DB needs a schema upgrade this SQLite cannot run."""
 
 
-# DROP COLUMN, which the want-sources upgrade needs.
-_UPGRADE_SQLITE = (3, 35, 0)
-
-
 def _has_legacy_source(conn: sqlite3.Connection) -> bool:
     return "source" in {r[1] for r in conn.execute("PRAGMA table_info(wants)")}
-
-
-def _check_upgrade_supported(conn: sqlite3.Connection) -> None:
-    """Refuse, before any change, a legacy DB this SQLite cannot upgrade."""
-    if _has_legacy_source(conn) and sqlite3.sqlite_version_info < _UPGRADE_SQLITE:
-        found = ".".join(map(str, sqlite3.sqlite_version_info))
-        raise SchemaUpgradeError(
-            f"huntarr's schema upgrade needs SQLite ≥ 3.35 (found {found});"
-            " use the Docker image or a newer platform"
-        )
-
-
-def _back_up_legacy(conn: sqlite3.Connection, path: Path) -> None:
-    """Copy a legacy DB to ``<db>.pre-want-sources`` before anything changes it, unless
-    that file exists: under the write lock, so a concurrent opener waits, then finds the
-    copy made."""
-    if not _has_legacy_source(conn):
-        return
-    backup = path.with_name(path.name + ".pre-want-sources")
-    conn.execute("BEGIN IMMEDIATE")
-    try:
-        if _has_legacy_source(conn) and not backup.exists():
-            backup_sqlite(path, backup)
-    finally:
-        conn.rollback()
 
 
 # The old code logged each program action as one of these (the program's kind in each).
@@ -539,17 +530,8 @@ def _migrate_want_sources(conn: sqlite3.Connection) -> None:
     - The old code keyed an album asked for by name without its edition, so an edition
       held its plain title's key. Each is keyed by its title now (``_rekey_by_title``).
 
-    One-way (``_back_up_legacy`` copied the DB first). Idempotent: it runs while the
-    column exists and drops it, under the write lock, so concurrent openers wait and then
-    find nothing to do. The caller commits: when ``_migrate_columns`` already holds the
-    write lock (a legacy DB is missing columns too), both migrations share its
-    transaction, so a crash in either leaves the DB as it was."""
-    if not _has_legacy_source(conn):
-        return
-    if not conn.in_transaction:
-        conn.execute("BEGIN IMMEDIATE")
-    if not _has_legacy_source(conn):
-        return
+    One-way: the runner backs the DB up first. It is needed while the column exists,
+    and drops it."""
     legacy = _LegacySources(conn)
     conn.executemany(
         "INSERT OR IGNORE INTO paused_programs (kind, paused_ts) VALUES (?, ?)",
@@ -606,6 +588,82 @@ def is_busy(exc: BaseException) -> bool:
     )
 
 
+@dataclass(frozen=True)
+class _Migration:
+    """One step of the state DB's upgrade path.
+
+    ``needed`` reads whether the step has work left on the DB as it stands, whatever its
+    age, an empty file included; no earlier step's work makes it needed. ``apply`` does
+    that work inside the runner's transaction. A ``backup`` step changes what no later
+    open can rebuild: the runner first copies the DB to ``<db>.pre-<name>``.
+    ``min_sqlite`` is the oldest SQLite that can apply the step."""
+
+    name: str
+    needed: Callable[[sqlite3.Connection], bool]
+    apply: Callable[[sqlite3.Connection], None]
+    backup: bool = False
+    min_sqlite: tuple[int, ...] = ()
+
+
+# In order: every table exists before a column backfill reads it, a legacy table gains
+# its columns before they are indexed, and the data steps find the schema complete.
+_MIGRATIONS: tuple[_Migration, ...] = (
+    _Migration("tables", lambda conn: bool(_absent(conn, _TABLES)), lambda conn: _create(conn, _TABLES)),
+    _Migration("columns", lambda conn: bool(_missing_columns(conn)), _add_columns),
+    _Migration("indexes", lambda conn: bool(_absent(conn, _INDEXES)), lambda conn: _create(conn, _INDEXES)),
+    _Migration("want-sources", _has_legacy_source, _migrate_want_sources,
+               backup=True, min_sqlite=(3, 35)),   # DROP COLUMN
+)
+
+
+def _pending(conn: sqlite3.Connection) -> list[_Migration]:
+    return [step for step in _MIGRATIONS if step.needed(conn)]
+
+
+def _refuse_unsupported(conn: sqlite3.Connection) -> None:
+    """Refuse, before any change (the switch to WAL is one), an upgrade this SQLite
+    cannot run."""
+    found = sqlite3.sqlite_version_info
+    for step in _MIGRATIONS:
+        if found < step.min_sqlite and step.needed(conn):
+            raise SchemaUpgradeError(
+                f"huntarr's schema upgrade needs SQLite ≥ {'.'.join(map(str, step.min_sqlite))}"
+                f" (found {'.'.join(map(str, found))}); use the Docker image or a newer platform"
+            )
+
+
+def _back_up(path: Path, step: _Migration) -> None:
+    """Copy the DB to ``<db>.pre-<step>`` unless that file exists. The runner calls it
+    under the write lock and before its first change, so the copy is the DB before the
+    upgrade, and a concurrent opener waits, then finds it made."""
+    backup = path.with_name(f"{path.name}.pre-{step.name}")
+    if not backup.exists():
+        backup_sqlite(path, backup)
+
+
+def _upgrade(conn: sqlite3.Connection, path: Path) -> None:
+    """Apply the needed steps of ``_MIGRATIONS``, in order, in one write transaction.
+
+    Double-checked: the checks first run without a lock, so opening an up-to-date DB
+    never waits on a busy writer. Otherwise they run again under ``BEGIN IMMEDIATE``,
+    as another process may have upgraded the DB meanwhile. A crash at any point leaves
+    the DB as it was, and the next open redoes the whole upgrade."""
+    if not _pending(conn):
+        return
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        pending = _pending(conn)
+        for step in pending:
+            if step.backup:
+                _back_up(path, step)
+        for step in pending:
+            step.apply(conn)
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+
+
 def _connect_rw(path: Path, timeout: float) -> sqlite3.Connection:
     conn = sqlite3.connect(path, timeout=timeout)
     try:
@@ -643,8 +701,8 @@ def _enable_wal(conn: sqlite3.Connection, timeout: float) -> None:
 
 
 def open_huntarr_db(path: Path, timeout: float = 30.0) -> sqlite3.Connection:
-    """Open ``huntarr.db`` with WAL, foreign keys, busy_timeout, and one-time
-    thread-safe DDL + per-column idempotent migrations per DB inode per process."""
+    """Open ``huntarr.db`` with WAL, foreign keys and busy_timeout, upgrading its
+    schema (``_upgrade``) once per DB inode per process, thread-safely."""
     path = Path(path)
     key = str(path.resolve())
     with _SCHEMA_LOCK:
@@ -654,15 +712,9 @@ def open_huntarr_db(path: Path, timeout: float = 30.0) -> sqlite3.Connection:
             path.parent.mkdir(parents=True, exist_ok=True)
             conn = _connect_rw(path, timeout)
             try:
-                _check_upgrade_supported(conn)
-                _back_up_legacy(conn, path)
+                _refuse_unsupported(conn)
                 _enable_wal(conn, timeout)
-                conn.executescript(_SCHEMA)
-                _migrate_columns(conn)
-                _migrate_want_sources(conn)
-                for ddl in _WANTS_IDENT_INDEXES:
-                    conn.execute(ddl)
-                conn.commit()
+                _upgrade(conn, path)
             except Exception:
                 conn.close()
                 raise
