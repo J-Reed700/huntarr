@@ -450,7 +450,7 @@ class _Handler(BaseHTTPRequestHandler):
         ctx = Ctx(self, cfg, method, path, query, body, user, who.client_ip, is_https=who.https)
         return self._run(fn, perm, ctx)
 
-    def _run(self, fn: Callable[[Ctx], Any], perm: Perm, ctx: Ctx) -> Response:
+    def _run(self, fn: Callable[[Ctx], Response], perm: Perm, ctx: Ctx) -> Response:
         """Run the route handler in a global in-flight slot, released before
         the response is written (a client that never reads holds none)."""
         if not self.server.inflight.admit():
@@ -459,7 +459,7 @@ class _Handler(BaseHTTPRequestHandler):
         try:
             resp = fn(ctx)
             if not isinstance(resp, Response):
-                resp = Ctx.json(200, resp if resp is not None else {"ok": True})
+                raise TypeError(f"{fn.__qualname__} returned {type(resp).__name__}, not a Response")
             if perm.audit and 200 <= resp.code < 300 and ctx.user is not None:
                 self._audit_success(ctx)
             return resp
