@@ -1,9 +1,10 @@
 """Admission control for the UI server: counted slots with a total cap and a
 per-key cap.
 
-Layer 5 — stdlib only. The server holds three: open connections (keyed by
-TCP peer), requests (keyed by client, held for the whole request) and handlers
-running at once (no key; released before the response is written).
+Layer 5 — stdlib only. The server holds four: open connections (keyed by
+TCP peer), requests (keyed by client, held for the whole request), handlers
+running at once (no key; released before the response is written) and
+refusals draining unread input (no key).
 """
 from __future__ import annotations
 

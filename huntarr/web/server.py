@@ -3,8 +3,9 @@
 Hardened for internet exposure behind a reverse proxy:
   * Short idle/header timeout; request line, header lines and header block
     bounded (414/431); total and per-peer connection caps (a trusted proxy
-    counts toward the total only), per-client request slots and a global cap
-    on handlers running at once (web/admission.py) + queue size 32
+    counts toward the total only), per-client request slots, global caps
+    on handlers running at once and on refusals draining unread input
+    (web/admission.py) + queue size 32
   * HTTP/1.1 keep-alive safety (close_connection on invalid/oversize body,
     truncated stream, or a response sent with the body unread; web/framing.py)
   * Body read only after authentication + authorization (public routes aside)
@@ -60,6 +61,7 @@ _MAX_INFLIGHT = 64              # route handlers running at once (response write
 _MAX_REQUESTS_PER_CLIENT = 16   # per client (its /64 if IPv6), headers read to response sent
 _MAX_CONNECTIONS = 256          # open sockets, idle keep-alive included
 _MAX_CONNECTIONS_PER_IP = 32    # per TCP peer; a trusted proxy is exempt (it carries many clients)
+_MAX_LINGERING = 32             # refusals draining unread input at once; past it, close at once
 _MAX_FORWARDER_NOTES = 16       # untrusted peers warned about for sending X-Forwarded-*
 _FORWARDED_HEADERS = ("X-Forwarded-For", "X-Forwarded-Proto", "X-Forwarded-Host")
 _CSRF_CHECKED_PUBLIC = ("/api/auth/login", "/api/auth/setup")
@@ -178,14 +180,21 @@ class _Handler(BaseHTTPRequestHandler):
         """Swallow, unparsed, the input left by a request refused without reading it.
 
         Closing a socket with unread input resets the connection, which can
-        destroy the response before the client reads it.
+        destroy the response before the client reads it. A drain holds its
+        connection (but no request slot) for up to _LINGER_S, so drains have a
+        global cap of their own, which also covers refusals made before the
+        client is known: past it the connection closes undrained, as the
+        accept-time 503 does.
         """
-        try:
-            self.connection.shutdown(socket.SHUT_WR)
-            self._reader.start_phase(_LINGER_S)
-            framing.drain(self.rfile, self._unread_input)
-        except OSError:
-            pass
+        if self.server.lingering.admit():
+            try:
+                self.connection.shutdown(socket.SHUT_WR)
+                self._reader.start_phase(_LINGER_S)
+                framing.drain(self.rfile, self._unread_input)
+            except OSError:
+                pass
+            finally:
+                self.server.lingering.release()
         self._unread_input = 0
 
     def log_message(self, fmt: str, *args: Any) -> None:
@@ -552,6 +561,7 @@ class _Server(ThreadingHTTPServer):
         self.connections = Admission(_MAX_CONNECTIONS, _MAX_CONNECTIONS_PER_IP)
         self.requests = Admission(None, _MAX_REQUESTS_PER_CLIENT)
         self.inflight = Admission(_MAX_INFLIGHT, None)
+        self.lingering = Admission(_MAX_LINGERING, None)
         self._untrusted_forwarders: set[str] = set()
         self._untrusted_forwarders_lock = threading.Lock()
         super().__init__(server_address, RequestHandlerClass)
