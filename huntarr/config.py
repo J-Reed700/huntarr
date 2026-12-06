@@ -19,7 +19,7 @@ import math
 import os
 import shlex
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -70,6 +70,9 @@ FALSE_WORDS = frozenset({"0", "false", "no", "off", "n", "disable", "disabled"})
 _CONVENTIONAL_QUARANTINE = Path("/quarantine")
 
 _WRITE_LOCK = threading.Lock()
+# The Spotify token file's in-process lock, apart from _WRITE_LOCK: an OAuth
+# refresh holds it across a network call (refreshing_spotify_grant).
+_TOKEN_LOCK = threading.Lock()
 _CACHE_LOCK = threading.Lock()
 _CONFIG_CACHE: tuple[tuple[Any, ...], HuntarrConfig] | None = None
 
@@ -308,7 +311,7 @@ def save_apply_override(cfg: "HuntarrConfig", enabled: bool) -> None:
 def _token_file_lock(token_path: Path) -> Iterator[None]:
     """The in-process and cross-process locks every write to the Spotify
     token file holds, so web UI and CLI/pass writes never clobber each other."""
-    with _WRITE_LOCK, lock.hold(token_path.parent / f".{token_path.name}.lock", blocking=True):
+    with _TOKEN_LOCK, lock.hold(token_path.parent / f".{token_path.name}.lock", blocking=True):
         yield
 
 
@@ -394,25 +397,37 @@ def save_spotify_grant(
     return save_spotify_token(target, {"refresh_token": refresh_token, "client_id": client_id})
 
 
-def record_refreshed_grant(token_file: Path, refreshed: str, refresh_token: str, client_id: str) -> None:
+@contextmanager
+def refreshing_spotify_grant(token_file: Path) -> Iterator[Callable[[str, str, str], None]]:
+    """Hold the token file's locks across an OAuth refresh: Spotify may rotate
+    the refresh token, so a second process refreshing at the same time would
+    post the token the first just replaced. Read the token file inside. Yields
+    ``record(refreshed, refresh_token, client_id)``, which records what the
+    refresh proved (``_record_refreshed_grant``) under the held locks."""
+    with _token_file_lock(token_file):
+        yield lambda refreshed, refresh_token, client_id: _record_refreshed_grant(
+            token_file, refreshed, refresh_token, client_id
+        )
+
+
+def _record_refreshed_grant(token_file: Path, refreshed: str, refresh_token: str, client_id: str) -> None:
     """Record what a successful OAuth refresh of *refreshed* proved: the app
     *client_id* owns it, and Spotify may have rotated it to *refresh_token*.
-    Written only while the file still holds *refreshed*, so a token rotated
-    elsewhere, disconnected, relinked or dropped during the refresh stays as
-    that other writer left it."""
-    with _token_file_lock(token_file):
-        current = _read_json_dict(token_file)
-        if current.get("refresh_token") != refreshed:
-            return
-        if (refresh_token, client_id) == (refreshed, current.get("client_id")):
-            return
-        atomic_write_json(
-            token_file,
-            {**current, "refresh_token": refresh_token, "client_id": client_id},
-            mode=0o600,
-            indent=2,
-        )
-        clear_config_cache()
+    Written only while the file still holds *refreshed*, so a token
+    disconnected, relinked or dropped meanwhile stays as that writer left it.
+    Caller holds ``_token_file_lock``."""
+    current = _read_json_dict(token_file)
+    if current.get("refresh_token") != refreshed:
+        return
+    if (refresh_token, client_id) == (refreshed, current.get("client_id")):
+        return
+    atomic_write_json(
+        token_file,
+        {**current, "refresh_token": refresh_token, "client_id": client_id},
+        mode=0o600,
+        indent=2,
+    )
+    clear_config_cache()
 
 
 def delete_spotify_token(target: "Path | HuntarrConfig") -> None:
@@ -935,7 +950,7 @@ __all__ = [
     "delete_spotify_app",
     "delete_spotify_token",
     "parse_tunable",
-    "record_refreshed_grant",
+    "refreshing_spotify_grant",
     "save_apply_override",
     "save_spotify_app",
     "save_spotify_grant",
