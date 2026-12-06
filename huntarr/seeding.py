@@ -109,7 +109,7 @@ def seed_upgrades(
 
 
 def auto_reseed(cfg: HuntarrConfig, state: HuntarrState) -> dict[str, int] | None:
-    """Weekly maintenance re-scan of beets for active gapfill/upgrade programs."""
+    """Weekly maintenance re-scan of beets for running (started, not paused) programs."""
     try:
         last = float(state.get_meta("last_reseed", "0"))
     except ValueError:
@@ -117,9 +117,9 @@ def auto_reseed(cfg: HuntarrConfig, state: HuntarrState) -> dict[str, int] | Non
     if time.time() - last < 7 * 86_400:
         return None
     out: dict[str, int] = {}
-    if state.source_active("gapfill"):
+    if state.program_running("gapfill"):
         out["gapfill"] = seed_gaps(cfg, state, coverage=cfg.owned_coverage, apply=True)
-    if state.source_active("upgrade"):
+    if state.program_running("upgrade"):
         out["upgrade"] = seed_upgrades(cfg, state, apply=True)
     state.set_meta("last_reseed", str(time.time()))
     if any(out.values()):
@@ -129,11 +129,11 @@ def auto_reseed(cfg: HuntarrConfig, state: HuntarrState) -> dict[str, int] | Non
 
 
 def apply_play_weights(cfg: HuntarrConfig, state: HuntarrState) -> int:
-    """Weight active backlog wants (gapfill/upgrade/saved/saved_albums) by
-    Navidrome play count within ``-40..0``.
+    """Weight open backlog wants (only gapfill/upgrade/saved/saved_albums sources want
+    them) by Navidrome play count within ``-40..0``.
 
     Sums duplicate ``(artist, album)`` rows and never overwrites operator or
-    urgent priorities (``priority <= PRIORITY_OPERATOR``) or non-backlog sources.
+    urgent priorities (``priority <= PRIORITY_OPERATOR``) or wants another source wants.
     """
     if not cfg.navidrome_db.exists():
         return 0
@@ -160,9 +160,8 @@ def apply_play_weights(cfg: HuntarrConfig, state: HuntarrState) -> int:
         return 0
 
     pairs: list[tuple[int, int]] = []
-    backlog_sources = ("gapfill", "upgrade", "saved", "saved_albums")
-    for want in state.all_open():
-        if want.source not in backlog_sources or want.priority <= domain.PRIORITY_OPERATOR:
+    for want in state.open_wants_only_from(("gapfill", "upgrade", "saved", "saved_albums")):
+        if want.priority <= domain.PRIORITY_OPERATOR:
             continue
         n = plays.get((domain.norm_artist(want.artist), domain.norm_album(want.album)), 0)
         prio = -min(n, 40)

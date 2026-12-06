@@ -177,8 +177,10 @@ class TestPipelineQueriesAndWeights(unittest.TestCase):
                 """
                 CREATE TABLE album (id TEXT, name TEXT, album_artist TEXT);
                 CREATE TABLE annotation (item_id TEXT, item_type TEXT, play_count INTEGER);
-                INSERT INTO album VALUES ('a1', 'Alb1', 'Band'), ('a2', 'Alb1 (Deluxe)', 'Band');
-                INSERT INTO annotation VALUES ('a1', 'album', 5), ('a2', 'album', 7);
+                INSERT INTO album VALUES ('a1', 'Alb1', 'Band'), ('a2', 'Alb1 (Deluxe)', 'Band'),
+                    ('a3', 'Alb2', 'Band');
+                INSERT INTO annotation VALUES ('a1', 'album', 5), ('a2', 'album', 7),
+                    ('a3', 'album', 3);
                 """
             )
             nd.commit()
@@ -187,7 +189,7 @@ class TestPipelineQueriesAndWeights(unittest.TestCase):
             with HuntarrState(cfg.state_db) as st:
                 # Paused upgrade program (all skipped) -> auto_reseed must NOT reseed it
                 st.upsert_want("upgrade:beets:99", "Old", "OldAlb", 2019, 4, "upgrade")
-                st.set_source_status("upgrade", "wanted", "skipped")
+                st.pause_program("upgrade")
                 reseeded = pipeline.auto_reseed(cfg, st)
                 self.assertEqual(reseeded, {})
 
@@ -198,13 +200,13 @@ class TestPipelineQueriesAndWeights(unittest.TestCase):
                 st.upsert_want("saved:1", "Band", "Alb1", 2020, 8, "saved_albums")
                 st.upsert_want("gapfill:beets:2", "Band", "Alb1", 2020, 8, "gapfill")
                 st.set_priority("gapfill:beets:2", -50)  # operator priority preserved
-                st.upsert_want("manual:band:alb1", "Band", "Alb1", 2020, 8, "manual")
+                st.upsert_want("manual:band:alb2", "Band", "Alb2", 2020, 8, "manual")
                 changed = pipeline.apply_play_weights(cfg, st)
                 self.assertEqual(changed, 2)
                 self.assertEqual(st.want_by_key("gapfill:beets:1").priority, -12)
                 self.assertEqual(st.want_by_key("saved:1").priority, -12)
                 self.assertEqual(st.want_by_key("gapfill:beets:2").priority, -50)
-                self.assertEqual(st.want_by_key("manual:band:alb1").priority, 0)
+                self.assertEqual(st.want_by_key("manual:band:alb2").priority, 0)
 
 
 class TestReconcileHuntWatch(unittest.TestCase):
@@ -250,8 +252,8 @@ class TestReconcileHuntWatch(unittest.TestCase):
             slskd.cancel_dir.return_value = 1
 
             with HuntarrState(cfg.state_db) as st:
-                st.upsert_want("rec:1", "RecArt", "MissingAlb", 2020, 1, "recovery")
-                st.upsert_want("rec:2", "RecArt2", "RestoredAlb", 2020, 1, "recovery")
+                st.upsert_want("recovery:1", "RecArt", "MissingAlb", 2020, 1, "recovery")
+                st.upsert_want("recovery:2", "RecArt2", "RestoredAlb", 2020, 1, "recovery")
                 st.upsert_want("upgrade:beets:999", "Gone", "DeletedAlb", 2020, 4, "upgrade")
                 st.upsert_want("req:fastfail", "Band", "Partial", 2020, 10, "request")
                 wid_ff = st.want_id_by_key("req:fastfail")
@@ -259,8 +261,8 @@ class TestReconcileHuntWatch(unittest.TestCase):
 
                 stats = pipeline.reconcile(cfg, st, lib, slskd, now=time.time())
                 # Missing recovery stays wanted; restored recovery & deleted upgrade -> done; partial-error -> failed_fast
-                self.assertEqual(st.want_by_key("rec:1").status, "wanted")
-                self.assertEqual(st.want_by_key("rec:2").status, "done")
+                self.assertEqual(st.want_by_key("recovery:1").status, "wanted")
+                self.assertEqual(st.want_by_key("recovery:2").status, "done")
                 self.assertEqual(st.want_by_key("upgrade:beets:999").status, "done")
                 self.assertEqual(st.want_by_key("req:fastfail").status, "wanted")
                 self.assertEqual(stats["failed_fast"], 1)

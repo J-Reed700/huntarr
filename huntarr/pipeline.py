@@ -175,14 +175,16 @@ def watch_artists(
                 rg["year"],
                 tcount,
                 src,
+                source_ref=artist["mbid"],
                 cfg=cfg,
             )
+            if src == "drop":
+                # Also when the release joined an album already wanted under another key.
+                wid = state.want_id_by_key(key)
+                if wid:
+                    state.open_drop_window(wid, cfg.drop_window_hours * 3600)
             if new:
                 stats["new_wants"] += 1
-                if src == "drop":
-                    wid = state.want_id_by_key(key)
-                    if wid:
-                        state.open_drop_window(wid, cfg.drop_window_hours * 3600)
                 state.log_event(
                     "release",
                     artist["name"],

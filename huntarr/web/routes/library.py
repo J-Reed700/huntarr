@@ -352,17 +352,12 @@ def want(ctx: Ctx, ask_for_pass: common.PassAsker):
             200, {"added": False, "detail": "album is already complete"}
         )
     key = f"{kind}:beets:{album_id}"
-    with common.state(cfg) as st:
-        added = st.upsert_want(
-            key,
-            a["artist"],
-            a["album"],
-            a.get("year") or 0,
-            total,
-            kind,
-            resurrect=True,
-            cfg=cfg,
-        )
+    album = (key, a["artist"], a["album"], a.get("year") or 0, total)
+    with common.state(cfg) as st, st.transaction():
+        # The program's album, and the user's own request: hunted while the program is
+        # paused, kept when it is cleared.
+        added = st.upsert_want(*album, kind, resurrect=True, cfg=cfg)
+        added = st.upsert_want(*album, "request", cfg=cfg) or added
         if added:
             st.set_priority(key, domain.PRIORITY_OPERATOR)
             st.log_event(

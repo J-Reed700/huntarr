@@ -252,7 +252,11 @@ class YtMusicTests(unittest.TestCase):
             cfg = _make_cfg(tmp, fallback=True, drop_dir=drop)
             with HuntarrState(cfg.state_db) as st:
                 st.upsert_want("upgrade:1", "Artist", "Album", 2020, 10, "upgrade")
-                st.upsert_want("sp:alb:1", "Eidola", "Damballah", 2025, 2, "playlist:Release Radar")
+                st.upsert_playlist("pl-rr", "Release Radar", 1)
+                st.set_playlist_flag("pl-rr", "hunt", True)
+                st.upsert_want(
+                    "sp:alb:1", "Eidola", "Damballah", 2025, 2, "playlist:Release Radar", source_ref="pl-rr"
+                )
                 upg_want = st.want_by_key("upgrade:1")
                 pl_want = st.want_by_key("sp:alb:1")
                 assert upg_want is not None and pl_want is not None
