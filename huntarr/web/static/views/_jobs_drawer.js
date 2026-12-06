@@ -1,5 +1,6 @@
 /* Job log viewer drawer with live tail polling and re-run support. */
-import { api, h, mount, fmt, toast, action, drawer, confirm } from "../app.js";
+import { api, h, mount, fmt, action, drawer, confirm } from "../app.js";
+import { toast } from "../core/toast.js";
 import { statusBadge, modeBadge, setLog, quoteArg, confirmBeetsRun, startLibraryJob } from "./_primitives.js";
 
 function stripBeetWrapper(argv, cmdName) {

@@ -1,4 +1,5 @@
-import { api, h, mount, fmt, toast, action, setQuery, setTopActions, loadError } from "../app.js";
+import { api, h, mount, fmt, action, setQuery, setTopActions, loadError } from "../app.js";
+import { toast } from "../core/toast.js";
 import { openJob, statusBadge, modeBadge } from "./_shared.js";
 
 export default {
