@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 import shlex
 
-from huntarr import beetcmd, beetsops
+from huntarr import beetcmd, beetsops, config as huntarr_config
 from huntarr.dockerctl import DockerClient, DockerError
 from huntarr.web import common
 from huntarr.web.router import get, post
@@ -243,7 +243,7 @@ def _quick(ctx: Ctx, argv: list[str], timeout: int = 45) -> dict:
     res = d.exec_run(
         ctx.cfg.beets_container,
         beetcmd.beet_argv(ctx.cfg) + argv,
-        user=ctx.cfg.beets_exec_user_str,
+        user=huntarr_config.beets_exec_user_str(ctx.cfg),
         timeout=timeout,
     )
     out = res["output"]
@@ -328,7 +328,8 @@ def run(ctx: Ctx):
         argv=beetcmd.beet_argv(cfg) + argv,
         mode=mode,
         meta={"cmd": cmd.name, "query": " ".join(qtoks), "cls": cmd.cls},
-        exclusive=f"beet:{cmd.name}:{' '.join(qtoks)}" if cmd.cls == "mutate" else None,
+        exclusive=(beetcmd.LIBRARY_MUTATE if apply else f"beet:{cmd.name}:{' '.join(qtoks)}")
+        if cmd.cls == "mutate" else None,
     )
     if res["ok"] and cmd.cls == "mutate" and apply:
         common.invalidate_library()

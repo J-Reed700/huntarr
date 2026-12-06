@@ -5,6 +5,7 @@ import shlex
 
 from huntarr import beetcmd, beetsops, blocklist, domain, libops, libquery
 from huntarr.dockerctl import DockerClient
+from huntarr.helpers.library_remove import Request
 from huntarr.web import common
 from huntarr.web.router import get, post
 from huntarr.web.context import Ctx
@@ -438,7 +439,7 @@ def beet_action(ctx: Ctx):
             "query": query,
             "cmd": action,
         },
-        exclusive=f"beet:{action}:{query}",
+        exclusive=beetcmd.LIBRARY_MUTATE,
     )
     if res["ok"]:
         common.invalidate_library()
@@ -509,7 +510,7 @@ def modify(ctx: Ctx):
             "mods": mods,
             "cmd": "modify",
         },
-        exclusive=f"beet:modify:{query}",
+        exclusive=beetcmd.LIBRARY_MUTATE if apply else f"beet:modify:{query}",
     )
     if res["ok"] and apply:
         common.invalidate_library()
@@ -533,7 +534,7 @@ def remove_plan(ctx: Ctx):
         return ctx.error(400, "artists, album_ids or item_ids required")
     plan = libops.removal_plan(ctx.cfg, artists_t, album_ids_t, item_ids_t)
     with common.state(ctx.cfg) as st:
-        names = plan["targets"]["artists"]
+        names = Request.from_record(plan["targets"]).artists
         keys = libops.plan_park_keys(plan)
         plan["open_wants"] = len(st.wants_for_artists_and_keys(names, keys))
         low = {n.casefold() for n in names}
