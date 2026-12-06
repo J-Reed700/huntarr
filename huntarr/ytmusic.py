@@ -1021,7 +1021,10 @@ def download_album(
             raise YtMusicError(err_lines[-1][:260] if err_lines else "yt-dlp download failed")
         if not audio_files:
             raise YtMusicError("yt-dlp finished with zero audio files")
-        if candidate.track_count >= 3 and len(audio_files) < max(1, int(candidate.track_count * 0.6)):
+        # The same rule reconcile uses to call an album owned: a download
+        # below it would land in the library and never count as owned. A
+        # non-zero exit with enough tracks means some were unavailable.
+        if candidate.track_count and len(audio_files) / candidate.track_count < cfg.owned_coverage:
             raise YtMusicError(
                 f"incomplete YouTube Music download ({len(audio_files)}/{candidate.track_count} tracks)"
             )

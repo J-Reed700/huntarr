@@ -53,7 +53,7 @@ def _candidate() -> ytmusic.YtAlbumCandidate:
         title="Album",
         credits=("Artist",),
         year=2024,
-        track_count=2,
+        track_count=1,
         kind="album",
         url=f"https://music.youtube.com/playlist?list={PLAYLIST_ID}",
         score=95.0,
