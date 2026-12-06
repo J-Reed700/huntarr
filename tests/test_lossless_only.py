@@ -1,5 +1,6 @@
 """An upgrade want is satisfied only by a lossless copy: the hunter, the fallbacks, the
-YouTube Music routes and the API read one rule, ``Want.lossless_only``."""
+YouTube Music routes, the manual pick and grab, and the API read one rule,
+``Want.lossless_only``, and judge a Soulseek folder by one test, ``lossless_folder``."""
 from __future__ import annotations
 
 import dataclasses
@@ -128,6 +129,49 @@ class LosslessOnlyTest(unittest.TestCase):
         with mock.patch.object(ytmusic, "search_albums", return_value=[]) as search:
             hunting.ytmusic_grab_wants(self.cfg, [upgrade, other])
         self.assertEqual({c.args[1:3] for c in search.call_args_list}, {("Band", "Other")}, "R2-lossless")
+
+    @staticmethod
+    def _folder(ext: str) -> list[dict]:
+        return [{"filename": f"Band/Record/{n:02}{ext}", "size": 30_000_000, "bitRate": 320} for n in range(1, 11)]
+
+    def _with_slskd_routes(self) -> None:
+        """slskd as the routes reach it: p1 offers the lossy copy, p2 a lossless one."""
+        self.cfg = dataclasses.replace(self.cfg, slskd_url="http://slskd.test", slskd_api_key="k")
+        self.slskd.search.return_value.append({"username": "p2", "hasFreeUploadSlot": True, "files": self._folder(".flac")})
+        client = mock.patch("huntarr.slskd_client.SlskdClient")
+        client.start().return_value.__enter__.return_value = self.slskd
+        self.addCleanup(client.stop)
+
+    def test_candidates_for_an_upgrade_are_lossless(self) -> None:
+        """E-n1: /api/candidates lists only lossless copies for an upgrade want, the ones
+        the hunter would take; for an ordinary want it lists the lossy copy too."""
+        self._with_slskd_routes()
+        upgrade, other = self._wants()
+        for wid, peers in ((upgrade, {"p2"}), (other, {"p1", "p2"})):
+            with self.subTest(want=wid):
+                listed = self._api(wants_routes.candidates, "POST", {}, {"id": wid})["candidates"]
+                self.assertEqual({c["username"] for c in listed}, peers, "E-n1: a lossy copy offered for an upgrade")
+
+    def test_grab_refuses_a_lossy_copy_for_an_upgrade(self) -> None:
+        """E-n1: /api/grab sends nothing for an upgrade want offered a lossy folder, or one
+        with a lossy track, and leaves the want wanted; it sends a lossless folder for it,
+        and a lossy folder for an ordinary want."""
+        self._with_slskd_routes()
+        upgrade, other = self._wants()
+
+        def grab(wid: int, user: str, files: list[dict]) -> int:
+            body = {"id": wid, "username": user, "dir": "Band/Record", "files": files}
+            return wants_routes.grab(Ctx(mock.Mock(), self.cfg, "POST", "/", {}, body)).code
+
+        mixed = self._folder(".flac")[:9] + self._folder(".mp3")[9:]
+        for name, files in (("lossy", self._folder(".mp3")), ("one lossy track", mixed)):
+            with self.subTest(name):
+                self.assertEqual(grab(upgrade, "p1", files), 400, "E-n1: an upgrade grabbed a lossy copy")
+                self.slskd.enqueue.assert_not_called()
+                self.assertEqual(self.st.get_want(upgrade).status, "wanted")
+        self.assertEqual(grab(upgrade, "p2", self._folder(".flac")), 200)
+        self.assertEqual(grab(other, "p1", self._folder(".mp3")), 200)
+        self.assertEqual([c.args[0] for c in self.slskd.enqueue.call_args_list], ["p2", "p1"])
 
     def test_youtube_music_routes_refuse_an_upgrade(self) -> None:
         """R2-lossless: the YouTube Music search and grab routes refuse an upgrade want,

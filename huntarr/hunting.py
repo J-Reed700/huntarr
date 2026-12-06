@@ -424,6 +424,7 @@ def hunt(
                 min_bitrate=cfg.min_bitrate,
                 banned=banned,
                 reputation=reputation,
+                lossless_only=want.lossless_only,
             )
             if not has_artist:
                 if not artist_tokens:
@@ -436,8 +437,6 @@ def hunt(
                             artist_tokens, domain.normalize(c.dir), require_all=False
                         )
                     ]
-            if want.lossless_only:
-                ranked = [c for c in ranked if c.lossless]
             if ranked:
                 best = ranked[0]
                 log.info(
