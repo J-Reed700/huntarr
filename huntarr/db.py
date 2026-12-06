@@ -525,10 +525,13 @@ def _migrate_want_sources(conn: sqlite3.Connection) -> None:
 
     One-way (``_back_up_legacy`` copied the DB first). Idempotent: it runs while the
     column exists and drops it, under the write lock, so concurrent openers wait and then
-    find nothing to do. The caller commits."""
+    find nothing to do. The caller commits: when ``_migrate_columns`` already holds the
+    write lock (a legacy DB is missing columns too), both migrations share its
+    transaction, so a crash in either leaves the DB as it was."""
     if not _has_legacy_source(conn):
         return
-    conn.execute("BEGIN IMMEDIATE")
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
     if not _has_legacy_source(conn):
         return
     legacy = _LegacySources(conn)
