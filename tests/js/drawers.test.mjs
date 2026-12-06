@@ -184,7 +184,7 @@ test("R2-5: Run for real from a dry-run beet job refreshes the facet cache once 
     const id = url.searchParams.get("id");
     return { job: id === DRY_RUN.id ? DRY_RUN : { id, title: "job", status: "running", argv: [] }, text: "", progress: {} };
   });
-  b.route("/api/beets/run", () => ({ ok: true, job: { id: "real1" } }));
+  b.route("/api/beets/run", (url, body) => ({ ok: true, job: { id: "real1", mode: body.apply ? "apply" : "dry-run" } }));
   const facets = await b.import("_filters.js");
   await facets.genreOptions();
   const fetched = b.calls("/api/library/genres").length;
