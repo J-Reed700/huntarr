@@ -8,8 +8,9 @@ import threading
 import time
 from typing import Any
 
-from huntarr import db, domain, ui_settings
+from huntarr import db, domain, libquery, ui_settings
 from huntarr.config import HuntarrConfig
+from huntarr.ports import LibraryBackendError
 from huntarr.web import common
 from huntarr.web.context import Ctx
 from huntarr.web.router import get, post
@@ -233,8 +234,13 @@ def backups(ctx: Ctx):
             out[key] = []
     with contextlib.suppress(OSError):
         out["state_db_size"] = cfg.state_db.stat().st_size
-    with contextlib.suppress(OSError):
-        out["beets_db_size"] = cfg.beets_db.stat().st_size
+    try:
+        lib_size = libquery.db_size_bytes(cfg)
+    except (LibraryBackendError, OSError):
+        lib_size = None
+    if lib_size is not None:
+        out["beets_db_size"] = lib_size
+        out["library_db_size"] = lib_size
     return ctx.json(200, out)
 
 

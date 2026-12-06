@@ -18,7 +18,7 @@ from huntarr import domain, http_client, pass_trigger
 from huntarr import library as library_mod
 from huntarr.config import HuntarrConfig
 from huntarr.jobs import Jobs
-from huntarr.library import BeetsLibrary
+from huntarr.ports import LibraryOracle
 from huntarr.state import HuntarrState
 from huntarr.web.context import Ctx, Response, answer
 
@@ -29,7 +29,7 @@ ART_CLIENT = http_client.PoliteClient(
 )
 
 
-def library(cfg: HuntarrConfig) -> BeetsLibrary | None:
+def library(cfg: HuntarrConfig) -> LibraryOracle | None:
     return library_mod.get_cached_library(cfg)
 
 

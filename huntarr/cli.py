@@ -20,6 +20,7 @@ import logging
 import os
 import sys
 import time
+from contextlib import closing
 from datetime import datetime
 
 from huntarr import blocklist, domain, pipeline, spotify, spotify_creds, storage
@@ -27,7 +28,7 @@ from huntarr.audit import RefusalTally, record_row
 from huntarr.auth import ROLES, Auth
 from huntarr.config import HuntarrConfig
 from huntarr.http_client import RedactingLogFilter
-from huntarr.library import BeetsLibrary
+from huntarr.library import open_library
 from huntarr.refusal import Refused
 from huntarr.state import HuntarrState
 
@@ -117,14 +118,14 @@ def cmd_add(cfg: HuntarrConfig, args: argparse.Namespace) -> int:
 
     if not args.force:
         try:
-            with BeetsLibrary(cfg.beets_db) as lib:
+            with closing(open_library(cfg)) as lib:
                 hit = lib.already_have(
                     args.artist, args.album, min_coverage=cfg.owned_coverage
                 )
             if hit is not None:
                 print(
                     f"already owned: {args.artist} — {args.album} "
-                    f"(beets album {hit.album_id}, {hit.item_count} tracks; "
+                    f"({cfg.library_backend} album {hit.album_id}, {hit.item_count} tracks; "
                     "pass --force to queue anyway)"
                 )
                 return 0
