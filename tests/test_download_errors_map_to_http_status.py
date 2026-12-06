@@ -43,7 +43,7 @@ class DownloadErrorStatusOverHttp(unittest.TestCase):
         with LiveServer() as srv:
             self.assertEqual(self._post(srv, _selection(0, n_files=0) | {"count": 0}), 400)
             self.assertEqual(self._post(srv, _selection(10_000 * _GB)), 413)
-            self.assertEqual(self._post(srv, _selection(10, n_files=downloads.MAX_FILES + 1)), 413)
+            self.assertEqual(self._post(srv, _selection(10, n_files=srv.cfg.dl_max_files + 1)), 413)
             seed_bundles(srv.cfg, [   # the harness authenticates with the API token
                 {"id": f"q{i}", "requested_by": "token", "status": "queued",
                  "bytes_total": 1, "bytes_done": 0, "created_ts": 1}

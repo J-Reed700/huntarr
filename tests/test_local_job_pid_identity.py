@@ -14,10 +14,10 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 
 from huntarr.jobs import Jobs
 from tests.job_rows import seed_job
+from tests.support.configs import make_cfg
 
 
 class PidIdentity(unittest.TestCase):
@@ -25,9 +25,9 @@ class PidIdentity(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         d = Path(self.tmp.name)
-        self.cfg = SimpleNamespace(
-            state_db=d / "huntarr.db", log_dir=d / "logs", beets_automation_dir=d / "auto",
-            docker_sock=f"{d}/no.sock", beets_container="beets", beets_exec_user="abc",
+        self.cfg = make_cfg(
+            state_dir=d, beets_automation_dir=d / "auto",
+            docker_sock=f"{d}/no.sock", beets_exec_user="abc",
         )
         self.log = d / "j.log"
         self.log.write_text("# huntarr job j\n", encoding="utf-8")

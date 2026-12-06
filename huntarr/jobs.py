@@ -54,7 +54,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable
 
-from huntarr import config as huntarr_config, db as huntarr_db, proc_identity, proc_registry
+from huntarr import db as huntarr_db, proc_identity, proc_registry
 from huntarr.config import HuntarrConfig
 from huntarr.dockerctl import DockerClient, DockerError
 from huntarr.domain import tail_file
@@ -193,7 +193,7 @@ class Jobs:
         self._pid_identity = pid_identity
 
     def _beets_job_dirs(self) -> tuple[str, str]:
-        base = huntarr_config.beets_automation_dir_str(self.cfg)
+        base = self.cfg.beets_automation_container_dir
         if base == "/config/automation":
             return BEETS_JOB_LOG_DIR, BEETS_JOB_PID_DIR
         return f"{base}/logs/jobs", f"{base}/state/jobs"
@@ -588,7 +588,7 @@ class Jobs:
         try:
             res = self.docker.exec_run(
                 self.cfg.beets_container, ["sh", "-c", script],
-                user=huntarr_config.beets_exec_user_str(self.cfg), detach=True, timeout=30,
+                user=self.cfg.beets_exec_user, detach=True, timeout=30,
                 env=env or None)
             job = self._activate_reservation(jid, exec_id=res["exec_id"])
         except DockerError as exc:
@@ -740,7 +740,7 @@ class Jobs:
         try:
             res = self.docker.exec_run(self.cfg.beets_container,
                                        ["sh", "-c", script],
-                                       user=huntarr_config.beets_exec_user_str(self.cfg),
+                                       user=self.cfg.beets_exec_user,
                                        timeout=20)
         except DockerError as exc:
             return {"ok": False, "error": str(exc)}

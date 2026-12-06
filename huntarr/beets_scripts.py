@@ -5,9 +5,7 @@ Layer 4 — launches allowlisted scripts and guarded ``beet`` commands via ``Job
 from __future__ import annotations
 
 import json
-import os
 import re
-from pathlib import Path
 from typing import Any
 
 from huntarr import beetcmd, config as huntarr_config
@@ -17,22 +15,15 @@ from huntarr.dockerctl import DockerClient, DockerError
 from huntarr.jobs import Jobs
 
 
-def _cfg_from_jobs(jobs: Any, cfg: HuntarrConfig | None = None) -> HuntarrConfig | None:
-    if cfg is not None:
-        return cfg
-    jcfg = getattr(jobs, "cfg", None)
-    if jcfg is not None and isinstance(
-        getattr(jcfg, "beets_automation_dir", None), (str, os.PathLike)
-    ):
-        return jcfg
-    return None
+def _cfg_from_jobs(jobs: Jobs, cfg: HuntarrConfig | None = None) -> HuntarrConfig:
+    return cfg if cfg is not None else jobs.cfg
 
 
-def _exec_argv(script: str, cfg: Any = None) -> list[str]:
+def _exec_argv(script: str, cfg: HuntarrConfig) -> list[str]:
     """Prefix the configured interpreter so script file modes never matter."""
     path = huntarr_config.beets_job_script(cfg, script)
     if script.endswith(".py"):
-        return [huntarr_config.beets_python_bin(cfg), path]
+        return [cfg.beets_python, path]
     if script.endswith(".sh"):
         return ["sh", path]
     return [path]
@@ -137,10 +128,7 @@ SCRIPTS: dict[str, dict] = {
 
 
 def script_catalogue(jobs: Jobs, cfg: HuntarrConfig | None = None) -> dict:
-    eff_cfg = _cfg_from_jobs(jobs, cfg)
-    jobs_dir: Path | None = None
-    if eff_cfg is not None and getattr(eff_cfg, "beets_automation_dir", None) is not None:
-        jobs_dir = Path(eff_cfg.beets_automation_dir) / "jobs"
+    jobs_dir = _cfg_from_jobs(jobs, cfg).beets_automation_dir / "jobs"
     recent = jobs.list(limit=200, kind="script")
     latest: dict[str, dict] = {}
     for r in reversed(recent):
@@ -149,7 +137,7 @@ def script_catalogue(jobs: Jobs, cfg: HuntarrConfig | None = None) -> dict:
     for sid, spec in SCRIPTS.items():
         if spec.get("internal"):
             continue
-        if jobs_dir is not None and not (jobs_dir / spec["script"]).is_file():
+        if not (jobs_dir / spec["script"]).is_file():
             continue
         out.append({
             "id": sid, "title": spec["title"], "blurb": spec["blurb"],
@@ -176,8 +164,7 @@ def start_script(
         return {"ok": False, "error": f"unknown script {script_id!r}"}
     if spec.get("internal"):
         return {"ok": False, "error": f"script {script_id!r} is internal"}
-    eff_cfg = _cfg_from_jobs(jobs, cfg)
-    argv = _exec_argv(spec["script"], eff_cfg)
+    argv = _exec_argv(spec["script"], _cfg_from_jobs(jobs, cfg))
     env: dict[str, str] = {}
     if date:
         if not spec.get("accepts_date"):
@@ -269,8 +256,8 @@ def trigger_rescan(
     cfg: HuntarrConfig, docker: DockerClient, app: str | None = None
 ) -> dict:
     cmd = [
-        huntarr_config.beets_python_bin(cfg),
-        f"{huntarr_config.beets_automation_dir_str(cfg)}/services/trigger_rescan.py",
+        cfg.beets_python,
+        f"{cfg.beets_automation_container_dir}/services/trigger_rescan.py",
     ]
     if app and app != "all":
         if app not in ("navidrome", "plex", "jellyfin", "emby"):
@@ -279,7 +266,7 @@ def trigger_rescan(
     try:
         res = docker.exec_run(
             cfg.beets_container, cmd,
-            user=huntarr_config.beets_exec_user_str(cfg), timeout=120,
+            user=cfg.beets_exec_user, timeout=120,
         )
     except DockerError as exc:
         return {"ok": False, "error": str(exc)}
@@ -312,11 +299,11 @@ def count_matches(
 ) -> tuple[int, list[list[str]], int | None]:
     """Single-pass blast radius: runs ``beet ls`` ONCE, preserves exit code."""
     argv = beetcmd.beet_argv(cfg) + beetcmd.preview_argv(qtoks, album)
-    py = huntarr_config.beets_python_bin(cfg)
+    py = cfg.beets_python
     res = docker.exec_run(
         cfg.beets_container,
         [py, "-c", _SINGLE_PASS_COUNTER, *argv],
-        user=huntarr_config.beets_exec_user_str(cfg),
+        user=cfg.beets_exec_user,
         timeout=timeout,
     )
     count = 0
@@ -378,17 +365,9 @@ def guard_mutation(
     return None
 
 
-def load_schedule(cfg: HuntarrConfig | None = None) -> list[dict]:
+def load_schedule(cfg: HuntarrConfig) -> list[dict]:
     """Load optional scheduled jobs from ``cfg.schedule_file`` or ``schedule.json``."""
-    path: Path | None = None
-    if cfg is not None:
-        sf = getattr(cfg, "schedule_file", None)
-        if sf is not None:
-            path = Path(sf)
-        elif getattr(cfg, "beets_automation_dir", None) is not None:
-            path = Path(cfg.beets_automation_dir) / "schedule.json"
-    if path is None:
-        return []
+    path = cfg.schedule_file or cfg.beets_automation_dir / "schedule.json"
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):

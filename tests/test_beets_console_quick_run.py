@@ -7,7 +7,6 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import config
 from huntarr.auth import Principal
 from huntarr.web.context import Ctx
 from huntarr.web.routes import beets as beets_routes
@@ -43,7 +42,7 @@ class ConsoleQuickRunTests(unittest.TestCase):
         body = json.loads(res.body)
         self.assertTrue(body["quick"])
         self.assertEqual(body["output"], "Band - Rec - One\n")
-        self.assertEqual(docker.exec_run.call_args.kwargs["user"], config.beets_exec_user_str(self.cfg))
+        self.assertEqual(docker.exec_run.call_args.kwargs["user"], self.cfg.beets_exec_user)
 
 
 if __name__ == "__main__":

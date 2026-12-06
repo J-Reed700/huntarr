@@ -3,6 +3,7 @@ from __future__ import annotations
 import unittest
 
 from huntarr import beetcmd
+from tests.support.configs import make_cfg
 
 
 class BeetCmdTests(unittest.TestCase):
@@ -124,11 +125,8 @@ class BeetCmdTests(unittest.TestCase):
         self.assertEqual(qtoks, ["artist:Wham!", "album:Panic!", "title:E=MC2"])
 
     def test_beet_argv_and_custom_allowed_roots(self) -> None:
-        from types import SimpleNamespace
-
-        self.assertEqual(beetcmd.BEET_ARGV, ["beet"])
-        self.assertEqual(beetcmd.beet_argv(), ["beet"])
-        cfg = SimpleNamespace(beets_cli=("/opt/venv/bin/python", "/srv/beet_wrap.py"))
+        self.assertEqual(beetcmd.beet_argv(make_cfg()), ["beet"])
+        cfg = make_cfg(beets_cli=("/opt/venv/bin/python", "/srv/beet_wrap.py"))
         self.assertEqual(beetcmd.beet_argv(cfg), ["/opt/venv/bin/python", "/srv/beet_wrap.py"])
 
         argv = beetcmd.build(

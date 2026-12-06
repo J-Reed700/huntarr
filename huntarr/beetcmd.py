@@ -29,28 +29,16 @@ import re
 import shlex
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from huntarr.config import HuntarrConfig
 
-BEET_ARGV = ["beet"]
 
-
-def beet_argv(cfg: Any = None) -> list[str]:
+def beet_argv(cfg: HuntarrConfig) -> list[str]:
     """Return the configured base argv for invoking beet."""
-    if cfg is not None:
-        cli = getattr(cfg, "beets_cli", None)
-        if cli:
-            if isinstance(cli, str):
-                parts = shlex.split(cli)
-                if parts:
-                    return parts
-            elif isinstance(cli, (list, tuple)):
-                parts = [str(x) for x in cli if str(x)]
-                if parts:
-                    return parts
-    return list(BEET_ARGV)
+    return list(cfg.beets_cli)
+
 
 SOFT_MAX = 200          # above this, apply needs confirm_count
 HARD_MAX = 20_000       # never from the UI without --allow-all + typed count

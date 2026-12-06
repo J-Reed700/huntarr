@@ -1,15 +1,16 @@
 from __future__ import annotations
 
+import dataclasses
 import os
 import tempfile
 import threading
 import time
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from unittest import mock
 
 from huntarr import beetsops
+from tests.support.configs import make_cfg
 
 
 class BeetsOpsTests(unittest.TestCase):
@@ -24,9 +25,8 @@ class BeetsOpsTests(unittest.TestCase):
         self.merged.mkdir()
         self.quarantine = self.root / "quarantine"
         (self.quarantine / "music" / "2026-11-21" / "unverified").mkdir(parents=True)
-        self.cfg = SimpleNamespace(
+        self.cfg = make_cfg(
             beets_automation_dir=self.auto,
-            beets_container="beets",
             beets_exec_user="abc",
             beets_db=self.root / "beets" / "musiclibrary.db",
             music_root=self.merged,
@@ -34,8 +34,8 @@ class BeetsOpsTests(unittest.TestCase):
             log_dir=self.root / "logs",
             docker_sock=str(self.root / "docker.sock"),
             # beets mounts the library at /merged and the quarantine at /quarantine
-            effective_beets_music_root="/merged",
-            effective_beets_quarantine_root="/quarantine",
+            beets_music_root="/merged",
+            beets_quarantine_root="/quarantine",
         )
         beetsops.cache._d.clear()
 
@@ -174,11 +174,14 @@ class BeetsOpsTests(unittest.TestCase):
         )
 
     def test_configured_containers_and_python_used_in_ops(self) -> None:
-        self.cfg.beets_python = "/venv/bin/python3"
-        self.cfg.beets_automation_container_dir = "/srv/auto"
-        self.cfg.huntarr_container = "my-huntarr"
-        self.cfg.slskd_container = "my-slskd"
-        self.cfg.navidrome_container = "my-navi"
+        self.cfg = dataclasses.replace(
+            self.cfg,
+            beets_python="/venv/bin/python3",
+            beets_automation_container_dir="/srv/auto",
+            huntarr_container="my-huntarr",
+            slskd_container="my-slskd",
+            navidrome_container="my-navi",
+        )
 
         sources = beetsops.log_sources(self.cfg)
         self.assertEqual(sources["huntarr-container"], ("docker", "my-huntarr"))

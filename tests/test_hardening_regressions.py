@@ -186,7 +186,7 @@ class Layer0And1Regressions(unittest.TestCase):
 
 class BeetcmdRegressions(unittest.TestCase):
     def test_flag_value_does_not_bypass_dry_run_or_confirm_injection(self) -> None:
-        cfg = _cfg(beets_cli="beet -c /custom.yaml")
+        cfg = _cfg(beets_cli=("beet", "-c", "/custom.yaml"))
         self.assertEqual(beetcmd.beet_argv(cfg), ["beet", "-c", "/custom.yaml"])
 
         # Valued flag whose value looks like `-p` or `-y` must not fool _present_flags().
