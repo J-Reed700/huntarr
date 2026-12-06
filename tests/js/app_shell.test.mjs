@@ -133,6 +133,15 @@ test("R2-6: Run pass words the pass as pass_request says, and a 503 is an error,
   assert.ok(t.classList.contains("bad"));
 });
 
+test("R3-9: a pass that could not be queued keeps the action's own outcome, and claims no save", () => {
+  const toasts = () => b.$$("#toasts .toast");
+  const said = (done, r) => { b.app.passToast(done, r); return toasts().at(-1).textContent; };
+  assert.equal(said("0 retried", { pass_request: "failed" }), "0 retried. No pass could be queued — see the logs",
+    "R3-9: the toast said Saved for an action that saved nothing");
+  assert.equal(said("", { pass_request: "failed" }), "No pass could be queued — see the logs");
+  assert.ok(toasts().at(-1).classList.contains("warn"));
+});
+
 test("R3-1: new open statuses wait for an open drawer to close before the view redraws", async () => {
   const host = b.$("#view .view-host");
   const d = b.app.drawer({ title: "Sheet", body: b.app.h("div", {}, "hello") });
