@@ -61,6 +61,12 @@ LINKED_LIKE_SQL = (
 # Links of source ``kind`` (bind kind, name, name): one named source, or every source of
 # the kind when the name is ''.
 _OF_SOURCE = "kind = ? AND (? = '' OR name = ?)"
+# The keys a linked want is known by, its own and its aliases (correlated on
+# want_sources.want_id): a Spotify source names its album by one of them.
+_LINKED_WANT_KEYS = (
+    "SELECT spotify_album_id FROM wants WHERE id = want_sources.want_id"
+    " UNION ALL SELECT key FROM want_aliases WHERE want_id = want_sources.want_id"
+)
 
 
 class SourcesRepo:
@@ -76,6 +82,27 @@ class SourcesRepo:
             " ON CONFLICT(want_id, kind, ref) DO UPDATE SET name = excluded.name",
             (want_id, kind, ref, name),
         )
+
+    def unlink_unsaved_albums(self) -> int:
+        """Drop the saved-albums link of each want whose album is no longer saved on
+        Spotify, as the last complete crawl of saved albums found. The want and any
+        downloaded files stay; it is hunted only while another source wants it.
+        Returns how many links were dropped."""
+        return self._db.execute(
+            "DELETE FROM want_sources WHERE kind = 'saved_albums' AND NOT EXISTS"
+            f" (SELECT 1 FROM sp_saved_albums WHERE album_id IN ({_LINKED_WANT_KEYS}))"
+        ).rowcount
+
+    def unlink_dropped_playlist_albums(self, playlist_id: str) -> int:
+        """Drop the playlist's link of each want whose album no track of the playlist
+        holds any more, as its last complete crawl found. The want and any downloaded
+        files stay. Returns how many links were dropped."""
+        return self._db.execute(
+            "DELETE FROM want_sources WHERE kind = 'playlist' AND ref = ? AND NOT EXISTS"
+            " (SELECT 1 FROM sp_playlist_tracks pt JOIN sp_tracks t ON t.track_id = pt.track_id"
+            f" WHERE pt.playlist_id = ? AND t.album_id IN ({_LINKED_WANT_KEYS}))",
+            (playlist_id, playlist_id),
+        ).rowcount
 
     def hunted(self, want_id: int) -> bool:
         """Whether the want is queued and some source wants it."""
