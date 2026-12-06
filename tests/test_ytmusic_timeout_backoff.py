@@ -127,7 +127,9 @@ class YtMusicTimeoutBackoffTests(unittest.TestCase):
         self._td.cleanup()
 
     def _want(self, key: str) -> int:
-        self.st.upsert_want(key, "Artist", "Album", 2024, 2, "saved_albums")
+        # One album per key: the same artist and title under a second key
+        # would join the first want (ACQ-3).
+        self.st.upsert_want(key, "Artist", f"Album {key}", 2024, 2, "saved_albums")
         want = self.st.want_by_key(key)
         assert want is not None
         return want.id
