@@ -193,7 +193,8 @@ def _should_alert(streak: int, threshold: int) -> bool:
 def _terminate_proc(
     proc: subprocess.Popen[bytes], grace_s: float, *, force_rc: int | None = None
 ) -> int:
-    """Send SIGTERM, wait up to *grace_s*, then escalate to SIGKILL."""
+    """Send SIGTERM, wait up to *grace_s*, then escalate to SIGKILL. A shutdown
+    requested meanwhile cuts the wait to STOP_GRACE, which fits docker stop."""
     try:
         proc.terminate()
     except OSError:
@@ -203,6 +204,8 @@ def _terminate_proc(
         rc = proc.poll()
         if rc is not None:
             return rc
+        if _stop_event.is_set():
+            grace_end = min(grace_end, time.monotonic() + STOP_GRACE)
         time.sleep(TERMINATE_POLL_S)
     try:
         proc.kill()

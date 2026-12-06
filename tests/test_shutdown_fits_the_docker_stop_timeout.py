@@ -15,6 +15,8 @@ from __future__ import annotations
 import inspect
 import socketserver
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -36,6 +38,26 @@ class ShutdownBudget(unittest.TestCase):
             worst, DOCKER_STOP_TIMEOUT_S - MARGIN_S,
             f"R2 NIT-2: worst-case shutdown {worst:.1f} s leaves under {MARGIN_S} s "
             f"before Docker's SIGKILL at {DOCKER_STOP_TIMEOUT_S:.0f} s")
+
+    def test_shutdown_during_a_timed_out_pass_keeps_the_stop_grace(self) -> None:
+        """A pass past its deadline has ``TIMEOUT_GRACE`` (10 s) to exit after
+        SIGTERM. A shutdown in that window must still SIGKILL it within
+        ``STOP_GRACE``: waiting out the rest is 0.5 + 10 + 0.2 + 1 + 0.5 = 12.2 s."""
+        proc = mock.MagicMock()
+        proc.poll.return_value = None                # it ignores SIGTERM
+        proc.wait.return_value = -9
+        stop = threading.Timer(0.1, scheduler._stop_event.set)
+        self.addCleanup(scheduler._stop_event.clear)
+        self.addCleanup(stop.cancel)
+        with mock.patch.object(scheduler, "STOP_GRACE", 0.3), \
+                mock.patch.object(scheduler, "TIMEOUT_GRACE", 5.0):
+            stop.start()
+            t0 = time.monotonic()
+            scheduler._wait_for_pass(proc, 0.0)
+            elapsed = time.monotonic() - t0
+        self.assertLess(elapsed, 0.1 + 0.3 + 3 * scheduler.TERMINATE_POLL_S,
+                        "a shutdown waited out the timed-out pass's whole grace")
+        proc.kill.assert_called_once()
 
     def test_shutdown_after_an_interrupted_pass_does_not_reap(self) -> None:
         tmp = tempfile.TemporaryDirectory()
