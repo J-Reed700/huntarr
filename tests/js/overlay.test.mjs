@@ -175,6 +175,24 @@ test("R2-2: a sheet opened while another's Back is pending keeps focus once that
   btn.remove();
 });
 
+test("R2-2: an entry left by an earlier load of the page closes none of this load's sheets", async () => {
+  const { hash, start } = await freshView("reloaded");
+  // a reload keeps the history but numbers sheets from 1 again: this entry
+  // still names a sheet the earlier load had open
+  b.history.replaceState({ ovl: 1e6 }, "", b.location.href);
+  b.app.drawer({ title: "Album", body: b.app.h("button", {}, "x") });
+  press("Escape");
+  await tick(20);
+  assert.deepEqual(titles(), [], "R2-2: Escape went Back but left the drawer open");
+  assert.equal(b.location.hash, hash);
+  assert.equal(b.history.index, start);
+  b.app.drawer({ title: "Album", body: b.app.h("button", {}, "x") });
+  b.history.back();                              // the phone's Back gesture
+  await tick(20);
+  assert.deepEqual(titles(), [], "R2-2: Back left the drawer open");
+  assert.equal(b.history.index, start);
+});
+
 test("R2-1: a sheet opened once the sheet over a retired one has closed stays open", async () => {
   const { hash, start } = await freshView("retired-next");
   const lower = b.app.drawer({ title: "Lower", body: b.app.h("button", {}, "x") });

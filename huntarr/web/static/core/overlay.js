@@ -20,6 +20,11 @@
 // history it mirrors.
 const overlays = [];
 let seq = 0;
+// History outlives the page: a reload keeps every entry but numbers sheets
+// from 1 again, so an entry names one of this page's sheets only if this
+// page pushed it. Any other entry is a page's.
+const page = Math.random();
+const entrySheet = () => (history.state?.ovlPage === page ? history.state.ovl : 0);
 // a Back is on its way; what waits for history to settle runs after it
 let traversing = false;
 const afterTraverse = [];
@@ -33,7 +38,7 @@ export function overlayOpen(destroy) {
   overlays.push(ctl);
   settled(() => {
     if (!overlays.includes(ctl)) return;          // closed before it got its entry
-    try { history.pushState({ ...(history.state || {}), ovl: ctl.id }, "", location.href); ctl.pushed = true; } catch {}
+    try { history.pushState({ ...(history.state || {}), ovl: ctl.id, ovlPage: page }, "", location.href); ctl.pushed = true; } catch {}
   });
   return ctl;
 }
@@ -63,7 +68,7 @@ function retire(ctl) {
 // nothing to pop or step over.
 export function overlayClose(ctl) {
   if (!overlays.includes(ctl) || ctl.retired || ctl.closing) return ctl.closed;
-  if (ctl.pushed && history.state?.ovl === ctl.id) { ctl.closing = true; traverseBack(); }   // popstate → overlayDestroy
+  if (ctl.pushed && entrySheet() === ctl.id) { ctl.closing = true; traverseBack(); }   // popstate → overlayDestroy
   else if (ctl === overlays.at(-1) || !ctl.pushed) overlayDestroy(ctl);
   else retire(ctl);
   return ctl.closed;
@@ -76,7 +81,7 @@ export const topOverlay = () => overlays.findLast((o) => !o.retired && !o.closin
 export function closeAllOverlays() { [...overlays].reverse().forEach(overlayDestroy); }
 
 window.addEventListener("popstate", () => {
-  const cur = history.state?.ovl || 0;
+  const cur = entrySheet();
   traversing = true;                            // what this Back settles waits for any step-over below
   for (const ctl of [...overlays].reverse()) if (ctl.pushed && ctl.id > cur) overlayDestroy(ctl);
   // a sheet still here was not what this Back closed (a page entry, not a
