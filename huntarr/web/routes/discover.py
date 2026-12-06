@@ -37,10 +37,10 @@ def search(ctx: Ctx):
     if kind not in ("album", "artist", "song"):
         return ctx.error(400, "bad kind")
     try:
-        results = mb.search(kind, q, ctx.qi("offset", 0, 0))
+        page = mb.search_page(kind, q, ctx.qi("offset", 0, 0))
         if kind != "artist":
-            results = common.annotate_owned(ctx.cfg, results)
-        return ctx.json(200, {"results": results})
+            page["results"] = common.annotate_owned(ctx.cfg, page["results"])
+        return ctx.json(200, page)
     except mb.MBUnavailable as exc:
         log.info("mb search deferred: %s", exc)
         return ctx.json(503, {"error": "MusicBrainz is busy", "retry": True})

@@ -1,9 +1,9 @@
 /* Downloads — bundles built from selections (tracks / albums / artists),
    progress while they build, Save when ready, expiry + disk budget. */
-import { api, h, mount, fmt, toast, action, confirm, poll, setTopActions, session } from "../app.js";
+import { api, h, mount, fmt, toast, action, confirm, setTopActions, session } from "../app.js";
 
 export default {
-  async render(root) {
+  async render(root, r, scope) {
     const list = h("div", {});
     const head = h("div", { class: "row between mb" });
     setTopActions(h("a", { class: "btn sm", href: "#/library?tab=albums" }, "Library"));
@@ -33,13 +33,12 @@ export default {
     let building = false, ticks = 0;
     async function load() {
       const res = await api("/api/downloads");
-      if (!root.isConnected) return;
+      if (!scope.alive()) return;
       building = !!(res.summary && res.summary.building);
       paint(res);
     }
     await load();
-    if (!root.isConnected) return;
-    poll(async () => {
+    scope.poll(async () => {
       ticks += 1;
       if (building || ticks % 6 === 0) await load();
     }, 2500, { immediate: false });

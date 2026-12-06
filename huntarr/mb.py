@@ -198,23 +198,43 @@ def _rel_score(rel: dict) -> tuple:
 
 
 PAGE_SIZE = 20
+ARTIST_PAGE_SIZE = 8
+
+
+def _page(data: dict, key: str, offset: int, limit: int) -> tuple[list, bool, int]:
+    """The raw MB entities of one search page, whether MB has more, and where
+    the next page starts. Paging follows MB's own count of raw entities,
+    never the size of the filtered or deduplicated rows built from them."""
+    raw = data.get(key) or []
+    next_offset = offset + len(raw)
+    count = data.get("count")
+    more = next_offset < count if isinstance(count, int) else len(raw) >= limit
+    return raw, bool(raw) and more, next_offset
 
 
 def search(kind: str, query: str, offset: int = 0) -> list[dict]:
+    """The rows of one search page (see search_page)."""
+    return search_page(kind, query, offset)["results"]
+
+
+def search_page(kind: str, query: str, offset: int = 0) -> dict:
+    """One page of Discover search: ``{"results", "has_more", "next_offset"}``."""
     raw_q = (query or "").strip()
     if not raw_q:
-        return []
+        return {"results": [], "has_more": False, "next_offset": offset}
     q_esc = _escape_lucene(raw_q)
 
     if kind == "artist":
-        data = mb_get("/artist", {"query": q_esc, "limit": 8,
+        data = mb_get("/artist", {"query": q_esc, "limit": ARTIST_PAGE_SIZE,
                                   "offset": offset})
-        return [{
+        raw, more, nxt = _page(data, "artists", offset, ARTIST_PAGE_SIZE)
+        return {"results": [{
             "id": a["id"], "name": a.get("name", ""),
             "extra": ", ".join(x for x in (
                 a.get("type"), a.get("disambiguation"),
                 (a.get("area") or {}).get("name")) if x),
-        } for a in (data.get("artists") or []) if isinstance(a, dict) and a.get("id")]
+        } for a in raw if isinstance(a, dict) and a.get("id")],
+            "has_more": more, "next_offset": nxt}
 
     phrase_esc = raw_q.replace("\\", "\\\\").replace('"', '\\"')
     broad = f'({q_esc}) OR artist:"{phrase_esc}" OR creditname:"{phrase_esc}"'
@@ -222,8 +242,9 @@ def search(kind: str, query: str, offset: int = 0) -> list[dict]:
     if kind == "song":
         data = mb_get("/recording", {"query": broad, "limit": PAGE_SIZE,
                                      "offset": offset})
+        raw, more, nxt = _page(data, "recordings", offset, PAGE_SIZE)
         out, seen = [], set()
-        for rec in data.get("recordings") or []:
+        for rec in raw:
             if not isinstance(rec, dict) or rec.get("video"):
                 continue
             releases = [
@@ -245,18 +266,20 @@ def search(kind: str, query: str, offset: int = 0) -> list[dict]:
                 "_clean": _rel_score(rel) == (0, 0, 0, 0),
             })
         out.sort(key=lambda e: not e.pop("_clean"))   # studio albums first
-        return out
+        return {"results": out, "has_more": more, "next_offset": nxt}
 
     data = mb_get("/release-group", {"query": broad, "limit": PAGE_SIZE,
                                      "offset": offset})
-    return [{
+    raw, more, nxt = _page(data, "release-groups", offset, PAGE_SIZE)
+    return {"results": [{
         "rgid": rg["id"], "album": rg.get("title", ""),
         "artist": credit(rg.get("artist-credit")),
         "year": rg_year(rg),
         "type": rg.get("primary-type") or "",
-    } for rg in (data.get("release-groups") or [])
+    } for rg in raw
         if isinstance(rg, dict) and rg.get("id")
-        and (rg.get("primary-type") or "Album") in ("Album", "EP", "Single")]
+        and (rg.get("primary-type") or "Album") in ("Album", "EP", "Single")],
+        "has_more": more, "next_offset": nxt}
 
 
 def _browse_release_groups(artist_id: str, type_filter: str) -> list[dict]:

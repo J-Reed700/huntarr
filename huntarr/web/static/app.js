@@ -1,11 +1,9 @@
 /* huntarr — app core: API client, DOM builder, hash router, view lifecycle,
    polling, overlays (drawer / modal / toast / palette), selection bar. */
+import { createScope } from "./core/scope.js";
+import { overlayOpen, overlayClose, topOverlay, closeAllOverlays, focusables, trapFocus } from "./core/overlay.js";
 
 // ---------- API + session ----------
-const TOKEN_KEY = "huntarr_token";
-export function token() { try { return localStorage.getItem(TOKEN_KEY) || ""; } catch { return ""; } }
-export function setToken(t) { try { t ? localStorage.setItem(TOKEN_KEY, t) : localStorage.removeItem(TOKEN_KEY); } catch {} }
-
 // Who am I. Filled by boot() from /api/auth/me; every 401 re-opens the gate.
 export const session = { me: null, roles: ["viewer", "operator", "admin"] };
 const ROLE_RANK = { viewer: 0, operator: 1, admin: 2 };
@@ -18,7 +16,6 @@ export class ApiError extends Error {
 
 export async function api(path, body, opts = {}) {
   const headers = { "Accept": "application/json" };
-  const t = token(); if (t) headers["X-Huntarr-Token"] = t;
   const init = { method: body === undefined ? "GET" : "POST", headers, credentials: "same-origin", ...opts };
   if (body !== undefined) { headers["Content-Type"] = "application/json"; init.body = JSON.stringify(body); }
   let res;
@@ -39,9 +36,10 @@ export const libArtUrl = (id) => `/api/library/album_art?id=${encodeURIComponent
 // ---------- auth gate (setup / login / forced password change) ----------
 let gateEl = null;
 function stopBackgroundForGate() {
-  current.cleanups.forEach(f => { try { f(); } catch {} });
-  current.cleanups = [];
-  closeDrawers();
+  viewScope.dispose();
+  sessionWork.dispose();
+  sessionWork = createScope();
+  closeAllOverlays();
   closePalette();
 }
 function authUnavailable(err) {
@@ -72,6 +70,8 @@ export function authGate(mode) {
   const pw = h("input", { class: "input", type: "password", placeholder: "password", autocomplete: mode === "login" ? "current-password" : "new-password" });
   const pw2 = h("input", { class: "input", type: "password", placeholder: "repeat password", autocomplete: "new-password" });
   const cur = h("input", { class: "input", type: "password", placeholder: "current password", autocomplete: "current-password" });
+  const setupToken = h("input", { class: "input mono", placeholder: "setup token", required: true, autocomplete: "one-time-code", autocapitalize: "none", spellcheck: "false" });
+  const setupHint = h("div", { class: "hint" }, "The setup token is printed in the server log at startup and written to ", h("code", { class: "mono" }, "<state>/setup-token"), ".");
   const remember = h("input", { type: "checkbox", checked: true });
   const btn = h("button", { class: "btn primary lg", type: "submit" }, mode === "setup" ? "Create admin account" : mode === "login" ? "Sign in" : "Set new password");
   const form = h("form", { class: "stack", onSubmit: async (e) => {
@@ -79,7 +79,7 @@ export function authGate(mode) {
     try {
       if (mode === "setup") {
         if (pw.value !== pw2.value) return showErr("passwords do not match");
-        const r = await busy(btn, api("/api/auth/setup", { username: user.value.trim(), display: display.value.trim(), password: pw.value }));
+        const r = await busy(btn, api("/api/auth/setup", { username: user.value.trim(), display: display.value.trim(), password: pw.value, setup_token: setupToken.value.trim() }));
         session.me = r.user;
       } else if (mode === "login") {
         const r = await busy(btn, api("/api/auth/login", { username: user.value.trim(), password: pw.value, remember: remember.checked }));
@@ -94,7 +94,7 @@ export function authGate(mode) {
       boot(true);
     } catch (ex) { showErr(ex.message); }
   } },
-    mode === "setup" ? [user, display, pw, pw2] : mode === "login" ? [user, pw, h("label", { class: "row small muted" }, remember, " keep me signed in for 30 days")] : [cur, pw, pw2],
+    mode === "setup" ? [setupToken, setupHint, user, display, pw, pw2] : mode === "login" ? [user, pw, h("label", { class: "row small muted" }, remember, " keep me signed in for 30 days")] : [cur, pw, pw2],
     err, btn);
   const copy = { setup: ["Set up huntarr", "No accounts exist yet. This first account is the administrator — it manages users, the beets console and everything else. Keep the password somewhere safe; recovery is CLI-only."],
                  login: ["Sign in", "Your session is a secure cookie on this browser."],
@@ -105,19 +105,29 @@ export function authGate(mode) {
       h("h1", {}, copy[0]), h("p", { class: "hint" }, copy[1]), form,
       mode === "password" ? h("button", { class: "btn ghost sm", onClick: () => logout() }, "Sign out instead") : null));
   document.body.appendChild(gateEl);
-  setTimeout(() => (mode === "password" ? cur : user).focus(), 40);
+  ({ setup: setupToken, login: user, password: cur })[mode].focus();
 }
 export async function logout() {
   try { await api("/api/auth/logout", {}); } catch {}
-  setToken("");
+  ls.removePrefix(userKey(""));
   session.me = null; location.reload();
 }
 
 // ---------- DOM ----------
+// Only http(s) and relative URLs become links or get opened, so a
+// javascript:/data: URL in API data can never run. Browsers drop C0 controls
+// and spaces while reading the scheme, so the check does too.
+export const isSafeHref = (v) => { const m = /^([a-z][a-z0-9+.-]*):/i.exec(String(v).replace(/[\u0000- ]/g, "")); return !m || /^https?$/i.test(m[1]); };
+// Element ids must be unique in the document, so a widget that needs one (for
+// aria-controls and the like) takes a fresh one here instead of a fixed literal
+// that a second copy of the widget would duplicate.
+let idSeq = 0;
+export const uid = (prefix) => `${prefix}-${++idSeq}`;
 export function h(tag, attrs, ...kids) {
   const el = document.createElement(tag);
   if (attrs) for (const [k, v] of Object.entries(attrs)) {
     if (v === null || v === undefined || v === false) continue;
+    if (k === "href" && !isSafeHref(v)) continue;
     if (k === "class") el.className = v;
     else if (k === "style" && typeof v === "object") Object.assign(el.style, v);
     else if (k.startsWith("on") && typeof v === "function") el.addEventListener(k.slice(2).toLowerCase(), v);
@@ -162,6 +172,20 @@ export function toast(msg, kind = "", ms = 3200) {
 }
 export function errToast(e) { toast(e?.message || String(e), "bad", 5000); }
 
+// Every route that can ask the hunt loop for a pass answers pass_request:
+// "queued", "failed" (the request could not be recorded), "not_needed", or
+// "started" (the route ran the pass itself as the job it returns, whose drawer
+// is the feedback, so the toast adds nothing about passes).
+// `done` says what the action did ("" when the pass is all it asked for) and
+// shows in `kind`; `r` is the response, or the responses of a batch sent one
+// request at a time, whose worst answer stands for the batch.
+export function passToast(done, r, kind = "ok") {
+  const pass = [r].flat().map((x) => x?.pass_request);
+  if (pass.includes("failed")) toast("Saved, but no pass could be queued — see the logs", "warn", 6000);
+  else if (pass.includes("queued")) toast([done, "A pass is queued"].filter(Boolean).join(". "), kind);
+  else if (done) toast(done, kind);
+}
+
 // busy button helper
 export async function busy(btn, promise) {
   if (btn) btn.classList.add("busy");
@@ -175,102 +199,95 @@ export function action(btn, fn) {
   };
 }
 
-// ---------- overlay history ----------
-// Every sheet (drawer, modal, mobile menu) pushes a history entry so the
-// phone's Back gesture closes the top sheet instead of leaving the view.
-// UI closes go through history.back() and let popstate do the teardown;
-// programmatic teardown (route change) skips history entirely.
-const overlays = [];
-let ovlSeq = 0;
-function overlayOpen(destroy) {
-  const ctl = { id: ++ovlSeq, destroy };
-  overlays.push(ctl);
-  try { history.pushState({ ...(history.state || {}), ovl: ctl.id }, "", location.href); } catch {}
-  return ctl;
-}
-function overlayDestroy(ctl) {
-  const i = overlays.indexOf(ctl); if (i < 0) return;
-  overlays.splice(i, 1);
-  try { ctl.destroy(); } catch (e) { console.warn("overlay teardown", e); }
-}
-function overlayClose(ctl) {
-  if (!overlays.includes(ctl)) return;
-  if (history.state?.ovl === ctl.id) { history.back(); return; }   // popstate → overlayDestroy
-  overlayDestroy(ctl);
-}
-window.addEventListener("popstate", () => {
-  const cur = history.state?.ovl || 0;
-  for (const ctl of [...overlays].reverse()) if (ctl.id > cur) overlayDestroy(ctl);
-});
 export const isPhone = () => matchMedia("(max-width: 640px)").matches;
 
 // ---------- modal / confirm ----------
+// Like a drawer, a modal's scope lives exactly as long as the modal.
 export function modal({ title, body, actions = [], wide = false, onClose }) {
   const host = $("#modal-host");
+  const scope = createScope({ paused: () => document.hidden });
   const scrim = h("div", { class: "modal-scrim" });
-  const ctl = overlayOpen(() => { scrim.remove(); onClose && onClose(); });
+  const ctl = overlayOpen(() => { scope.dispose(); scrim.remove(); onClose && onClose(); });
   const close = () => overlayClose(ctl);
+  const titleId = `ovl-title-${ctl.id}`;
   const foot = h("div", { class: "modal-foot" }, h("button", { class: "btn ghost", onClick: close }, "Close"),
     ...actions.map(a => h("button", { class: "btn " + (a.cls || ""), onClick: async (ev) => { try { await busy(ev.currentTarget, Promise.resolve(a.onClick(close))); if (!a.keep) close(); } catch (e) { errToast(e); } } }, a.label)));
-  const box = h("div", { class: "modal" + (wide ? " wide" : ""), role: "dialog", "aria-modal": "true", "aria-label": typeof title === "string" ? title : "dialog" }, h("div", { class: "modal-head" }, title), h("div", { class: "modal-body" }, body), foot);
+  const box = h("div", { class: "modal" + (wide ? " wide" : ""), role: "dialog", "aria-modal": "true", "aria-labelledby": titleId, tabindex: "-1" }, h("div", { class: "modal-head", id: titleId }, title), h("div", { class: "modal-body" }, body), foot);
   scrim.appendChild(box);
-  scrim.addEventListener("click", (e) => { if (e.target === scrim) close(); });
+  // detail > 1: the second click of a double-click on a list row lands on the
+  // scrim of the sheet the first click opened
+  scrim.addEventListener("click", (e) => { if (e.target === scrim && e.detail < 2) close(); });
   host.appendChild(scrim);
-  return { close, box };
+  trapFocus(ctl, box, focusables(box)[0]);
+  return { close, box, scope };
 }
 // Mobile-friendly replacement for window.prompt(): resolves the trimmed text, or null.
+// Like confirm(), it settles only once its modal is gone.
 export function promptText({ title = "Name", value = "", placeholder = "", ok = "OK", hint = "" } = {}) {
   return new Promise((resolve) => {
-    let settled = false;
-    const done = (v) => { if (!settled) { settled = true; resolve(v); } };
+    let answer = null;
     const inp = h("input", { class: "input", value, placeholder, enterkeyhint: "done" });
-    const m = modal({ title, body: h("div", { class: "stack" }, inp, hint ? h("div", { class: "hint" }, hint) : null), onClose: () => done(null),
-      actions: [{ label: ok, cls: "primary", onClick: () => done(inp.value.trim()) }] });
-    inp.addEventListener("keydown", (e) => { if (e.key === "Enter") { done(inp.value.trim()); m.close(); } });
-    setTimeout(() => inp.focus(), 40);
+    const submit = () => { answer = inp.value.trim(); return m.close(); };
+    const m = modal({ title, body: h("div", { class: "stack" }, inp, hint ? h("div", { class: "hint" }, hint) : null), onClose: () => resolve(answer),
+      actions: [{ label: ok, cls: "primary", keep: true, onClick: submit }] });
+    inp.addEventListener("keydown", (e) => { if (e.key === "Enter") submit(); });
   });
 }
 // localStorage that never throws (private mode / storage blocked)
-export const ls = { get(k, d = null) { try { const v = localStorage.getItem(k); return v === null ? d : v; } catch { return d; } }, set(k, v) { try { localStorage.setItem(k, v); } catch {} } };
+export const ls = {
+  get(k, d = null) { try { const v = localStorage.getItem(k); return v === null ? d : v; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch {} },
+  remove(k) { try { localStorage.removeItem(k); } catch {} },
+  removePrefix(prefix) { try { for (let i = localStorage.length - 1; i >= 0; i--) { const k = localStorage.key(i); if (k?.startsWith(prefix)) localStorage.removeItem(k); } } catch {} },
+};
+// Browser state private to the signed-in account (console history, …);
+// logout() drops every key under the account's prefix.
+export const userKey = (k) => `user:${session.me?.username || ""}:${k}`;
+// Settles once its modal is torn down. Whatever the caller opens next gets
+// its history entry only after the Back that closed the modal has landed
+// (core/overlay.js holds new entries until history settles).
 export function confirm({ title = "Are you sure?", body = "", ok = "Confirm", danger = false, typed = "" }) {
   return new Promise((resolve) => {
-    let settled = false;
-    const done = (v) => { if (!settled) { settled = true; resolve(v); } };
+    let confirmed = false;
     let inp = null;
     const content = h("div", { class: "stack" }, typeof body === "string" ? h("p", { class: "hint" }, body) : body);
     if (typed) { inp = h("input", { class: "input mono", placeholder: `type ${typed} to confirm` }); content.appendChild(inp); }
-    modal({ title, body: content, onClose: () => done(false),
+    modal({ title, body: content, onClose: () => resolve(confirmed),
       actions: [{ label: ok, cls: danger ? "danger" : "primary", keep: true, onClick: (close) => {
         if (typed && inp.value.trim() !== typed) { toast("confirmation text does not match", "warn"); inp.focus(); return; }
-        done(true); close();
+        confirmed = true;
+        return close();
       } }] });
-    if (inp) setTimeout(() => inp.focus(), 40);
   });
 }
 
 // ---------- drawer ----------
+// d.scope lives exactly as long as the drawer: loaders check d.scope.alive()
+// after every await, and its polls stop when the drawer goes.
 export function drawer({ title, body, wide = false, narrow = false, onClose, actions }) {
   const host = $("#drawer-host");
+  const scope = createScope({ paused: () => document.hidden });
   const scrim = h("div", { class: "drawer-scrim" });
   const bodyEl = h("div", { class: "drawer-body" }, body);
   const titleEl = h("h2", {}, title);
   const actEl = h("div", { class: "row nowrap" }, actions);
   const head = h("div", { class: "drawer-head" }, titleEl, actEl, h("button", { class: "icon-btn", onClick: () => close(), "aria-label": "Close" }, "✕"));
-  const box = h("div", { class: "drawer" + (wide ? " wide" : "") + (narrow ? " narrow" : ""), role: "dialog", "aria-modal": "true" }, head, bodyEl);
-  const ovl = overlayOpen(() => { scrim.remove(); box.remove(); onClose && onClose(); });
+  const box = h("div", { class: "drawer" + (wide ? " wide" : "") + (narrow ? " narrow" : ""), role: "dialog", "aria-modal": "true", tabindex: "-1" }, head, bodyEl);
+  const ovl = overlayOpen(() => { scope.dispose(); scrim.remove(); box.remove(); onClose && onClose(); });
+  titleEl.id = `ovl-title-${ovl.id}`;
+  box.setAttribute("aria-labelledby", titleEl.id);
   const close = () => overlayClose(ovl);
-  scrim.addEventListener("click", close);
+  scrim.addEventListener("click", (e) => { if (e.detail < 2) close(); });   // see modal()
   // phone: drag the sheet handle down to dismiss
   let y0 = null, dy = 0;
   head.addEventListener("touchstart", (e) => { if (!isPhone()) return; y0 = e.touches[0].clientY; dy = 0; box.classList.add("dragging"); }, { passive: true });
   head.addEventListener("touchmove", (e) => { if (y0 === null) return; dy = Math.max(0, e.touches[0].clientY - y0); box.style.transform = `translateY(${dy}px)`; }, { passive: true });
   head.addEventListener("touchend", () => { if (y0 === null) return; box.classList.remove("dragging"); box.style.transform = ""; if (dy > 90) close(); y0 = null; });
   host.append(scrim, box);
-  return { close, dismiss: () => overlayDestroy(ovl), body: bodyEl, setTitle: (t) => mount(titleEl, t), setActions: (a) => mount(actEl, a), _ovl: ovl };
+  trapFocus(ovl, box);
+  return { close, scope, body: bodyEl, setTitle: (t) => mount(titleEl, t), setActions: (a) => mount(actEl, a) };
 }
-// route change: tear everything down without touching history
-export function closeDrawers() { [...overlays].forEach(o => overlayDestroy(o)); }
-document.addEventListener("keydown", (e) => { if (e.key === "Escape") { const top = overlays[overlays.length - 1]; if (top) overlayClose(top); } });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") { const top = topOverlay(); if (top) overlayClose(top); } });
 
 // ---------- selection bar ----------
 class Selection {
@@ -343,8 +360,15 @@ const VIEWS = {
   settings: { title: "Settings", ico: "⚒", group: "System" },
 };
 const MOBILE_TABS = ["dashboard", "discover", "queue", "library"];   // + "More" → full menu sheet
-let current = { name: "", mod: null, cleanups: [] };
-let navGen = 0;
+// the view shown, and the open statuses it was drawn with
+let current = { name: "", mod: null, open: "" };
+// each render() gets a fresh scope for the view it shows and disposes the last one
+let viewScope = createScope();
+// Work the user started that must outlive the view or sheet it came from (a
+// job's "finished" toast and cache refresh) but not the session: any auth
+// gate disposes it and starts a fresh one.
+let sessionWork = createScope();
+export const sessionScope = () => sessionWork;
 let _readyResolve;
 export const store = {
   status: null, listeners: new Set(),
@@ -356,7 +380,15 @@ export const store = {
 };
 store.resetReady();
 
-export const safeDecode = (s) => { try { return decodeURIComponent(s); } catch { return s; } };
+// Which want statuses are open (still wanted) is the server's call, sent as
+// status.open_statuses. Until a status answer names them nobody knows, and
+// these answer null: callers leave out whatever depends on the answer (so
+// "not open" is `isOpen(s) === false`), never a guessed list.
+export const openStatuses = () => store.status?.open_statuses || null;
+export const isOpen = (status) => openStatuses()?.includes(status) ?? null;
+export const openCount = (counts) => openStatuses()?.reduce((n, s) => n + (counts?.[s] || 0), 0) ?? null;
+
+const safeDecode = (s) => { try { return decodeURIComponent(s); } catch { return s; } };
 export function route() {
   const hash = location.hash.replace(/^#\/?/, "");
   const [pathPart, queryPart] = hash.split("?");
@@ -372,34 +404,16 @@ export function setQuery(params, replace = true) {
   const hash = "#/" + [r.name, ...r.path.map(encodeURIComponent)].join("/") + qs(merged);
   if (replace) history.replaceState(history.state, "", hash); else location.hash = hash;
 }
-export function onCleanup(fn) { current.cleanups.push(fn); }
-export function poll(fn, ms, { immediate = true } = {}) {
-  let stopped = false, timer = null, running = false;
-  const tick = async () => {
-    if (stopped || document.hidden || gateEl || session.me?.must_change_pw) {
-      if (!stopped) timer = setTimeout(tick, ms);
-      return;
-    }
-    if (!running) { running = true; try { await fn(); } catch (e) { console.warn("poll", e); } running = false; }
-    if (!stopped) timer = setTimeout(tick, ms);
-  };
-  if (immediate) tick(); else timer = setTimeout(tick, ms);
-  const stop = () => { stopped = true; clearTimeout(timer); };
-  onCleanup(stop);
-  return stop;
-}
 export function setCrumbs(parts) { mount($("#crumbs"), parts.flatMap((p, i) => [i ? h("span", { class: "sep" }, "›") : null, typeof p === "string" ? h("span", { class: i === parts.length - 1 ? "cur" : "muted" }, p) : p])); }
 export function setTopActions(...els) { mount($("#top-actions"), els); }
 
 async function render() {
-  const gen = ++navGen;
   const r = route();
   const def = VIEWS[r.name] || VIEWS.dashboard;
   const name = VIEWS[r.name] ? r.name : "dashboard";
-  current.cleanups.forEach(f => { try { f(); } catch {} });
-  current.cleanups = [];
+  viewScope.dispose();
   sel.clear();
-  closeDrawers();
+  closeAllOverlays();
   setTopActions();
   const viewRoot = $("#view");
   document.querySelectorAll("#nav .nav-item, #tabbar a").forEach(a => a.classList.toggle("active", a.dataset.view === name));
@@ -410,24 +424,35 @@ async function render() {
     mount(viewRoot, h("div", { class: "notice warn" }, h("div", { class: "body" }, h("b", {}, "Restricted. "), `This page requires ${def.role} access.`)));
     return;
   }
+  // a failing poll says so above the view and clears itself once a poll succeeds
+  const pollNote = h("div", { class: "notice warn mb", role: "status", hidden: true });
+  const scope = viewScope = createScope({
+    paused: () => document.hidden || !!gateEl || !!session.me?.must_change_pw,
+    onError: (e) => { pollNote.hidden = !e; mount(pollNote, e ? h("div", { class: "body" }, h("b", {}, "Refresh failed: "), e.message || String(e), " — retrying.") : null); },
+  });
   const host = h("div", { class: "view-host" });
-  mount(viewRoot, host);
+  mount(viewRoot, pollNote, host);
   mount(host, h("div", { class: "skel" }, h("div"), h("div"), h("div")));
   await store.ready;
-  if (gen !== navGen) return;
+  if (!scope.alive()) return;
   try {
     const mod = (current.mod && current.name === name) ? current.mod : (await import(`./views/${name}.js`)).default;
-    if (gen !== navGen) return;
+    if (!scope.alive()) return;
     current.mod = mod;
     current.name = name;
-    await mod.render(host, r);
-    if (gen !== navGen) return;
+    current.open = String(openStatuses());
+    await mod.render(host, r, scope);
+    if (!scope.alive()) return;
   } catch (e) {
-    if (gen !== navGen) return;
+    if (!scope.alive()) return;
     console.error(e);
-    mount(host, h("div", { class: "notice bad" }, h("div", { class: "body" }, h("b", {}, "This view failed to load. "), String(e?.message || e))));
+    mount(host, loadError(e, render, "This view failed to load. "));
   }
   window.scrollTo(0, 0);
+}
+// A load that failed: why, and a Retry that runs it again in place.
+export function loadError(err, retry, lead = "") {
+  return h("div", { class: "notice bad", role: "alert" }, h("div", { class: "body" }, lead ? h("b", {}, lead) : null, err?.message || String(err)), h("button", { class: "btn sm", onClick: () => retry() }, "Retry"));
 }
 
 // ---------- nav ----------
@@ -449,7 +474,14 @@ function buildNav() {
   tabs.appendChild(h("button", { class: "more", type: "button", "aria-label": "More pages", onClick: openMenu }, h("span", { class: "ico" }, "☰"), "More"));
   if (!navBound) {
     navBound = true;
-    nav.addEventListener("click", (e) => { if (e.target.closest(".nav-item") && menuCtl) overlayDestroy(menuCtl); });
+    // with the phone menu open, pop its history entry before following the link
+    nav.addEventListener("click", (e) => {
+      const a = e.target.closest(".nav-item");
+      if (!a || !menuCtl) return;
+      e.preventDefault();
+      const href = a.getAttribute("href");
+      overlayClose(menuCtl).then(() => { if (location.hash !== href) location.hash = href; });   // the page shown already stays as it is
+    });
   }
 }
 // the sidebar as a sheet on small screens — Back / scrim / picking a page all close it
@@ -502,7 +534,7 @@ function enhance(n) {
 new MutationObserver((muts) => { for (const m of muts) for (const n of m.addedNodes) if (n.nodeType === 1) enhance(n); }).observe($("#app"), { childList: true, subtree: true });
 document.addEventListener("keydown", (e) => {
   if (e.key !== "Enter" && e.key !== " ") return;
-  const el = e.target; if (!(el instanceof Element) || !el.matches(A11Y_SEL) || /input|textarea|select|button|a/i.test(el.tagName)) return;
+  const el = e.target; if (!(el instanceof Element) || !el.matches(A11Y_SEL) || /^(INPUT|TEXTAREA|SELECT|BUTTON|A)$/.test(el.tagName)) return;
   e.preventDefault(); el.click();
 });
 
@@ -514,7 +546,7 @@ async function refreshStatus() {
   _readyResolve();
   const s = store.status;
   const c = s.counts || {};
-  const open = (c.wanted || 0) + (c.grabbed || 0);
+  const open = openCount(c);
   document.querySelectorAll('[data-count="open"]').forEach(el => el.textContent = open ? fmt.num(open) : "");
   document.querySelectorAll('[data-count="jobs"]').forEach(el => { el.textContent = s.jobs_running ? String(s.jobs_running) : ""; el.classList.toggle("acc", !!s.jobs_running); });
   const hb = s.heartbeat;
@@ -528,10 +560,10 @@ async function refreshStatus() {
     userChip(),
     h("div", { class: "row" }, h("span", {}, "Last pass"), h("span", { class: "mono", title: hb?.status || "" }, hb?.ts ? fmt.ago(hb.ts) : "never")),
     h("div", { class: "row" }, h("span", {}, "Next pass"), h("span", { class: "mono" }, next ? fmt.in(next) : "—")),
-    h("div", { class: "row" }, h("span", {}, "Open wants"), h("span", { class: "mono" }, fmt.num(open))),
+    h("div", { class: "row" }, h("span", {}, "Open wants"), h("span", { class: "mono" }, open === null ? "—" : fmt.num(open))),
     h("div", { class: "row" }, h("span", {}, "Console"), h("span", { class: "dot " + (s.console ? "ok" : "bad"), title: s.console ? "docker socket mounted" : "docker socket missing" })),
     h("div", { class: "row" }, h("span", {}, "Storage"), h("span", { class: "dot " + (!s.storage ? "warn" : s.storage.ok ? "ok" : "bad"), title: !s.storage ? "unknown" : s.storage.ok ? `${s.storage.merged?.path || "storage"} is live` : s.storage.error })),
-    h("div", { class: "row" }, can("operator") ? h("button", { class: "btn xs ghost", onClick: action(null, async () => { const r = await api("/api/pass", {}); toast(r.detail); }) }, "Run pass") : null,
+    h("div", { class: "row" }, can("operator") ? h("button", { class: "btn xs ghost", onClick: action(null, async () => { passToast("", await api("/api/pass", {})); }) }, "Run pass") : null,
       h("button", { class: "btn xs ghost", onClick: () => navigate("#/settings") }, "Settings")));
   store.emit();
 }
@@ -581,7 +613,9 @@ function openPalette() {
     }
     if (palCtl) renderOpts();
   };
-  const opt = (ico, t, s, go) => h("div", { class: "opt", onClick: () => { if (palCtl) overlayDestroy(palCtl); go(); } }, h("span", { class: "ico" }, ico), h("span", { class: "t" }, t), h("span", { class: "s" }, s));
+  // the palette's history entry goes before the jump, and only the first pick counts
+  let picked = false;
+  const opt = (ico, t, s, go) => h("div", { class: "opt", onClick: () => { if (picked) return; picked = true; overlayClose(palCtl).then(go); } }, h("span", { class: "ico" }, ico), h("span", { class: "t" }, t), h("span", { class: "s" }, s));
   inp.addEventListener("input", () => { clearTimeout(palTimer); palTimer = setTimeout(run, 220); });
   inp.addEventListener("keydown", (e) => {
     const opts = [...res.querySelectorAll(".opt")];
@@ -590,16 +624,16 @@ function openPalette() {
     e.preventDefault(); opts.forEach((o, i) => o.classList.toggle("active", i === palIdx)); opts[palIdx]?.scrollIntoView({ block: "nearest" });
   });
   host.onclick = (e) => { if (e.target === host) closePalette(); };
-  run(); setTimeout(() => inp.focus(), 30);
+  run(); inp.focus();
 }
 function closePalette() { if (palCtl) overlayClose(palCtl); else { clearTimeout(palTimer); const host = $("#palette"); host.hidden = true; clear(host); } }
 document.addEventListener("keydown", (e) => {
   if (gateEl || session.me?.must_change_pw) return;
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
-    if (!palCtl && overlays.length) return;
+    if (!palCtl && topOverlay()) return;
     e.preventDefault(); palCtl ? closePalette() : openPalette();
   }
-  if (e.key === "/" && !overlays.length && !/input|textarea|select/i.test(document.activeElement?.tagName || "")) { e.preventDefault(); openPalette(); }
+  if (e.key === "/" && !topOverlay() && !/input|textarea|select/i.test(document.activeElement?.tagName || "")) { e.preventDefault(); openPalette(); }
 });
 
 // ---------- boot ----------
@@ -624,6 +658,9 @@ async function boot(afterGate = false) {
     setInterval(() => { if (!document.hidden && !gateEl && !session.me?.must_change_pw) refreshStatus(); }, 20000);
     document.addEventListener("visibilitychange", () => { if (!document.hidden && !gateEl && !session.me?.must_change_pw) refreshStatus(); });
     window.addEventListener("hashchange", render);
+    // a view drawn before a status answer named the open statuses (or named
+    // others) left out or guessed what depends on them: draw it again
+    store.on(() => { if (current.name && String(openStatuses()) !== current.open) render(); });
   }
   if (afterGate || !store.status) store.resetReady();
   refreshStatus();
@@ -632,4 +669,12 @@ async function boot(afterGate = false) {
 // a failed background load used to leave a skeleton with no explanation
 let lastRej = 0;
 window.addEventListener("unhandledrejection", (e) => { const now = Date.now(); if (now - lastRej < 1500) return; lastRej = now; const r = e.reason; if (r?.status === 401) return; errToast(r?.message ? r : new Error(String(r))); });
+// Browser state from before sessions were per account, dropped at every boot.
+// huntarr_token is the API credential an older version kept here: left in
+// storage it stays readable by any script on this origin long after anyone
+// uses it, so clearing it is a security property, not tidying (SEC-11).
+// beet_hist is the console history every account on this browser shared.
+const LEGACY_STORAGE_KEYS = ["huntarr_token", "beet_hist"];
+function dropLegacyStorage() { for (const k of LEGACY_STORAGE_KEYS) ls.remove(k); }
+dropLegacyStorage();
 boot();

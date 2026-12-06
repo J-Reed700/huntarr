@@ -1,25 +1,43 @@
 /* Interactive source pickers: Soulseek candidate picker + YouTube Music picker. */
-import { api, h, mount, fmt, toast, errToast, busy, action, drawer, confirm, cover, refreshStatusSoon } from "../app.js";
+import { api, h, mount, fmt, toast, errToast, busy, action, drawer, confirm, cover, refreshStatusSoon, passToast } from "../app.js";
 import { openJob } from "./_jobs_drawer.js";
 
-export async function pickCandidates(wantId, { title = "", tracks = null } = {}) {
+// `onChange` reloads whatever opened the picker once the want has moved on:
+// grabbed here, or found changed when a grab was refused.
+export async function pickCandidates(wantId, { title = "", tracks = null, onChange = () => {} } = {}) {
   const d = drawer({ title: "Pick a source · " + title, wide: true, body: h("div", { class: "skel" }, h("div"), h("div"), h("div")) });
   const txt = h("input", { class: "input", placeholder: "custom Soulseek search text (optional)" });
   const list = h("div", {});
+  const refusal = h("div", {});
+  // A 409 means the want moved on since this list was drawn. The server's
+  // words say how; a want found grabbed can be released with Retry here.
+  const refused = async (e) => {
+    onChange();
+    const w = await api(`/api/want?id=${encodeURIComponent(wantId)}`).then((r) => r.want, () => null);
+    if (!d.scope.alive()) return;
+    const retry = w?.status === "grabbed" ? h("button", { class: "btn sm", onClick: action(null, async () => { passToast("Retrying", await api("/api/retry", { id: wantId })); mount(refusal); refreshStatusSoon(); onChange(); }) }, "Retry") : null;
+    mount(refusal, h("div", { class: "notice warn mb" }, h("div", { class: "body" }, e.message), retry));
+  };
+  const grab = async (btn, c) => {
+    mount(refusal);
+    try { await busy(btn, api("/api/grab", { id: wantId, username: c.username, dir: c.dir, files: c.files })); }
+    catch (e) { if (e.status === 409) return refused(e); throw e; }
+    toast("Grabbed — watch Queue → Downloading", "ok"); refreshStatusSoon(); onChange(); d.close();
+  };
   let loadGen = 0;
   const run = async () => {
     const myGen = ++loadGen;
     mount(list, h("div", { class: "skel" }, h("div"), h("div"), h("div")), h("div", { class: "hint mt" }, "Searching Soulseek — up to 30 s…"));
     try {
       const r = await api("/api/candidates", { id: wantId, text: txt.value.trim() });
-      if (myGen !== loadGen || !d.body.isConnected) return;
+      if (myGen !== loadGen || !d.scope.alive()) return;
       mount(list, h("div", { class: "hint mb" }, `query: “${r.query}” · ${r.candidates.length} candidate dirs (ranked lossless → fit → bitrate → slot)`),
-        r.candidates.length ? h("div", { class: "list card" }, ...r.candidates.map(c => candidateRow(c, { tracks, onGrab: async (btn) => { await busy(btn, api("/api/grab", { id: wantId, username: c.username, dir: c.dir, files: c.files })); toast("Grabbed — watch Queue → Downloading", "ok"); refreshStatusSoon(); d.close(); } }))) : h("div", { class: "empty" }, h("div", { class: "big" }, "∅"), "Nothing on Soulseek matched. Try a custom search text (e.g. drop the year or a subtitle)."));
+        r.candidates.length ? h("div", { class: "list card" }, ...r.candidates.map(c => candidateRow(c, { tracks, onGrab: (btn) => grab(btn, c) }))) : h("div", { class: "empty" }, h("div", { class: "big" }, "∅"), "Nothing on Soulseek matched. Try a custom search text (e.g. drop the year or a subtitle)."));
     } catch (e) {
-      if (myGen === loadGen && d.body.isConnected) mount(list, h("div", { class: "notice bad" }, e.message));
+      if (myGen === loadGen && d.scope.alive()) mount(list, h("div", { class: "notice bad" }, e.message));
     }
   };
-  mount(d.body, h("div", { class: "row mb nowrap" }, txt, h("button", { class: "btn", onClick: run }, "Search")), list);
+  mount(d.body, h("div", { class: "row mb nowrap" }, txt, h("button", { class: "btn", onClick: run }, "Search")), refusal, list);
   txt.addEventListener("keydown", (e) => { if (e.key === "Enter") run(); });
   run();
 }
@@ -35,7 +53,7 @@ export async function pickYtMusic(wantId, { title = "", artist = "", album = "" 
     mount(list, h("div", { class: "skel" }, h("div"), h("div")), h("div", { class: "hint mt" }, "Searching official YouTube Music albums & singles…"));
     try {
       const r = await api("/api/ytmusic/search", { id: wantId, artist: aInp.value.trim(), album: albInp.value.trim() });
-      if (myGen !== loadGen || !d.body.isConnected) return;
+      if (myGen !== loadGen || !d.scope.alive()) return;
       const warn = !r.configured
         ? h("div", { class: "notice warn mb" }, h("div", { class: "body" }, h("b", {}, "Drop-off folder not configured. "), "Mount ", h("code", { class: "mono" }, "HUNTARR_YTMUSIC_DROP_DIR"), " to enable downloads."))
         : null;
@@ -55,13 +73,12 @@ export async function pickYtMusic(wantId, { title = "", artist = "", album = "" 
                 h("button", { class: "btn sm primary", disabled: !r.configured, onClick: action(null, async () => {
                   const g = await api("/api/ytmusic/grab", { id: wantId, playlist_id: c.playlist_id });
                   toast("YouTube Music grab started", "ok");
-                  d.close();
-                  if (g.job?.id) openJob(g.job.id);
+                  d.close().then(() => { if (g.job?.id) openJob(g.job.id); });
                 }) }, "Grab")));
           }))
           : h("div", { class: "empty" }, h("div", { class: "big" }, "∅"), "No official YouTube Music album/single matched. Try simplifying the album title."));
     } catch (e) {
-      if (myGen === loadGen && d.body.isConnected) mount(list, h("div", { class: "notice bad" }, e.message));
+      if (myGen === loadGen && d.scope.alive()) mount(list, h("div", { class: "notice bad" }, e.message));
     }
   };
   mount(d.body, h("div", { class: "row mb nowrap" }, aInp, albInp, h("button", { class: "btn", onClick: run }, "Search")), list);
