@@ -232,7 +232,6 @@ def mirror(
             spotify,
             subsonic,
             state,
-            state_dir=cfg.state_dir,
             exclude_re=cfg.playlist_exclude,
             prefix=cfg.playlist_prefix,
             lookup_cap=cfg.playlist_match_cap,

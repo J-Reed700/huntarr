@@ -101,6 +101,22 @@ class NavidromeOwnershipRaceTests(unittest.TestCase):
             "DATA-10: a concurrent playlist create lost the other's ownership entry",
         )
 
+    def test_ownership_is_serialized_by_the_database_not_a_side_file(self) -> None:
+        """D-18: the read-modify-write runs in one ``BEGIN IMMEDIATE``
+        transaction, so no ``nd_playlists.lock`` file is left in the state dir."""
+        sub = mock.MagicMock()
+        sub.__enter__.return_value = sub
+        sub.playlists_multi.return_value = {}
+        sub.create_or_replace.return_value = "nd-solo"
+        with mock.patch("huntarr.playlist_sync.SubsonicClient", return_value=sub):
+            result = playlist_sync.create_navidrome_playlist(self.cfg, "Solo", song_ids=["s1"])
+        self.assertTrue(result["ok"])
+        self.assertEqual(_owned(self.cfg), {"Solo": "nd-solo"})
+        self.assertFalse(
+            (self.cfg.state_dir / "nd_playlists.lock").exists(),
+            "D-18: playlist ownership still takes the nd_playlists.lock side file",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
