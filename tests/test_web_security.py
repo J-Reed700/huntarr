@@ -14,9 +14,11 @@ from unittest import mock
 
 from huntarr import audit, throttle
 from huntarr import auth as authmod
+from huntarr.audit import RefusalTally
 from huntarr.auth import Auth
 from huntarr.config import HuntarrConfig, clear_config_cache
 from huntarr.db import reset_schema_cache
+from huntarr.throttle import Throttle
 from huntarr.web import common, router
 from huntarr.web.identity import RequestIdentity
 from huntarr.web.server import STATIC_DIR, Ctx, start_ui
@@ -472,7 +474,7 @@ class WebSecurityTests(unittest.TestCase):
             "POST",
             "/",
             {},
-            {"a": "false", "b": "0", "c": "no", "d": "true", "e": True},
+            {"a": "false", "b": "0", "c": "no", "d": "true", "e": True}, throttle=Throttle(), refusals=RefusalTally(),
         )
         self.assertFalse(ctx.bb("a"))
         self.assertFalse(ctx.bb("b"))

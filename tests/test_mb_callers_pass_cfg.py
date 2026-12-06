@@ -15,8 +15,10 @@ from types import MappingProxyType
 from unittest import mock
 
 from huntarr import listenbrainz, mb
+from huntarr.audit import RefusalTally
 from huntarr.config import HuntarrConfig
 from huntarr.http_client import HttpSession
+from huntarr.throttle import Throttle
 from huntarr.web import common
 from huntarr.web.context import Ctx
 from huntarr.web.routes import discover
@@ -78,7 +80,7 @@ class LookupsTakeTheCallersConfig(unittest.TestCase):
                                    side_effect=AssertionError("D-11: read the environment's config")), \
                  mock.patch.object(HttpSession, "get", return_value=_Resp()), \
                  mock.patch.object(common, "annotate_owned", side_effect=lambda _cfg, rows: rows):
-                resp = discover.search(Ctx(None, cfg, "GET", "/api/search", query, {}))
+                resp = discover.search(Ctx(None, cfg, "GET", "/api/search", query, {}, throttle=Throttle(), refusals=RefusalTally()))
             self.assertEqual(resp.code, 200, resp.body)
             self.assertEqual([r["id"] for r in json.loads(resp.body)["results"]], ["a1"])
             self.assertTrue((Path(tmp) / "mb_rate.slot").exists(),

@@ -14,8 +14,10 @@ from pathlib import Path
 from unittest import mock
 
 from huntarr import beets_scripts
+from huntarr.audit import RefusalTally
 from huntarr.auth import Principal
 from huntarr.jobs import huntarr_argv
+from huntarr.throttle import Throttle
 from huntarr.web.context import Ctx
 from huntarr.web.routes import beets as beets_routes
 from huntarr.web.routes import jobs as jobs_routes
@@ -76,7 +78,7 @@ class RerunTest(unittest.TestCase):
 
     def _post(self, route, path: str, body: dict):
         user = Principal(id=1, username="op", display="op", role="operator")
-        res = route(Ctx(handler=None, cfg=self.cfg, method="POST", path=path, query={}, body=body, user=user))
+        res = route(Ctx(handler=None, cfg=self.cfg, method="POST", path=path, query={}, body=body, user=user, throttle=Throttle(), refusals=RefusalTally()))
         self.assertEqual(res.code, 200, res.body)
         return self.jobs.started[-1]
 
@@ -123,7 +125,7 @@ class RerunTest(unittest.TestCase):
     def test_an_unknown_job_is_refused(self) -> None:
         user = Principal(id=1, username="op", display="op", role="operator")
         res = jobs_routes.rerun(Ctx(handler=None, cfg=self.cfg, method="POST", path="/api/jobs/rerun",
-                                    query={}, body={"id": "nope"}, user=user))
+                                    query={}, body={"id": "nope"}, user=user, throttle=Throttle(), refusals=RefusalTally()))
         self.assertEqual(res.code, 404)
 
     def test_the_drawer_is_told_which_jobs_run_again(self) -> None:
@@ -132,7 +134,7 @@ class RerunTest(unittest.TestCase):
             self.jobs.start_local(kind=kind, title=kind, argv=[], mode="run")
             jid = f"j{len(self.jobs.started)}"
             res = jobs_routes.tail(Ctx(handler=None, cfg=self.cfg, method="GET", path="/api/jobs/tail",
-                                       query={"id": [jid]}, body={}, user=user))
+                                       query={"id": [jid]}, body={}, user=user, throttle=Throttle(), refusals=RefusalTally()))
             self.assertEqual(json.loads(res.body)["job"].get("rerun"), again, kind)
 
 

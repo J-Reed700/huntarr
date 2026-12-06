@@ -18,9 +18,11 @@ from pathlib import Path
 from unittest import mock
 
 from huntarr import domain, mb, pipeline, playlist_sync
+from huntarr.audit import RefusalTally
 from huntarr.config import HuntarrConfig
 from huntarr.spotify import SpAlbum, SpPlaylist, SpTrack
 from huntarr.state import HuntarrState
+from huntarr.throttle import Throttle
 from huntarr.web.context import Ctx
 from huntarr.web.routes import discover
 
@@ -76,7 +78,7 @@ class CalendarRouteDatePrecisionTests(unittest.TestCase):
 
     def test_calendar_route_lists_year_and_month_precision_releases(self) -> None:
         """D-3: a current-year "YYYY" and current-month "YYYY-MM" release are shown."""
-        body = json.loads(discover.calendar(Ctx(None, self.cfg, "GET", "/api/calendar", {}, {})).body)
+        body = json.loads(discover.calendar(Ctx(None, self.cfg, "GET", "/api/calendar", {}, {}, throttle=Throttle(), refusals=RefusalTally())).body)
         self.assertEqual([r["rgid"] for r in body["upcoming"]], ["rg-next"])
         self.assertCountEqual(
             [r["rgid"] for r in body["recent"]],
@@ -86,7 +88,7 @@ class CalendarRouteDatePrecisionTests(unittest.TestCase):
 
     def test_ics_feed_keeps_releases_whose_period_has_not_ended(self) -> None:
         """D-3: the iCal feed (today onwards) keeps this year's and this month's releases."""
-        body = discover.calendar_ics(Ctx(None, self.cfg, "GET", "/calendar.ics", {}, {})).body.decode()
+        body = discover.calendar_ics(Ctx(None, self.cfg, "GET", "/calendar.ics", {}, {}, throttle=Throttle(), refusals=RefusalTally())).body.decode()
         self.assertEqual(
             sorted(line[4:].split("@")[0] for line in body.split("\r\n") if line.startswith("UID:")),
             ["rg-month", "rg-next", "rg-year"],
@@ -100,7 +102,7 @@ class CalendarRouteDatePrecisionTests(unittest.TestCase):
         next_year = int(time.strftime("%Y")) + 1
         with HuntarrState(self.cfg.state_db) as st:
             st.upsert_calendar("rg-day", MBID, "Band", "rg-day", f"{next_year}-03-15", "album")
-        body = discover.calendar_ics(Ctx(None, self.cfg, "GET", "/calendar.ics", {}, {})).body.decode()
+        body = discover.calendar_ics(Ctx(None, self.cfg, "GET", "/calendar.ics", {}, {}, throttle=Throttle(), refusals=RefusalTally())).body.decode()
         events = {}
         for block in body.split("BEGIN:VEVENT")[1:]:
             fields = dict(line.split(":", 1) for line in block.strip().split("\r\n") if ":" in line)

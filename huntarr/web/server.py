@@ -39,7 +39,7 @@ from urllib.parse import ParseResult, parse_qs, urlparse
 
 from huntarr import auth as authmod, db, domain, netaddr, throttle
 from huntarr.throttle import Throttle
-from huntarr.audit import RefusalTally, open_audit_log, summarize_body, target_of, write_refusal_tally
+from huntarr.audit import RefusalTally, note_refusal, summarize_body, target_of, write_refusal_tally
 from huntarr.auth import Auth, Principal
 from huntarr.config import HuntarrConfig
 from huntarr.web import cookies, framing, router
@@ -294,8 +294,7 @@ class _Handler(BaseHTTPRequestHandler):
         return user, None
 
     def _note_refusal(self, cfg: HuntarrConfig, reason: str, user: Principal | None = None) -> None:
-        with open_audit_log(cfg.state_db, self.server.refusals) as trail:
-            trail.note_refusal(reason, user)
+        note_refusal(cfg.state_db, self.server.refusals, reason, user)
 
     # ---- plumbing ----------------------------------------------------------
 
@@ -453,7 +452,10 @@ class _Handler(BaseHTTPRequestHandler):
         if refusal is not None:
             return refusal
         body = self._read_body(method)
-        ctx = Ctx(self, cfg, method, path, query, body, user, who.client_ip, is_https=who.https)
+        ctx = Ctx(
+            self, cfg, method, path, query, body, user, who.client_ip, is_https=who.https,
+            throttle=self.server.throttle, refusals=self.server.refusals,
+        )
         return self._run(fn, perm, ctx)
 
     def _run(self, fn: Callable[[Ctx], Response], perm: Perm, ctx: Ctx) -> Response:

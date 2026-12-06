@@ -10,7 +10,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from huntarr.audit import RefusalTally
 from huntarr.config import HuntarrConfig, clear_config_cache, save_spotify_app
+from huntarr.throttle import Throttle
 from huntarr.web.context import Ctx
 from huntarr.web.routes import spotify as spotify_routes
 
@@ -34,7 +36,7 @@ class SpotifyAppCredentialPrecedenceTests(unittest.TestCase):
         """CI-3: saving creds in the UI is not a silent no-op when env creds exist."""
         env = {"SPOTIFY_CLIENT_ID": "env-id", "SPOTIFY_CLIENT_SECRET": "env-secret"}
         body = {"client_id": "ui-id", "client_secret": "ui-secret"}
-        resp = spotify_routes.creds(Ctx(None, self._cfg(**env), "POST", "/api/spotify/creds", {}, body))
+        resp = spotify_routes.creds(Ctx(None, self._cfg(**env), "POST", "/api/spotify/creds", {}, body, throttle=Throttle(), refusals=RefusalTally()))
         self.assertEqual((resp.code, json.loads(resp.body)), (200, {"saved": True}))
         self.assertEqual(
             self._creds(self._cfg(**env)),

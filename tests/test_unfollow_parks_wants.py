@@ -10,8 +10,10 @@ from pathlib import Path
 from unittest import mock
 
 from huntarr import config, mb, pipeline, reconcile
+from huntarr.audit import RefusalTally
 from huntarr.db import reset_schema_cache
 from huntarr.state import HuntarrState
+from huntarr.throttle import Throttle
 from huntarr.web import common
 from huntarr.web.context import Ctx
 from huntarr.web.routes import artists as artists_routes
@@ -58,7 +60,7 @@ class UnfollowParksWantsTest(unittest.TestCase):
         self._tmp.cleanup()
 
     def _post(self, handler, body: dict) -> None:
-        handler(Ctx(mock.Mock(), self.cfg, "POST", "/", {}, body))
+        handler(Ctx(mock.Mock(), self.cfg, "POST", "/", {}, body, throttle=Throttle(), refusals=RefusalTally()))
 
     def _status(self, rgid: str) -> str:
         return self.st.want_by_key(f"release:rg:{rgid}").status

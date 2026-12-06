@@ -13,9 +13,11 @@ from pathlib import Path
 from unittest import mock
 
 from huntarr import config, hunting, prowlarr, ytmusic
+from huntarr.audit import RefusalTally
 from huntarr.db import reset_schema_cache
 from huntarr.slskd_client import SlskdClient
 from huntarr.state import HuntarrState
+from huntarr.throttle import Throttle
 from huntarr.web import common
 from huntarr.web.context import Ctx
 from huntarr.web.routes import automation as automation_routes
@@ -83,7 +85,7 @@ class LosslessOnlyTest(unittest.TestCase):
             mock.patch.object(common, "request_pass"),
             mock.patch("huntarr.library.get_cached_library", return_value=None),
         ):
-            return json.loads(handler(Ctx(mock.Mock(), self.cfg, method, "/", query, body)).body)
+            return json.loads(handler(Ctx(mock.Mock(), self.cfg, method, "/", query, body, throttle=Throttle(), refusals=RefusalTally())).body)
 
     def test_api_reports_the_lossless_rule_after_clear_and_retry(self) -> None:
         """R2-lossless: /api/wants and /api/want say which wants only a lossless copy
@@ -162,7 +164,7 @@ class LosslessOnlyTest(unittest.TestCase):
 
         def grab(wid: int, user: str, files: list[dict]) -> int:
             body = {"id": wid, "username": user, "dir": "Band/Record", "files": files}
-            return wants_routes.grab(Ctx(mock.Mock(), self.cfg, "POST", "/", {}, body)).code
+            return wants_routes.grab(Ctx(mock.Mock(), self.cfg, "POST", "/", {}, body, throttle=Throttle(), refusals=RefusalTally())).code
 
         mixed = self._folder(".flac")[:9] + self._folder(".mp3")[9:]
         extras = [{"filename": f"Band/Record/{name}", "size": 100_000} for name in ("cover.jpg", "Record.cue", "Record.log")]
@@ -183,7 +185,7 @@ class LosslessOnlyTest(unittest.TestCase):
         upgrade, other = self._wants()
 
         def code(handler, body: dict) -> int:
-            return handler(Ctx(mock.Mock(), self.cfg, "POST", "/", {}, body)).code
+            return handler(Ctx(mock.Mock(), self.cfg, "POST", "/", {}, body, throttle=Throttle(), refusals=RefusalTally())).code
 
         with mock.patch.object(ytmusic, "search_albums", return_value=[]), mock.patch.object(common, "jobs") as jobs:
             jobs.return_value.start_local.return_value = {"ok": True}
