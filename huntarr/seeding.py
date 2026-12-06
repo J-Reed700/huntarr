@@ -185,7 +185,7 @@ def request_album(cfg: HuntarrConfig, album_id: int, kind: str, expected: int) -
     if not a:
         raise Refused(Refusal.NOT_FOUND, "unknown album")
     if blocklist.is_blocked(a["artist"], cfg):
-        raise Refused(Refusal.CONFLICT, f"artist {a['artist']!r} is on the import blocklist")
+        raise blocklist.refusal(a["artist"])
     total = a.get("tracktotal") or expected or None
     if kind == "gapfill" and total and a["tracks"] >= total:
         return {"added": False, "detail": "album is already complete"}

@@ -17,6 +17,7 @@ import requests
 from huntarr import blocklist, count_backfill, domain, library, mb
 from huntarr.config import HuntarrConfig
 from huntarr.library import OwnedResult
+from huntarr.refusal import Refusal, Refused
 from huntarr.state import HuntarrState
 
 T = TypeVar("T")
@@ -27,27 +28,21 @@ _SPOTIFY_PICK_SOURCES = ("saved_albums", "liked")
 _DISCOGRAPHY_TYPES = frozenset({"album", "ep"})
 
 
-class ArtistBlocked(Exception):
-    """The artist is on the import blocklist."""
-
-
-class LookupFailed(Exception):
-    """An upstream lookup a request needs failed; ``busy`` when it is worth retrying
-    shortly (the service is rate limiting or busy)."""
-
-    def __init__(self, message: str, *, busy: bool = False) -> None:
-        super().__init__(message)
-        self.busy = busy
+def lookup_busy(message: str) -> Refused:
+    """The refusal of a request whose upstream lookup is rate limited or busy:
+    worth retrying shortly, as its ``retry`` says."""
+    return Refused(Refusal.UNAVAILABLE, message, retry=True)
 
 
 def musicbrainz(fetch: Callable[[], T]) -> T:
-    """``fetch`` from MusicBrainz, its failure a ``LookupFailed``."""
+    """``fetch`` from MusicBrainz, its failure a ``Refused``: ``lookup_busy``
+    while MusicBrainz is busy, else ``UPSTREAM_FAILED``."""
     try:
         return fetch()
     except mb.MBUnavailable as exc:
-        raise LookupFailed("MusicBrainz is busy", busy=True) from exc
+        raise lookup_busy("MusicBrainz is busy") from exc
     except (requests.RequestException, ValueError) as exc:
-        raise LookupFailed(f"musicbrainz: {exc}") from exc
+        raise Refused(Refusal.UPSTREAM_FAILED, f"musicbrainz: {exc}") from exc
 
 
 def already_have(
@@ -197,10 +192,10 @@ def request_discography(
     force: bool = False,
 ) -> DiscographyResult:
     """Request the albums of a MusicBrainz artist (``discography_asks``). Raises
-    ``ArtistBlocked`` before any lookup for an artist on the blocklist, and
-    ``LookupFailed`` when MusicBrainz fails."""
+    ``blocklist.refusal`` before any lookup for an artist on the blocklist, and
+    ``musicbrainz``'s refusal when MusicBrainz fails."""
     if blocklist.is_blocked(artist, cfg):
-        raise ArtistBlocked(artist)
+        raise blocklist.refusal(artist)
     release_groups = musicbrainz(lambda: mb.artist_release_groups(artist_id, cfg=cfg))
     tally = request_albums(
         cfg,
@@ -225,14 +220,13 @@ def spotify_pick_source(raw: str) -> str:
 
 __all__ = [
     "AlbumAsk",
-    "ArtistBlocked",
     "DiscographyResult",
-    "LookupFailed",
     "Outcome",
     "RequestResult",
     "RequestTally",
     "already_have",
     "discography_asks",
+    "lookup_busy",
     "musicbrainz",
     "request_album",
     "request_albums",

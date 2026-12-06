@@ -1,22 +1,14 @@
 """The want queue: list, request, add, drop, retry, candidates, grab."""
 from __future__ import annotations
 
-from huntarr import album_requests, domain, hunting, link_resolver
-from huntarr.album_requests import AlbumAsk, LookupFailed, Outcome
+from huntarr import album_requests, blocklist, domain, hunting, link_resolver
+from huntarr.album_requests import AlbumAsk, Outcome
 from huntarr.web import common
 from huntarr.web.router import get, post
 from huntarr.web.context import Ctx
 
 log = common.log
 _MAX_ENQUEUE_FILES = 500
-
-
-def _blocked(ctx: Ctx, artist: str):
-    return ctx.error(409, f"artist {artist!r} is on the import blocklist")
-
-
-def _lookup_failed(ctx: Ctx, exc: LookupFailed):
-    return ctx.error(503, str(exc), retry=True) if exc.busy else ctx.error(502, str(exc))
 
 
 @get("/api/wants")
@@ -91,7 +83,7 @@ def request(ctx: Ctx, ask_for_pass: common.PassAsker):
             cfg, st, ask, source="request", note="via ui", force=ctx.bb("force")
         )
     if res.outcome is Outcome.BLOCKED:
-        return _blocked(ctx, artist)
+        raise blocklist.refusal(artist)
     if res.have:
         log.info(
             "request skipped (owned): %s — %s (%d/%d)",
@@ -120,15 +112,10 @@ def request_artist(ctx: Ctx, ask_for_pass: common.PassAsker):
         if isinstance(raw_types, list)
         else None
     )
-    try:
-        with common.state(cfg) as st:
-            res = album_requests.request_discography(
-                cfg, st, artist_id, name, types, force=ctx.bb("force")
-            )
-    except album_requests.ArtistBlocked:
-        return _blocked(ctx, name)
-    except LookupFailed as exc:
-        return _lookup_failed(ctx, exc)
+    with common.state(cfg) as st:
+        res = album_requests.request_discography(
+            cfg, st, artist_id, name, types, force=ctx.bb("force")
+        )
     if res.added:
         ask_for_pass()
     log.info(
@@ -189,7 +176,7 @@ def add(ctx: Ctx, ask_for_pass: common.PassAsker):
             cfg, st, ask, source="manual", note="manual add via ui", force=ctx.bb("force")
         )
     if res.outcome is Outcome.BLOCKED:
-        return _blocked(ctx, artist)
+        raise blocklist.refusal(artist)
     if res.have:
         return ctx.json(200, {"added": False, **common.owned_payload(res.have)})
     if res.added:
@@ -346,20 +333,7 @@ def grab(ctx: Ctx):
 @common.reports_pass_request
 def resolve_url(ctx: Ctx, ask_for_pass: common.PassAsker):
     cfg = ctx.cfg
-    try:
-        res = link_resolver.resolve(cfg, ctx.b("url"))
-    except LookupFailed as exc:
-        return _lookup_failed(ctx, exc)
-    except album_requests.ArtistBlocked as exc:
-        return _blocked(ctx, str(exc))
-    except link_resolver.SpotifyNotConnected:
-        return ctx.error(400, "connect Spotify to resolve Spotify links")
-    except link_resolver.Unrecognized:
-        return ctx.error(
-            400,
-            "unrecognized URL — MusicBrainz release-group/artist and"
-            " Spotify album/track/playlist links are supported",
-        )
+    res = link_resolver.resolve(cfg, ctx.b("url"))
     if res.album is not None:
         return ctx.json(200, {"kind": "album", "album": common.annotate_owned(cfg, [res.album])[0]})
     if res.artist is not None:
