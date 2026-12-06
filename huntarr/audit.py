@@ -32,8 +32,9 @@ def _should_redact(key: str) -> bool:
 _AUDIT_KEEP = 20_000            # rows kept, anonymous failures aside
 _AUDIT_KEEP_ANONYMOUS = 5_000   # anonymous failed rows (failed sign-ins) kept
 _ANONYMOUS_FAILURE = "user='anonymous' AND ok=0"
-_REFUSAL_WINDOW_S = 300         # refusals are summed into one audit row per window
-_MAX_REFUSAL_REASONS = 100      # distinct reasons per window; the rest count as "other"
+_REFUSAL_WINDOW_S = 300         # refusals are summed into audit rows per window
+_MAX_USER_REASONS = 20          # distinct reasons per user per window; the rest count as "other"
+_DETAIL_MAX = 600               # characters of a row's detail
 _SHUTDOWN_WAIT_S = 3.0          # for a locked store at shutdown: inside Docker's 10 s stop grace
 
 
@@ -53,19 +54,19 @@ class Actor(Protocol):
 
 
 class _RefusalTally:
-    """Counts, by reason, refusals that cost the sender nothing to repeat:
-    sign-ins refused for anything but a wrong password (malformed, throttled
-    or busy), cross-origin POSTs, locked-out UI tokens, and a signed-in
-    user's requests refused for their role. A signed-in user's are counted
-    under who, what and why ("<user> <method> <path> <reason>"); a prefix
-    route leaves the path open, so past _MAX_REFUSAL_REASONS distinct
-    reasons the rest count as "other".
+    """Counts, by who and why, refusals that cost the sender nothing to
+    repeat. A signed-in user's (refused for their role, or a cross-origin
+    POST) are counted under their name and role, by "<method> <path>
+    <reason>", at most _MAX_USER_REASONS distinct reasons each and the rest
+    as "other", so a user can hide only their own. Everyone else's (sign-ins
+    refused for anything but a wrong password, cross-origin POSTs, locked-out
+    UI tokens) are counted under ``system``, from a fixed set of reasons.
 
     A row each would let a flood push the real trail out of the audit table,
-    so they are counted here and written as one summary row per window
-    (``AuditLog.note_refusal``), and what is left at shutdown as one more
-    (``write_refusal_tally``). Process-wide, because each request opens its
-    own AuditLog, so no instance could own it.
+    so they are counted here and written as one summary row per user per
+    window (``AuditLog.note_refusal``), and what is left at shutdown the same
+    way (``write_refusal_tally``). Process-wide, because each request opens
+    its own AuditLog, so no instance could own it.
     """
 
     def __init__(self) -> None:
@@ -75,27 +76,41 @@ class _RefusalTally:
     def clear(self) -> None:
         with self._lock:
             self._opened: float | None = None  # monotonic start of the open window
-            self._since = 0  # its wall-clock start, for the summary row
-            self._counts: dict[str, int] = {}
+            self._since = 0  # its wall-clock start, for the summary rows
+            self._counts: dict[tuple[str, str], dict[str, int]] = {}  # (user, role) → reason → n
 
-    def add(self, reason: str, now: float) -> None:
+    def add(self, reason: str, now: float, user: Actor | None = None) -> None:
         with self._lock:
             if self._opened is None:
                 self._opened, self._since = now, int(time.time())
-            if reason not in self._counts and len(self._counts) >= _MAX_REFUSAL_REASONS:
+            counts = self._counts.setdefault((user.username, user.role) if user else ("system", ""), {})
+            if user and reason not in counts and len(counts) >= _MAX_USER_REASONS:
                 reason = "other"
-            self._counts[reason] = self._counts.get(reason, 0) + 1
+            counts[reason] = counts.get(reason, 0) + 1
 
-    def take_closed(self, now: float) -> tuple[int, str] | None:
-        """``(window start, "reason=count, …")`` of a window that has run its
-        course, which is then forgotten; None while it is still open."""
+    def take_closed(self, now: float) -> tuple[int, list[tuple[str, str, str]]] | None:
+        """``(window start, [(user, role, "reason=count, …"), …])`` of a
+        window that has run its course, which is then forgotten; None while
+        it is still open."""
         with self._lock:
             if self._opened is None or now - self._opened < _REFUSAL_WINDOW_S:
                 return None
-            summary = ", ".join(f"{r}={n}" for r, n in sorted(self._counts.items()))
+            rows = [(user, role, _summary(counts)) for (user, role), counts in sorted(self._counts.items())]
             since = self._since
             self._opened, self._counts = None, {}
-            return since, summary
+            return since, rows
+
+
+def _summary(counts: dict[str, int]) -> str:
+    """"reason=count, …", most frequent first, of whole entries within
+    _DETAIL_MAX; those that do not fit are counted at the end."""
+    entries = [f"{r}={n}" for r, n in sorted(counts.items(), key=lambda rn: (-rn[1], rn[0]))]
+    for shown in range(len(entries), 0, -1):
+        dropped = len(entries) - shown
+        text = ", ".join(entries[:shown] + ([f"…+{dropped} not shown"] if dropped else []))
+        if len(text) <= _DETAIL_MAX:
+            return text
+    return f"…+{len(entries)} not shown"
 
 
 _refusals = _RefusalTally()
@@ -127,17 +142,20 @@ class AuditLog:
         username, role = (user.username, user.role) if user else ("anonymous", "")
         self._append(int(time.time()), username, role, action, target, detail, ip, ok)
 
-    def note_refusal(self, reason: str) -> None:
-        """Count a refusal that gets no row of its own (see ``_RefusalTally``)."""
+    def note_refusal(self, reason: str, user: Actor | None = None) -> None:
+        """Count a refusal that gets no row of its own (see ``_RefusalTally``),
+        under *user* if signed in."""
         now = time.monotonic()
         self._flush_refusals(now)
-        _refusals.add(reason, now)
+        _refusals.add(reason, now, user)
 
-    def write_refusals(self, since: int, summary: str) -> None:
-        """A refusal window's ``audit.refusals`` row, by ``system`` (a reserved
-        username); if it cannot be written, its counts are logged instead."""
-        if not self._append(since, "system", "", "audit.refusals", "", summary, "", ok=False):
-            log.error("refusal summary not written: %s", summary)
+    def write_refusals(self, since: int, rows: list[tuple[str, str, str]]) -> None:
+        """A refusal window's ``audit.refusals`` rows, one per user and one by
+        ``system`` (a reserved username); a row that cannot be written has
+        its counts logged instead."""
+        for user, role, summary in rows:
+            if not self._append(since, user, role, "audit.refusals", "", summary, "", ok=False):
+                log.error("refusal summary not written: %s %s", user, summary)
 
     def _flush_refusals(self, now: float) -> None:
         """Write a refusal window that has run its course by *now*."""
@@ -161,7 +179,7 @@ class AuditLog:
             cur = self._conn.execute(
                 "INSERT INTO audit (ts, user, role, action, target, detail, ip, ok)"
                 " VALUES (?,?,?,?,?,?,?,?)",
-                (ts, username, role, action[:120], target[:200], detail[:600], ip[:64], int(ok)),
+                (ts, username, role, action[:120], target[:200], detail[:_DETAIL_MAX], ip[:64], int(ok)),
             )
             if (cur.lastrowid or 0) % 200 == 0:
                 self._prune()
@@ -250,7 +268,9 @@ def write_refusal_tally(db_path: Path) -> None:
         finally:
             conn.close()
     except (sqlite3.Error, OSError):
-        log.exception("refusal summary not written: %s", pending[1])
+        log.exception(
+            "refusal summary not written: %s", "; ".join(f"{u} {s}" for u, _r, s in pending[1])
+        )
 
 
 # --------------------------------------------------------------------------
