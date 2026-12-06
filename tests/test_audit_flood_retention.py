@@ -1,7 +1,7 @@
 """Refusals cannot wipe the audit trail: anonymous failures have their own
 retention cap, and requests refused for free, signed in or not, are tallied
-into one summary row per window under who, what and why, never the query
-(R1 A-04, A-22; A-27, A-28)."""
+into one summary row per user per window under what and why, never the
+query (R1 A-04, A-22; A-27, A-28, A-36)."""
 from __future__ import annotations
 
 import json
@@ -18,6 +18,7 @@ from huntarr import auth as authmod
 from huntarr.audit import AuditLog
 from huntarr.auth import Principal
 from huntarr.db import open_huntarr_db, reset_schema_cache
+from huntarr.web import router
 from tests.test_web_request_gating import _http_req, _WithUsers
 
 
@@ -226,14 +227,14 @@ class SignedInRefusalTests(_WithUsers):
         self.server.shutdown()
         self.server.server_close()
         self.assertEqual(
-            [detail for _u, action, _t, detail in self._rows() if action == "audit.refusals"],
-            ["view1 GET /api/audit needs admin=2000"],
+            [(user, detail) for user, action, _t, detail in self._rows() if action == "audit.refusals"],
+            [("view1", "GET /api/audit needs admin=2000")],
         )
 
     def test_refusals_are_counted_by_user_action_and_reason_without_the_query(self) -> None:
-        """A-22, A-28: a signed-in user's refusals, by role or by origin, are
-        counted under the user, the method and path, and the reason; the
-        query, which may hold a token, is recorded nowhere."""
+        """A-22, A-28, A-36: a signed-in user's refusals, by role or by
+        origin, are counted in the user's row by method and path, and
+        reason; the query, which may hold a token, is recorded nowhere."""
         audit._refusals.clear()  # process-wide
         cookie = self._login("view1", "view-pass-12345")
         st, _h, _d = _http_req(
@@ -259,13 +260,10 @@ class SignedInRefusalTests(_WithUsers):
             [row for row in rows if row[1] != "auth.login"],
             [
                 (
-                    "system",
+                    "view1",
                     "audit.refusals",
                     "",
-                    (
-                        "view1 POST /api/apply cross-origin refused=1,"
-                        " view1 POST /api/apply needs operator=1"
-                    ),
+                    "POST /api/apply cross-origin refused=1, POST /api/apply needs operator=1",
                 )
             ],
             "A-28: a signed-in user's refusals were not counted by user, action and reason",
@@ -273,19 +271,107 @@ class SignedInRefusalTests(_WithUsers):
         self.assertNotIn("s3cret", json.dumps(rows))
 
 
+class PerActorRefusalTests(_WithUsers):
+    def _summaries(self) -> dict[str, str]:
+        """The refusal summary rows' details, by user."""
+        with sqlite3.connect(self.cfg.state_db) as conn:
+            rows = conn.execute("SELECT user, detail FROM audit WHERE action='audit.refusals'").fetchall()
+        by_user = dict(rows)
+        self.assertEqual(len(by_user), len(rows), f"A-36: a user has two summary rows: {rows}")
+        return by_user
+
+    def test_one_users_refusals_cannot_hide_anyone_elses(self) -> None:
+        """A-36: a viewer refused on every route they may not use, past any
+        cap, then throttled sign-ins, locked-out UI tokens and another user's
+        role refusal in the same window: each user's refusals get their own
+        row, the anonymous ones the system row, so all three are there by
+        name and count, and the user filter finds the viewer's."""
+        audit._refusals.clear()  # process-wide
+        viewer = self._login("view1", "view-pass-12345")
+        operator = self._login("op1", "op-pass-12345")
+        refused = 0
+        for method, path, role in router.routes():
+            if path.endswith("*") or role == "public":
+                continue
+            if method == "POST":
+                headers = {"Cookie": viewer, "Origin": "http://evil.example"}
+                self.assertEqual(_http_req(self.port, method, path, body={}, headers=headers)[0], 403)
+                refused += 1
+            if role != "viewer":
+                headers = {"Cookie": viewer, **self._origin()}
+                body = {} if method == "POST" else None
+                self.assertEqual(_http_req(self.port, method, path, body=body, headers=headers)[0], 403)
+                refused += 1
+        self.assertGreater(refused, 100, "the viewer must go past any cap")
+        with mock.patch.object(authmod, "FAIL_DELAY", 0):
+            logins = [self._login_status("admin1", "wrong-pass-0000") for _ in range(throttle.LOCKOUT_AFTER + 3)]
+        self.assertEqual(logins[-3:], [429] * 3)
+        tokens = [
+            _http_req(self.port, "GET", "/api/transfers", headers={"X-Huntarr-Token": "wrong"})[0]
+            for _ in range(throttle.LOCKOUT_AFTER + 2)
+        ]
+        self.assertEqual(tokens[-2:], [429] * 2)
+        self.assertEqual(_http_req(self.port, "GET", "/api/users", headers={"Cookie": operator})[0], 403)
+        self.server.shutdown()
+        self.server.server_close()
+
+        rows = self._summaries()
+        self.assertEqual(sorted(rows), ["op1", "system", "view1"], f"A-36: one row per user refused: {rows}")
+        self.assertIn("auth.login 429=3", rows["system"].split(", "), f"A-36: {rows['system']!r}")
+        self.assertIn("ui-token 429=2", rows["system"].split(", "), f"A-36: {rows['system']!r}")
+        self.assertEqual(rows["op1"], "GET /api/users needs admin=1", "A-36: another user's refusal was hidden")
+        self.assertEqual(rows["view1"].split(", ")[0], f"other={refused - audit._MAX_USER_REASONS}")
+        for user, detail in rows.items():
+            entries = detail.split(", ")
+            if entries[-1].startswith("…+"):
+                self.assertRegex(entries.pop(), r"^…\+\d+ not shown$")
+            for entry in entries:
+                self.assertRegex(entry, r"^\S.*=\d+$", f"A-36: {user}'s summary was cut mid-entry: {detail!r}")
+        with sqlite3.connect(self.cfg.state_db) as conn:
+            conn.row_factory = sqlite3.Row
+            found = AuditLog(conn).rows(user="view1", action="audit.refusals")
+        self.assertEqual(found["total"], 1, "A-36: the user filter does not find the viewer's refusals")
+
+    def _login_status(self, username: str, password: str) -> int:
+        body = {"username": username, "password": password}
+        return _http_req(self.port, "POST", "/api/auth/login", body=body, headers=self._origin())[0]
+
+
 class RefusalTallyBoundTests(unittest.TestCase):
     def test_distinct_reasons_are_bounded(self) -> None:
-        """A-28: a signed-in user's refusals are keyed by path, which a prefix
-        route leaves open, so the tally keeps a bounded number of reasons and
-        counts the rest as "other"."""
+        """A-28, A-36: a signed-in user's refusals are keyed by path, which a
+        prefix route leaves open, so the tally keeps a bounded number of
+        reasons per user and counts the rest as "other"."""
         tally = audit._RefusalTally()
+        viewer = Principal(3, "view1", "view1", "viewer", "cookie", "", False)
         for i in range(5000):
-            tally.add(f"view1 GET /api/art/{i} needs admin", 0.0)
+            tally.add(f"GET /api/art/{i} needs admin", 0.0, viewer)
         closed = tally.take_closed(float("inf"))
         self.assertIsNotNone(closed)
-        parts = closed[1].split(", ")
-        self.assertLessEqual(len(parts), 101, "A-28: the refusal tally grows without bound")
-        self.assertEqual(sum(int(p.rsplit("=", 1)[1]) for p in parts), 5000)
+        [(user, role, detail)] = closed[1]
+        self.assertEqual((user, role), ("view1", "viewer"))
+        parts = detail.split(", ")
+        self.assertEqual(parts[0], f"other={5000 - audit._MAX_USER_REASONS}", "A-28: the tally grows without bound")
+        self.assertLessEqual(len(parts), audit._MAX_USER_REASONS + 2)
+
+    def test_a_summary_drops_whole_entries_and_says_how_many(self) -> None:
+        """A-36: a row's detail holds whole entries, most frequent first; those
+        past its length are counted at the end, never cut mid-entry."""
+        tally = audit._RefusalTally()
+        viewer = Principal(3, "view1", "view1", "viewer", "cookie", "", False)
+        for i in range(audit._MAX_USER_REASONS):
+            for _ in range(i + 1):
+                tally.add(f"GET /api/{'x' * 40}/{i:02d} needs admin", 0.0, viewer)
+        [(_user, _role, detail)] = tally.take_closed(float("inf"))[1]
+        self.assertLessEqual(len(detail), audit._DETAIL_MAX)
+        *entries, last = detail.split(", ")
+        self.assertRegex(last, r"^…\+\d+ not shown$", "A-36: dropped entries are not counted")
+        self.assertEqual(
+            [int(e.rsplit("=", 1)[1]) for e in entries],
+            list(range(audit._MAX_USER_REASONS, audit._MAX_USER_REASONS - len(entries), -1)),
+            "A-36: a summary is cut mid-entry or not most frequent first",
+        )
+        self.assertEqual(len(entries) + int(last[2:].split()[0]), audit._MAX_USER_REASONS)
 
 
 if __name__ == "__main__":

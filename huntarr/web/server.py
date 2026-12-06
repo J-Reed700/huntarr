@@ -270,7 +270,7 @@ class _Handler(BaseHTTPRequestHandler):
                     if user is None:
                         auth.audit.note_refusal("cross-origin refused")
                     else:
-                        auth.audit.note_refusal(f"{user.username} {action} cross-origin refused")
+                        auth.audit.note_refusal(f"{action} cross-origin refused", user)
                     return user, Ctx.error(403, "cross-origin request refused")
             if perm.is_public:
                 return user, None
@@ -279,7 +279,7 @@ class _Handler(BaseHTTPRequestHandler):
             if user is None:
                 return None, Ctx.json(401, {"error": "sign in required", "setup_required": False})
             if not user.can(perm.role):
-                auth.audit.note_refusal(f"{user.username} {action} needs {perm.role}")
+                auth.audit.note_refusal(f"{action} needs {perm.role}", user)
                 return user, Ctx.error(
                     403,
                     f"this action needs the {perm.role} role (you are {user.role})",
