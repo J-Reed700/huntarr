@@ -14,8 +14,8 @@ from unittest.mock import MagicMock, patch
 
 import requests
 
-from huntarr import config, spgql, spsync
 from huntarr import library as lib_mod
+from huntarr import spgql, spotify_creds, spsync
 from huntarr.config import HuntarrConfig, clear_config_cache
 from huntarr.db import reset_schema_cache
 from huntarr.http_client import HttpError
@@ -291,9 +291,9 @@ class RefreshRecordsGrantTests(unittest.TestCase):
     def test_a_change_made_during_the_refresh_survives_it(self) -> None:
         """D-34: the refresh records its grant only over the token it refreshed."""
         others = {
-            "disconnect": (config.delete_spotify_token, None),
+            "disconnect": (spotify_creds.delete_spotify_token, None),
             "rotated or relinked elsewhere": (
-                lambda f: config.save_spotify_grant(f, "R1", "cid"),
+                lambda f: spotify_creds.save_spotify_grant(f, "R1", "cid"),
                 {"refresh_token": "R1", "client_id": "cid"},
             ),
         }
@@ -460,8 +460,8 @@ class TestSpSync(unittest.TestCase):
             cfg.token_file.write_text(json.dumps({"sp_dc": "cookie"}), encoding="utf-8")
 
             with HuntarrState(cfg.state_db) as st:
-                st.upsert_playlist("p1", "Beta", 1)
-                st.upsert_playlist("p2", "Alpha", 1)
+                st.spotify.upsert_playlist("p1", "Beta", 1)
+                st.spotify.upsert_playlist("p2", "Alpha", 1)
 
             # First run: rate-limit on p2 after completing p1 (or p2 first, then p1 renamed)
             with patch("huntarr.spgql.SpotifyGQL") as mock_gql_cls, \
@@ -553,14 +553,15 @@ class TestSpSync(unittest.TestCase):
                 job2 = spsync.run_sync_job(cfg, scope="albums", ignore_cooldown=True)
                 self.assertEqual(job2["status"], "done")
             with HuntarrState(cfg.state_db) as st:
-                w = st.want_by_key("alb1")
+                w = st.wants.want_by_key("alb1")
                 self.assertIsNotNone(w)
-                self.assertEqual(st.want_row(w.id)["source"], "saved_albums")
+                self.assertEqual(st.want_queries.want_row(w.id)["source"], "saved_albums")
                 ov = spsync.overview(st, cfg)
                 self.assertFalse(ov["busy"])
 
     def test_owned_gate_reflects_live_beets_library_and_lock_busy(self) -> None:
         import sqlite3
+
         from huntarr.lock import hold
 
         with tempfile.TemporaryDirectory() as d:
@@ -591,8 +592,8 @@ class TestSpSync(unittest.TestCase):
             cfg = _make_cfg(tmp)
             cfg.token_file.write_text(json.dumps({"sp_dc": "cookie"}), encoding="utf-8")
             with HuntarrState(cfg.state_db) as st:
-                st.upsert_playlist("pl_aa", "Collab Mix", 1)
-                st.set_playlist_flag("pl_aa", "hunt", True)
+                st.spotify.upsert_playlist("pl_aa", "Collab Mix", 1)
+                st.spotify.set_playlist_flag("pl_aa", "hunt", True)
 
             with patch("huntarr.spgql.SpotifyGQL") as mock_gql_cls, \
                  patch.object(lib_mod, "get_cached_library", return_value=None):
@@ -622,7 +623,7 @@ class TestSpSync(unittest.TestCase):
                 self.assertEqual(job["status"], "done")
 
             with HuntarrState(cfg.state_db) as st:
-                w = st.want_by_key("alb_aa")
+                w = st.wants.want_by_key("alb_aa")
                 self.assertIsNotNone(w)
                 self.assertEqual(w.artist, "Main Album Artist")
 

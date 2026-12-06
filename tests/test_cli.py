@@ -13,7 +13,8 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from huntarr import cli
+from huntarr import audit, cli
+from huntarr.audit import RefusalTally, open_audit_log
 from huntarr.auth import Auth
 from huntarr.config import HuntarrConfig, clear_config_cache
 from huntarr.db import reset_schema_cache
@@ -126,8 +127,8 @@ class TestCli(unittest.TestCase):
                 self.assertEqual(rc2, 0)
                 self.assertIn("added:", out2.getvalue())
                 with HuntarrState(tmp / "huntarr.db") as st:
-                    self.assertIsNotNone(st.want_by_key("manual:portishead:dummy"))
-                    evs = st.events(limit=5)
+                    self.assertIsNotNone(st.wants.want_by_key("manual:portishead:dummy"))
+                    evs = st.events.events(limit=5)
                     self.assertTrue(any(e["kind"] == "request" for e in evs))
 
     def test_auth_preserves_sp_dc_and_uses_proxy(self) -> None:
@@ -171,12 +172,26 @@ class TestCli(unittest.TestCase):
                 self.assertIn("blocked by artist blocklist", out.getvalue())
                 if (tmp / "huntarr.db").exists():
                     with HuntarrState(tmp / "huntarr.db") as st:
-                        self.assertEqual(st.events(limit=10), [])
+                        self.assertEqual(st.events.events(limit=10), [])
 
                 # seed-gaps --coverage defaults to None (falls back to cfg.owned_coverage)
                 ap = cli._build_parser()
                 args = ap.parse_args(["seed-gaps"])
                 self.assertIsNone(args.coverage)
+
+    def test_user_list_opens_no_audit_log(self) -> None:
+        """`huntarr user list` changes nothing, so it writes no audit row and
+        opens no audit log beside its Auth."""
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            with patch.dict(os.environ, _env_for(tmp), clear=False):
+                clear_config_cache()
+                with (
+                    patch.object(audit, "open_huntarr_db", wraps=audit.open_huntarr_db) as store,
+                    redirect_stdout(io.StringIO()),
+                ):
+                    self.assertEqual(cli.main(["user", "list"]), 0)
+                self.assertEqual(store.call_count, 0, "user list opened an audit log")
 
     def test_user_add_audits_and_role_supports_positional_and_flag(self) -> None:
         with tempfile.TemporaryDirectory() as d:
@@ -190,10 +205,13 @@ class TestCli(unittest.TestCase):
                     )
                 self.assertEqual(cli.main(["user", "role", "alice", "operator"]), 0)
                 self.assertEqual(cli.main(["user", "role", "alice", "--role", "admin"]), 0)
-                with Auth(tmp / "huntarr.db") as a:
+                with (
+                    Auth(tmp / "huntarr.db") as a,
+                    open_audit_log(tmp / "huntarr.db", RefusalTally()) as trail,
+                ):
                     u = a.user_by_name("alice")
                     self.assertEqual(u["role"], "admin")
-                    aud = a.audit.rows(limit=10)["rows"]
+                    aud = trail.rows(limit=10)["rows"]
                     actions = [r["action"] for r in aud]
                     self.assertIn("cli.user.add", actions)
                     self.assertIn("cli.user.role", actions)

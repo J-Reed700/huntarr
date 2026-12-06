@@ -1,50 +1,42 @@
-"""Authentication + authorization for the huntarr console: users, passwords
-and sessions.
+"""Authentication + authorization for the huntarr console: users and
+sessions, and the first-run setup token.
 
 Layer 2 — uses ``huntarr.db.open_huntarr_db``, ``huntarr.domain``,
-``huntarr.throttle`` and ``huntarr.audit``.
+``huntarr.passwords`` and ``huntarr.throttle``.
 """
 from __future__ import annotations
 
-import base64
 import hashlib
 import hmac
 import logging
-import os
 import secrets
 import sqlite3
-import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from huntarr import domain, throttle
-from huntarr.audit import AuditLog
+from huntarr import domain
 from huntarr.db import open_huntarr_db
+from huntarr.passwords import (
+    check_password_policy,
+    hash_password,
+    rehashed,
+    verify_attempt,
+)
+from huntarr.refusal import Refusal, Refused
+from huntarr.throttle import Throttle
 
 log = logging.getLogger("huntarr.auth")
 
 ROLES = ("viewer", "operator", "admin")
 _RANK = {r: i for i, r in enumerate(ROLES)}
 
-SESSION_COOKIE = "huntarr_session"
-_LEGACY_SESSION_COOKIE = "hunter_session"  # its name before the rename, still honoured
-SESSION_TTL = 12 * 3600            # plain login
-SESSION_TTL_REMEMBER = 30 * 86_400  # "remember me"
-SESSION_TOUCH_EVERY = 300           # write last_seen at most this often
+_SESSION_TTL = 12 * 3600            # plain login
+_SESSION_TTL_REMEMBER = 30 * 86_400  # "remember me"
+_SESSION_TOUCH_EVERY = 300           # write last_seen at most this often
 
-MIN_PASSWORD = 8
-MAX_PASSWORD = 256
 FAIL_DELAY = 0.3
-
-
-class AuthError(Exception):
-    """User-facing auth failure (message is safe to return)."""
-
-    def __init__(self, msg: str, code: int = 400):
-        super().__init__(msg)
-        self.code = code
 
 
 @dataclass(frozen=True)
@@ -72,169 +64,15 @@ class Principal:
         }
 
 
-# --------------------------------------------------------------------------
-# password hashing
-# --------------------------------------------------------------------------
-
-_SCRYPT_N, _SCRYPT_R, _SCRYPT_P = 2 ** 15, 8, 1
-
-# Every scrypt run pins ~32 MiB (N=2^15, r=8), and unauthenticated logins can
-# trigger one each. The cap must be process-wide because the memory is: each
-# request opens its own Auth (web.context.Ctx.auth) and the CLI hashes too, so
-# no single owner could hold an injected limiter.
-HASH_CONCURRENCY = 2
-HASH_WAIT_S = 5.0
-_HASH_SLOTS = threading.BoundedSemaphore(HASH_CONCURRENCY)
-
-
-def _scrypt(password: str, salt: bytes, n: int, r: int, p: int) -> bytes:
-    """scrypt within the process-wide cap; 503 if no slot frees up in time."""
-    if not _HASH_SLOTS.acquire(timeout=HASH_WAIT_S):
-        raise AuthError("server busy — try again shortly", 503)
-    try:
-        return hashlib.scrypt(
-            password.encode(),
-            salt=salt,
-            n=n,
-            r=r,
-            p=p,
-            maxmem=64 * 1024 * 1024,
-            dklen=32,
-        )
-    finally:
-        _HASH_SLOTS.release()
-
-
-def hash_password(password: str) -> str:
-    salt = os.urandom(16)
-    digest = _scrypt(password, salt, _SCRYPT_N, _SCRYPT_R, _SCRYPT_P)
-    b64 = lambda b: base64.b64encode(b).decode()  # noqa: E731
-    return f"scrypt${_SCRYPT_N}${_SCRYPT_R}${_SCRYPT_P}${b64(salt)}${b64(digest)}"
-
-
-def needs_rehash(stored: str) -> bool:
-    """True when *stored* is not scrypt or any of its parameters is weaker than
-    the current ones. A hash no weaker in any parameter is kept as it is, so
-    a stronger one is never downgraded; a mixed one (a parameter above the
-    current value, another below) is brought to the current parameters."""
-    try:
-        algo, n, r, p, _salt, _digest = stored.split("$")
-        params = (int(n), int(r), int(p))
-    except ValueError:
-        return True
-    current = (_SCRYPT_N, _SCRYPT_R, _SCRYPT_P)
-    return algo != "scrypt" or any(have < want for have, want in zip(params, current))
-
-
-def _rehashed(stored: str, password: str) -> str | None:
-    """A current-parameter hash for a just-verified *password* whose *stored*
-    hash is outdated; None if up to date or hashing is busy (next login)."""
-    if not needs_rehash(stored):
-        return None
-    try:
-        return hash_password(password)
-    except AuthError:
-        return None
-
-
-def verify_password(password: str, stored: str) -> bool:
-    try:
-        algo, n, r, p, salt, digest = stored.split("$")
-        if algo != "scrypt":
-            return False
-        got = _scrypt(password, base64.b64decode(salt), int(n), int(r), int(p))
-        return hmac.compare_digest(got, base64.b64decode(digest))
-    except (ValueError, TypeError):
-        return False
-
-
-_DUMMY_PW_HASH: str | None = None
-_DUMMY_LOCK = threading.Lock()
-
-
-def _dummy_hash() -> str:
-    global _DUMMY_PW_HASH
-    with _DUMMY_LOCK:
-        if _DUMMY_PW_HASH is None:
-            _DUMMY_PW_HASH = hash_password("huntarr-constant-time-dummy")
-        return _DUMMY_PW_HASH
-
-
-def check_password_policy(password: str) -> None:
-    if len(password) < MIN_PASSWORD:
-        raise AuthError(f"password must be at least {MIN_PASSWORD} characters")
-    if len(password) > MAX_PASSWORD:
-        raise AuthError("password too long")
-    if password.strip() != password:
-        raise AuthError("password must not start or end with whitespace")
-
-
-def check_username(username: str) -> str:
+def _check_username(username: str) -> str:
     u = (username or "").strip()
     if not (2 <= len(u) <= 32):
-        raise AuthError("username must be 2–32 characters")
+        raise Refused(Refusal.INVALID, "username must be 2–32 characters")
     if not all(c.isalnum() or c in "._-" for c in u):
-        raise AuthError("username may contain letters, digits, . _ -")
+        raise Refused(Refusal.INVALID, "username may contain letters, digits, . _ -")
     if u.lower() in ("token", "system", "anonymous"):
-        raise AuthError("reserved username")
+        raise Refused(Refusal.INVALID, "reserved username")
     return u
-
-
-def _verify_attempt(ip: str, subject: str, password: str, stored: str | None) -> bool:
-    """Verify *password* (dummy hash if *stored* is None) under the throttle.
-
-    The reserved charge stands as the failure unless the caller settles a
-    success with ``throttle.attempt_succeeded``; only an attempt that reaches
-    no verdict (hashing busy, 503) is refunded here.
-    """
-    rem = throttle.reserve_attempt(ip, subject)
-    if rem:
-        raise AuthError(f"too many attempts — try again in {rem} s", 429)
-    if len(password) > MAX_PASSWORD:
-        return False    # no account has one this long: refuse it unhashed
-    try:
-        return verify_password(password, _dummy_hash() if stored is None else stored)
-    except AuthError:
-        throttle.refund_attempt(ip, subject)
-        raise
-
-
-# --------------------------------------------------------------------------
-# cookie helpers (string-level only)
-# --------------------------------------------------------------------------
-
-def parse_cookies(header: str) -> dict[str, str]:
-    out: dict[str, str] = {}
-    for part in (header or "").split(";"):
-        k, _, v = part.strip().partition("=")
-        if k:
-            out[k] = v
-    return out
-
-
-def session_token(cookie_header: str) -> str:
-    """The session token a Cookie header carries, under SESSION_COOKIE or
-    its pre-rename name; "" if none."""
-    cookies = parse_cookies(cookie_header)
-    return cookies.get(SESSION_COOKIE, "") or cookies.get(_LEGACY_SESSION_COOKIE, "")
-
-
-def session_cookie(
-    token: str, max_age: int | None, *, secure: bool = False
-) -> str:
-    base = f"{SESSION_COOKIE}={token}; Path=/; HttpOnly; SameSite=Lax"
-    if secure:
-        base += "; Secure"
-    if max_age is not None:
-        base += f"; Max-Age={int(max_age)}"
-    return base
-
-
-def clear_cookie(*, secure: bool = False) -> str:
-    base = f"{SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"
-    if secure:
-        base += "; Secure"
-    return base
 
 
 def _tok_hash(token: str) -> str:
@@ -295,7 +133,6 @@ class Auth:
         """
         self._conn = open_huntarr_db(db_path, timeout=15.0)
         self._lifetime = session_lifetime
-        self.audit = AuditLog(self._conn)
         if session_lifetime is not None:
             try:
                 self._clamp_session_expiry()
@@ -317,7 +154,7 @@ class Auth:
             self._conn.commit()
 
     def _session_ttl(self, remember: bool) -> int:
-        ttl = SESSION_TTL_REMEMBER if remember else SESSION_TTL
+        ttl = _SESSION_TTL_REMEMBER if remember else _SESSION_TTL
         return ttl if self._lifetime is None else min(ttl, self._lifetime)
 
     def close(self) -> None:
@@ -384,10 +221,10 @@ class Auth:
         self, username: str, password: str, display: str = ""
     ) -> dict[str, Any]:
         """Atomically create the initial admin user under BEGIN IMMEDIATE."""
-        username = check_username(username)
+        username = _check_username(username)
         check_password_policy(password)
         if not self.setup_required:  # cheap refusal before the costly hash
-            raise AuthError("setup already completed", 409)
+            raise Refused(Refusal.CONFLICT, "setup already completed")
         pw_hash = hash_password(password)
         now = int(time.time())
 
@@ -395,7 +232,7 @@ class Auth:
         try:
             if self._conn.execute("SELECT COUNT(*) FROM users").fetchone()[0] > 0:
                 self._conn.rollback()
-                raise AuthError("setup already completed", 409)
+                raise Refused(Refusal.CONFLICT, "setup already completed")
             cur = self._conn.execute(
                 "INSERT INTO users (username, display, role, pw, created_ts,"
                 " updated_ts, must_change_pw, created_by)"
@@ -414,7 +251,7 @@ class Auth:
             self._conn.commit()
         except sqlite3.IntegrityError:
             self._conn.rollback()
-            raise AuthError("setup already completed", 409) from None
+            raise Refused(Refusal.CONFLICT, "setup already completed") from None
         except Exception:
             if self._conn.in_transaction:
                 self._conn.rollback()
@@ -431,10 +268,10 @@ class Auth:
         created_by: str = "",
         must_change_pw: bool = False,
     ) -> dict[str, Any]:
-        username = check_username(username)
+        username = _check_username(username)
         check_password_policy(password)
         if role not in ROLES:
-            raise AuthError(f"role must be one of {', '.join(ROLES)}")
+            raise Refused(Refusal.INVALID, f"role must be one of {', '.join(ROLES)}")
         now = int(time.time())
         pw_hash = hash_password(password)
         try:
@@ -453,7 +290,8 @@ class Auth:
                 ),
             )
         except sqlite3.IntegrityError:
-            raise AuthError("username already exists", 409) from None
+            self._conn.rollback()  # the INSERT opened a write transaction
+            raise Refused(Refusal.CONFLICT, "username already exists") from None
         self._conn.commit()
         log.info("user created: %s (%s) by %s", username, role, created_by or "setup")
         return self.user(cur.lastrowid)  # type: ignore[return-value]
@@ -467,12 +305,12 @@ class Auth:
         disabled: bool | None = None,
     ) -> dict[str, Any]:
         if role is not None and role not in ROLES:
-            raise AuthError("bad role")
+            raise Refused(Refusal.INVALID, "bad role")
         self._conn.execute("BEGIN IMMEDIATE")
         try:
             u = self.user(user_id)
             if not u:
-                raise AuthError("unknown user", 404)
+                raise Refused(Refusal.NOT_FOUND, "unknown user")
             sets: list[str] = []
             args: list[Any] = []
             if role is not None:
@@ -509,7 +347,7 @@ class Auth:
         try:
             u = self.user(user_id)
             if not u:
-                raise AuthError("unknown user", 404)
+                raise Refused(Refusal.NOT_FOUND, "unknown user")
             if u["role"] == "admin":
                 self._ensure_not_last_admin(user_id)
             self._conn.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
@@ -527,7 +365,7 @@ class Auth:
             (user_id,),
         ).fetchone()[0]
         if n == 0:
-            raise AuthError("that would leave no active admin", 409)
+            raise Refused(Refusal.CONFLICT, "that would leave no active admin")
 
     def set_password(
         self,
@@ -539,7 +377,7 @@ class Auth:
     ) -> None:
         check_password_policy(new)
         if not self.user(user_id):
-            raise AuthError("unknown user", 404)
+            raise Refused(Refusal.NOT_FOUND, "unknown user")
         try:
             self._conn.execute(
                 "UPDATE users SET pw=?, must_change_pw=?, updated_ts=? WHERE id=?",
@@ -565,19 +403,20 @@ class Auth:
         new: str,
         keep_session: str,
         *,
+        throttle: Throttle,
         ip: str = "",
     ) -> None:
         subject = f"__pw__:{user_id}"
         r = self._conn.execute(
             "SELECT pw FROM users WHERE id=?", (user_id,)
         ).fetchone()
-        pw_ok = _verify_attempt(ip, subject, current or "", r["pw"] if r else None)
+        pw_ok = verify_attempt(throttle, ip, subject, current or "", r["pw"] if r else None)
         if not r or not pw_ok:
             time.sleep(FAIL_DELAY)
-            raise AuthError("current password is wrong", 403)
+            raise Refused(Refusal.DENIED, "current password is wrong")
         throttle.attempt_succeeded(ip, subject)
         if current == new:
-            raise AuthError("new password must differ")
+            raise Refused(Refusal.INVALID, "new password must differ")
         self.set_password(user_id, new, keep_session=keep_session)
 
     # ---- login / sessions --------------------------------------------------
@@ -587,6 +426,7 @@ class Auth:
         username: str,
         password: str,
         *,
+        throttle: Throttle,
         ip: str = "",
         ua: str = "",
         remember: bool = False,
@@ -596,13 +436,13 @@ class Auth:
         r = self._conn.execute(
             "SELECT * FROM users WHERE username=?", (username,)
         ).fetchone()
-        pw_ok = _verify_attempt(ip, username, password or "", r["pw"] if r else None)
+        pw_ok = verify_attempt(throttle, ip, username, password or "", r["pw"] if r else None)
         if not r or not pw_ok or r["disabled"]:
             time.sleep(FAIL_DELAY)
-            raise AuthError("invalid credentials", 401)
+            raise Refused(Refusal.UNAUTHENTICATED, "invalid credentials")
 
         throttle.attempt_succeeded(ip, username)
-        upgraded_pw = _rehashed(r["pw"], password)
+        upgraded_pw = rehashed(r["pw"], password)
         token = secrets.token_urlsafe(32)
         now = int(time.time())
         ttl = self._session_ttl(remember)  # so the cookie's Max-Age is the stored expiry
@@ -614,7 +454,7 @@ class Auth:
                 "SELECT pw, disabled FROM users WHERE id=?", (r["id"],)
             ).fetchone()
             if cur is None or cur["pw"] != r["pw"] or cur["disabled"]:
-                raise AuthError("invalid credentials", 401)
+                raise Refused(Refusal.UNAUTHENTICATED, "invalid credentials")
             if upgraded_pw:
                 self._conn.execute(
                     "UPDATE users SET pw=? WHERE id=?", (upgraded_pw, r["id"])
@@ -659,7 +499,7 @@ class Auth:
         ).fetchone()
         if not r or r["expires_ts"] <= now or r["disabled"]:
             return None
-        if now - r["last_seen_ts"] > SESSION_TOUCH_EVERY:
+        if now - r["last_seen_ts"] > _SESSION_TOUCH_EVERY:
             renewed = now + self._session_ttl(bool(r["remember"]))
             if self._lifetime is not None:
                 renewed = min(renewed, r["session_created_ts"] + self._lifetime)
@@ -686,7 +526,7 @@ class Auth:
         self, session_id_prefix: str, user_id: int | None = None
     ) -> int:
         if len(session_id_prefix) < 8:
-            raise AuthError("bad session id")
+            raise Refused(Refusal.INVALID, "bad session id")
         sql = "DELETE FROM sessions WHERE id LIKE ? ESCAPE '\\'"
         args: list[Any] = [domain.escape_like(session_id_prefix) + "%"]
         if user_id is not None:
@@ -730,39 +570,10 @@ def token_principal() -> Principal:
     return Principal(0, "token", "API token", "admin", "token", "")
 
 
-@dataclass
-class Perm:
-    role: str = "operator"
-    audit: bool = True
-    fields: tuple[str, ...] = field(default_factory=tuple)
-
-    @property
-    def is_public(self) -> bool:
-        return self.role == "public"
-
-
 __all__ = [
     "Auth",
-    "AuthError",
-    "FAIL_DELAY",
-    "HASH_CONCURRENCY",
-    "HASH_WAIT_S",
-    "MIN_PASSWORD",
-    "Perm",
     "Principal",
     "ROLES",
-    "SESSION_COOKIE",
-    "SESSION_TTL",
-    "SESSION_TTL_REMEMBER",
     "SetupToken",
-    "check_password_policy",
-    "check_username",
-    "clear_cookie",
-    "hash_password",
-    "needs_rehash",
-    "parse_cookies",
-    "session_cookie",
-    "session_token",
     "token_principal",
-    "verify_password",
 ]

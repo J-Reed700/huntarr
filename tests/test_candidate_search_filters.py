@@ -15,9 +15,11 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from huntarr.audit import RefusalTally
 from huntarr.config import HuntarrConfig
 from huntarr.slskd_client import SlskdError
 from huntarr.state import HuntarrState
+from huntarr.throttle import Throttle
 from huntarr.web.context import Ctx
 from huntarr.web.routes import wants as wants_routes
 
@@ -52,13 +54,13 @@ class CandidateRouteFilterTests(unittest.TestCase):
 
     def _want(self, artist: str, album: str, source: str) -> int:
         with HuntarrState(self.cfg.state_db) as st:
-            st.upsert_want(f"{source}:1", artist, album, 1992, 3, source)
-            want_id = st.want_id_by_key(f"{source}:1")
+            st.wants.upsert_want(f"{source}:1", artist, album, 1992, 3, source, cfg=self.cfg)
+            want_id = st.wants.want_id_by_key(f"{source}:1")
         assert want_id is not None
         return want_id
 
     def _post(self, body: dict) -> tuple[int, dict]:
-        resp = wants_routes.candidates(Ctx(None, self.cfg, "POST", "/api/candidates", {}, body))
+        resp = wants_routes.candidates(Ctx(None, self.cfg, "POST", "/api/candidates", {}, body, throttle=Throttle(), refusals=RefusalTally()))
         return resp.code, json.loads(resp.body)
 
     def test_upgrade_want_is_offered_lossless_candidates_only(self) -> None:

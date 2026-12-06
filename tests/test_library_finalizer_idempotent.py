@@ -16,7 +16,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import blocklist, db, job_finalizers, libops
+from huntarr import blocklist, db, job_finalizers, removal_plan, removal_saga
 from huntarr.jobs import Jobs
 from huntarr.state import HuntarrState
 from tests.job_rows import seed_job
@@ -46,8 +46,8 @@ class LibraryFinalizationLedger(unittest.TestCase):
         self.lib.add_item(album_id, "A", "Alb", "01")
         self.cfg = self.lib.cfg()
         with HuntarrState(self.cfg.state_db) as st:
-            st.follow_artist("mbid-a", "A")
-            st.upsert_want("k1", "A", "Wanted", 2020, 10, "manual")
+            st.artists.follow_artist("mbid-a", "A")
+            st.wants.upsert_want("k1", "A", "Wanted", 2020, 10, "manual", cfg=self.cfg)
         blocklist.invalidate()
         self.addCleanup(blocklist.invalidate)
         self.now = int(time.time())
@@ -64,9 +64,9 @@ class LibraryFinalizationLedger(unittest.TestCase):
         return job_id
 
     def _removal(self, status: str, result: dict) -> str:
-        plan = libops.removal_plan(self.cfg, ["A"], [], [])
+        plan = removal_plan.build(self.cfg, ["A"], [], [])
         fake = FakeJobs(self.cfg)
-        libops.start_removal(self.cfg, fake, plan, block=True, reason="", requested_by="t")
+        removal_saga.start_removal(self.cfg, fake, plan, block=True, reason="", requested_by="t")
         started = fake.started[0]
         return self._seed(started["job_id"], status, result, started["meta"])
 
@@ -96,18 +96,18 @@ class LibraryFinalizationLedger(unittest.TestCase):
 
     def _events(self, kind: str) -> list[str]:
         with HuntarrState(self.cfg.state_db) as st:
-            return [r["detail"] for r in st.events(50) if r["kind"] == kind]
+            return [r["detail"] for r in st.events.events(50) if r["kind"] == kind]
 
     def _followed(self) -> list[str]:
         with HuntarrState(self.cfg.state_db) as st:
-            return [r["name"] for r in st.followed_artists()]
+            return [r["name"] for r in st.artists.followed_artists()]
 
     def test_a_removal_crashed_after_its_commit_lands_once(self) -> None:
         job_id = self._removal("ok", _CONFIRMED)
         self._crash_after_the_commit(job_id)
         self.assertEqual(self._followed(), [])
         with HuntarrState(self.cfg.state_db) as st:
-            st.follow_artist("mbid-a", "A")        # the operator follows A again
+            st.artists.follow_artist("mbid-a", "A")        # the operator follows A again
 
         self.now += _DAY
         self._reconcile()
@@ -126,7 +126,7 @@ class LibraryFinalizationLedger(unittest.TestCase):
 
     def test_a_hook_that_raises_leaves_the_job_pending_with_no_effects(self) -> None:
         job_id = self._removal("ok", _CONFIRMED)
-        with mock.patch.object(libops, "_removal_detail", side_effect=RuntimeError("boom")):
+        with mock.patch.object(removal_saga, "_removal_detail", side_effect=RuntimeError("boom")):
             self._reconcile()       # after the unfollow, before the event
 
         row = self._row(job_id)

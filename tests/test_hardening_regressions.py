@@ -16,24 +16,27 @@ from unittest import mock
 from huntarr import (
     audit,
     auth,
+    beet_actions,
     beetcmd,
     beetsops,
     blocklist,
+    blocklist_admin,
     config,
     db,
     jobs,
-    libops,
     libquery,
     library,
     notify,
     pipeline,
+    reconcile,
     recovery,
+    removal_helper,
+    removal_runs,
+    removal_saga,
     state,
-    throttle,
 )
 from huntarr.web import common, start_ui
 from huntarr.web.routes import beets as beets_routes
-from huntarr.web.routes import library as library_routes
 from tests.library_fixture import FakeJobs
 from tests.support.bundles import seed_bundles
 from tests.support.mountinfo import ROOT_ONLY_MOUNTINFO, hermetic_from_env
@@ -186,7 +189,7 @@ class Layer0And1Regressions(unittest.TestCase):
 
 class BeetcmdRegressions(unittest.TestCase):
     def test_flag_value_does_not_bypass_dry_run_or_confirm_injection(self) -> None:
-        cfg = _cfg(beets_cli="beet -c /custom.yaml")
+        cfg = _cfg(beets_cli=("beet", "-c", "/custom.yaml"))
         self.assertEqual(beetcmd.beet_argv(cfg), ["beet", "-c", "/custom.yaml"])
 
         # Valued flag whose value looks like `-p` or `-y` must not fool _present_flags().
@@ -328,10 +331,10 @@ class PipelineAndRecoveryRegressions(unittest.TestCase):
             finally:
                 conn.close()
 
-            self.assertFalse(pipeline._recovery_files_present(cfg, 1, 10))
+            self.assertFalse(reconcile._recovery_files_present(cfg, 1, 10))
             for i in (9, 10):
                 (music / f"A/B/{i:02d}.flac").write_bytes(b"fLaC")
-            self.assertTrue(pipeline._recovery_files_present(cfg, 1, 10))
+            self.assertTrue(reconcile._recovery_files_present(cfg, 1, 10))
 
     def test_recovery_scan_ignores_unmapped_container_path(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -379,14 +382,14 @@ class PipelineAndRecoveryRegressions(unittest.TestCase):
             cfg = _cfg(state_dir=root / "state")
             st = state.HuntarrState(cfg.state_db)
             try:
-                st.follow_artist("mb-1", "Artist One")
+                st.artists.follow_artist("mb-1", "Artist One")
                 fake_lib = mock.MagicMock()
                 fake_lib.lookup_owned.return_value = (False, 0, 0)
                 with mock.patch("huntarr.mb.artist_release_groups") as m_mb:
                     with mock.patch.object(pipeline.time, "monotonic", side_effect=[100.0, 101.0]):
                         pipeline.watch_artists(cfg, st, fake_lib, deadline=0.1)
                     m_mb.assert_not_called()
-                row = st.followed_artists()[0]
+                row = st.artists.followed_artists()[0]
                 self.assertFalse(row["last_check_ts"])
             finally:
                 st.close()
@@ -417,16 +420,16 @@ class JobsAndLibopsRegressions(unittest.TestCase):
 
             st = state.HuntarrState(cfg.state_db)
             try:
-                st.upsert_want("k1", "BlockMe", "Alb", 2020, 8, "manual")
-                note = libops._park_note("j_fail")
-                st.park_wants(["BlockMe"], [], note)
-                with mock.patch.object(libops, "job_result", return_value={"ok": False, "error": "disk full"}):
-                    libops._finish_removal(
+                st.wants.upsert_want("k1", "BlockMe", "Alb", 2020, 8, "manual", cfg=cfg)
+                note = removal_saga._park_note("j_fail")
+                st.want_status.park_wants(["BlockMe"], [], note)
+                with mock.patch.object(removal_helper, "job_result", return_value={"ok": False, "error": "disk full"}):
+                    removal_saga._finish_removal(
                         FakeJobs(cfg),
                         {"id": "j_fail", "status": "ok", "exit_code": 0},
                         {"op": "remove", "artists": ["BlockMe"], "block": True, "side": {"drop_wants": True, "artists": ["BlockMe"]}},
                     )
-                w = st.get_want(1)
+                w = st.wants.get_want(1)
                 self.assertEqual(w.status, "wanted")
             finally:
                 st.close()
@@ -461,8 +464,8 @@ class SpotifySyncRegressions(unittest.TestCase):
             db_path = Path(td) / "huntarr.db"
             st = state.HuntarrState(db_path)
             try:
-                st.upsert_playlist("pl1", "Mix", 1)
-                st.sp_upsert_track(
+                st.spotify.upsert_playlist("pl1", "Mix", 1)
+                st.spotify.sp_upsert_track(
                     "t1",
                     "Song",
                     "Feat Artist",
@@ -473,8 +476,8 @@ class SpotifySyncRegressions(unittest.TestCase):
                     10,
                     album_artist="Primary Artist",
                 )
-                st.sp_link_track("pl1", "t1", 0, 1)
-                rows = st.sp_playlist_album_rows("pl1")
+                st.spotify.sp_link_track("pl1", "t1", 0, 1)
+                rows = st.spotify.sp_playlist_album_rows("pl1")
                 self.assertEqual(len(rows), 1)
                 self.assertEqual(rows[0]["artist"], "Primary Artist")
             finally:
@@ -572,8 +575,6 @@ class WebSecurityAndRoutesRegressions(unittest.TestCase):
         library.invalidate_library_cache()
         blocklist.invalidate()
         beetsops.cache.drop("watcher_config")
-        with throttle._fails_lock:
-            throttle._fails.clear()
 
     def _login(self, username: str, password: str) -> str:
         st, hdrs, _ = _http(
@@ -703,7 +704,7 @@ class WebSecurityAndRoutesRegressions(unittest.TestCase):
             captured_argv.append(list(argv))
             return {"ok": True, "job": {"id": "j_trk", "status": "running"}}
 
-        with mock.patch.object(library_routes, "DockerClient", return_value=fake_docker):
+        with mock.patch.object(beet_actions, "DockerClient", return_value=fake_docker):
             with mock.patch("huntarr.web.common.jobs") as m_jobs:
                 m_jobs.return_value.start_beets.side_effect = fake_start_beets
                 st, _, raw = _http(
@@ -734,7 +735,7 @@ class BundledStandaloneHelpersRegressions(unittest.TestCase):
 
             no_docker = mock.MagicMock()
             no_docker.available = False
-            res = libops.blocklist_edit(
+            res = blocklist_admin.edit(
                 cfg, no_docker, add=["The Beatles", "beatles", "Radiohead"], remove=[]
             )
             self.assertTrue(res["ok"], res)
@@ -744,7 +745,7 @@ class BundledStandaloneHelpersRegressions(unittest.TestCase):
             self.assertTrue(blocklist.is_blocked("Beatles", cfg))
             self.assertTrue((root / "state" / "artist_blocklist.txt").is_file())
 
-            res2 = libops.blocklist_edit(cfg, no_docker, add=[], remove=["beatles", "Nobody"])
+            res2 = blocklist_admin.edit(cfg, no_docker, add=[], remove=["beatles", "Nobody"])
             self.assertTrue(res2["ok"], res2)
             self.assertEqual(res2["removed"], ["beatles"])
             self.assertEqual(res2["missing"], ["Nobody"])
@@ -805,7 +806,7 @@ class BundledStandaloneHelpersRegressions(unittest.TestCase):
             )
 
             def run_bundled(extra_args: list[str]) -> tuple[int, dict]:
-                argv, env = libops._removal_exec_spec(cfg, ["--db", str(db_path), *extra_args])
+                argv, env = removal_helper.exec_spec(cfg, ["--db", str(db_path), *extra_args])
                 self.assertIn("_HUNTARR_HELPER_B64", env)
                 proc = subprocess.run(
                     argv,
@@ -814,7 +815,7 @@ class BundledStandaloneHelpersRegressions(unittest.TestCase):
                     text=True,
                     check=False,
                 )
-                parsed = libops._parse_result_json(proc.stdout)
+                parsed = removal_helper._parse_result_json(proc.stdout)
                 self.assertIsNotNone(parsed, f"stdout={proc.stdout!r} stderr={proc.stderr!r}")
                 return proc.returncode, parsed
 
@@ -835,12 +836,12 @@ class BundledStandaloneHelpersRegressions(unittest.TestCase):
             self.assertFalse(nfo_path.exists())
             self.assertFalse(album_dir.exists())
 
-            # Manifest readable by libops.removals()
-            runs = libops.removals(cfg)
+            # Manifest readable by removal_runs.removals()
+            runs = removal_runs.removals(cfg)
             self.assertEqual(len(runs), 1)
             run_id = runs[0]["id"]
             self.assertEqual(runs[0]["job_id"], "j_test_1")
-            detail = libops.removal(cfg, run_id)
+            detail = removal_runs.removal(cfg, run_id)
             self.assertIsNotNone(detail)
 
             # DB rows removed
@@ -875,7 +876,7 @@ class BundledStandaloneHelpersRegressions(unittest.TestCase):
             finally:
                 c.close()
 
-            self.assertTrue(libops.removal(cfg, run_id)["undone_ts"])
+            self.assertTrue(removal_runs.removal(cfg, run_id)["undone_ts"])
 
 
 if __name__ == "__main__":

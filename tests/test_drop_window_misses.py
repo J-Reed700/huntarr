@@ -34,9 +34,9 @@ class DropWindowMissesTest(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.cfg = _cfg(Path(self._tmp.name))
         self.st = HuntarrState(self.cfg.state_db)
-        self.st.follow_artist("mbid-band", "Band")
-        self.st.upsert_want("release:rg:rg-new", "Band", "Brand New", 2026, 10, "drop", source_ref="mbid-band")
-        self.wid = self.st.want_id_by_key("release:rg:rg-new")
+        self.st.artists.follow_artist("mbid-band", "Band")
+        self.st.wants.upsert_want("release:rg:rg-new", "Band", "Brand New", 2026, 10, "drop", source_ref="mbid-band", cfg=self.cfg)
+        self.wid = self.st.wants.want_id_by_key("release:rg:rg-new")
         self.slskd = mock.MagicMock(spec=SlskdClient)
         self.slskd.search.return_value = []
         self.lib = mock.MagicMock()
@@ -58,32 +58,32 @@ class DropWindowMissesTest(unittest.TestCase):
 
     def test_empty_search_inside_window_is_not_a_miss(self) -> None:
         """ACQ-4: a drop-window want re-searched every pass must not burn its miss budget."""
-        self.st.open_drop_window(self.wid, 3600)
+        self.st.hunt_queue.open_drop_window(self.wid, 3600)
         for _ in range(self.cfg.search_miss_cap):
             self._hunt()
         self._set(drop_window_until=int(time.time()) - 1)
         reconcile.reconcile(self.cfg, self.st, self.lib, None, now=time.time())
         self.assertEqual(
-            self.st.get_want(self.wid).status, "wanted", "ACQ-4: misses inside the drop window spent the budget"
+            self.st.wants.get_want(self.wid).status, "wanted", "ACQ-4: misses inside the drop window spent the budget"
         )
 
     def test_reconcile_does_not_exhaust_inside_window(self) -> None:
         """ACQ-4: reconcile must not exhaust a want while its drop window is open."""
-        self.st.open_drop_window(self.wid, 3600)
+        self.st.hunt_queue.open_drop_window(self.wid, 3600)
         self._set(search_misses=self.cfg.search_miss_cap)
         reconcile.reconcile(self.cfg, self.st, self.lib, None, now=time.time())
         self.assertEqual(
-            self.st.get_want(self.wid).status, "wanted", "ACQ-4: exhausted inside the drop window"
+            self.st.wants.get_want(self.wid).status, "wanted", "ACQ-4: exhausted inside the drop window"
         )
 
     def test_counting_resumes_after_window(self) -> None:
         """ACQ-4: once the window has closed, misses count and the cap exhausts as usual."""
         self._set(drop_window_until=int(time.time()) - 1)
         self._hunt()
-        self.assertEqual(self.st.get_want(self.wid).search_misses, 1, "ACQ-4: miss not counted after window")
+        self.assertEqual(self.st.wants.get_want(self.wid).search_misses, 1, "ACQ-4: miss not counted after window")
         self._set(search_misses=self.cfg.search_miss_cap)
         reconcile.reconcile(self.cfg, self.st, self.lib, None, now=time.time())
-        self.assertEqual(self.st.get_want(self.wid).status, "exhausted", "ACQ-4: cap ignored after window")
+        self.assertEqual(self.st.wants.get_want(self.wid).status, "exhausted", "ACQ-4: cap ignored after window")
 
 
     def _exhausted_after_a_window(self) -> None:
@@ -103,7 +103,7 @@ class DropWindowMissesTest(unittest.TestCase):
             self._set(next_attempt_ts=0)
             self._hunt()
             reconcile.reconcile(self.cfg, self.st, self.lib, None, now=time.time())
-            if self.st.get_want(self.wid).status == "exhausted":
+            if self.st.wants.get_want(self.wid).status == "exhausted":
                 return n
         return 0
 
@@ -112,17 +112,18 @@ class DropWindowMissesTest(unittest.TestCase):
         exhausted want forgets its old window misses with its other misses, so the cap
         exhausts it again after cap misses."""
         afresh = {
-            "re-request": lambda: self.st.upsert_want(
-                "release:rg:rg-new", "Band", "Brand New", 2026, 10, "drop", resurrect=True, source_ref="mbid-band"
+            "re-request": lambda: self.st.wants.upsert_want(
+                "release:rg:rg-new", "Band", "Brand New", 2026, 10, "drop", resurrect=True, source_ref="mbid-band",
+                cfg=self.cfg
             ),
-            "drop window": lambda: self.st.open_drop_window(self.wid, 3600),
-            "Retry": lambda: self.st.retry_now(self.wid),
+            "drop window": lambda: self.st.hunt_queue.open_drop_window(self.wid, 3600),
+            "Retry": lambda: self.st.want_status.retry_now(self.wid),
         }
         for name, hunt_afresh in afresh.items():
             with self.subTest(name):
                 self._exhausted_after_a_window()
                 hunt_afresh()
-                self.assertEqual(self.st.get_want(self.wid).status, "wanted")
+                self.assertEqual(self.st.wants.get_want(self.wid).status, "wanted")
                 self.assertEqual(self._passes_to_exhaust(), self.cfg.search_miss_cap,
                                  f"R2-3: {name} kept the old window misses")
 

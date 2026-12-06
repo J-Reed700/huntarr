@@ -21,10 +21,12 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import config, spsync
+from huntarr import spotify_creds, spsync
+from huntarr.audit import RefusalTally
 from huntarr.config import HuntarrConfig, clear_config_cache
 from huntarr.spotify import SpotifyClient
 from huntarr.state import HuntarrState
+from huntarr.throttle import Throttle
 from huntarr.web.context import Ctx
 from huntarr.web.routes import core as core_routes
 from huntarr.web.routes import spotify as spotify_routes
@@ -53,7 +55,7 @@ class _SpotifyRouteCase(unittest.TestCase):
 
     @staticmethod
     def _call(handler, cfg: HuntarrConfig, method: str, path: str, body: dict | None = None) -> tuple[int, dict]:
-        resp = handler(Ctx(None, cfg, method, path, {}, body or {}))
+        resp = handler(Ctx(None, cfg, method, path, {}, body or {}, throttle=Throttle(), refusals=RefusalTally()))
         return resp.code, json.loads(resp.body)
 
     def _post(self, handler, path: str, body: dict | None = None, **env: str) -> tuple[int, dict]:
@@ -260,7 +262,7 @@ class AppPairGrantTests(_SpotifyRouteCase):
     def test_changing_the_pair_keeps_the_sp_dc_cookie(self) -> None:
         """The sp_dc cookie belongs to no app, so it stays."""
         self._link_app("ui-id")
-        config.save_spotify_token(self.state_dir / "spotify_token.json", {"sp_dc": "cookie"})
+        spotify_creds.save_spotify_token(self.state_dir / "spotify_token.json", {"sp_dc": "cookie"})
         self._save_pair("other-id")
         self.assertEqual(self._token(), {"sp_dc": "cookie"})
 

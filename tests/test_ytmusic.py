@@ -11,7 +11,15 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import pipeline, ytmusic
+from huntarr import (
+    hunting,
+    pipeline,
+    ytmusic_account,
+    ytmusic_cookies,
+    ytmusic_download,
+    ytmusic_errors,
+    ytmusic_search,
+)
 from huntarr.config import HuntarrConfig
 from huntarr.state import HuntarrState, Want
 
@@ -54,7 +62,7 @@ class YtMusicTests(unittest.TestCase):
                 ".youtube.com\tTRUE\t/\tTRUE\t2000000000\tSAPISID\tsecret_sapisid_value\n"
                 ".example.com\tTRUE\t/\tFALSE\t2000000000\tOTHER\tignored\n"
             )
-            st = ytmusic.save_cookies(p, netscape)
+            st = ytmusic_cookies.save_cookies(p, netscape)
             self.assertTrue(st["connected"])
             self.assertEqual(st["cookie_count"], 1)
             self.assertEqual(stat.S_IMODE(p.stat().st_mode), 0o600)
@@ -64,20 +72,20 @@ class YtMusicTests(unittest.TestCase):
 
             # 2. Raw DevTools Cookie: header format
             hdr = "Cookie: VISITOR_INFO1_LIVE=abc; __Secure-3PAPISID=xyz987; LOGIN_INFO=tok123"
-            st2 = ytmusic.save_cookies(p, hdr)
+            st2 = ytmusic_cookies.save_cookies(p, hdr)
             self.assertTrue(st2["connected"])
             self.assertEqual(st2["cookie_count"], 3)
             self.assertIn(".youtube.com\tTRUE\t/\tTRUE\t", p.read_text(encoding="utf-8"))
 
             # 3. Missing auth cookies rejected
             with self.assertRaises(ValueError):
-                ytmusic.parse_cookies_input("VISITOR_INFO1_LIVE=abc; PREF=f4=4000000")
+                ytmusic_cookies.parse_cookies_input("VISITOR_INFO1_LIVE=abc; PREF=f4=4000000")
 
-            ytmusic.delete_cookies(p)
-            self.assertFalse(ytmusic.cookies_status(p)["connected"])
+            ytmusic_cookies.delete_cookies(p)
+            self.assertFalse(ytmusic_cookies.cookies_status(p)["connected"])
 
     def test_score_album_match_and_junk_rejection(self) -> None:
-        exact = ytmusic.score_album_match(
+        exact = ytmusic_search.score_album_match(
             "LustSickPuppy",
             "SHAKER",
             ("LustSickPuppy",),
@@ -91,15 +99,15 @@ class YtMusicTests(unittest.TestCase):
 
         # Rejects karaoke / slowed+reverb / wrong artist / bad track ratio
         self.assertEqual(
-            ytmusic.score_album_match("Ashnikko", "DEMIDEVIL", ("Ashnikko",), "DEMIDEVIL (Slowed + Reverb)"),
+            ytmusic_search.score_album_match("Ashnikko", "DEMIDEVIL", ("Ashnikko",), "DEMIDEVIL (Slowed + Reverb)"),
             0.0,
         )
         self.assertEqual(
-            ytmusic.score_album_match("Ashnikko", "DEMIDEVIL", ("Karaoke Stars",), "DEMIDEVIL"),
+            ytmusic_search.score_album_match("Ashnikko", "DEMIDEVIL", ("Karaoke Stars",), "DEMIDEVIL"),
             0.0,
         )
         self.assertEqual(
-            ytmusic.score_album_match("Eidola", "Eviscerate", ("Eidola",), "Eviscerate", expected_tracks=13, cand_tracks=1),
+            ytmusic_search.score_album_match("Eidola", "Eviscerate", ("Eidola",), "Eviscerate", expected_tracks=13, cand_tracks=1),
             0.0,
         )
 
@@ -152,14 +160,14 @@ class YtMusicTests(unittest.TestCase):
                     },
                 },
             )
-            cands = ytmusic.search_albums(cfg, "Eidola", "Damballah", year=2025, expected_tracks=2, ytm_client=fake)
+            cands = ytmusic_search.search_albums(cfg, "Eidola", "Damballah", year=2025, expected_tracks=2, ytm_client=fake)
             self.assertEqual(len(cands), 1)
             self.assertEqual(cands[0].playlist_id, "OLAK5uy_test123456")
             self.assertEqual(cands[0].track_count, 2)
             self.assertEqual(cands[0].tracks, ("Damballah", "Intro"))
 
             # Songs fallback resolves official single browseId cleanly
-            cands2 = ytmusic.search_albums(cfg, "LustSickPuppy", "SHAKER", ytm_client=fake)
+            cands2 = ytmusic_search.search_albums(cfg, "LustSickPuppy", "SHAKER", ytm_client=fake)
             self.assertEqual(len(cands2), 1)
             self.assertEqual(cands2[0].playlist_id, "OLAK5uy_shaker999")
 
@@ -179,21 +187,21 @@ class YtMusicTests(unittest.TestCase):
                     {"format_id": "251", "vcodec": "none", "acodec": "opus", "ext": "webm", "abr": 160},
                 ]
             })
-            with mock.patch("huntarr.ytmusic.ytdlp_available", return_value=True):
+            with mock.patch("huntarr.ytdlp.ytdlp_available", return_value=True):
                 with mock.patch(
-                    "huntarr.ytmusic._run_ytdlp",
+                    "huntarr.ytdlp.run_ytdlp",
                     return_value=subprocess.CompletedProcess(["yt-dlp"], 0, stdout=prem_payload, stderr=""),
                 ):
-                    r_prem = ytmusic.probe_account(cfg)
+                    r_prem = ytmusic_account.probe_account(cfg)
                     self.assertTrue(r_prem["ok"])
                     self.assertTrue(r_prem["premium"])
                     self.assertEqual(r_prem["best_format_id"], "141")
 
                 with mock.patch(
-                    "huntarr.ytmusic._run_ytdlp",
+                    "huntarr.ytdlp.run_ytdlp",
                     return_value=subprocess.CompletedProcess(["yt-dlp"], 0, stdout=free_payload, stderr=""),
                 ):
-                    r_free = ytmusic.probe_account(cfg)
+                    r_free = ytmusic_account.probe_account(cfg)
                     self.assertTrue(r_free["ok"])
                     self.assertFalse(r_free["premium"])
                     self.assertEqual(r_free["best_format_id"], "251")
@@ -204,7 +212,7 @@ class YtMusicTests(unittest.TestCase):
             drop = tmp / "incoming"
             drop.mkdir()
             cfg = _make_cfg(tmp, drop_dir=drop)
-            cand = ytmusic.YtAlbumCandidate(
+            cand = ytmusic_search.YtAlbumCandidate(
                 browse_id="MPREb_1",
                 playlist_id="OLAK5uy_abc12345",
                 title="SHAKER",
@@ -226,9 +234,9 @@ class YtMusicTests(unittest.TestCase):
                     ["yt-dlp", *args], 0, stdout=f"141\t256\tm4a\t{track}\n", stderr=""
                 )
 
-            with mock.patch("huntarr.ytmusic.ytdlp_available", return_value=True):
-                with mock.patch("huntarr.ytmusic._run_ytdlp", side_effect=fake_run_ok):
-                    res = ytmusic.download_album(cfg, cand)
+            with mock.patch("huntarr.ytdlp.ytdlp_available", return_value=True):
+                with mock.patch("huntarr.ytdlp.run_ytdlp", side_effect=fake_run_ok):
+                    res = ytmusic_download.download_album(cfg, cand)
                     self.assertTrue(res.premium_audio)
                     self.assertEqual(res.track_count, 1)
                     self.assertTrue(Path(res.dir_path).is_dir())
@@ -238,11 +246,11 @@ class YtMusicTests(unittest.TestCase):
 
                 # Failure path cleans up staging directory
                 with mock.patch(
-                    "huntarr.ytmusic._run_ytdlp",
+                    "huntarr.ytdlp.run_ytdlp",
                     return_value=subprocess.CompletedProcess(["yt-dlp"], 1, stdout="", stderr="ERROR: boom"),
                 ):
-                    with self.assertRaises(ytmusic.YtMusicError):
-                        ytmusic.download_album(cfg, cand)
+                    with self.assertRaises(ytmusic_errors.YtMusicError):
+                        ytmusic_download.download_album(cfg, cand)
                     self.assertEqual(list(drop.glob(".huntarr_yt_*")), [])
 
     def test_pipeline_ytmusic_fallback_blocks_upgrades_and_honors_shadow_mode(self) -> None:
@@ -252,21 +260,22 @@ class YtMusicTests(unittest.TestCase):
             drop.mkdir()
             cfg = _make_cfg(tmp, fallback=True, drop_dir=drop)
             with HuntarrState(cfg.state_db) as st:
-                st.upsert_want("upgrade:1", "Artist", "Album", 2020, 10, "upgrade")
-                st.upsert_playlist("pl-rr", "Release Radar", 1)
-                st.set_playlist_flag("pl-rr", "hunt", True)
-                st.upsert_want(
-                    "sp:alb:1", "Eidola", "Damballah", 2025, 2, "playlist:Release Radar", source_ref="pl-rr"
+                st.wants.upsert_want("upgrade:1", "Artist", "Album", 2020, 10, "upgrade", cfg=cfg)
+                st.spotify.upsert_playlist("pl-rr", "Release Radar", 1)
+                st.spotify.set_playlist_flag("pl-rr", "hunt", True)
+                st.wants.upsert_want(
+                    "sp:alb:1", "Eidola", "Damballah", 2025, 2, "playlist:Release Radar", source_ref="pl-rr",
+                    cfg=cfg
                 )
-                upg_want = st.want_by_key("upgrade:1")
-                pl_want = st.want_by_key("sp:alb:1")
+                upg_want = st.wants.want_by_key("upgrade:1")
+                pl_want = st.wants.want_by_key("sp:alb:1")
                 assert upg_want is not None and pl_want is not None
                 pl_id = pl_want.id
 
                 # 1. Lossless upgrade MUST never use YouTube Music
-                self.assertIsNone(pipeline._ytmusic_fallback(cfg, st, upg_want, apply=True, tried=set(), deadline=time.time() + 3600))
+                self.assertIsNone(hunting._ytmusic_fallback(cfg, st, upg_want, apply=True, tried=set(), deadline=time.time() + 3600))
 
-                cand = ytmusic.YtAlbumCandidate(
+                cand = ytmusic_search.YtAlbumCandidate(
                     browse_id="MPREb_1",
                     playlist_id="OLAK5uy_eidola01",
                     title="Damballah",
@@ -277,15 +286,15 @@ class YtMusicTests(unittest.TestCase):
                     url="https://music.youtube.com/playlist?list=OLAK5uy_eidola01",
                     score=96.0,
                 )
-                with mock.patch("huntarr.ytmusic.search_albums", return_value=[cand]):
+                with mock.patch("huntarr.ytmusic_search.search_albums", return_value=[cand]):
                     # 2. Shadow mode returns would_grab and never calls download_album
-                    with mock.patch("huntarr.ytmusic.download_album") as dl_mock:
-                        out = pipeline._ytmusic_fallback(cfg, st, pl_want, apply=False, tried=set(), deadline=time.time() + 3600)
+                    with mock.patch("huntarr.ytmusic_download.download_album") as dl_mock:
+                        out = hunting._ytmusic_fallback(cfg, st, pl_want, apply=False, tried=set(), deadline=time.time() + 3600)
                         self.assertEqual(out, "would_grab")
                         dl_mock.assert_not_called()
 
                     # 3. Live mode downloads & marks want grabbed under peer="ytmusic"
-                    fake_res = ytmusic.YtGrabResult(
+                    fake_res = ytmusic_download.YtGrabResult(
                         playlist_id=cand.playlist_id,
                         artist="Eidola",
                         album="Damballah",
@@ -295,10 +304,10 @@ class YtMusicTests(unittest.TestCase):
                         premium_audio=True,
                         format_note="256k AAC (Premium format 141)",
                     )
-                    with mock.patch("huntarr.ytmusic.download_album", return_value=fake_res):
-                        out2 = pipeline._ytmusic_fallback(cfg, st, pl_want, apply=True, tried=set(), deadline=time.time() + 3600)
+                    with mock.patch("huntarr.ytmusic_download.download_album", return_value=fake_res):
+                        out2 = hunting._ytmusic_fallback(cfg, st, pl_want, apply=True, tried=set(), deadline=time.time() + 3600)
                         self.assertEqual(out2, "grabbed")
-                        refreshed = st.want_row(pl_id)
+                        refreshed = st.want_queries.want_row(pl_id)
                         assert refreshed is not None
                         self.assertEqual(refreshed["status"], "grabbed")
                         self.assertEqual(refreshed["grabbed_username"], "ytmusic")
@@ -336,12 +345,12 @@ class YtMusicTests(unittest.TestCase):
 
             with HuntarrState(cfg.state_db) as st:
                 # 1. PeersRepo ignores "ytmusic" completely for grabs, outcomes, and autoban
-                st.record_peer_grab("ytmusic")
-                st.record_peer_outcome("ytmusic", False)
-                st.record_peer_outcome("ytmusic", False)
-                st.record_peer_outcome("ytmusic", False)
-                self.assertEqual(st.peer_stat_rows(), [])
-                self.assertEqual(st.peers_to_autoban(1), [])
+                st.peers.record_peer_grab("ytmusic")
+                st.peers.record_peer_outcome("ytmusic", False)
+                st.peers.record_peer_outcome("ytmusic", False)
+                st.peers.record_peer_outcome("ytmusic", False)
+                self.assertEqual(st.peers.peer_stat_rows(), [])
+                self.assertEqual(st.peers.peers_to_autoban(1), [])
 
                 # Even if a legacy DB row exists for "ytmusic", peers_to_autoban must NEVER return it
                 st._conn.execute(
@@ -349,15 +358,15 @@ class YtMusicTests(unittest.TestCase):
                     " VALUES ('ytmusic', 5, 0, 5, 1000)"
                 )
                 st._conn.commit()
-                self.assertEqual(st.peers_to_autoban(3), [])
+                self.assertEqual(st.peers.peers_to_autoban(3), [])
 
                 # 2. Stale "ytmusic" grab in reconcile():
                 #    - NEVER calls slskd.cancel_dir()
                 #    - DOES detect beets quarantine via folder basename
-                st.upsert_want("sp:alb:q", "Eidola", "Damballah", 2025, 2, "saved_albums")
-                w = st.want_by_key("sp:alb:q")
+                st.wants.upsert_want("sp:alb:q", "Eidola", "Damballah", 2025, 2, "saved_albums", cfg=cfg)
+                w = st.wants.want_by_key("sp:alb:q")
                 assert w is not None
-                st.mark_grabbed(w.id, "ytmusic", f"OLAK5uy_eidola01/{folder_name}")
+                st.grabs.mark_grabbed(w.id, "ytmusic", f"OLAK5uy_eidola01/{folder_name}")
                 st._conn.execute("UPDATE wants SET grabbed_ts=1000 WHERE id=?", (w.id,))
                 st._conn.commit()
 
@@ -370,7 +379,7 @@ class YtMusicTests(unittest.TestCase):
                 fake_slskd.cancel_dir.assert_not_called()
                 self.assertEqual(stats["quarantined"], 1)
                 self.assertEqual(stats["reverted"], 1)
-                evts = st.want_events("Eidola", "Damballah")
+                evts = st.events.want_events("Eidola", "Damballah")
                 self.assertTrue(any(e["kind"] == "import_failed" for e in evts))
 
     def test_hunt_skips_ytmusic_search_when_ytdlp_missing(self) -> None:
@@ -380,8 +389,8 @@ class YtMusicTests(unittest.TestCase):
             drop.mkdir()
             cfg = _make_cfg(tmp, fallback=True, drop_dir=drop)
             with HuntarrState(cfg.state_db) as st:
-                st.upsert_want("sp:alb:2", "Artist", "Album", 2024, 5, "saved_albums")
-                w = st.want_by_key("sp:alb:2")
+                st.wants.upsert_want("sp:alb:2", "Artist", "Album", 2024, 5, "saved_albums", cfg=cfg)
+                w = st.wants.want_by_key("sp:alb:2")
                 assert w is not None
                 # Put want at 4 misses so search_misses + 1 >= ytmusic_after_misses (4)
                 st._conn.execute("UPDATE wants SET search_misses=4 WHERE id=?", (w.id,))
@@ -390,21 +399,21 @@ class YtMusicTests(unittest.TestCase):
                 fake_slskd = mock.MagicMock()
                 fake_slskd.search.return_value = []
 
-                with mock.patch("huntarr.ytmusic.ytdlp_available", return_value=False), \
-                     mock.patch("huntarr.ytmusic.search_albums") as mock_search:
+                with mock.patch("huntarr.ytdlp.ytdlp_available", return_value=False), \
+                     mock.patch("huntarr.ytmusic_search.search_albums") as mock_search:
                     stats = pipeline.hunt(
                         cfg, st, fake_slskd, None, apply=True, limit=2, deadline=9e12
                     )
                 mock_search.assert_not_called()
                 self.assertEqual(stats["ytmusic"], 0)
-                self.assertEqual(st.tried_candidates(w.id), set())
+                self.assertEqual(st.grabs.tried_candidates(w.id), set())
 
     def test_save_cookies_uses_lock_and_make_client_uses_timeout_session(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             p = Path(td) / "yt_cookies.txt"
             hdr = "Cookie: SAPISID=abc123; LOGIN_INFO=xyz"
-            with mock.patch("huntarr.ytmusic.lock.hold", wraps=ytmusic.lock.hold) as m_hold:
-                st = ytmusic.save_cookies(p, hdr)
+            with mock.patch("huntarr.ytmusic_cookies.lock.hold", wraps=ytmusic_cookies.lock.hold) as m_hold:
+                st = ytmusic_cookies.save_cookies(p, hdr)
             m_hold.assert_called_once()
             self.assertTrue(st["connected"])
             self.assertEqual(stat.S_IMODE(p.stat().st_mode), 0o600)
@@ -417,7 +426,7 @@ class YtMusicTests(unittest.TestCase):
                     captured["session"] = requests_session
 
             with mock.patch.dict("sys.modules", {"ytmusicapi": mock.MagicMock(YTMusic=_FakeYTMusicCls)}):
-                ytmusic._make_ytm_client(cfg)
+                ytmusic_search._make_ytm_client(cfg)
             sess = captured["session"]
             self.assertIsNotNone(sess)
             self.assertEqual(getattr(sess, "_default_timeout", None), 20.0)

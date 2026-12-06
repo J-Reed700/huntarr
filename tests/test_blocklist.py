@@ -5,10 +5,10 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from unittest import mock
 
 from huntarr import blocklist
+from tests.support.configs import make_cfg
 
 
 class BlocklistTests(unittest.TestCase):
@@ -16,7 +16,7 @@ class BlocklistTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.auto = Path(self.tmp.name)
         (self.auto / "lib").mkdir(parents=True)
-        self.cfg = SimpleNamespace(beets_automation_dir=self.auto)
+        self.cfg = make_cfg(beets_automation_dir=self.auto)
         blocklist.invalidate()
 
     def tearDown(self):
@@ -62,13 +62,6 @@ class BlocklistTests(unittest.TestCase):
 
         # Recovery picks up the updated file cleanly
         self.assertTrue(blocklist.is_blocked("Kanye", self.cfg))
-
-    def test_env_fallback_when_cfg_is_none(self):
-        bl = self.auto / "lib" / "artist_blocklist.txt"
-        bl.write_text("Artist X\n", encoding="utf-8")
-        with mock.patch.dict(os.environ, {"HUNTARR_BEETS_AUTOMATION": str(self.auto)}):
-            self.assertEqual(blocklist.path(), bl)
-            self.assertTrue(blocklist.is_blocked("Artist X"))
 
 
 if __name__ == "__main__":

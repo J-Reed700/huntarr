@@ -32,7 +32,7 @@ class AnonymousRetentionTests(unittest.TestCase):
         admin = Principal(1, "admin1", "admin1", "admin", "cookie", "", False)
         conn = open_huntarr_db(Path(tmp.name) / "state.db")
         self.addCleanup(conn.close)
-        trail = AuditLog(conn)
+        trail = AuditLog(conn, audit.RefusalTally())
         with (
             mock.patch.object(audit, "_AUDIT_KEEP", 50),
             mock.patch.object(audit, "_AUDIT_KEEP_ANONYMOUS", 20),
@@ -66,7 +66,6 @@ class RefusalTallyTests(_WithUsers):
     def test_refusal_flood_writes_one_summary_row_per_window(self) -> None:
         """A-04: anonymous cross-origin refusals and throttled (429) sign-ins write
         no row each; each window's counts land in one summary row."""
-        audit._refusals.clear()  # process-wide
         clock = [time.monotonic()]
         frozen = types.SimpleNamespace(time=time.time, sleep=time.sleep, monotonic=lambda: clock[0])
         evil, own = "http://evil.example", f"http://127.0.0.1:{self.port}"
@@ -90,10 +89,26 @@ class RefusalTallyTests(_WithUsers):
         failures = self._rows("action='auth.login' AND ok=0")
         self.assertEqual(len(failures), throttle.LOCKOUT_AFTER, "A-04: sign-in failures must stay rows")
 
+    def test_refusals_in_an_open_window_open_no_store(self) -> None:
+        """A refusal is counted in memory; the store is opened only to write a
+        window that has run its course, so a flood costs no database work."""
+        evil = "http://evil.example"
+        with mock.patch.object(audit, "open_huntarr_db", wraps=audit.open_huntarr_db) as store:
+            self.assertEqual({self._login(evil, "x") for _ in range(10)}, {403})
+        self.assertEqual(store.call_count, 0, "each refusal opened the state DB")
+
+    def test_a_refused_sign_in_opens_no_audit_log(self) -> None:
+        """A sign-in refused for free (400: the password is not a string) is
+        only counted, so the state DB is opened for its Auth alone, never for
+        an audit log beside it (e6f6411: two connections on one thread)."""
+        own = f"http://127.0.0.1:{self.port}"
+        with mock.patch.object(audit, "open_huntarr_db", wraps=audit.open_huntarr_db) as store:
+            self.assertEqual(self._login(own, 12345), 400)
+        self.assertEqual(store.call_count, 0, "a refused sign-in opened an audit log it never wrote")
+
     def test_server_shutdown_writes_the_window_still_open(self) -> None:
         """A-04: refusals counted in a window still open when the server stops
         get their summary row then, not lost with the process."""
-        audit._refusals.clear()  # process-wide
         evil = "http://evil.example"
         self.assertEqual({self._login(evil, "x") for _ in range(5)}, {403})
         self.server.shutdown()
@@ -108,7 +123,6 @@ class RefusalTallyTests(_WithUsers):
         """A-27: a sign-in refused before the throttle (400: the password is
         not a string) costs nothing to repeat, so it is counted like a 429: a
         flood of them writes no row and leaves the earlier failed sign-ins."""
-        audit._refusals.clear()  # process-wide
         own = f"http://127.0.0.1:{self.port}"
         with (
             mock.patch.object(authmod, "FAIL_DELAY", 0),
@@ -141,34 +155,33 @@ class ShutdownSummaryTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.db_path = Path(tmp.name) / "state.db"
-        audit._refusals.clear()
-        self.addCleanup(audit._refusals.clear)
+        self.refusals = audit.RefusalTally()
 
     def test_nothing_counted_opens_no_store(self) -> None:
         """A-04: a stop with no refusal counted does not open the store."""
         with mock.patch.object(audit, "open_huntarr_db") as store:
-            audit.write_refusal_tally(self.db_path)
+            audit.write_refusal_tally(self.db_path, self.refusals)
         store.assert_not_called()
 
     def test_a_store_that_will_not_open_is_logged_and_survived(self) -> None:
         """A-04: the summary is best-effort like any audit row: a store that
         will not open costs a logged error naming the counts, not the stop."""
-        audit._refusals.add("cross-origin refused", time.monotonic())
+        self.refusals.count("cross-origin refused", time.monotonic())
         locked = sqlite3.OperationalError("database is locked")
         with (
             mock.patch.object(audit, "open_huntarr_db", side_effect=locked),
             self.assertLogs("huntarr.audit", "ERROR") as logs,
         ):
-            audit.write_refusal_tally(self.db_path)
+            audit.write_refusal_tally(self.db_path, self.refusals)
         self.assertIn("cross-origin refused=1", "\n".join(logs.output))
 
     def test_a_locked_store_is_waited_on_briefly(self) -> None:
         """R2 accepted risk 2: the stop waits at most 3 s for a locked store,
         inside Docker's 10 s stop grace, so the summary cannot get the
         process killed mid-shutdown."""
-        audit._refusals.add("cross-origin refused", time.monotonic())
+        self.refusals.count("cross-origin refused", time.monotonic())
         with mock.patch.object(audit, "open_huntarr_db", wraps=open_huntarr_db) as store:
-            audit.write_refusal_tally(self.db_path)
+            audit.write_refusal_tally(self.db_path, self.refusals)
         self.assertLessEqual(
             store.call_args.kwargs["timeout"], 3.0, "R2 risk 2: the shutdown write may outwait the stop grace"
         )
@@ -181,12 +194,12 @@ class ShutdownSummaryTests(unittest.TestCase):
         self.addCleanup(holder.close)
         holder.execute("BEGIN IMMEDIATE")
         self.addCleanup(holder.rollback)
-        audit._refusals.add("cross-origin refused", time.monotonic())
+        self.refusals.count("cross-origin refused", time.monotonic())
         with (
             mock.patch.object(audit, "_SHUTDOWN_WAIT_S", 0.1),
             self.assertLogs("huntarr.audit", "ERROR") as logs,
         ):
-            audit.write_refusal_tally(self.db_path)
+            audit.write_refusal_tally(self.db_path, self.refusals)
         self.assertIn(
             "cross-origin refused=1", "\n".join(logs.output), "R2 risk 2: the lost counts were not logged"
         )
@@ -202,7 +215,6 @@ class SignedInRefusalTests(_WithUsers):
         """A-28: a signed-in user refused by role is counted under who, what
         and why, not written a row each, so a viewer's 2,000 tries at an
         admin page leave the admin's earlier rows in the trail."""
-        audit._refusals.clear()  # process-wide
         admin = self._login("admin1", "admin-pass-12345")
         st, _h, _d = _http_req(
             self.port,
@@ -235,7 +247,6 @@ class SignedInRefusalTests(_WithUsers):
         """A-22, A-28, A-36: a signed-in user's refusals, by role or by
         origin, are counted in the user's row by method and path, and
         reason; the query, which may hold a token, is recorded nowhere."""
-        audit._refusals.clear()  # process-wide
         cookie = self._login("view1", "view-pass-12345")
         st, _h, _d = _http_req(
             self.port,
@@ -286,7 +297,6 @@ class PerActorRefusalTests(_WithUsers):
         role refusal in the same window: each user's refusals get their own
         row, the anonymous ones the system row, so all three are there by
         name and count, and the user filter finds the viewer's."""
-        audit._refusals.clear()  # process-wide
         viewer = self._login("view1", "view-pass-12345")
         operator = self._login("op1", "op-pass-12345")
         refused = 0
@@ -329,7 +339,7 @@ class PerActorRefusalTests(_WithUsers):
                 self.assertRegex(entry, r"^\S.*=\d+$", f"A-36: {user}'s summary was cut mid-entry: {detail!r}")
         with sqlite3.connect(self.cfg.state_db) as conn:
             conn.row_factory = sqlite3.Row
-            found = AuditLog(conn).rows(user="view1", action="audit.refusals")
+            found = AuditLog(conn, audit.RefusalTally()).rows(user="view1", action="audit.refusals")
         self.assertEqual(found["total"], 1, "A-36: the user filter does not find the viewer's refusals")
 
     def _login_status(self, username: str, password: str) -> int:
@@ -342,10 +352,10 @@ class RefusalTallyBoundTests(unittest.TestCase):
         """A-28, A-36: a signed-in user's refusals are keyed by path, which a
         prefix route leaves open, so the tally keeps a bounded number of
         reasons per user and counts the rest as "other"."""
-        tally = audit._RefusalTally()
+        tally = audit.RefusalTally()
         viewer = Principal(3, "view1", "view1", "viewer", "cookie", "", False)
         for i in range(5000):
-            tally.add(f"GET /api/art/{i} needs admin", 0.0, viewer)
+            tally.count(f"GET /api/art/{i} needs admin", 0.0, viewer)
         closed = tally.take_closed(float("inf"))
         self.assertIsNotNone(closed)
         [(user, role, detail)] = closed[1]
@@ -357,11 +367,11 @@ class RefusalTallyBoundTests(unittest.TestCase):
     def test_a_summary_drops_whole_entries_and_says_how_many(self) -> None:
         """A-36: a row's detail holds whole entries, most frequent first; those
         past its length are counted at the end, never cut mid-entry."""
-        tally = audit._RefusalTally()
+        tally = audit.RefusalTally()
         viewer = Principal(3, "view1", "view1", "viewer", "cookie", "", False)
         for i in range(audit._MAX_USER_REASONS):
             for _ in range(i + 1):
-                tally.add(f"GET /api/{'x' * 40}/{i:02d} needs admin", 0.0, viewer)
+                tally.count(f"GET /api/{'x' * 40}/{i:02d} needs admin", 0.0, viewer)
         [(_user, _role, detail)] = tally.take_closed(float("inf"))[1]
         self.assertLessEqual(len(detail), audit._DETAIL_MAX)
         *entries, last = detail.split(", ")

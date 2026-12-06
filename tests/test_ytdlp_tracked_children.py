@@ -13,7 +13,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import proc_registry, ytmusic
+from huntarr import proc_registry, ytdlp, ytmusic_account
 from tests.scheduler_harness import make_cfg
 from tests.support.processes import gone
 
@@ -47,13 +47,13 @@ class YtDlpTrackedChildren(unittest.TestCase):
         for patcher in (
             mock.patch("subprocess.Popen", side_effect=spy),
             mock.patch.object(proc_registry, "_die_with_parent_hook", return_value=_die_with_parent),
-            mock.patch.object(ytmusic, "ytdlp_available", return_value=True),
+            mock.patch.object(ytdlp, "ytdlp_available", return_value=True),
         ):
             patcher.start()
             self.addCleanup(patcher.stop)
 
     def _ytdlp(self, script: str) -> mock._patch:
-        return mock.patch.object(ytmusic, "_base_ytdlp_cmd", return_value=[sys.executable, "-c", script])
+        return mock.patch.object(ytdlp, "_base_ytdlp_cmd", return_value=[sys.executable, "-c", script])
 
     def _assert_one_tracked_spawn(self, *, hook) -> subprocess.Popen:
         self.assertEqual(len(self.spawns), 1, self.spawns)
@@ -68,12 +68,12 @@ class YtDlpTrackedChildren(unittest.TestCase):
 
     def test_the_probe_is_tracked_and_gets_no_pre_exec_hook(self) -> None:
         with self._ytdlp("print('{}')"):
-            ytmusic.probe_account(self.cfg)
+            ytmusic_account.probe_account(self.cfg)
         self._assert_one_tracked_spawn(hook=None)
 
     def test_a_download_run_is_tracked_and_dies_with_its_parent(self) -> None:
         with self._ytdlp("print('ok')"):
-            out = ytmusic._run_ytdlp(self.cfg, [], timeout=30, die_with_parent=True)
+            out = ytdlp.run_ytdlp(self.cfg, [], timeout=30, die_with_parent=True)
         self.assertEqual((out.returncode, out.stdout.strip()), (0, "ok"))
         self._assert_one_tracked_spawn(hook=_die_with_parent)
 
@@ -84,7 +84,7 @@ class YtDlpTrackedChildren(unittest.TestCase):
             self._ytdlp(_HANG_WITH_GRANDCHILD.format(pid_file=str(pid_file))),
             self.assertRaises(subprocess.TimeoutExpired),
         ):
-            ytmusic._run_ytdlp(self.cfg, [], timeout=1.5, die_with_parent=True)
+            ytdlp.run_ytdlp(self.cfg, [], timeout=1.5, die_with_parent=True)
         self.assertLess(time.monotonic() - started, 10, "the timeout did not stop yt-dlp")
         self._assert_one_tracked_spawn(hook=_die_with_parent)
         self.assertTrue(pid_file.exists(), "fake yt-dlp never started its child")

@@ -29,7 +29,7 @@ class PeersRepo:
             (username, now, now),
         )
 
-    def record_peer_outcome(self, username: str, ok: bool) -> None:
+    def record_peer_outcome(self, username: str | None, ok: bool) -> None:
         if not username or domain.is_external_grab(username):
             return
         col = "completed" if ok else "failed"

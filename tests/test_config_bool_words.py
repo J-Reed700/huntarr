@@ -13,6 +13,8 @@ import unittest
 from unittest import mock
 
 from huntarr import config
+from huntarr.audit import RefusalTally
+from huntarr.throttle import Throttle
 from huntarr.web.context import Ctx
 
 _ON_BY_DEFAULT = (
@@ -56,7 +58,7 @@ class EnvBoolWordTests(unittest.TestCase):
 class WebFormBoolWordTests(unittest.TestCase):
     @staticmethod
     def _bb(value: str, default: bool) -> bool:
-        ctx = Ctx(None, None, "POST", "/", {}, {"flag": value})  # type: ignore[arg-type]
+        ctx = Ctx(None, None, "POST", "/", {}, {"flag": value}, throttle=Throttle(), refusals=RefusalTally())  # type: ignore[arg-type]
         return ctx.bb("flag", default)
 
     def test_web_forms_read_the_same_words_as_the_environment(self) -> None:

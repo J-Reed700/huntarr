@@ -10,11 +10,11 @@ import tempfile
 import unittest
 from unittest import mock
 
-from huntarr import LAYER_MAP, config
+from huntarr import LAYER_MAP, config, envparse
 from tests.support.repo_files import read
 
 # Every config env read goes through one of these; the bounded ones take minimum/maximum.
-_ENV_READERS = ("_env_str", "_env_int", "_env_float", "_env_bool", "_env_int_tuple", "_env_csv")
+_ENV_READERS = ("env_str", "env_int", "env_float", "env_bool", "env_int_tuple", "env_csv")
 
 Bounds = tuple[int | float, int | float]
 
@@ -41,7 +41,7 @@ def _recorded_env_reads() -> dict[str, Bounds | None]:
     with tempfile.TemporaryDirectory() as state_dir, contextlib.ExitStack() as stack:
         stack.enter_context(mock.patch.dict(os.environ, {"HUNTARR_STATE_DIR": state_dir}, clear=True))
         for name in _ENV_READERS:
-            stack.enter_context(mock.patch.object(config, name, recording(getattr(config, name))))
+            stack.enter_context(mock.patch.object(envparse, name, recording(getattr(envparse, name))))
         config.clear_config_cache()
         config.HuntarrConfig.from_env()
     config.clear_config_cache()

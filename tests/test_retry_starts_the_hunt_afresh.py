@@ -12,6 +12,9 @@ from pathlib import Path
 
 from huntarr import domain
 from huntarr.state import HuntarrState
+from tests.support.configs import make_cfg
+
+CFG = make_cfg()  # no artist blocklist
 
 _CAP = 8
 
@@ -20,21 +23,21 @@ class RetryStartsAfreshTest(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.st = HuntarrState(Path(self._tmp.name) / "huntarr.db")
-        self.st.upsert_want("req:u2", "U2", "War", 1983, 2, "request")
-        want = self.st.want_by_key("req:u2")
+        self.st.wants.upsert_want("req:u2", "U2", "War", 1983, 2, "request", cfg=CFG)
+        want = self.st.wants.want_by_key("req:u2")
         assert want is not None
         self.wid = want.id
         for _ in range(_CAP):
-            self.st.bump_backoff(self.st.get_want(self.wid), 0)
+            self.st.hunt_queue.bump_backoff(self.st.wants.get_want(self.wid), 0)
 
     def tearDown(self) -> None:
         self.st.close()
         self._tmp.cleanup()
 
     def _retry_from(self, status: str) -> None:
-        self.assertTrue(self.st.set_status(self.wid, status, "", from_statuses=("wanted",)))
-        self.assertTrue(self.st.retry_now(self.wid))
-        want = self.st.get_want(self.wid)
+        self.assertTrue(self.st.want_status.set_status(self.wid, status, "", from_statuses=("wanted",)))
+        self.assertTrue(self.st.want_status.retry_now(self.wid))
+        want = self.st.wants.get_want(self.wid)
         assert want is not None
         self.assertEqual(want.status, "wanted")
         self.assertFalse(

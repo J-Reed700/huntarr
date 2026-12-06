@@ -15,7 +15,7 @@ import time
 import unittest
 from unittest import mock
 
-from huntarr import hunting, matching, ytmusic
+from huntarr import hunting, matching, ytmusic_search
 from huntarr.config import HuntarrConfig
 from huntarr.state import HuntarrState
 
@@ -226,7 +226,7 @@ class YtMusicCreditScoringTests(unittest.TestCase):
         """D-2: a YouTube Music album is accepted exactly when its credits name the want."""
         for want, credits, expected in CREDIT_TABLE:
             with self.subTest(want=want, credits=credits):
-                score = ytmusic.score_album_match(want, "Moon Safari", credits, "Moon Safari")
+                score = ytmusic_search.score_album_match(want, "Moon Safari", credits, "Moon Safari")
                 if expected:
                     self.assertGreaterEqual(score, 60.0, f"D-2: {credits!r} rejected for {want!r}")
                 else:
@@ -235,14 +235,14 @@ class YtMusicCreditScoringTests(unittest.TestCase):
     def test_the_artist_alone_outscores_a_collaboration(self) -> None:
         """D-24: 40 artist points for the same artist, 32 for a collaboration,
         whatever the spelling ("REM" for "R.E.M.")."""
-        self.assertEqual(ytmusic.score_album_match("R.E.M.", "Murmur", ("REM",), "Murmur"), 85.0)
-        self.assertEqual(ytmusic.score_album_match("Drake", "Views", ("Drake", "Future"), "Views"), 77.0)
+        self.assertEqual(ytmusic_search.score_album_match("R.E.M.", "Murmur", ("REM",), "Murmur"), 85.0)
+        self.assertEqual(ytmusic_search.score_album_match("Drake", "Views", ("Drake", "Future"), "Views"), 77.0)
 
-    def _search(self, hits: list[dict], artist: str, album: str) -> list[ytmusic.YtAlbumCandidate]:
+    def _search(self, hits: list[dict], artist: str, album: str) -> list[ytmusic_search.YtAlbumCandidate]:
         with tempfile.TemporaryDirectory() as td:
             with mock.patch.dict(os.environ, {"HUNTARR_STATE_DIR": td}, clear=True):
                 cfg = HuntarrConfig.from_env()
-            return ytmusic.search_albums(cfg, artist, album, ytm_client=_FakeYtm(hits))
+            return ytmusic_search.search_albums(cfg, artist, album, ytm_client=_FakeYtm(hits))
 
     def test_search_never_offers_a_band_that_contains_the_artist(self) -> None:
         """D-2: "Tina Turner / Greatest Hits" is Tina Turner's album, not Ike & Tina Turner's."""
@@ -298,7 +298,7 @@ class ArtistMatchesPathTests(unittest.TestCase):
                     peer = {"username": "peer", "hasFreeUploadSlot": True, "files": files}
                     slskd.search.side_effect = lambda text, _t, a=album: [peer] if text == a.lower() else []
                     with HuntarrState(cfg.state_db) as st:
-                        st.upsert_want("req:1", want_artist, album, 2000, 3, "request")
+                        st.wants.upsert_want("req:1", want_artist, album, 2000, 3, "request", cfg=cfg)
                         stats = hunting.hunt(cfg, st, slskd, None, False, 1, time.time() + 60)
                 self.assertEqual(stats["would_grab"], 1)
 

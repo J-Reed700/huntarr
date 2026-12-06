@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import config, hunting, reconcile, ytmusic
+from huntarr import config, hunting, reconcile, ytdlp
 from huntarr.db import reset_schema_cache
 from huntarr.slskd_client import SlskdClient
 from huntarr.state import HuntarrState
@@ -36,10 +36,10 @@ class DropWindowFallbacksTest(unittest.TestCase):
                 drop_window_hours=48,
             )
         self.st = HuntarrState(self.cfg.state_db)
-        self.st.follow_artist("mbid-band", "Band")
-        self.st.upsert_want("release:rg:rg-new", "Band", "Brand New", 2026, 10, "drop", source_ref="mbid-band")
-        self.wid = self.st.want_id_by_key("release:rg:rg-new")
-        self.st.open_drop_window(self.wid, self.cfg.drop_window_hours * 3600)
+        self.st.artists.follow_artist("mbid-band", "Band")
+        self.st.wants.upsert_want("release:rg:rg-new", "Band", "Brand New", 2026, 10, "drop", source_ref="mbid-band", cfg=self.cfg)
+        self.wid = self.st.wants.want_id_by_key("release:rg:rg-new")
+        self.st.hunt_queue.open_drop_window(self.wid, self.cfg.drop_window_hours * 3600)
         self.slskd = mock.MagicMock(spec=SlskdClient)
         self.slskd.search.return_value = []
         self.prowlarr = mock.MagicMock()
@@ -49,7 +49,7 @@ class DropWindowFallbacksTest(unittest.TestCase):
         self.yt_passes: list[int] = []
         self.pass_no = 0
         for p in (
-            mock.patch.object(ytmusic, "ytdlp_available", return_value=True),
+            mock.patch.object(ytdlp, "ytdlp_available", return_value=True),
             mock.patch.object(hunting, "_ytmusic_fallback", side_effect=self._yt_fallback),
         ):
             p.start()
@@ -79,7 +79,7 @@ class DropWindowFallbacksTest(unittest.TestCase):
 
     def _reconcile(self) -> str:
         reconcile.reconcile(self.cfg, self.st, self.lib, None, now=time.time())
-        return self.st.get_want(self.wid).status
+        return self.st.wants.get_want(self.wid).status
 
     def test_fallbacks_reach_a_want_in_its_drop_window(self) -> None:
         """ACQ-4 (R1-E1): inside the window Prowlarr is asked from pass 2 and YouTube Music
@@ -110,7 +110,7 @@ class DropWindowFallbacksTest(unittest.TestCase):
         first backoff (a day) of the window's last search."""
         for _ in range(8):
             self._hunt_pass()
-        wait = self.st.get_want(self.wid).next_attempt_ts - time.time()
+        wait = self.st.wants.get_want(self.wid).next_attempt_ts - time.time()
         self.assertLessEqual(wait, self.cfg.backoff_seconds[0],
                              f"R2-5: next search in {wait / 86_400:.1f} days after the window")
 

@@ -2,8 +2,7 @@
 
 When ``cfg.beets_automation_dir`` exists on disk, Huntarr reads
 ``<beets_automation_dir>/lib/artist_blocklist.txt`` so it stays in lockstep with
-an external beets import watcher. Called without a *cfg*, the environment's
-``HuntarrConfig.from_env()`` decides, so both call styles share one path rule.
+an external beets import watcher.
 
 When no external automation directory is mounted (standard standalone Docker
 deployments), Huntarr automatically uses ``<state_dir>/artist_blocklist.txt``
@@ -20,9 +19,13 @@ import threading
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING
 
-from huntarr import config, domain, lock
+from huntarr import domain, lock
+from huntarr.refusal import Refusal, Refused
+
+if TYPE_CHECKING:
+    from huntarr.config import HuntarrConfig
 
 
 @dataclass(frozen=True)
@@ -44,26 +47,26 @@ def norm(s: str | None) -> str:
     return domain.blocklist_norm(s)
 
 
-def _settings(cfg: Any) -> Any:
-    return cfg if cfg is not None else config.HuntarrConfig.from_env()
-
-
-def uses_external(cfg: Any = None) -> bool:
+def uses_external(cfg: HuntarrConfig) -> bool:
     """True when an external beets automation directory is mounted on disk."""
-    return Path(_settings(cfg).beets_automation_dir).is_dir()
+    return cfg.beets_automation_dir.is_dir()
 
 
-def path(cfg: Any = None) -> Path:
-    cfg = _settings(cfg)
+def _resolve(cfg: HuntarrConfig) -> tuple[Path, bool]:
+    """The blocklist file and whether it is the external one, from one look
+    at the automation mount."""
     if uses_external(cfg):
-        return Path(cfg.beets_automation_dir) / "lib" / "artist_blocklist.txt"
-    return Path(cfg.state_dir) / "artist_blocklist.txt"
+        return cfg.beets_automation_dir / "lib" / "artist_blocklist.txt", True
+    return cfg.state_dir / "artist_blocklist.txt", False
 
 
-def snapshot(cfg: Any = None) -> BlocklistSnapshot:
+def path(cfg: HuntarrConfig) -> Path:
+    return _resolve(cfg)[0]
+
+
+def snapshot(cfg: HuntarrConfig) -> BlocklistSnapshot:
     global _cache_key, _cache_snap
-    external = uses_external(cfg)
-    p = path(cfg)
+    p, external = _resolve(cfg)
     p_str = str(p)
     with _lock:
         try:
@@ -108,26 +111,31 @@ def snapshot(cfg: Any = None) -> BlocklistSnapshot:
         return snap
 
 
-def entries(cfg: Any = None) -> list[str]:
+def entries(cfg: HuntarrConfig) -> list[str]:
     return list(snapshot(cfg).names)
 
 
-def size(cfg: Any = None) -> int:
+def size(cfg: HuntarrConfig) -> int:
     return len(snapshot(cfg).keys)
 
 
-def available(cfg: Any = None) -> bool:
+def available(cfg: HuntarrConfig) -> bool:
     return snapshot(cfg).available
 
 
-def is_blocked(name: str | None, cfg: Any = None) -> bool:
+def is_blocked(name: str | None, cfg: HuntarrConfig) -> bool:
     if not name:
         return False
     k = domain.blocklist_norm(name)
     return bool(k) and k in snapshot(cfg).keys
 
 
-def blocked_set(names: Iterable[str | None], cfg: Any = None) -> set[str]:
+def refusal(artist: str) -> Refused:
+    """The refusal of a request for *artist*, which is on the blocklist."""
+    return Refused(Refusal.CONFLICT, f"artist {artist!r} is on the import blocklist")
+
+
+def blocked_set(names: Iterable[str | None], cfg: HuntarrConfig) -> set[str]:
     """Subset of *names* that are blocked (exact strings echoed back)."""
     keys = snapshot(cfg).keys
     return {n for n in names if n and domain.blocklist_norm(n) in keys}
@@ -140,7 +148,7 @@ def _read_raw_lines(p: Path) -> list[str]:
         return []
 
 
-def add_entries(names: Iterable[str], cfg: Any = None) -> tuple[list[str], list[str], int]:
+def add_entries(names: Iterable[str], cfg: HuntarrConfig) -> tuple[list[str], list[str], int]:
     """Atomically append normalized-unique artist names to the native blocklist.
 
     Returns ``(added, skipped, total_count)``.
@@ -179,7 +187,7 @@ def add_entries(names: Iterable[str], cfg: Any = None) -> tuple[list[str], list[
     return added, skipped, len(existing_keys)
 
 
-def remove_entries(names: Iterable[str], cfg: Any = None) -> tuple[list[str], list[str], int]:
+def remove_entries(names: Iterable[str], cfg: HuntarrConfig) -> tuple[list[str], list[str], int]:
     """Atomically remove matching normalized artist names from the native blocklist.
 
     Returns ``(removed, missing, total_count)``.
@@ -239,6 +247,7 @@ __all__ = [
     "is_blocked",
     "norm",
     "path",
+    "refusal",
     "remove_entries",
     "size",
     "snapshot",

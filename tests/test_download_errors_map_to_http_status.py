@@ -8,9 +8,11 @@ from types import SimpleNamespace
 from unittest import mock
 
 from huntarr import downloads
-from huntarr.web.routes.downloads import _ERROR_STATUS
+from huntarr.refusal import Refusal, Refused
+from huntarr.web.context import refusal_status
 from tests.http_harness import LiveServer
 from tests.support.bundles import seed_bundles
+from tests.support.configs import make_cfg
 
 _GB = 1 << 30
 
@@ -42,7 +44,7 @@ class DownloadErrorStatusOverHttp(unittest.TestCase):
         with LiveServer() as srv:
             self.assertEqual(self._post(srv, _selection(0, n_files=0) | {"count": 0}), 400)
             self.assertEqual(self._post(srv, _selection(10_000 * _GB)), 413)
-            self.assertEqual(self._post(srv, _selection(10, n_files=downloads.MAX_FILES + 1)), 413)
+            self.assertEqual(self._post(srv, _selection(10, n_files=srv.cfg.dl_max_files + 1)), 413)
             seed_bundles(srv.cfg, [   # the harness authenticates with the API token
                 {"id": f"q{i}", "requested_by": "token", "status": "queued",
                  "bytes_total": 1, "bytes_done": 0, "created_ts": 1}
@@ -51,31 +53,30 @@ class DownloadErrorStatusOverHttp(unittest.TestCase):
             self.assertEqual(self._post(srv, _selection(10)), 429)
 
 
-class DownloadErrorStatusMap(unittest.TestCase):
-    def test_every_error_code_has_an_http_status(self) -> None:
-        """R1 NIT-4: a code missing from the map would answer 500 (KeyError), not a refusal."""
-        self.assertEqual(set(_ERROR_STATUS), set(downloads.DownloadErrorCode))
+class RefusalStatusMap(unittest.TestCase):
+    def test_every_refusal_kind_has_an_http_status(self) -> None:
+        """R1 NIT-4: a kind missing from the map would answer 500 (KeyError), not a refusal."""
+        for kind in Refusal:
+            with self.subTest(kind=kind):
+                self.assertIsInstance(refusal_status(kind), int)
 
 
 class DownloadErrorCodes(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.cfg = SimpleNamespace(state_dir=Path(self.tmp.name), state_db=Path(self.tmp.name) / "huntarr.db",
-                                   dl_max_bundle_bytes=100 * _GB,
-                                   dl_keep_bytes=200 * _GB, dl_ttl_seconds=3600, dl_max_files=500)
+        self.cfg = make_cfg(state_dir=Path(self.tmp.name), dl_max_bundle_bytes=100 * _GB,
+                            dl_keep_bytes=200 * _GB, dl_ttl_seconds=3600, dl_max_files=500)
 
     def _code(self, sel: dict, *, role: str = "", statvfs=_plenty_of_space):
-        error_type = getattr(downloads, "DownloadError", None)
-        self.assertIsNotNone(error_type, "OPS-8: no typed DownloadError")
         with mock.patch("huntarr.downloads.resolve", return_value=sel), \
              mock.patch("huntarr.downloads.os.statvfs", side_effect=statvfs), \
-             self.assertRaises(error_type) as cm:
+             self.assertRaises(Refused) as cm:
             downloads.create(self.cfg, title="t", requested_by="v", item_ids=[1], role=role)
-        return cm.exception.code
+        return downloads.DownloadErrorCode(cm.exception.detail["code"])
 
     def test_refusals_raise_typed_codes(self) -> None:
-        """OPS-8: create() refuses with a DownloadError carrying a DownloadErrorCode."""
+        """OPS-8: create() refuses with a Refused carrying a DownloadErrorCode."""
         codes = getattr(downloads, "DownloadErrorCode", None)
         self.assertIsNotNone(codes, "OPS-8: no DownloadErrorCode enum")
         self.assertIs(self._code(_selection(0, n_files=0) | {"count": 0}), codes.NOTHING_TO_DOWNLOAD)

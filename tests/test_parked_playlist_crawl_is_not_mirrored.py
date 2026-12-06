@@ -23,7 +23,7 @@ class ParkedCrawlTest(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.st = HuntarrState(Path(self._tmp.name) / "huntarr.db")
-        self.st.upsert_playlist(_PID, "Mix", 3)
+        self.st.spotify.upsert_playlist(_PID, "Mix", 3)
         self._crawl(1, ["a", "b", "c"], finish=True)
 
     def tearDown(self) -> None:
@@ -31,12 +31,12 @@ class ParkedCrawlTest(unittest.TestCase):
         self._tmp.cleanup()
 
     def _crawl(self, gen: int, tracks: list[str], *, finish: bool) -> None:
-        self.st.sp_playlist_begin(_PID)
+        self.st.spotify.sp_playlist_begin(_PID)
         for pos, tid in enumerate(tracks):
-            self.st.sp_upsert_track(tid, f"T{tid}", "Artist", "Album", "al1", 2020, 200)
-            self.st.sp_link_track(_PID, tid, pos, gen)
+            self.st.spotify.sp_upsert_track(tid, f"T{tid}", "Artist", "Album", "al1", 2020, 200)
+            self.st.spotify.sp_link_track(_PID, tid, pos, gen)
         if finish:
-            self.st.sp_playlist_done(_PID, gen, len(tracks))
+            self.st.spotify.sp_playlist_done(_PID, gen, len(tracks))
 
     def _mirrored(self) -> dict[str, list[str]]:
         cached = CachedSpotify(self.st)

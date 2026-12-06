@@ -11,6 +11,7 @@ from unittest import mock
 from huntarr import mb, pipeline
 from huntarr.config import HuntarrConfig
 from huntarr.state import HuntarrState
+from tests.support.configs import make_cfg
 
 MBID = "a74b1b7f-71a5-4011-9441-d0b5e4122711"
 
@@ -37,8 +38,8 @@ class ArtistWatchReleaseTypeTests(unittest.TestCase):
     def _watch(self, want_types: str) -> HuntarrState:
         st = HuntarrState(self.cfg.state_db)
         self.addCleanup(st.close)
-        st.follow_artist(MBID, "Band")
-        st.set_artist_option(MBID, want_types=want_types)
+        st.artists.follow_artist(MBID, "Band")
+        st.artists.set_artist_option(MBID, want_types=want_types)
         st._conn.execute("UPDATE artists SET followed_ts=?", (int(time.time()) - 30 * 86_400,))
         st._conn.commit()
         with mock.patch.object(mb, "mb_get", side_effect=self._mb_get), \
@@ -54,21 +55,21 @@ class ArtistWatchReleaseTypeTests(unittest.TestCase):
         """ACQ-7: want_types "album,single" queries MB for singles too."""
         st = self._watch("album,single")
         self.assertIn("single", self._queried_types(), "ACQ-7: singles were never requested from MusicBrainz")
-        self.assertIsNotNone(st.want_by_key("release:rg:rg-single"), "ACQ-7: a wanted single was never auto-wanted")
-        self.assertIsNotNone(st.want_by_key("release:rg:rg-album"))
+        self.assertIsNotNone(st.wants.want_by_key("release:rg:rg-single"), "ACQ-7: a wanted single was never auto-wanted")
+        self.assertIsNotNone(st.wants.want_by_key("release:rg:rg-album"))
 
     def test_wanted_singles_stay_off_the_release_calendar(self) -> None:
         """ACQ-7: singles are fetched for auto-wants only; the release
         calendar keeps listing albums and EPs."""
         st = self._watch("album,single")
-        listed = {row["rgid"] for row in st.calendar_rows("0000", "9999")}
+        listed = {row["rgid"] for row in st.artists.calendar_rows("0000", "9999")}
         self.assertEqual(listed, {"rg-album"}, "ACQ-7: a single landed on the album/EP release calendar")
 
     def test_default_types_query_album_and_ep_only(self) -> None:
         """ACQ-7: the default want types keep the album|ep query."""
         st = self._watch("album,ep")
         self.assertEqual(self._queried_types(), {"album", "ep"})
-        self.assertIsNone(st.want_by_key("release:rg:rg-single"))
+        self.assertIsNone(st.wants.want_by_key("release:rg:rg-single"))
 
 
 class SinglesPaginationTests(unittest.TestCase):
@@ -86,7 +87,7 @@ class SinglesPaginationTests(unittest.TestCase):
             return {"release-groups": pool[params["offset"]:params["offset"] + params["limit"]]}
 
         with mock.patch.object(mb, "mb_get", side_effect=browse):
-            found = {rg["rgid"] for rg in mb.artist_release_groups(MBID, ("album", "ep", "single"))}
+            found = {rg["rgid"] for rg in mb.artist_release_groups(MBID, ("album", "ep", "single"), cfg=make_cfg())}
         albums_found = sorted(rgid for rgid in found if rgid.startswith("rg-a"))
         self.assertEqual(albums_found, ["rg-a0", "rg-a1", "rg-a2"], "D-20: singles pushed the albums past the cap")
         self.assertIn("rg-s0", found)

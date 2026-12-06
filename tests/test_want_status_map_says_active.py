@@ -11,6 +11,9 @@ import unittest
 from pathlib import Path
 
 from huntarr.state import HuntarrState
+from tests.support.configs import make_cfg
+
+CFG = make_cfg()  # no artist blocklist
 
 
 class StatusMapActiveTest(unittest.TestCase):
@@ -21,12 +24,12 @@ class StatusMapActiveTest(unittest.TestCase):
         self.addCleanup(self.st.close)
 
     def test_each_entry_says_whether_a_source_hunts_it(self) -> None:
-        self.st.upsert_want("release:rg:rg-1", "Air", "Moon Safari", 1998, 10, "request")
+        self.st.wants.upsert_want("release:rg:rg-1", "Air", "Moon Safari", 1998, 10, "request", cfg=CFG)
         # a playlist link without the playlist's id names no playlist, so nothing hunts it
-        self.st.upsert_want("release:rg:rg-2", "Air", "Talkie Walkie", 2004, 11, "playlist:Gym")
-        idle = self.st.want_by_key("release:rg:rg-2")
+        self.st.wants.upsert_want("release:rg:rg-2", "Air", "Talkie Walkie", 2004, 11, "playlist:Gym", cfg=CFG)
+        idle = self.st.wants.want_by_key("release:rg:rg-2")
         self.st._conn.execute("INSERT INTO want_aliases (key, want_id) VALUES ('alias:rg-2', ?)", (idle.id,))
-        m = self.st.wants_status_map(["release:rg:rg-1", "release:rg:rg-2", "alias:rg-2"])
+        m = self.st.want_queries.wants_status_map(["release:rg:rg-1", "release:rg:rg-2", "alias:rg-2"])
         self.assertIs(m["release:rg:rg-1"]["active"], True)
         self.assertIs(m["release:rg:rg-2"]["active"], False)
         self.assertIs(m["alias:rg-2"]["active"], False, "an alias entry left out whether the want is hunted")

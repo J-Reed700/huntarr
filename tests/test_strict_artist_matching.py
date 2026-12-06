@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import hunting, ytmusic
+from huntarr import hunting, ytmusic_search
 from huntarr.config import HuntarrConfig
 from huntarr.prowlarr import Release, rank
 from huntarr.state import HuntarrState
@@ -53,7 +53,7 @@ class AlbumOnlyTierTests(unittest.TestCase):
             slskd = mock.MagicMock()
             slskd.search.side_effect = lambda text, _t: [_peer(folder)] if text == "greatest hits" else []
             with HuntarrState(cfg.state_db) as st:
-                st.upsert_want("req:1", want_artist, "Greatest Hits", 1992, 3, "request")
+                st.wants.upsert_want("req:1", want_artist, "Greatest Hits", 1992, 3, "request", cfg=cfg)
                 stats = hunting.hunt(cfg, st, slskd, None, False, 1, time.time() + 60)
             return stats["would_grab"]
 
@@ -80,7 +80,7 @@ class YtMusicScoringTests(unittest.TestCase):
         for want_artist, cand_artist in WRONG_ARTIST:
             with self.subTest(want=want_artist, cand=cand_artist):
                 self.assertEqual(
-                    ytmusic.score_album_match(want_artist, "Moon Safari", (cand_artist,), "Moon Safari"),
+                    ytmusic_search.score_album_match(want_artist, "Moon Safari", (cand_artist,), "Moon Safari"),
                     0.0,
                     f"ACQ-5: YouTube Music accepted {cand_artist!r} for {want_artist!r}",
                 )
@@ -90,7 +90,7 @@ class YtMusicScoringTests(unittest.TestCase):
         for want_artist, cand_artist in SAME_ARTIST:
             with self.subTest(want=want_artist, cand=cand_artist):
                 self.assertGreaterEqual(
-                    ytmusic.score_album_match(want_artist, "Moon Safari", (cand_artist,), "Moon Safari"),
+                    ytmusic_search.score_album_match(want_artist, "Moon Safari", (cand_artist,), "Moon Safari"),
                     60.0,
                 )
 

@@ -9,7 +9,7 @@ from typing import Any
 
 import requests
 
-from huntarr import config as config_mod, domain, http_client, libquery, storage, ytmusic
+from huntarr import domain, http_client, libquery, storage, ui_settings, ytmusic_account
 from huntarr.web import common
 from huntarr.web.router import get, post
 from huntarr.web.context import Ctx
@@ -28,7 +28,7 @@ def status(ctx: Ctx):
     cfg = ctx.cfg
     is_op = bool(ctx.user and ctx.user.can("operator"))
     with common.state(cfg) as st:
-        counts = st.counts()
+        counts = st.want_queries.counts()
     heartbeat = None
     raw: dict = {}
     hb_file = cfg.state_dir / "heartbeat.json"
@@ -76,11 +76,11 @@ def status(ctx: Ctx):
             "slskd": cfg.slskd_configured,
             "prowlarr": cfg.prowlarr_configured,
             "navidrome": bool(cfg.navidrome_user),
-            "audiomuse": bool(getattr(cfg, "audiomuse_token", "")),
+            "audiomuse": bool(cfg.audiomuse_token),
             "music_root": str(cfg.music_root) if is_op else "",
             "quarantine_dir": (
                 str(cfg.quarantine_dir)
-                if is_op and getattr(cfg, "quarantine_enabled", True)
+                if is_op and cfg.quarantine_enabled
                 else None
             ),
         },
@@ -110,13 +110,13 @@ def pulse(ctx: Ctx):
     cfg = ctx.cfg
     is_op = bool(ctx.user and ctx.user.can("operator"))
     with common.state(cfg) as st:
-        counts = st.counts()
-        sc = st.source_counts()
-        passes = _passes_for(ctx, st.recent_passes_parsed(12))
-        events = [dict(r) for r in st.events(limit=12)]
+        counts = st.want_queries.counts()
+        sc = st.sources.source_counts()
+        passes = _passes_for(ctx, st.events.recent_passes_parsed(12))
+        events = [dict(r) for r in st.events.events(limit=12)]
         recent_done = [
             dict(r)
-            for r in st.wants_query(
+            for r in st.want_queries.wants_query(
                 statuses=["done"], source="", text="", sort="updated", limit=8
             )
         ]
@@ -153,7 +153,7 @@ def transfers(ctx: Ctx):
     with common.state(cfg) as st:
         grabbed = [
             dict(r)
-            for r in st.wants_query(
+            for r in st.want_queries.wants_query(
                 statuses=["grabbed"], source="", text="", sort="updated", limit=200, offset=0
             )
         ]
@@ -190,7 +190,7 @@ def transfers(ctx: Ctx):
 @get("/api/pass_history")
 def pass_history(ctx: Ctx):
     with common.state(ctx.cfg) as st:
-        rows = _passes_for(ctx, st.recent_passes_parsed(ctx.qi("limit", 40, 1, 200)))
+        rows = _passes_for(ctx, st.events.recent_passes_parsed(ctx.qi("limit", 40, 1, 200)))
     return ctx.json(200, {"passes": rows})
 
 
@@ -200,8 +200,8 @@ def events(ctx: Ctx):
     limit = ctx.qi("limit", 100, 1, 500)
     offset = ctx.qi("offset", 0, 0)
     with common.state(ctx.cfg) as st:
-        rows = st.events(limit=limit, offset=offset, kind=kind)
-        kinds = st.event_kinds()
+        rows = st.events.events(limit=limit, offset=offset, kind=kind)
+        kinds = st.events.event_kinds()
     return ctx.json(200, {"events": [dict(r) for r in rows], "kinds": kinds})
 
 
@@ -339,7 +339,7 @@ def set_apply(ctx: Ctx):
     if "apply" not in ctx.body:
         return ctx.error(400, "apply boolean required")
     target = ctx.bb("apply")
-    config_mod.save_apply_override(ctx.cfg, target)
+    ui_settings.save_apply_override(ctx.cfg, target)
     common.log.info("apply mode set to %s via UI", target)
     return ctx.json(200, {"apply": target})
 
@@ -361,7 +361,7 @@ def settings(ctx: Ctx):
             has_spdc = bool(tok.get("sp_dc"))
     except (OSError, ValueError):
         pass
-    yt_stat = ytmusic.status_summary(cfg)
+    yt_stat = ytmusic_account.status_summary(cfg)
     yt_probe = yt_stat.get("probe") or {}
     yt_cookies = yt_stat.get("cookies") or {}
     return ctx.json(
@@ -417,19 +417,18 @@ def services(ctx: Ctx):
     if not d.available:
         return ctx.json(200, {"available": False, "services": []})
 
-    explicit = getattr(cfg, "services", ()) or ()
-    if explicit:
+    if cfg.services:
         return ctx.json(
-            200, {"available": True, "services": [d.state(n) for n in explicit]}
+            200, {"available": True, "services": [d.state(n) for n in cfg.services]}
         )
 
-    huntarr_name = getattr(cfg, "huntarr_container", "huntarr") or "huntarr"
+    huntarr_name = cfg.huntarr_container
     candidates = list(dict.fromkeys([
         huntarr_name,
-        getattr(cfg, "beets_container", "beets") or "beets",
-        getattr(cfg, "slskd_container", "slskd") or "slskd",
-        getattr(cfg, "navidrome_container", "navidrome") or "navidrome",
-        getattr(cfg, "prowlarr_container", "prowlarr") or "prowlarr",
+        cfg.beets_container,
+        cfg.slskd_container,
+        cfg.navidrome_container,
+        cfg.prowlarr_container,
     ]))
     out = []
     for name in candidates:

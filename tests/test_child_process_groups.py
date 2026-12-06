@@ -7,6 +7,8 @@ it."""
 from __future__ import annotations
 
 import ast
+import contextlib
+import os
 import signal
 import subprocess
 import sys
@@ -29,6 +31,14 @@ _SPAWN_OR_SIGNAL = {
 # Starts a grandchild (as yt-dlp starts ffmpeg), publishes its pid, then waits
 # for it.
 _WITH_GRANDCHILD = 'sleep 30 & echo $! > "$1.tmp" && mv "$1.tmp" "$1"; wait'
+# The same, but the child exits at once and leaves its own child running.
+_LEAVES_GRANDCHILD = 'sleep 30 </dev/null >/dev/null 2>&1 & echo $! > "$1.tmp" && mv "$1.tmp" "$1"'
+_POPEN = subprocess.Popen  # the real class: RunGroupTests spies on the name
+
+
+def _kill_if_alive(pid: int) -> None:
+    with contextlib.suppress(ProcessLookupError):
+        os.kill(pid, signal.SIGKILL)
 
 
 class _SignalWhenStarted:
@@ -124,6 +134,29 @@ class RunGroupTests(unittest.TestCase):
         self.assertEqual(raised.exception.code, 128 + signal.SIGTERM)
         self.assertIs(signal.getsignal(signal.SIGTERM), previous)
         self._assert_group_killed_and_child_collected()
+
+    def test_an_interrupt_after_the_reap_still_kills_the_group(self) -> None:
+        """A reaped child's group outlives it while any member lives, and that
+        member keeps the PGID reserved. So an interrupt that lands after
+        communicate() reaped the child still kills the group, and its own child
+        (yt-dlp's ffmpeg) does not survive it."""
+        real_communicate = _POPEN.communicate
+
+        def communicate(proc, *args, **kwargs):
+            real_communicate(proc, *args, **kwargs)
+            assert proc.returncode is not None, "the child was not reaped"
+            raise KeyboardInterrupt
+
+        with mock.patch.object(_POPEN, "communicate", communicate), self.assertRaises(KeyboardInterrupt):
+            proc_registry.run_group(
+                ["sh", "-c", _LEAVES_GRANDCHILD, "sh", str(self.pid_file)],
+                timeout=30,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+        grandchild = int(self.pid_file.read_text())
+        self.addCleanup(_kill_if_alive, grandchild)
+        self.assertTrue(gone(grandchild), "the reaped child's own child survived the interrupt")
 
     def test_a_finished_child_returns_its_output(self) -> None:
         """INT-proc 1: a child that exits by itself is collected, released and

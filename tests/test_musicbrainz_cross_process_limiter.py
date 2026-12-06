@@ -15,7 +15,7 @@ from pathlib import Path
 from unittest import mock
 
 from huntarr import http_client, mb
-from huntarr.config import HuntarrConfig, clear_config_cache
+from tests.support.configs import make_cfg
 
 # One MB request in a fresh process; prints the seconds it was told to wait.
 CHILD_REQUEST = textwrap.dedent(
@@ -23,6 +23,7 @@ CHILD_REQUEST = textwrap.dedent(
     import json
     from unittest import mock
     from huntarr import mb
+    from huntarr.config import HuntarrConfig
 
     class _Resp:
         status_code = 200
@@ -31,11 +32,12 @@ CHILD_REQUEST = textwrap.dedent(
         def json(self):
             return {"artists": []}
 
+    cfg = HuntarrConfig.from_env()
     slept = []
     with mock.patch("huntarr.http_client.time.sleep", side_effect=slept.append), \\
          mock.patch("huntarr.http_client.time.monotonic", return_value=1000.0), \\
-         mock.patch.object(mb._session(), "get", return_value=_Resp()):
-        mb.mb_get("/artist", {"query": "ops9"})
+         mock.patch.object(mb._client(cfg).session(cfg), "get", return_value=_Resp()):
+        mb.mb_get("/artist", {"query": "ops9"}, cfg=cfg)
     print(json.dumps(sum(slept)))
     """
 )
@@ -55,19 +57,15 @@ class MusicBrainzCrossProcessLimiterTests(unittest.TestCase):
     def setUp(self) -> None:
         self._td = tempfile.TemporaryDirectory()
         self.addCleanup(self._td.cleanup)
-        env = mock.patch.dict(os.environ, {"HUNTARR_STATE_DIR": self._td.name})
-        env.start()
-        self.addCleanup(env.stop)
-        clear_config_cache()
-        self.addCleanup(clear_config_cache)
-        mb._limiter().reset()
-        self.addCleanup(mb._limiter().reset)
+        self.limiter = mb._client(make_cfg(state_dir=Path(self._td.name))).limiter
+        self.limiter.reset()
+        self.addCleanup(self.limiter.reset)
 
     def _child_wait(self) -> float:
         out = subprocess.run(
             [sys.executable, "-c", CHILD_REQUEST],
             cwd=os.getcwd(),
-            env=dict(os.environ),
+            env={**os.environ, "HUNTARR_STATE_DIR": self._td.name},
             capture_output=True,
             text=True,
             timeout=60,
@@ -79,7 +77,7 @@ class MusicBrainzCrossProcessLimiterTests(unittest.TestCase):
         """OPS-9: a request reserved here pushes the next process's request
         back by the MusicBrainz minimum interval."""
         with mock.patch("huntarr.http_client.time.monotonic", return_value=1000.0):
-            mb._limiter().acquire()
+            self.limiter.acquire()
         waited = self._child_wait()
         self.assertAlmostEqual(
             waited, mb._MIN_INTERVAL, places=6, msg="OPS-9: a second process ignored the shared 1 req/s budget"
@@ -88,7 +86,7 @@ class MusicBrainzCrossProcessLimiterTests(unittest.TestCase):
     def test_retry_after_back_off_is_honoured_by_other_processes(self) -> None:
         """OPS-9: a 503/Retry-After push-back here also holds back other processes."""
         with mock.patch("huntarr.http_client.time.monotonic", return_value=1000.0):
-            mb._limiter().push_back(20.0)
+            self.limiter.push_back(20.0)
         waited = self._child_wait()
         self.assertAlmostEqual(waited, 20.0, places=6, msg="OPS-9: another process ignored MusicBrainz's Retry-After")
 
@@ -108,13 +106,11 @@ class MusicBrainzCrossProcessLimiterTests(unittest.TestCase):
         one state dir, not wherever HUNTARR_STATE_DIR points right now."""
         env_slot = Path(self._td.name) / "mb_rate.slot"
         before = env_slot.read_text(encoding="ascii") if env_slot.exists() else None
-        with tempfile.TemporaryDirectory() as other:
-            with mock.patch.dict(os.environ, {"HUNTARR_STATE_DIR": other}):
-                clear_config_cache()
-                cfg = HuntarrConfig.from_env()
-            clear_config_cache()
+        with tempfile.TemporaryDirectory() as other, \
+                mock.patch.dict(os.environ, {"HUNTARR_STATE_DIR": self._td.name}):
+            cfg = make_cfg(state_dir=Path(other))
             with (
-                mock.patch.object(mb._session(cfg), "get", return_value=_Resp()),
+                mock.patch.object(mb._client(cfg).session(cfg), "get", return_value=_Resp()),
                 mock.patch("huntarr.http_client.time.sleep"),
             ):
                 mb.mb_get("/artist", {"query": "d11"}, cfg=cfg)

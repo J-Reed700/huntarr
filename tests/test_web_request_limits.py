@@ -12,11 +12,11 @@ import time
 import unittest
 from unittest import mock
 
-from huntarr.auth import Perm
 from huntarr.web import router
 from huntarr.web import server as server_mod
 from huntarr.web.context import Response
 from huntarr.web.framing import RequestReader
+from huntarr.web.router import Perm
 from tests.test_web_request_gating import _WithUsers
 
 

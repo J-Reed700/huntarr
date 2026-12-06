@@ -20,7 +20,6 @@ from huntarr.config import HuntarrConfig
 from huntarr.domain import extract_year
 from huntarr.http_client import (
     HttpError,
-    HttpSession,
     PoliteClient,
     SharedRateLimiter,
     parse_retry_after,
@@ -35,10 +34,8 @@ _MAX_ATTEMPTS = 4          # MB sheds load with 503 constantly; ride it out
 _FRESH_TTL = 600           # a hit newer than this skips the network entirely
 _STALE_TTL = 86_400        # older hits still beat a hard failure (served + logged)
 
-# Per-thread sessions; the request budget is _limiter's, not _client.limiter.
-_client = PoliteClient(timeout=MB_TIMEOUT)
-_limiters: dict[Path, SharedRateLimiter] = {}
-_limiters_lock = threading.Lock()
+_clients: dict[Path, PoliteClient] = {}
+_clients_lock = threading.Lock()
 _cache_lock = threading.Lock()
 _cache: OrderedDict[str, tuple[float, object]] = OrderedDict()
 
@@ -48,25 +45,16 @@ _LUCENE_SPECIAL_RE = re.compile(r'([+\-!(){}[\]^"~*?:\\/])')
 _LUCENE_BOOL_RE = re.compile(r"\b(AND|OR|NOT)\b")
 
 
-def _user_agent(cfg: HuntarrConfig | None = None) -> str:
-    return _client.user_agent(cfg or HuntarrConfig.from_env())
-
-
-def _session(cfg: HuntarrConfig | None = None) -> HttpSession:
-    """A per-thread HttpSession named after *cfg* (the process config's when
-    None, as for ``_limiter``)."""
-    return _client.session(cfg or HuntarrConfig.from_env())
-
-
-def _limiter(cfg: HuntarrConfig | None = None) -> SharedRateLimiter:
-    """The MusicBrainz budget of *cfg*'s state dir (the process config's
-    when None), shared through ``mb_rate.slot`` by every huntarr process
-    using that dir (web, pass, jobs)."""
-    state_dir = (cfg or HuntarrConfig.from_env()).state_dir
-    with _limiters_lock:
-        if state_dir not in _limiters:
-            _limiters[state_dir] = SharedRateLimiter(_MIN_INTERVAL, state_dir / "mb_rate.slot")
-        return _limiters[state_dir]
+def _client(cfg: HuntarrConfig) -> PoliteClient:
+    """The MusicBrainz client of *cfg*'s state dir. Its limiter is the budget
+    every huntarr process using that dir (web, pass, jobs) shares through
+    ``mb_rate.slot``."""
+    with _clients_lock:
+        client = _clients.get(cfg.state_dir)
+        if client is None:
+            limiter = SharedRateLimiter(_MIN_INTERVAL, cfg.state_dir / "mb_rate.slot")
+            client = _clients[cfg.state_dir] = PoliteClient(timeout=MB_TIMEOUT, limiter=limiter)
+        return client
 
 
 class MBUnavailable(RuntimeError):
@@ -80,7 +68,7 @@ def _escape_lucene(text: str) -> str:
     return _LUCENE_BOOL_RE.sub(lambda m: m.group(1).lower(), out)
 
 
-def mb_get(path: str, params: dict, *, cfg: HuntarrConfig | None = None) -> dict:
+def mb_get(path: str, params: dict, *, cfg: HuntarrConfig) -> dict:
     """Throttled, retried, cache-backed GET. Never raises on a transient MB
     hiccup when a cached copy (even stale) exists. Raises MBUnavailable only
     when there is genuinely nothing to serve after exhausting retries."""
@@ -93,8 +81,9 @@ def mb_get(path: str, params: dict, *, cfg: HuntarrConfig | None = None) -> dict
             return copy.deepcopy(hit[1])                 # type: ignore[return-value]
 
     last_err = ""
-    http = _session(cfg)
-    limiter = _limiter(cfg)
+    client = _client(cfg)
+    http = client.session(cfg)
+    limiter = client.limiter
     for attempt in range(_MAX_ATTEMPTS):
         limiter.acquire()
         try:
@@ -159,11 +148,11 @@ def rg_year(rg: dict) -> int:
     return extract_year(rg.get("first-release-date"))
 
 
-def rg_track_count(rgid: str) -> int | None:
+def rg_track_count(rgid: str, *, cfg: HuntarrConfig) -> int | None:
     """Most common track total across the release-group's releases."""
     try:
         data = mb_get("/release", {"release-group": rgid, "inc": "media",
-                                   "limit": 25})
+                                   "limit": 25}, cfg=cfg)
     except (MBUnavailable, ValueError, KeyError, TypeError):
         return None
     totals = []
@@ -213,12 +202,12 @@ def _page(data: dict, key: str, offset: int, limit: int) -> tuple[list, bool, in
     return raw, bool(raw) and more, next_offset
 
 
-def search(kind: str, query: str, offset: int = 0) -> list[dict]:
+def search(kind: str, query: str, offset: int = 0, *, cfg: HuntarrConfig) -> list[dict]:
     """The rows of one search page (see search_page)."""
-    return search_page(kind, query, offset)["results"]
+    return search_page(kind, query, offset, cfg=cfg)["results"]
 
 
-def search_page(kind: str, query: str, offset: int = 0) -> dict:
+def search_page(kind: str, query: str, offset: int = 0, *, cfg: HuntarrConfig) -> dict:
     """One page of Discover search: ``{"results", "has_more", "next_offset"}``."""
     raw_q = (query or "").strip()
     if not raw_q:
@@ -227,7 +216,7 @@ def search_page(kind: str, query: str, offset: int = 0) -> dict:
 
     if kind == "artist":
         data = mb_get("/artist", {"query": q_esc, "limit": ARTIST_PAGE_SIZE,
-                                  "offset": offset})
+                                  "offset": offset}, cfg=cfg)
         raw, more, nxt = _page(data, "artists", offset, ARTIST_PAGE_SIZE)
         return {"results": [{
             "id": a["id"], "name": a.get("name", ""),
@@ -242,7 +231,7 @@ def search_page(kind: str, query: str, offset: int = 0) -> dict:
 
     if kind == "song":
         data = mb_get("/recording", {"query": broad, "limit": PAGE_SIZE,
-                                     "offset": offset})
+                                     "offset": offset}, cfg=cfg)
         raw, more, nxt = _page(data, "recordings", offset, PAGE_SIZE)
         out, seen = [], set()
         for rec in raw:
@@ -270,7 +259,7 @@ def search_page(kind: str, query: str, offset: int = 0) -> dict:
         return {"results": out, "has_more": more, "next_offset": nxt}
 
     data = mb_get("/release-group", {"query": broad, "limit": PAGE_SIZE,
-                                     "offset": offset})
+                                     "offset": offset}, cfg=cfg)
     raw, more, nxt = _page(data, "release-groups", offset, PAGE_SIZE)
     return {"results": [{
         "rgid": rg["id"], "album": rg.get("title", ""),
@@ -283,13 +272,14 @@ def search_page(kind: str, query: str, offset: int = 0) -> dict:
         "has_more": more, "next_offset": nxt}
 
 
-def _browse_release_groups(artist_id: str, type_filter: str) -> list[dict]:
+def _browse_release_groups(artist_id: str, type_filter: str, cfg: HuntarrConfig) -> list[dict]:
     """The artist's release-groups matching *type_filter*, paged up to 500."""
     out: list[dict] = []
     for offset in range(0, 500, 100):
         data = mb_get(
             "/release-group",
             {"artist": artist_id, "type": type_filter, "limit": 100, "offset": offset},
+            cfg=cfg,
         )
         page = data.get("release-groups") or []
         out.extend(rg for rg in page if isinstance(rg, dict))
@@ -300,7 +290,9 @@ def _browse_release_groups(artist_id: str, type_filter: str) -> list[dict]:
     return out
 
 
-def artist_release_groups(artist_id: str, types: Iterable[str] = ("album", "ep")) -> list[dict]:
+def artist_release_groups(
+    artist_id: str, types: Iterable[str] = ("album", "ep"), *, cfg: HuntarrConfig
+) -> list[dict]:
     """An artist's release-groups of the given primary *types*, studio-first
     then newest. Singles are paged apart from the other types, up to 500
     each, so a long run of singles never pushes albums past the cap. Other
@@ -314,7 +306,7 @@ def artist_release_groups(artist_id: str, types: Iterable[str] = ("album", "ep")
     rgs: list[dict] = []
     seen_ids: set[str] = set()
     for type_filter in filter(None, type_filters):
-        for rg in _browse_release_groups(artist_id, type_filter):
+        for rg in _browse_release_groups(artist_id, type_filter, cfg):
             rgid = rg.get("id")
             if not rgid or rgid in seen_ids:
                 continue

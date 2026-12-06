@@ -1,4 +1,5 @@
-"""Mirror Spotify playlists and create curated playlists in Navidrome.
+"""Mirror Spotify playlists and create curated playlists in Navidrome, a track's
+radio among them (its AudioMuse sonic neighbours).
 
 For each (non-excluded) Spotify playlist: match its tracks to Navidrome
 songs by search3 + normalized title/artist + duration tolerance, then
@@ -15,6 +16,8 @@ from typing import Any, Protocol
 
 from huntarr.config import HuntarrConfig
 from huntarr.domain import compile_playlist_exclude, norm_artist, normalize
+from huntarr.http_client import HttpError, HttpSession, default_user_agent
+from huntarr.refusal import Refusal, Refused
 from huntarr.spotify import SpAlbum, SpPlaylist, SpTrack
 from huntarr.state import HuntarrState
 from huntarr.subsonic import HTTP_TIMEOUT, SubsonicClient, SubsonicError
@@ -139,7 +142,7 @@ def _resolve_track_checked(
 ) -> tuple[str | None, bool, bool]:
     """Return ``(song_id, did_lookup, failed)``. Cache-first; falls back to
     title-only search whenever ``title artist`` returns no match."""
-    cached, song_id = state.get_track_match(track.id, miss_retry_s=miss_retry_s)
+    cached, song_id = state.spotify.get_track_match(track.id, miss_retry_s=miss_retry_s)
     if cached:
         return song_id, False, False
     try:
@@ -151,7 +154,7 @@ def _resolve_track_checked(
     except SubsonicError as exc:
         log.warning("subsonic lookup failed for %r: %s", track.title, exc)
         return None, True, True
-    state.set_track_match(track.id, song_id)
+    state.spotify.set_track_match(track.id, song_id)
     return song_id, True, False
 
 
@@ -171,14 +174,14 @@ def resolve_track(
 
 def _load_owned_playlists(state: HuntarrState) -> dict[str, str]:
     try:
-        raw = json.loads(state.get_meta("nd_playlists", "{}"))
+        raw = json.loads(state.events.get_meta("nd_playlists", "{}"))
         return {str(k): str(v) for k, v in raw.items()} if isinstance(raw, dict) else {}
     except ValueError:
         return {}
 
 
 def _save_owned_playlists(state: HuntarrState, owned: dict[str, str]) -> None:
-    state.set_meta("nd_playlists", json.dumps(owned))
+    state.events.set_meta("nd_playlists", json.dumps(owned))
 
 
 def _record_playlist_ownership(
@@ -250,13 +253,13 @@ def create_navidrome_playlist(
 
     Accepts either pre-resolved Navidrome ``song_ids`` OR ``(artist, title)``
     pairs to search via Subsonic. Never holds ``HuntarrState`` open across
-    network calls.
+    network calls. Raises ``Refused`` for a playlist it cannot make.
     """
     if not cfg.navidrome_user:
-        return {"ok": False, "status": 400, "error": "Navidrome not configured"}
+        raise Refused(Refusal.INVALID, "Navidrome not configured")
     clean_name = (name or "").strip()
     if not clean_name:
-        return {"ok": False, "status": 400, "error": "playlist name required"}
+        raise Refused(Refusal.INVALID, "playlist name required")
 
     with HuntarrState(cfg.state_db) as st:
         owned_pls = _load_owned_playlists(st)
@@ -268,14 +271,11 @@ def create_navidrome_playlist(
                 clean_name, existing_multi, owned_pls, overwrite=overwrite
             )
             if conflict:
-                return {
-                    "ok": False,
-                    "status": 409,
-                    "error": (
-                        f"playlist {clean_name!r} already exists in Navidrome "
-                        "and was not created by huntarr — pass overwrite=true to replace it"
-                    ),
-                }
+                raise Refused(
+                    Refusal.CONFLICT,
+                    f"playlist {clean_name!r} already exists in Navidrome "
+                    "and was not created by huntarr — pass overwrite=true to replace it",
+                )
 
             resolved_ids: list[str] = []
             missed: list[str] = []
@@ -304,11 +304,7 @@ def create_navidrome_playlist(
                         missed.append(f"{artist} — {title}" if artist else title)
 
             if not resolved_ids:
-                return {
-                    "ok": False,
-                    "status": 404,
-                    "error": "none of those tracks matched in Navidrome",
-                }
+                raise Refused(Refusal.NOT_FOUND, "none of those tracks matched in Navidrome")
 
             new_id = sub.create_or_replace(clean_name, resolved_ids, existing_id)
             if not existing_id and not new_id:
@@ -317,7 +313,7 @@ def create_navidrome_playlist(
                 except SubsonicError:
                     new_id = None
     except SubsonicError as exc:
-        return {"ok": False, "status": 502, "error": f"navidrome: {exc}"}
+        raise Refused(Refusal.UPSTREAM_FAILED, f"navidrome: {exc}") from exc
 
     if new_id:
         with HuntarrState(cfg.state_db) as st:
@@ -391,7 +387,7 @@ def mirror_playlists(
                 or time.time() > deadline
                 or consec_errors >= _MAX_CONSECUTIVE_LOOKUP_ERRORS
             ):
-                cached, song_id = state.get_track_match(
+                cached, song_id = state.spotify.get_track_match(
                     track.id, miss_retry_s=miss_retry_s
                 )
                 if not cached:
@@ -453,10 +449,10 @@ def mirror_playlists(
                     or "not found" in err_s
                     or "'code': 70" in err_s
                     or '"code": 70' in err_s
-                ) and hasattr(state, "invalidate_track_match"):
+                ) and hasattr(state.spotify, "invalidate_track_match"):
                     with state.transaction():
                         for t in tracks:
-                            state.invalidate_track_match(t.id)
+                            state.spotify.invalidate_track_match(t.id)
         else:
             log.info(
                 "[dry-run] playlist %r: would write %d/%d tracks",
@@ -467,6 +463,34 @@ def mirror_playlists(
     return stats
 
 
+def create_radio_playlist(cfg: HuntarrConfig, title: str, artist: str) -> dict[str, Any]:
+    """A Navidrome playlist of a track's sonic neighbours, as AudioMuse finds them, as
+    ``create_navidrome_playlist`` answers. Raises ``Refused`` (``UPSTREAM_FAILED``)
+    when AudioMuse fails or has none yet."""
+    try:
+        with HttpSession(timeout=25, user_agent=default_user_agent(cfg)) as http:
+            similar = http.get_json(
+                f"{cfg.audiomuse_url}/api/similar_tracks",
+                params={"title": title, "artist": artist, "n": 40},
+                headers={"Authorization": f"Bearer {cfg.audiomuse_token}"},
+            )
+    except HttpError as exc:
+        if exc.status and exc.status >= 400:
+            raise Refused(
+                Refusal.UPSTREAM_FAILED,
+                f"AudioMuse: {exc.status} — track may not be analyzed yet",
+            ) from exc
+        raise Refused(Refusal.UPSTREAM_FAILED, f"AudioMuse: {exc}") from exc
+    ids = [
+        str(s["item_id"])
+        for s in (similar if isinstance(similar, list) else [])
+        if isinstance(s, dict) and s.get("item_id")
+    ]
+    if not ids:
+        raise Refused(Refusal.UPSTREAM_FAILED, "no sonic neighbors yet — analysis still running")
+    return create_navidrome_playlist(cfg, f"Radio · {title[:40]}", song_ids=ids, overwrite=True)
+
+
 __all__ = [
     "DURATION_TOLERANCE_S",
     "HTTP_TIMEOUT",
@@ -475,6 +499,7 @@ __all__ = [
     "SubsonicClient",
     "SubsonicError",
     "create_navidrome_playlist",
+    "create_radio_playlist",
     "match_song",
     "mirror_playlists",
     "resolve_track",

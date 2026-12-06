@@ -16,8 +16,8 @@ Rules:
 * Bounded: per-bundle size cap, total on-disk cap (oldest ready bundles are
   evicted), expiry (default 24 h), file-count cap. One builder thread; the
   scheduler's housekeeping runs ``sweep``, and so does ``create``.
-  A refused request raises ``DownloadError`` whose ``DownloadErrorCode``
-  says why. An expired bundle is never served, swept or not.
+  A refused request raises ``refusal.Refused`` whose ``code`` detail, a
+  ``DownloadErrorCode``, says why. An expired bundle is never served, swept or not.
 * Single tracks are not bundled — ``/api/dl/track`` streams the file itself.
 """
 from __future__ import annotations
@@ -37,14 +37,11 @@ from pathlib import Path
 
 from huntarr import domain, libquery
 from huntarr.config import HuntarrConfig
+from huntarr.refusal import Refusal, Refused
 from huntarr.state import HuntarrState
 
 log = logging.getLogger(__name__)
 
-MAX_BUNDLE_BYTES = 30 * (1 << 30)
-KEEP_BYTES = 60 * (1 << 30)
-TTL_S = 24 * 3600
-MAX_FILES = 20_000
 MIN_FREE_HEADROOM_BYTES = 2 * (1 << 30)
 MAX_ACTIVE_PER_USER = 2
 VIEWER_MAX_PENDING_BYTES = 10 * (1 << 30)
@@ -70,21 +67,9 @@ class DownloadErrorCode(enum.Enum):
     VIEWER_TOTAL_QUOTA = "viewer_total_quota"
 
 
-class DownloadError(Exception):
-    """A refused bundle request; the message is for the user."""
-
-    def __init__(self, code: DownloadErrorCode, message: str) -> None:
-        super().__init__(message)
-        self.code = code
-
-
-def _limits(cfg: HuntarrConfig) -> tuple[int, int, int, int]:
-    return (
-        int(getattr(cfg, "dl_max_bundle_bytes", MAX_BUNDLE_BYTES)),
-        int(getattr(cfg, "dl_keep_bytes", KEEP_BYTES)),
-        int(getattr(cfg, "dl_ttl_seconds", TTL_S)),
-        int(getattr(cfg, "dl_max_files", MAX_FILES)),
-    )
+def _refused(kind: Refusal, code: DownloadErrorCode, message: str) -> Refused:
+    """A refused bundle request: *kind* for the caller, *code* for the user's page."""
+    return Refused(kind, message, ok=False, code=code.value)
 
 
 def _dir(cfg: HuntarrConfig) -> Path:
@@ -166,7 +151,7 @@ def resolve(cfg: HuntarrConfig, *, item_ids: list[int] = (), album_ids: list[int
             artists: list[str] = ()) -> dict:
     """Files for a selection, with the archive path each should get
     (``Artist/Album (Year)/NN - Title.ext``, mirroring beets' layout)."""
-    _, _, _, max_files = _limits(cfg)
+    max_files = cfg.dl_max_files
     chunks = libquery.download_selection_rows(
         cfg,
         item_ids=item_ids,
@@ -215,12 +200,12 @@ def resolve(cfg: HuntarrConfig, *, item_ids: list[int] = (), album_ids: list[int
 # --------------------------------------------------------------------------
 
 def summary(cfg: HuntarrConfig) -> dict:
-    max_bundle_bytes, keep_bytes, ttl_s, _ = _limits(cfg)
     items = _bundles(cfg)
     used = sum(b.get("bytes_done", 0) for b in items if b.get("status") in ("ready", "building"))
     return {"total": len(items), "building": sum(1 for b in items if b.get("status") in ("queued", "building")),
             "ready": sum(1 for b in items if b.get("status") == "ready"), "used_bytes": used,
-            "keep_bytes": keep_bytes, "ttl_hours": ttl_s // 3600, "max_bundle_bytes": max_bundle_bytes}
+            "keep_bytes": cfg.dl_keep_bytes, "ttl_hours": cfg.dl_ttl_seconds // 3600,
+            "max_bundle_bytes": cfg.dl_max_bundle_bytes}
 
 
 def list_bundles(cfg: HuntarrConfig) -> list[dict]:
@@ -264,22 +249,21 @@ def bundle_file_info(cfg: HuntarrConfig, bundle: dict) -> tuple[Path, str] | Non
 
 def create(cfg: HuntarrConfig, *, title: str, requested_by: str, item_ids=(), album_ids=(),
            artists=(), role: str = "") -> dict:
-    """Queue a bundle and return it; raise ``DownloadError`` if refused."""
+    """Queue a bundle and return it; raise ``Refused`` if refused."""
     # Reclaim expired bundles BEFORE enforcing disk headroom and viewer quotas
     # so restarts with only expired bundles never lock out new downloads.
     sweep(cfg)
-    max_bundle_bytes, _keep_bytes, ttl_s, max_files = _limits(cfg)
     sel = resolve(cfg, item_ids=item_ids, album_ids=album_ids, artists=artists)
     if not sel["count"]:
-        raise DownloadError(DownloadErrorCode.NOTHING_TO_DOWNLOAD,
-                            "nothing to download (no files found on disk)")
-    if sel["bytes"] > max_bundle_bytes:
-        raise DownloadError(DownloadErrorCode.TOO_LARGE,
-                            f"bundle would be {sel['bytes'] / (1 << 30):.1f} GB — cap is "
-                            f"{max_bundle_bytes / (1 << 30):.0f} GB; split the selection")
-    if len(sel["files"]) > max_files:
-        raise DownloadError(DownloadErrorCode.TOO_MANY_FILES,
-                            f"too many files ({len(sel['files'])} > {max_files})")
+        raise _refused(Refusal.INVALID, DownloadErrorCode.NOTHING_TO_DOWNLOAD,
+                       "nothing to download (no files found on disk)")
+    if sel["bytes"] > cfg.dl_max_bundle_bytes:
+        raise _refused(Refusal.TOO_LARGE, DownloadErrorCode.TOO_LARGE,
+                       f"bundle would be {sel['bytes'] / (1 << 30):.1f} GB — cap is "
+                       f"{cfg.dl_max_bundle_bytes / (1 << 30):.0f} GB; split the selection")
+    if len(sel["files"]) > cfg.dl_max_files:
+        raise _refused(Refusal.TOO_LARGE, DownloadErrorCode.TOO_MANY_FILES,
+                       f"too many files ({len(sel['files'])} > {cfg.dl_max_files})")
     dl_dir = _dir(cfg)
     bid = time.strftime("%Y%m%d_%H%M%S") + "_" + uuid.uuid4().hex[:6]
     now = int(time.time())
@@ -287,7 +271,7 @@ def create(cfg: HuntarrConfig, *, title: str, requested_by: str, item_ids=(), al
          "created_ts": now, "status": "queued", "files": len(sel["files"]),
          "missing": sel["missing"], "bytes_total": sel["bytes"], "bytes_done": 0,
          "files_done": 0, "files_skipped": 0,
-         "path": str(dl_dir / f"{bid}.zip"), "error": "", "expires_ts": now + ttl_s,
+         "path": str(dl_dir / f"{bid}.zip"), "error": "", "expires_ts": now + cfg.dl_ttl_seconds,
          "served": 0, "selection": {"item_ids": list(item_ids)[:200], "album_ids": list(album_ids)[:200],
                                     "artists": list(artists)[:50]}}
     with _registry(cfg) as items:
@@ -303,21 +287,21 @@ def create(cfg: HuntarrConfig, *, title: str, requested_by: str, item_ids=(), al
                 if x.get("status") in ("queued", "building")
             )
             if free_bytes - pending_remaining - sel["bytes"] < MIN_FREE_HEADROOM_BYTES:
-                raise DownloadError(DownloadErrorCode.INSUFFICIENT_SPACE,
-                                    "insufficient free space in state directory"
-                                    " (need 2 GB headroom after pending bundles)")
+                raise _refused(Refusal.NO_SPACE, DownloadErrorCode.INSUFFICIENT_SPACE,
+                               "insufficient free space in state directory"
+                               " (need 2 GB headroom after pending bundles)")
 
         user_active = [x for x in items
                        if x.get("requested_by") == requested_by
                        and x.get("status") in ("queued", "building")]
         if len(user_active) >= MAX_ACTIVE_PER_USER:
-            raise DownloadError(DownloadErrorCode.TOO_MANY_ACTIVE,
-                                f"too many active bundles ({len(user_active)} >= {MAX_ACTIVE_PER_USER})")
+            raise _refused(Refusal.OVER_QUOTA, DownloadErrorCode.TOO_MANY_ACTIVE,
+                           f"too many active bundles ({len(user_active)} >= {MAX_ACTIVE_PER_USER})")
         if role == "viewer":
             pending_bytes = sum(int(x.get("bytes_total", 0) or 0) for x in user_active) + sel["bytes"]
             if pending_bytes > VIEWER_MAX_PENDING_BYTES:
-                raise DownloadError(DownloadErrorCode.VIEWER_PENDING_QUOTA,
-                                    "viewer pending bundle quota exceeded (10 GB max)")
+                raise _refused(Refusal.OVER_QUOTA, DownloadErrorCode.VIEWER_PENDING_QUOTA,
+                               "viewer pending bundle quota exceeded (10 GB max)")
             viewer_total = sum(
                 int(x.get("bytes_total", 0) or 0)
                 for x in items
@@ -325,8 +309,8 @@ def create(cfg: HuntarrConfig, *, title: str, requested_by: str, item_ids=(), al
                 and x.get("status") in ("queued", "building", "ready")
             ) + sel["bytes"]
             if viewer_total > VIEWER_MAX_TOTAL_BYTES:
-                raise DownloadError(DownloadErrorCode.VIEWER_TOTAL_QUOTA,
-                                    "viewer total bundle disk quota exceeded (20 GB max)")
+                raise _refused(Refusal.OVER_QUOTA, DownloadErrorCode.VIEWER_TOTAL_QUOTA,
+                               "viewer total bundle disk quota exceeded (20 GB max)")
         # Write manifest BEFORE saving registry row so a disk-full failure leaves no orphan row.
         _write_manifest(cfg, bid, sel["files"])
         items.append(b)
@@ -419,7 +403,7 @@ def mark_served(cfg: HuntarrConfig, bid: str) -> None:
 
 def sweep(cfg: HuntarrConfig) -> dict:
     """Expire old bundles and enforce the on-disk cap (oldest ready first)."""
-    _max_b, keep_bytes, _ttl_s, _max_f = _limits(cfg)
+    keep_bytes = cfg.dl_keep_bytes
     now = time.time()
     removed = 0
     with _registry(cfg) as items:
@@ -497,7 +481,7 @@ def _is_cancelled(bid: str) -> bool:
 
 
 def _build(cfg: HuntarrConfig, bid: str) -> None:
-    _max_b, _keep_b, ttl_s, _max_f = _limits(cfg)
+    ttl_s = cfg.dl_ttl_seconds
     final = _dir(cfg) / f"{bid}.zip"
     part = _dir(cfg) / f"{bid}.zip.part"
     done_b = done_n = skipped_n = 0

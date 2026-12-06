@@ -19,37 +19,17 @@ from huntarr.config import HuntarrConfig
 from huntarr.jobs import Jobs
 from huntarr.library import BeetsLibrary
 from huntarr.state import HuntarrState
-from huntarr.web.context import Ctx, Response
+from huntarr.web.context import Ctx, Response, answer
 
 log = logging.getLogger("huntarr.webui")
 
 ART_CLIENT = http_client.PoliteClient(
-    component="huntarr-art", timeout=10.0, min_interval=0.0
+    component="huntarr-art", timeout=10.0, limiter=http_client.RateLimiter(0.0)
 )
 
 
 def library(cfg: HuntarrConfig) -> BeetsLibrary | None:
     return library_mod.get_cached_library(cfg)
-
-
-def already_have(
-    cfg: HuntarrConfig,
-    artist: str,
-    album: str,
-    *,
-    rgid: str | None = None,
-    total: int | None = None,
-):
-    lib = library(cfg)
-    if lib is None:
-        return None                        # fail OPEN
-    return lib.already_have(
-        artist,
-        album,
-        rgid=rgid,
-        expected_tracks=total,
-        min_coverage=cfg.owned_coverage,
-    )
 
 
 def owned_payload(res) -> dict[str, Any]:
@@ -98,34 +78,6 @@ def annotate_owned(
         r["expected"] = res.expected
         r["album_id"] = res.album_id
     return results
-
-
-def annotate_sp_owned(
-    cfg: HuntarrConfig,
-    rows: list[dict[str, Any]],
-    album_key: str = "album",
-) -> list[dict[str, Any]]:
-    """Ownership for Spotify-cache rows, memoized per ``(artist, album, expected)``."""
-    lib = library(cfg)
-    if lib is None:
-        return rows
-    cache: dict[tuple[str, str, int | None], Any] = {}
-    for r in rows:
-        expected = r.get("album_total") or r.get("total_tracks") or None
-        key = (r.get("artist") or "", r.get(album_key) or "", expected)
-        if key not in cache:
-            cache[key] = lib.lookup_owned(
-                key[0],
-                key[1],
-                expected_tracks=expected,
-                min_coverage=cfg.owned_coverage,
-            )
-        res = cache[key]
-        r["owned"] = res.owned
-        r["have"] = res.item_count
-        r["expected"] = res.expected
-        r["beets_album_id"] = res.album_id
-    return rows
 
 
 @contextmanager
@@ -182,15 +134,15 @@ class PassAsker:
 
 def reports_pass_request(route: Callable[[Ctx, PassAsker], Response]) -> Callable[[Ctx], Response]:
     """Decorate a route that may ask for a pass. The route is handed a
-    ``PassAsker``, and every response it returns, errors and early returns
-    included, gets a ``pass_request`` field with the asker's outcome. The
-    field is added to the response the route built, so no return in the
-    route can leave it out; each must be a JSON object, or it is refused."""
+    ``PassAsker``, and every response it returns, errors, early returns and
+    service refusals included, gets a ``pass_request`` field with the asker's
+    outcome. The field is added to the response the route built, so no return
+    in the route can leave it out; each must be a JSON object, or it is refused."""
 
     @functools.wraps(route)
     def handler(ctx: Ctx) -> Response:
         ask_for_pass = PassAsker(ctx.cfg)
-        resp = route(ctx, ask_for_pass)
+        resp = answer(lambda c: route(c, ask_for_pass), ctx)
         payload = _json_object(resp)
         if payload is None:
             raise TypeError(

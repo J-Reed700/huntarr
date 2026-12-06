@@ -13,12 +13,12 @@ import unittest
 from contextlib import ExitStack
 from unittest import mock
 
-from huntarr.auth import Perm
 from huntarr.config import HuntarrConfig, clear_config_cache
 from huntarr.db import reset_schema_cache
 from huntarr.web import router
 from huntarr.web import server as server_mod
 from huntarr.web.context import Ctx
+from huntarr.web.router import Perm
 from huntarr.web.server import start_ui
 
 

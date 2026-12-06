@@ -4,7 +4,7 @@ No spotipy. Every HTTP call uses a context-managed HttpSession with explicit
 timeouts, 429s honor Retry-After (via http_client.parse_retry_after) without
 double-sleeping or negative-sleep crashes, and what a successful refresh
 proves (the app, any rotated token) is recorded under the token-file locks
-the whole refresh holds (config.refreshing_spotify_grant), so two processes
+the whole refresh holds (spotify_creds.refreshing_spotify_grant), so two processes
 never post the same refresh token.
 """
 from __future__ import annotations
@@ -14,8 +14,8 @@ import hashlib
 import hmac
 import json
 import logging
-import os
 import struct
+import tempfile
 import time
 import urllib.parse
 from datetime import timezone
@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
-from huntarr import config
+from huntarr import config, spotify_creds
 from huntarr.domain import extract_year
 from huntarr.http_client import (
     HttpError,
@@ -428,7 +428,7 @@ class SpotifyClient:
         if state.get("sp_dc"):
             self._refresh_web(str(state["sp_dc"]))
             return
-        with config.refreshing_spotify_grant(self.token_file) as record:
+        with spotify_creds.refreshing_spotify_grant(self.token_file) as record:
             # Read again under the lock: another process may have rotated it.
             self._refresh_grant(self._state(), record)
 
@@ -601,3 +601,19 @@ class SpotifyClient:
                 album=_album_from_json(t.get("album")),
             ))
         return tracks
+
+
+def probe_sp_dc(sp_dc: str, *, cfg: config.HuntarrConfig) -> str:
+    """Check an sp_dc cookie before it is saved: it must yield a web token. Returns the
+    account's display name, or a note when its profile is rate limited; raises
+    ``SpotifyError`` for a cookie that yields no token."""
+    with tempfile.TemporaryDirectory() as td:
+        probe_file = Path(td) / "probe_token.json"
+        spotify_creds.save_spotify_token(probe_file, {"sp_dc": sp_dc})
+        with SpotifyClient("", "", probe_file, cfg=cfg) as probe:
+            probe.get_access_token(force_refresh=True)
+            try:
+                me = probe.me()
+            except SpotifyError:
+                return "(profile rate-limited — cookie is valid)"
+            return me.get("display_name") or me.get("id") or "?"
