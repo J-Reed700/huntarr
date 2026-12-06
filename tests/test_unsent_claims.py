@@ -158,6 +158,17 @@ class UnsentClaimsTest(unittest.TestCase):
         self.assertEqual(self._peer_outcomes(), [], "R1-E7: a stale claim never sent charged the peer")
         self.assertLessEqual(self.st.get_want(self.wid).next_attempt_ts, stale_ts, "R1-E7: a claim never sent was backed off")
 
+    def test_stale_claim_slskd_shows_was_sent(self) -> None:
+        """DATA-8 (R1-E7): a stale claim whose transfer slskd shows was sent, recorded or
+        not: it fails like any stale grab, charging the peer."""
+        self.assertTrue(self.st.claim_grab(self.wid, "p1", "U2/War"))
+        self.slskd.download_states.return_value = {
+            ("p1", norm_dir("U2/War")): {"active": 2, "errored": 0, "succeeded": 0, "total": 2}
+        }
+        stale_ts = self.st.get_want(self.wid).grabbed_ts + self.cfg.grab_stale_seconds + 1
+        reconcile.reconcile(self.cfg, self.st, self.lib, self.slskd, now=stale_ts)
+        self.assertNotEqual(self._peer_outcomes(), [], "R1-E7: a sent grab's stale failure went uncharged")
+
     def test_reconcile_keeps_a_claim_slskd_is_downloading(self) -> None:
         """DATA-8 (R1-E7): a claim whose transfer slskd shows is not taken for unsent."""
         self.assertTrue(self.st.claim_grab(self.wid, "p1", "U2/War"))
