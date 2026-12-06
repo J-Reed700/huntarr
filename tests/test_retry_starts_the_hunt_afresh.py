@@ -25,7 +25,7 @@ class RetryStartsAfreshTest(unittest.TestCase):
         assert want is not None
         self.wid = want.id
         for _ in range(_CAP):
-            self.st.bump_backoff(self.wid, 0)
+            self.st.bump_backoff(self.st.get_want(self.wid), 0)
 
     def tearDown(self) -> None:
         self.st.close()

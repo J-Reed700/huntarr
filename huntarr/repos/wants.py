@@ -604,20 +604,28 @@ class WantsRepo:
 
     def bump_backoff(
         self,
-        want_id: int,
+        seen: Want,
         backoff_seconds: int,
         count_attempt: bool = True,
-    ) -> None:
-        """Back the want off; ``count_attempt`` counts the empty search as a miss, and as a
-        drop-window miss while its window is open (ACQ-4)."""
+    ) -> bool:
+        """Back off the want as the hunt read it (*seen*); ``count_attempt`` counts the
+        empty search as a miss, and as a drop-window miss while its window is open
+        (ACQ-4). Compare-and-set: a Retry, re-request or park made during the search
+        wins, and nothing is written. Returns whether the backoff was written."""
         now = int(time.time())
         miss = 1 if count_attempt else 0
-        self._db.execute(
+        cur = self._db.execute(
             "UPDATE wants SET search_misses=search_misses+?,"
             " window_misses=window_misses+CASE WHEN drop_window_until > ? THEN ? ELSE 0 END,"
-            " next_attempt_ts=?, updated_ts=? WHERE id=?",
-            (miss, now, miss, now + backoff_seconds, now, want_id),
+            " next_attempt_ts=?, updated_ts=?"
+            " WHERE id=? AND status='wanted' AND search_misses=? AND window_misses=?"
+            " AND next_attempt_ts=?",
+            (
+                miss, now, miss, now + backoff_seconds, now,
+                seen.id, seen.search_misses, seen.window_misses, seen.next_attempt_ts,
+            ),
         )
+        return cur.rowcount > 0
 
     def tried_candidates(self, want_id: int) -> set[tuple[str, str]]:
         rows = self._db.execute(
