@@ -40,11 +40,12 @@ def _ip_literals_only(host: object, *args: object, **kwargs: object) -> object:
 
 
 class _FakeProxy(http.server.BaseHTTPRequestHandler):
-    """Answers CONNECT with the server's ``connect_status``; anything else 502."""
+    """Answers CONNECT with the server's ``connect_status`` and, if set, its
+    ``connect_reason`` phrase; anything else 502."""
 
     def do_CONNECT(self) -> None:
         status = self.server.connect_status  # type: ignore[attr-defined]
-        self.send_response(status)
+        self.send_response(status, getattr(self.server, "connect_reason", None))
         if status == 407:
             self.send_header("Proxy-Authenticate", 'Basic realm="proxy"')
         self.send_header("Content-Length", "0")
@@ -92,6 +93,17 @@ class ProxyFailureReasonTests(unittest.TestCase):
             except HttpError as exc:
                 return str(exc)
         return ""
+
+    def test_a_tunnel_refusal_quotes_its_reason_only_up_to_punctuation(self) -> None:
+        """A-37: a proxy's reason phrase is quoted only up to its first
+        character that is not a letter, space or hyphen, so a phrase holding
+        credentials or an address gives no more than its leading words."""
+        self.proxy.connect_status = 407  # type: ignore[attr-defined]
+        self.proxy.connect_reason = "Denied alice:s3cr3t@proxy.internal:8443"  # type: ignore[attr-defined]
+        text = self._error(f"http://puser:ppass@127.0.0.1:{self.proxy.server_address[1]}")
+        self.assertTrue(text.endswith(": ProxyError (407 Denied alice)"), f"A-37: {text!r}")
+        leaked = [s for s in ("s3cr3t", "proxy.internal", "8443") if s in text]
+        self.assertEqual(leaked, [], f"A-37: the proxy's reason phrase leaked {leaked}: {text!r}")
 
     def test_each_proxy_failure_says_what_went_wrong(self) -> None:
         """A-30: a refused tunnel (407, 502, 403), a proxy refusing connections
