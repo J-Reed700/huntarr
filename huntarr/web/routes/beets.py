@@ -5,7 +5,7 @@ import os
 import shlex
 
 from huntarr import beetcmd, beetsops
-from huntarr.dockerctl import DockerClient, DockerError
+from huntarr.dockerctl import DockerClient
 from huntarr.web import common
 from huntarr.web.router import get, post
 from huntarr.web.context import Ctx
@@ -270,10 +270,7 @@ def preview(ctx: Ctx):
     }
     if cmd.query == "none":
         return ctx.json(200, out)
-    try:
-        count, sample, rc = beetsops.count_matches(ctx.cfg, _docker(ctx), qtoks, album)
-    except DockerError as exc:
-        return ctx.error(502, str(exc))
+    count, sample, rc = beetsops.count_matches(ctx.cfg, _docker(ctx), qtoks, album)
     out["count"] = count
     out["sample"] = sample
     out["exit_code"] = rc
@@ -307,10 +304,7 @@ def run(ctx: Ctx):
             confirm_count=ctx.bi("confirm_count", -1),
         )
     if ctx.bb("quick") and cmd.quick:
-        try:
-            res = _quick(ctx, argv)
-        except DockerError as exc:
-            return ctx.error(502, str(exc))
+        res = _quick(ctx, argv)
         return ctx.json(200, {"quick": True, "argv": argv, **res})
     mode = "apply" if apply else ("dry-run" if cmd.cls == "mutate" else "run")
     title = f"beet {shlex.join(argv)}"

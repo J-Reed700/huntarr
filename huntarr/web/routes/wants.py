@@ -316,13 +316,8 @@ def grab(ctx: Ctx):
         or not all(isinstance(f, dict) and f.get("filename") for f in files)
     ):
         return ctx.error(400, f"id, username, and 1-{_MAX_ENQUEUE_FILES} files required")
-    from huntarr.slskd_client import SlskdError
-
-    try:
-        with common.state(cfg) as st:
-            hunting.grab_on_demand(cfg, st, want_id, username, dir_, files)
-    except SlskdError as exc:
-        return ctx.error(502, f"slskd: {exc}")
+    with common.state(cfg) as st:
+        hunting.grab_on_demand(cfg, st, want_id, username, dir_, files)
     log.info("manual grab via ui: want %d from %s", want_id, username)
     return ctx.json(200, {"grabbed": True})
 

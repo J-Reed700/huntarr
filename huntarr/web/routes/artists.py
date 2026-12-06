@@ -56,8 +56,6 @@ def follow_by_name(ctx: Ctx):
         return ctx.error(400, "name required")
     try:
         hits = mb.search("artist", name, cfg=ctx.cfg)
-    except mb.MBUnavailable:
-        return ctx.json(503, {"error": "MusicBrainz is busy", "retry": True})
     except (requests.RequestException, ValueError) as exc:
         return ctx.error(502, f"musicbrainz: {exc}")
     if not hits:

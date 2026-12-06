@@ -9,7 +9,6 @@ from huntarr.jobs import huntarr_argv
 from huntarr.web import common
 from huntarr.web.context import Ctx
 from huntarr.web.router import get, post
-from huntarr.ytmusic_errors import YtMusicError
 
 log = common.log
 _PLAYLIST_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,80}$")
@@ -52,11 +51,7 @@ def ytmusic_disconnect(ctx: Ctx):
 
 @post("/api/ytmusic/test")
 def ytmusic_test(ctx: Ctx):
-    try:
-        res = ytmusic_account.probe_account(ctx.cfg)
-    except YtMusicError as exc:
-        return ctx.error(502, str(exc))
-    return ctx.json(200, res)
+    return ctx.json(200, ytmusic_account.probe_account(ctx.cfg))
 
 
 @post("/api/ytmusic/search")
@@ -79,17 +74,14 @@ def ytmusic_search(ctx: Ctx):
         tracks = tracks or want.track_count or None
     if not artist or not album:
         return ctx.error(400, "artist and album (or want id) required")
-    try:
-        cands = yt_search.search_albums(
-            ctx.cfg,
-            artist,
-            album,
-            year=year,
-            expected_tracks=tracks,
-            limit=8,
-        )
-    except YtMusicError as exc:
-        return ctx.error(502, str(exc))
+    cands = yt_search.search_albums(
+        ctx.cfg,
+        artist,
+        album,
+        year=year,
+        expected_tracks=tracks,
+        limit=8,
+    )
     return ctx.json(
         200,
         {

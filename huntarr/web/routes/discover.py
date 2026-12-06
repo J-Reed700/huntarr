@@ -42,9 +42,6 @@ def search(ctx: Ctx):
         if kind != "artist":
             page["results"] = common.annotate_owned(ctx.cfg, page["results"])
         return ctx.json(200, page)
-    except mb.MBUnavailable as exc:
-        log.info("mb search deferred: %s", exc)
-        return ctx.json(503, {"error": "MusicBrainz is busy", "retry": True})
     except (requests.RequestException, ValueError) as exc:
         return ctx.error(502, f"musicbrainz: {exc}")
 
@@ -64,8 +61,6 @@ def artist_albums(ctx: Ctx):
         for a in albums:
             a["want"] = wm.get(domain.request_key(a["rgid"]))
         return ctx.json(200, {"albums": albums})
-    except mb.MBUnavailable:
-        return ctx.json(503, {"error": "MusicBrainz is busy", "retry": True})
     except (requests.RequestException, ValueError) as exc:
         return ctx.error(502, f"musicbrainz: {exc}")
 
@@ -126,16 +121,13 @@ def slskd_search(ctx: Ctx):
         return ctx.error(400, "query too short")
     if not cfg.slskd_configured:
         return ctx.error(400, "slskd not configured")
-    from huntarr.slskd_client import SlskdClient, SlskdError, candidate_to_dict, rank_candidates
+    from huntarr.slskd_client import SlskdClient, candidate_to_dict, rank_candidates
 
     with common.state(cfg) as st:
         banned = st.banned_peers()
         rep = st.peer_reputation()
-    try:
-        with SlskdClient(cfg.slskd_url, cfg.slskd_api_key, cfg=cfg) as slskd:
-            responses = slskd.search(q, min(cfg.search_timeout, 30))
-    except SlskdError as exc:
-        return ctx.error(502, f"slskd: {exc}")
+    with SlskdClient(cfg.slskd_url, cfg.slskd_api_key, cfg=cfg) as slskd:
+        responses = slskd.search(q, min(cfg.search_timeout, 30))
     ranked = rank_candidates(
         responses,
         None,
@@ -167,7 +159,7 @@ def slskd_download(ctx: Ctx):
         or not all(isinstance(f, dict) and f.get("filename") for f in files)
     ):
         return ctx.error(400, f"username + 1-{_MAX_ENQUEUE_FILES} files required")
-    from huntarr.slskd_client import SlskdClient, SlskdError
+    from huntarr.slskd_client import SlskdClient
 
     def enqueue() -> None:
         with SlskdClient(cfg.slskd_url, cfg.slskd_api_key, cfg=cfg) as slskd:
@@ -185,14 +177,11 @@ def slskd_download(ctx: Ctx):
                 return ctx.error(409, f"already grabbed from {w.grabbed_username} — Retry to release it first")
             if w is not None and not st.claim_grab(w.id, username, dir_, from_statuses=(w.status,)):
                 return ctx.error(409, "want changed meanwhile — reload and try again")
-        try:
-            if w is None:  # a blocked artist: downloaded as asked, but not tracked
+        if w is None:  # a blocked artist: downloaded as asked, but not tracked
+            enqueue()
+        else:
+            with st.claim_held(w.id, username, dir_, to_status=w.status):
                 enqueue()
-            else:
-                with st.claim_held(w.id, username, dir_, to_status=w.status):
-                    enqueue()
-        except SlskdError as exc:
-            return ctx.error(502, f"slskd: {exc}")
         if w is not None:
             st.record_grab(w.id, username, dir_)
         try:

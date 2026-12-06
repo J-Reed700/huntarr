@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import mimetypes
 from collections.abc import Callable
 from pathlib import Path
@@ -11,9 +12,15 @@ from urllib.parse import quote
 from huntarr.audit import RefusalTally, record_row
 from huntarr.auth import Auth, Principal
 from huntarr.config import HuntarrConfig
+from huntarr.dockerctl import DockerError
 from huntarr.envparse import FALSE_WORDS, TRUE_WORDS
+from huntarr.mb import MBUnavailable
 from huntarr.refusal import Refusal, Refused
+from huntarr.slskd_client import SlskdError
 from huntarr.throttle import Throttle
+from huntarr.ytmusic_errors import YtMusicError
+
+log = logging.getLogger("huntarr.webui")
 
 # The one place a service refusal's kind becomes an HTTP status.
 _REFUSAL_STATUS = {
@@ -305,11 +312,31 @@ class Ctx:
         return Response(200, body, ctype, {"Cache-Control": cache})
 
 
+def _musicbrainz_busy(exc: Exception) -> Response:
+    log.info("musicbrainz deferred: %s", exc)
+    return Ctx.json(503, {"error": "MusicBrainz is busy", "retry": True})
+
+
+# The one place an upstream client's failure becomes an HTTP response, for a route
+# that cannot go on without the client and so lets its error escape.
+_UPSTREAM_FAILURE: dict[type[Exception], Callable[[Exception], Response]] = {
+    MBUnavailable: _musicbrainz_busy,
+    SlskdError: lambda exc: Ctx.error(502, f"slskd: {exc}"),
+    YtMusicError: lambda exc: Ctx.error(502, str(exc)),
+    DockerError: lambda exc: Ctx.error(502, str(exc)),
+}
+_UPSTREAM_ERRORS = tuple(_UPSTREAM_FAILURE)
+
+
 def answer(route: Callable[[Ctx], Response], ctx: Ctx) -> Response:
     """What *route* answers *ctx*. A service refusal it lets escape (routes
     leave them to this) is answered with its kind's status, its message as
-    the error and its detail beside it."""
+    the error and its detail beside it; an upstream client's failure, with
+    that client's status and message (``_UPSTREAM_FAILURE``)."""
     try:
         return route(ctx)
     except Refused as exc:
         return Ctx.json(refusal_status(exc.kind), {"error": str(exc), **exc.detail})
+    except _UPSTREAM_ERRORS as exc:
+        kind = next(k for k in _UPSTREAM_FAILURE if isinstance(exc, k))
+        return _UPSTREAM_FAILURE[kind](exc)
