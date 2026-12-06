@@ -31,10 +31,23 @@ _API_COLUMNS = f"{ORIGIN_LABEL_SQL} AS source, {ACTIVE_WANT_SQL} AS active"
 # A claim still held by the bound username/dir, and the fields that end one.
 _CLAIMED_BY = "status='grabbed' AND grabbed_username IS ? AND grabbed_dir IS ?"
 _UNCLAIM = "grabbed_ts=NULL, grabbed_username=NULL, grabbed_dir=NULL"
+# What a hunt spends on a want; forgetting it hunts the want afresh.
+_HUNT_COUNTERS = ("attempts", "search_misses", "window_misses")
+_EXHAUSTED = "status='exhausted'"
+_NOT_WANTED = "status != 'wanted'"
 _ID_BY_KEY = (
     "SELECT id FROM wants WHERE spotify_album_id = ?"
     " UNION ALL SELECT want_id FROM want_aliases WHERE key = ? LIMIT 1"
 )
+
+
+def _hunt_afresh(when: str = "") -> str:
+    """SET terms forgetting a want's spent hunt (``_HUNT_COUNTERS``), only where ``when``
+    holds if given: the one reset for a re-request, a Retry, a reopened drop window and
+    an on-demand grab."""
+    if not when:
+        return ", ".join(f"{col}=0" for col in _HUNT_COUNTERS)
+    return ", ".join(f"{col}=CASE WHEN {when} THEN 0 ELSE {col} END" for col in _HUNT_COUNTERS)
 
 
 def _check_status(status: str) -> str:
@@ -198,8 +211,7 @@ class WantsRepo:
                 )
             if resurrect:
                 self._db.execute(
-                    "UPDATE wants SET status='wanted', attempts=0,"
-                    " search_misses=0, window_misses=0, next_attempt_ts=0,"
+                    f"UPDATE wants SET status='wanted', {_hunt_afresh()}, next_attempt_ts=0,"
                     f" {_UNCLAIM}, drop_window_until=0, note='re-requested', updated_ts=?"
                     " WHERE id=? AND status IN ('skipped','exhausted')",
                     (now, want_id),
@@ -378,11 +390,9 @@ class WantsRepo:
         album is hunted afresh."""
         self._db.execute(
             "UPDATE wants SET drop_window_until=?, next_attempt_ts=0,"
-            " attempts=CASE WHEN status='exhausted' THEN 0 ELSE attempts END,"
-            " search_misses=CASE WHEN status='exhausted' THEN 0 ELSE search_misses END,"
-            " window_misses=CASE WHEN status='exhausted' THEN 0 ELSE window_misses END,"
-            " note=CASE WHEN status='exhausted' THEN '' ELSE note END,"
-            " status=CASE WHEN status='exhausted' THEN 'wanted' ELSE status END"
+            f" {_hunt_afresh(_EXHAUSTED)},"
+            f" note=CASE WHEN {_EXHAUSTED} THEN '' ELSE note END,"
+            f" status=CASE WHEN {_EXHAUSTED} THEN 'wanted' ELSE status END"
             " WHERE id=?",
             (int(time.time()) + seconds, want_id),
         )
@@ -425,7 +435,9 @@ class WantsRepo:
     ) -> bool:
         """Reserve the want for a grab from ``username``/``dir_`` before it is sent:
         compare-and-set ``from_statuses`` → grabbed. False means the want changed
-        (dropped, retried, grabbed elsewhere) and the grab must not be sent."""
+        (dropped, retried, grabbed elsewhere) and the grab must not be sent. A claim from
+        any status but wanted (an on-demand grab of a dropped, exhausted or finished
+        want) is a re-request: the want is hunted afresh."""
         where, expected = _status_in(from_statuses)
         return self._claim(want_id, username, dir_, where, expected)
 
@@ -440,7 +452,9 @@ class WantsRepo:
         now = int(time.time())
         cur = self._db.execute(
             "UPDATE wants SET status='grabbed',"
-            " grabbed_ts=?, grabbed_username=?, grabbed_dir=?, updated_ts=?"
+            " grabbed_ts=?, grabbed_username=?, grabbed_dir=?, updated_ts=?,"
+            f" {_hunt_afresh(_NOT_WANTED)},"
+            f" note=CASE WHEN {_NOT_WANTED} THEN 're-requested' ELSE note END"
             f" WHERE id=? AND {where}",
             (now, username, dir_, now, want_id, *expected),
         )
@@ -592,9 +606,7 @@ class WantsRepo:
         with self._db.transaction():
             cur = self._db.execute(
                 "UPDATE wants SET status='wanted', next_attempt_ts=0,"
-                " attempts=CASE WHEN status='exhausted' THEN 0 ELSE attempts END,"
-                " search_misses=CASE WHEN status='exhausted' THEN 0 ELSE search_misses END,"
-                " window_misses=CASE WHEN status='exhausted' THEN 0 ELSE window_misses END,"
+                f" {_hunt_afresh(_EXHAUSTED)},"
                 f" {_UNCLAIM}, parked_prev_status='', note='retry forced via ui', updated_ts=?"
                 " WHERE id=? AND status IN ('wanted','grabbed','exhausted','skipped')",
                 (int(time.time()), want_id),
