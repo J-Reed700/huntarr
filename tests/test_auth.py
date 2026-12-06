@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest import mock
 
 from huntarr import throttle
-from huntarr.audit import AuditLog, summarize_body
+from huntarr.audit import AuditLog, RefusalTally, summarize_body
 from huntarr.auth import Auth, AuthError
 from huntarr.db import open_huntarr_db, reset_schema_cache
 from huntarr.web.cookies import clear_cookie, session_cookie
@@ -104,7 +104,7 @@ class AuthTests(unittest.TestCase):
         conn.commit()
         with self.assertLogs("huntarr.audit", level="ERROR"):
             try:
-                AuditLog(conn).record(None, "auth.login", "alice", "", "127.0.0.1")
+                AuditLog(conn, RefusalTally()).record(None, "auth.login", "alice", "", "127.0.0.1")
             except sqlite3.Error as exc:
                 self.fail(f"SEC-9: audit write failure raised to the caller: {exc!r}")
         self.assertFalse(conn.in_transaction)

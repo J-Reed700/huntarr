@@ -139,7 +139,7 @@ class WebSecurityTests(unittest.TestCase):
             },
         )
         self.assertEqual(status, 401)
-        with audit.open_audit_log(self.cfg.state_db) as trail:
+        with audit.open_audit_log(self.cfg.state_db, audit.RefusalTally()) as trail:
             row = trail.rows(action="auth.login", limit=1)["rows"][0]
             self.assertEqual(row["ip"], "203.0.113.55")
 

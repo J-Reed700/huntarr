@@ -56,7 +56,7 @@ class Actor(Protocol):
 # --------------------------------------------------------------------------
 
 
-class _RefusalTally:
+class RefusalTally:
     """Counts, by who and why, refusals that cost the sender nothing to
     repeat. A signed-in user's (refused for their role, or a cross-origin
     POST) are counted under their name and role, by "<method> <path>
@@ -68,19 +68,15 @@ class _RefusalTally:
     A row each would let a flood push the real trail out of the audit table,
     so they are counted here and written as one summary row per user per
     window (``AuditLog.note_refusal``), and what is left at shutdown the same
-    way (``write_refusal_tally``). Process-wide, because each request opens
-    its own AuditLog, so no instance could own it.
+    way (``write_refusal_tally``). The UI server owns one and hands it to
+    every AuditLog it opens.
     """
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self.clear()
-
-    def clear(self) -> None:
-        with self._lock:
-            self._opened: float | None = None  # monotonic start of the open window
-            self._since = 0  # its wall-clock start, for the summary rows
-            self._counts: dict[tuple[str, str], dict[str, int]] = {}  # (user, role) → reason → n
+        self._opened: float | None = None  # monotonic start of the open window
+        self._since = 0  # its wall-clock start, for the summary rows
+        self._counts: dict[tuple[str, str], dict[str, int]] = {}  # (user, role) → reason → n
 
     def add(self, reason: str, now: float, user: Actor | None = None) -> None:
         with self._lock:
@@ -116,8 +112,6 @@ def _summary(counts: dict[str, int]) -> str:
     return f"…+{len(entries)} not shown"
 
 
-_refusals = _RefusalTally()
-
 
 # --------------------------------------------------------------------------
 # the trail
@@ -125,10 +119,12 @@ _refusals = _RefusalTally()
 
 
 class AuditLog:
-    """The audit table on an open huntarr DB connection (owned by the caller)."""
+    """The audit table on an open huntarr DB connection (owned by the caller),
+    and the refusal tally whose closed windows it writes."""
 
-    def __init__(self, conn: sqlite3.Connection):
+    def __init__(self, conn: sqlite3.Connection, refusals: RefusalTally):
         self._conn = conn
+        self._refusals = refusals
 
     def record(
         self,
@@ -146,11 +142,11 @@ class AuditLog:
         self._append(int(time.time()), username, role, action, target, detail, ip, ok)
 
     def note_refusal(self, reason: str, user: Actor | None = None) -> None:
-        """Count a refusal that gets no row of its own (see ``_RefusalTally``),
+        """Count a refusal that gets no row of its own (see ``RefusalTally``),
         under *user* if signed in."""
         now = time.monotonic()
         self._flush_refusals(now)
-        _refusals.add(reason, now, user)
+        self._refusals.add(reason, now, user)
 
     def write_refusals(self, since: int, rows: list[tuple[str, str, str]]) -> None:
         """A refusal window's ``audit.refusals`` rows, one per user and one by
@@ -162,7 +158,7 @@ class AuditLog:
 
     def _flush_refusals(self, now: float) -> None:
         """Write a refusal window that has run its course by *now*."""
-        closed = _refusals.take_closed(now)
+        closed = self._refusals.take_closed(now)
         if closed:
             self.write_refusals(*closed)
 
@@ -255,29 +251,31 @@ class AuditLog:
 
 
 @contextmanager
-def open_audit_log(db_path: Path, *, timeout: float = 15.0) -> Iterator[AuditLog]:
+def open_audit_log(
+    db_path: Path, refusals: RefusalTally, *, timeout: float = 15.0
+) -> Iterator[AuditLog]:
     """The audit trail of the huntarr DB at *db_path*, on a connection of its
     own that is closed on exit; *timeout* is how long a locked store is
     waited on."""
     conn = open_huntarr_db(db_path, timeout=timeout)
     try:
-        yield AuditLog(conn)
+        yield AuditLog(conn, refusals)
     finally:
         conn.close()
 
 
-def write_refusal_tally(db_path: Path) -> None:
-    """Write the refusals counted so far as their summary row, whether or not
+def write_refusal_tally(db_path: Path, refusals: RefusalTally) -> None:
+    """Write the refusals counted in *refusals* so far as their summary row, whether or not
     their window has run its course: at server shutdown, so they are not lost
     with the process (one a handler still running counts after this is).
     The store is opened only when there is something to write, and a locked
     one is waited on for _SHUTDOWN_WAIT_S only, so the stop is not killed
     mid-write; a failure is logged with the counts."""
-    pending = _refusals.take_closed(math.inf)  # by then every window has closed
+    pending = refusals.take_closed(math.inf)  # by then every window has closed
     if pending is None:
         return
     try:
-        with open_audit_log(db_path, timeout=_SHUTDOWN_WAIT_S) as trail:
+        with open_audit_log(db_path, refusals, timeout=_SHUTDOWN_WAIT_S) as trail:
             trail.write_refusals(*pending)
     except (sqlite3.Error, OSError):
         log.exception(
@@ -347,6 +345,7 @@ def target_of(body: dict) -> str:
 __all__ = [
     "Actor",
     "AuditLog",
+    "RefusalTally",
     "open_audit_log",
     "summarize_body",
     "target_of",

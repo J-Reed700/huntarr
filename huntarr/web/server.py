@@ -38,7 +38,7 @@ from typing import Any
 from urllib.parse import ParseResult, parse_qs, urlparse
 
 from huntarr import auth as authmod, db, domain, netaddr, throttle
-from huntarr.audit import open_audit_log, summarize_body, target_of, write_refusal_tally
+from huntarr.audit import RefusalTally, open_audit_log, summarize_body, target_of, write_refusal_tally
 from huntarr.auth import Auth, Perm, Principal
 from huntarr.config import HuntarrConfig
 from huntarr.web import cookies, framing, router
@@ -291,9 +291,8 @@ class _Handler(BaseHTTPRequestHandler):
                 return user, Ctx.error(403, "password change required", must_change_pw=True)
         return user, None
 
-    @staticmethod
-    def _note_refusal(cfg: HuntarrConfig, reason: str, user: Principal | None = None) -> None:
-        with open_audit_log(cfg.state_db) as trail:
+    def _note_refusal(self, cfg: HuntarrConfig, reason: str, user: Principal | None = None) -> None:
+        with open_audit_log(cfg.state_db, self.server.refusals) as trail:
             trail.note_refusal(reason, user)
 
     # ---- plumbing ----------------------------------------------------------
@@ -575,6 +574,7 @@ class _Server(ThreadingHTTPServer):
     ):
         self.config = config  # every request's configuration, read afresh
         self._state_db = state_db  # for the refusal tally left at shutdown
+        self.refusals = RefusalTally()  # refusals counted, not written a row each
         self.connections = Admission(_MAX_CONNECTIONS, _MAX_CONNECTIONS_PER_IP)
         self.requests = Admission(None, _MAX_REQUESTS_PER_CLIENT)
         self.inflight = Admission(_MAX_INFLIGHT, None)
@@ -631,7 +631,7 @@ class _Server(ThreadingHTTPServer):
 
     def server_close(self) -> None:
         super().server_close()
-        write_refusal_tally(self._state_db)
+        write_refusal_tally(self._state_db, self.refusals)
 
     def handle_error(self, request, client_address) -> None:
         """A connection's unhandled error: a peer that reset or vanished

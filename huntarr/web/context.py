@@ -148,7 +148,7 @@ class Ctx:
         return Auth(self.cfg.state_db, session_lifetime=self.cfg.session_lifetime)
 
     def audit(self) -> AbstractContextManager[AuditLog]:
-        return open_audit_log(self.cfg.state_db)
+        return open_audit_log(self.cfg.state_db, self.handler.server.refusals)
 
     # ---- output -------------------------------------------------------------
 

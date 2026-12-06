@@ -22,7 +22,7 @@ import time
 from datetime import datetime
 
 from huntarr import blocklist, config, domain, pipeline, spotify, storage
-from huntarr.audit import open_audit_log
+from huntarr.audit import RefusalTally, open_audit_log
 from huntarr.auth import ROLES, Auth, AuthError
 from huntarr.config import HuntarrConfig
 from huntarr.http_client import RedactingLogFilter
@@ -307,7 +307,7 @@ def cmd_user(cfg: HuntarrConfig, args: argparse.Namespace) -> int:
     name = getattr(args, "username", "") or ""
     with (
         Auth(cfg.state_db, session_lifetime=cfg.session_lifetime) as a,
-        open_audit_log(cfg.state_db) as trail,
+        open_audit_log(cfg.state_db, RefusalTally()) as trail,  # the CLI counts no refusals
     ):
         try:
             if sub == "list":
