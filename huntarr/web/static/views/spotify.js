@@ -1,4 +1,4 @@
-import { api, h, mount, fmt, toast, action, busy, sel, setQuery, navigate, link, refreshStatusSoon, setTopActions, modal, promptText, can, route, passToast } from "../app.js";
+import { api, h, mount, fmt, toast, action, busy, sel, setQuery, navigate, link, refreshStatusSoon, setTopActions, modal, promptText, can, route, passToast, isOpen } from "../app.js";
 import { openWant, wantBadge, openAlbum, createTabs, statCard, debouncedInput } from "./_shared.js";
 
 const syncChecks = (container, key, on) => {
@@ -97,18 +97,18 @@ export default {
         { label: "→ Navidrome playlist", cls: "", role: "operator", onClick: async (items) => { const name = await promptText({ title: "Navidrome playlist name", value: d.name + " (picks)" }); if (!name) return; const tracks = d.tracks.filter(t => items.some(i => i.key === albumKey(t))).map(t => ({ title: t.title, artist: t.artist })); const r = await api("/api/make_playlist", { name, tracks }); toast(`${r.matched}/${r.total} matched → “${r.name || name}”`, "ok"); } },
       ]);
       const paint = () => {
-        const rows = (mode === "tracks" ? d.tracks : d.albums).filter(x => filt === "all" || (filt === "owned" ? x.owned : filt === "missing" ? (!x.owned && !isOpen(x.want)) : filt === "wanted" ? isOpen(x.want) : filt === "partial" ? (!x.owned && x.have) : true));
+        const rows = (mode === "tracks" ? d.tracks : d.albums).filter(x => filt === "all" || (filt === "owned" ? x.owned : filt === "missing" ? (!x.owned && isOpen(x.want?.status) === false) : filt === "wanted" ? isOpen(x.want?.status) : filt === "partial" ? (!x.owned && x.have) : true));
         const table = h("table", { class: "table" }, h("thead", {}, h("tr", {}, op ? h("th", {}) : null, mode === "tracks" ? h("th", {}, "Track") : null, h("th", {}, "Album"), h("th", {}, "Artist"), h("th", { class: "num" }, mode === "tracks" ? "Time" : "In playlist"), h("th", {}, "Library"), h("th", {}))),
           h("tbody", {}, ...rows.map(x => {
             const key = mode === "tracks" ? albumKey(x) : (x.want_key || x.key);
             const item = { key, want_key: x.want_key || key, album_id: x.album_id, artist: x.artist, album: x.album, year: x.year, album_total: x.album_total };
             const chk = op ? h("span", { class: "check" + (sel.has(key) ? " on" : ""), dataset: { selKey: key }, onClick: (e) => { e.stopPropagation(); syncChecks(body, key, sel.toggle(key, item)); } }, "✓") : null;
-            return h("tr", { class: "click", onClick: () => { if (x.beets_album_id) openAlbum(x.beets_album_id); else if (isOpen(x.want)) openWant(x.want.id); } },
+            return h("tr", { class: "click", onClick: () => { if (x.beets_album_id) openAlbum(x.beets_album_id); else if (isOpen(x.want?.status)) openWant(x.want.id); } },
               op ? h("td", {}, chk) : null, mode === "tracks" ? h("td", { class: "b" }, x.title, x.liked ? h("span", { class: "acc", title: "liked" }, " ♥") : null) : null,
               h("td", {}, x.album, x.year ? h("span", { class: "muted xs" }, ` ${x.year}`) : null), h("td", { class: "muted" }, x.artist),
               h("td", { class: "num" }, mode === "tracks" ? fmt.mmss(x.duration_s) : `${x.tracks}/${x.album_total || "?"}`),
               h("td", {}, libBadge(x)),
-              h("td", {}, op ? h("div", { class: "actions" }, !x.owned && !isOpen(x.want) ? h("button", { class: "btn xs primary", onClick: action(null, async (e) => { e.stopPropagation(); const r = await api("/api/spotify/request", { items: [item], source: `playlist:${d.name}` }); passToast(r.added ? "Hunting the album" : "already owned / queued", r, r.added ? "ok" : "warn"); refreshStatusSoon(); reload(); }) }, x.have ? "Complete" : "Hunt album") : null) : null));
+              h("td", {}, op ? h("div", { class: "actions" }, !x.owned && isOpen(x.want?.status) === false ? h("button", { class: "btn xs primary", onClick: action(null, async (e) => { e.stopPropagation(); const r = await api("/api/spotify/request", { items: [item], source: `playlist:${d.name}` }); passToast(r.added ? "Hunting the album" : "already owned / queued", r, r.added ? "ok" : "warn"); refreshStatusSoon(); reload(); }) }, x.have ? "Complete" : "Hunt album") : null) : null));
           })));
         mount(body, rows.length ? h("div", { class: "table-wrap" }, table) : h("div", { class: "empty" }, "nothing matches"));
       };
@@ -118,9 +118,9 @@ export default {
           op ? h("button", { class: "btn sm", onClick: action(null, async () => { const r = await api("/api/spotify/sync", { scope: "playlist", id: pid }); toast(r.status, r.status === "started" ? "ok" : "warn"); }) }, "⟳ Refresh") : null),
         h("div", { class: "stats mb" },
           statCard("Tracks", fmt.num(s.tracks), `${s.owned} owned`, () => { filt = "all"; paint(); }), statCard("Albums", fmt.num(s.albums), `${s.albums_owned} owned`, () => { mode = "albums"; filt = "all"; paintSeg(); paint(); }),
-          statCard("Missing albums", fmt.num(s.albums - s.albums_owned - s.albums_wanted), "not owned, not queued", () => { mode = "albums"; filt = "missing"; paintSeg(); paint(); }, "warn"), statCard("Queued", fmt.num(s.albums_wanted), "wanted / downloading", () => { mode = "albums"; filt = "wanted"; paintSeg(); paint(); })),
+          statCard("Missing albums", fmt.num(s.albums - s.albums_owned - s.albums_wanted), "not owned, not queued", () => { mode = "albums"; filt = "missing"; paintSeg(); paint(); }, "warn"), statCard("Queued", fmt.num(s.albums_wanted), "in the queue", () => { mode = "albums"; filt = "wanted"; paintSeg(); paint(); })),
         h("div", { class: "filterbar" }, segEl(), h("div", { class: "chips" }, ...[["all", "All"], ["missing", "Missing"], ["partial", "Partial"], ["wanted", "Queued"], ["owned", "Owned"]].map(([k, l]) => h("span", { class: "chip" + (filt === k ? " active" : ""), onClick: (e) => { filt = k; [...e.currentTarget.parentNode.children].forEach(c => c.classList.remove("active")); e.currentTarget.classList.add("active"); paint(); } }, l))),
-          op ? h("button", { class: "btn sm ml-auto", onClick: () => { for (const a of d.albums) if (!a.owned && !isOpen(a.want)) { const k = a.want_key || a.key; sel.set(k, { key: k, want_key: a.want_key || k, album_id: a.album_id, artist: a.artist, album: a.album, year: a.year, album_total: a.album_total }, true); } paint(); toast(`${sel.values().length} albums selected`); } }, "Select all missing") : null),
+          op ? h("button", { class: "btn sm ml-auto", onClick: () => { for (const a of d.albums) if (!a.owned && isOpen(a.want?.status) === false) { const k = a.want_key || a.key; sel.set(k, { key: k, want_key: a.want_key || k, album_id: a.album_id, artist: a.artist, album: a.album, year: a.year, album_total: a.album_total }, true); } paint(); toast(`${sel.values().length} albums selected`); } }, "Select all missing") : null),
         body);
       function segEl() { segHost = h("div", { class: "seg sm" }); paintSeg(); return segHost; }
       function paintSeg() { mount(segHost, ...[["tracks", "Tracks"], ["albums", "Albums"]].map(([k, l]) => h("button", { class: mode === k ? "active" : "", onClick: () => { mode = k; paintSeg(); paint(); } }, l))); }
@@ -139,7 +139,7 @@ export default {
       mount(out, h("div", { class: "filterbar" }, input,
         h("select", { class: "select sm", onChange: (e) => { sort = e.target.value; load(); } }, ...[["name", "Album"], ["artist", "Artist"], ["year", "Year"], ["added", "Recently saved"]].map(([v, l]) => h("option", { value: v }, l))),
         h("div", { class: "chips" }, ...[["", "All"], ["missing", "Missing"], ["partial", "Partial"], ["wanted", "Queued"], ["owned", "Owned"]].map(([k, l]) => h("span", { class: "chip" + (filt === k ? " active" : ""), onClick: (e) => { filt = k; [...e.currentTarget.parentNode.children].forEach(c => c.classList.remove("active")); e.currentTarget.classList.add("active"); load(); } }, l))),
-        op ? h("button", { class: "btn sm ml-auto", onClick: () => { for (const a of rows) if (!a.owned && !isOpen(a.want)) sel.set(a.want_key || a.album_id, item(a), true); toast(`${sel.values().length} selected`); paint(); } }, "Select all missing on page") : null), list);
+        op ? h("button", { class: "btn sm ml-auto", onClick: () => { for (const a of rows) if (!a.owned && isOpen(a.want?.status) === false) sel.set(a.want_key || a.album_id, item(a), true); toast(`${sel.values().length} selected`); paint(); } }, "Select all missing on page") : null), list);
       const item = (a) => ({ want_key: a.want_key, album_id: a.album_id, artist: a.artist, album: a.name, year: a.year, album_total: a.total_tracks });
       async function load(more = false) {
         const myGen = ++loadGen;
@@ -153,8 +153,8 @@ export default {
       function paint() {
         mount(list, h("div", { class: "muted small mb" }, `${fmt.num(rows.length)} of ${fmt.num(total)}`), h("div", { class: "table-wrap" }, h("table", { class: "table" }, h("thead", {}, h("tr", {}, op ? h("th", {}) : null, h("th", {}, "Album"), h("th", {}, "Artist"), h("th", { class: "num" }, "Year"), h("th", { class: "num" }, "Tracks"), h("th", {}, "Library"), h("th", {}))),
           h("tbody", {}, ...rows.map(a => { const k = a.want_key || a.album_id; const chk = op ? h("span", { class: "check" + (sel.has(k) ? " on" : ""), onClick: (e) => { e.stopPropagation(); chk.classList.toggle("on", sel.toggle(k, item(a))); } }, "✓") : null;
-            return h("tr", { class: "click", onClick: () => { if (a.beets_album_id) openAlbum(a.beets_album_id); else if (isOpen(a.want)) openWant(a.want.id); } }, op ? h("td", {}, chk) : null, h("td", { class: "b" }, a.name), h("td", { class: "muted" }, a.artist), h("td", { class: "num" }, a.year || ""), h("td", { class: "num" }, a.total_tracks || ""), h("td", {}, libBadge(a)),
-              h("td", {}, op ? h("div", { class: "actions" }, !a.owned && !isOpen(a.want) ? h("button", { class: "btn xs primary", onClick: action(null, async (e) => { e.stopPropagation(); const r = await api("/api/spotify/request", { items: [item(a)], source: "saved_albums" }); passToast(r.added ? "Hunting" : "owned / queued", r, r.added ? "ok" : "warn"); refreshStatusSoon(); load(); }) }, a.have ? "Complete" : "Hunt") : null) : null)); })))),
+            return h("tr", { class: "click", onClick: () => { if (a.beets_album_id) openAlbum(a.beets_album_id); else if (isOpen(a.want?.status)) openWant(a.want.id); } }, op ? h("td", {}, chk) : null, h("td", { class: "b" }, a.name), h("td", { class: "muted" }, a.artist), h("td", { class: "num" }, a.year || ""), h("td", { class: "num" }, a.total_tracks || ""), h("td", {}, libBadge(a)),
+              h("td", {}, op ? h("div", { class: "actions" }, !a.owned && isOpen(a.want?.status) === false ? h("button", { class: "btn xs primary", onClick: action(null, async (e) => { e.stopPropagation(); const r = await api("/api/spotify/request", { items: [item(a)], source: "saved_albums" }); passToast(r.added ? "Hunting" : "owned / queued", r, r.added ? "ok" : "warn"); refreshStatusSoon(); load(); }) }, a.have ? "Complete" : "Hunt") : null) : null)); })))),
           rows.length < total ? h("button", { class: "btn mt", onClick: (e) => busy(e.currentTarget, load(true)) }, "Load more") : null);
       }
       await load();
@@ -184,8 +184,8 @@ export default {
         rows = more ? rows.concat(r.tracks) : r.tracks; total = r.total;
         mount(list, h("div", { class: "muted small mb" }, `${fmt.num(rows.length)} of ${fmt.num(total)}`), h("div", { class: "table-wrap" }, h("table", { class: "table" }, h("thead", {}, h("tr", {}, op ? h("th", {}) : null, h("th", {}, "Track"), h("th", {}, "Album"), h("th", {}, "Artist"), h("th", { class: "num" }, "Time"), h("th", {}, "Library"), h("th", {}))),
           h("tbody", {}, ...rows.map(t => { const k = key(t); const chk = op ? h("span", { class: "check" + (sel.has(k) ? " on" : ""), dataset: { selKey: k }, onClick: (e) => { e.stopPropagation(); syncChecks(list, k, sel.toggle(k, item(t))); } }, "✓") : null;
-            return h("tr", { class: "click", onClick: () => { if (t.beets_album_id) openAlbum(t.beets_album_id); else if (isOpen(t.want)) openWant(t.want.id); } }, op ? h("td", {}, chk) : null, h("td", { class: "b" }, t.title), h("td", {}, t.album), h("td", { class: "muted" }, t.artist), h("td", { class: "num" }, fmt.mmss(t.duration_s)), h("td", {}, libBadge(t)),
-              h("td", {}, op ? h("div", { class: "actions" }, !t.owned && !isOpen(t.want) ? h("button", { class: "btn xs primary", onClick: action(null, async (e) => { e.stopPropagation(); const r = await api("/api/spotify/request", { items: [item(t)], source: "liked" }); passToast(r.added ? "Hunting the album" : "owned / queued", r, r.added ? "ok" : "warn"); refreshStatusSoon(); load(); }) }, "Hunt album") : null) : null)); })))),
+            return h("tr", { class: "click", onClick: () => { if (t.beets_album_id) openAlbum(t.beets_album_id); else if (isOpen(t.want?.status)) openWant(t.want.id); } }, op ? h("td", {}, chk) : null, h("td", { class: "b" }, t.title), h("td", {}, t.album), h("td", { class: "muted" }, t.artist), h("td", { class: "num" }, fmt.mmss(t.duration_s)), h("td", {}, libBadge(t)),
+              h("td", {}, op ? h("div", { class: "actions" }, !t.owned && isOpen(t.want?.status) === false ? h("button", { class: "btn xs primary", onClick: action(null, async (e) => { e.stopPropagation(); const r = await api("/api/spotify/request", { items: [item(t)], source: "liked" }); passToast(r.added ? "Hunting the album" : "owned / queued", r, r.added ? "ok" : "warn"); refreshStatusSoon(); load(); }) }, "Hunt album") : null) : null)); })))),
           rows.length < total ? h("button", { class: "btn mt", onClick: (e) => busy(e.currentTarget, load(true)) }, "Load more") : null);
       }
       await load();
@@ -213,9 +213,8 @@ export default {
     tabCtl.go();
   },
 };
-const isOpen = (w) => w && ["wanted", "grabbed"].includes(w.status);
 function libBadge(x) {
-  if (isOpen(x.want)) return wantBadge(x.want);
+  if (isOpen(x.want?.status)) return wantBadge(x.want);
   if (x.owned) return h("span", { class: "badge ok" }, `owned${x.have ? " · " + x.have : ""}`);
   if (x.have) return h("span", { class: "badge warn" }, `${x.have}/${x.expected || "?"}`);
   if (x.want) return h("span", { class: "badge " + x.want.status }, x.want.status);

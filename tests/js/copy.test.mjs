@@ -38,3 +38,13 @@ test("R2-5: every route that can start a library-changing job is started through
     assert.deepEqual(direct(route), [], `R2-5: ${route} must be started through startLibraryJob`);
   }
 });
+
+test("X4: no view keeps its own list of which want statuses are open", () => {
+  // A list of open statuses, as an array literal, a comma-joined filter, a
+  // chain of status tests or a hand-made sum of status counts; the queue's
+  // chip list of every status runs on past them and does not match.
+  const OPEN_LIST = /\[\s*"wanted",\s*"grabbed"(,\s*"exhausted")?\s*\]|\[\s*"wanted",\s*"exhausted"\s*\]|"wanted,grabbed(,exhausted)?"|status === "(wanted|grabbed|exhausted)"\s*\|\||\.(wanted|grabbed|exhausted) \|\| 0\)\s*\+/;
+  const own = sources(STATIC).flatMap((f) => readFileSync(f, "utf8").split("\n")
+    .flatMap((line, i) => (OPEN_LIST.test(line) ? [`${f.slice(STATIC.length)}:${i + 1}`] : [])));
+  assert.deepEqual(own, [], "X4: which statuses are open is status.open_statuses, read through isOpen");
+});
