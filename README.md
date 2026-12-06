@@ -119,7 +119,7 @@ See [`.env.example`](.env.example) for the complete annotated list. Key variable
 | `HUNTARR_PREFER_LOSSLESS` | `1` | Prefer lossless candidates over lossy |
 | `HUNTARR_MIN_BITRATE` | `192` | Minimum kbps for lossy candidates (`0` disables) |
 
-> **Upgrade note (Spotify app credentials):** the pair saved in the Web UI now beats `SPOTIFY_CLIENT_ID` / `SPOTIFY_CLIENT_SECRET`; earlier versions let the env pair win. If you once saved a pair in the UI and later moved to the env pair, the stale saved pair is now used. The log says which pair is in use when both exist; clear the saved pair with `POST /api/spotify/creds/clear` (or delete `/state/spotify_app.json`) to hand back to the env pair.
+> **Upgrade note (Spotify app credentials):** the pair saved in the Web UI now beats `SPOTIFY_CLIENT_ID` / `SPOTIFY_CLIENT_SECRET`; earlier versions let the env pair win. If you once saved a pair in the UI and later moved to the env pair, the stale saved pair is now used. The log says which pair is in use when both exist; clear the saved pair with `POST /api/spotify/creds/clear` (or delete `/state/spotify_app.json`) to hand back to the env pair. Either way, the Spotify link you made with the env app keeps working; there is no need to link again.
 
 ### Web UI, Reverse Proxy & Beets Console
 | Variable | Default | Description |
