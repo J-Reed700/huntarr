@@ -4,6 +4,7 @@ Layer 4 — read-only mounts + bounded Docker exec into the beets container.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -111,10 +112,8 @@ def watcher_status(cfg: HuntarrConfig, docker: DockerClient, ttl: int = 15) -> d
                     "kind": kind, "msg": msg[:400],
                 })
         log_age = None
-        try:
+        with contextlib.suppress(OSError):
             log_age = int(time.time() - os.path.getmtime(watcher_log(cfg)))
-        except OSError:
-            pass
         return {
             "alive": alive, "exec_ok": exec_ok, "pids": detail,
             "last_log_ts": last_ts, "log_age_s": log_age,

@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import getpass
 import json
 import logging
@@ -57,13 +58,11 @@ class _PrivateFileHandler(logging.FileHandler):
             # sys.stderr is None in a process started without one; print()
             # would then write the warning to stdout.
             if os.fstat(fd).st_mode & 0o077 and sys.stderr is not None:
-                try:
+                with contextlib.suppress(ValueError, OSError):  # stderr closed, or a broken pipe
                     print(
                         f"warning: log file {self.baseFilename} stays open to other users: {exc}",
                         file=sys.stderr,
                     )
-                except (ValueError, OSError):  # stderr closed, or a broken pipe
-                    pass
 
 
 def _setup_logging(cfg: HuntarrConfig, verbose: bool) -> None:
@@ -85,7 +84,7 @@ def _setup_logging(cfg: HuntarrConfig, verbose: bool) -> None:
         h.setFormatter(fmt)
         h.addFilter(RedactingLogFilter())
         root.addHandler(h)
-    root._huntarr_configured = True
+    setattr(root, "_huntarr_configured", True)  # noqa: B010 - logging.Logger declares no such attribute
 
     cutoff = time.time() - cfg.log_keep_days * 86_400
     for pattern in ("huntarr_*.log", "hunter_*.log"):

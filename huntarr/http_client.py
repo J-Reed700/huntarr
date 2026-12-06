@@ -177,7 +177,7 @@ class RedactingLogFilter(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
         try:
             message = record.getMessage()
-        except Exception:
+        except Exception:  # noqa: BLE001 - a log filter must never raise
             return True  # a bad format: the handler reports it as it emits
         redacted = redact_text(message)
         if record.name.partition(".")[0] == "urllib3":

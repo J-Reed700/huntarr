@@ -28,8 +28,9 @@ class HuntarrCompatTests(unittest.TestCase):
             self.assertEqual(cfg.interval, 1200)
 
     def test_legacy_env_vars_work_in_http_client_blocklist_and_storage(self) -> None:
-        with tempfile.TemporaryDirectory() as td:
-            with mock.patch.dict(
+        with (
+            tempfile.TemporaryDirectory() as td,
+            mock.patch.dict(
                 os.environ,
                 {
                     "HUNTER_APP_NAME": "CustomApp",
@@ -38,11 +39,12 @@ class HuntarrCompatTests(unittest.TestCase):
                     "HUNTER_BEETS_AUTOMATION": str(Path(td) / "missing"),
                 },
                 clear=True,
-            ):
-                ua = http_client.default_user_agent(config.HuntarrConfig.from_env())
-                self.assertIn("CustomApp-huntarr/", ua)
-                self.assertIn("ops@example.com", ua)
-                self.assertEqual(blocklist.path(config.HuntarrConfig.from_env()), Path(td) / "artist_blocklist.txt")
+            ),
+        ):
+            ua = http_client.default_user_agent(config.HuntarrConfig.from_env())
+            self.assertIn("CustomApp-huntarr/", ua)
+            self.assertIn("ops@example.com", ua)
+            self.assertEqual(blocklist.path(config.HuntarrConfig.from_env()), Path(td) / "artist_blocklist.txt")
 
     def test_legacy_hunter_db_fallback_when_huntarr_db_absent(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -66,11 +68,14 @@ class HuntarrCompatTests(unittest.TestCase):
         for py in sorted(routes_dir.glob("*.py")):
             tree = ast.parse(py.read_text(encoding="utf-8"), filename=str(py))
             for node in ast.walk(tree):
-                if isinstance(node, ast.ImportFrom) and node.module == "huntarr.web.server":
-                    offenders.append(py.name)
+                if isinstance(node, ast.ImportFrom):
+                    imported = [node.module]
                 elif isinstance(node, ast.Import):
-                    if any(a.name == "huntarr.web.server" for a in node.names):
-                        offenders.append(py.name)
+                    imported = [a.name for a in node.names]
+                else:
+                    continue
+                if "huntarr.web.server" in imported:
+                    offenders.append(py.name)
         self.assertEqual(offenders, [], f"Routes must import from huntarr.web.context, not server: {offenders}")
 
 

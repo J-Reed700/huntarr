@@ -286,8 +286,7 @@ def _dec(v) -> str:
 
 def _enc_row(row: sqlite3.Row) -> dict:
     out = {}
-    for k in row.keys():
-        v = row[k]
+    for k, v in dict(row).items():
         if isinstance(v, (bytes, bytearray)):
             out[k] = {"__b64__": base64.b64encode(bytes(v)).decode("ascii")}
         else:
@@ -341,10 +340,8 @@ def _atomic_write_json(path: Path, data: dict) -> None:
             os.fsync(fh.fileno())
         os.replace(tmp, path)
     except BaseException:
-        try:
+        with contextlib.suppress(OSError):
             os.unlink(tmp)
-        except OSError:
-            pass
         raise
     _fsync_dir(path.parent)
 
@@ -357,7 +354,7 @@ class _Journal:
     once beets' row of an item or album is gone."""
 
     def __init__(self, path: Path) -> None:
-        self._fh = open(path, "a", encoding="utf-8")
+        self._fh = open(path, "a", encoding="utf-8")  # noqa: SIM115 - the journal holds it until close()
         _fsync_dir(path.parent)
         self.errors: list[str] = []
 
@@ -453,7 +450,7 @@ def _discover_db(explicit: str) -> Path:
         lib_path = beets_config["library"].as_filename()
         if lib_path and Path(lib_path).is_file():
             return Path(lib_path)
-    except Exception:
+    except Exception:  # noqa: BLE001 - beets absent or misconfigured: fall back to the known paths
         pass
     for cand in (
         explicit,
@@ -478,10 +475,10 @@ def _mount_fstype(target: Path) -> str:
                 if len(parts) < 3:
                     continue
                 mp = parts[1].replace("\\040", " ")
-                if resolved == mp or resolved.startswith(mp.rstrip("/") + "/"):
-                    if len(mp) >= len(best_mp):
-                        best_mp = mp
-                        best_fs = parts[2]
+                under = resolved == mp or resolved.startswith(mp.rstrip("/") + "/")
+                if under and len(mp) >= len(best_mp):
+                    best_mp = mp
+                    best_fs = parts[2]
         return best_fs
     except OSError:
         return ""

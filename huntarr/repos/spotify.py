@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import sqlite3
 import time
+from collections.abc import Mapping
+from typing import ClassVar
 
 from huntarr import domain
 from huntarr.repos.base import StateDB
@@ -17,7 +19,7 @@ _DEFAULT_MISS_RETRY_S = 259_200
 class SpotifyRepo:
     """Cohesive persistence layer for ``playlists``, ``sp_*``, and ``track_matches``."""
 
-    _SP_ALBUM_SORTS = {
+    _SP_ALBUM_SORTS: ClassVar[Mapping[str, str]] = {
         "artist": "artist COLLATE NOCASE, name COLLATE NOCASE",
         "name": "name COLLATE NOCASE",
         "newest": "year DESC, name COLLATE NOCASE",

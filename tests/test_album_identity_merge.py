@@ -123,7 +123,7 @@ class AlbumIdentityMergeTest(unittest.TestCase):
         for n, (name, sizes) in enumerate(cases.items()):
             with self.subTest(name):
                 keys = [f"sp-{n}-{tracks}" for tracks in sizes]
-                for key, tracks in zip(keys, sizes):
+                for key, tracks in zip(keys, sizes, strict=True):
                     self.st.wants.upsert_want(key, f"Artist {n}", "Lover", 2019, tracks, "playlist:Mix", cfg=CFG)
                 self._apart(*keys, f"R2-1: {name}: {sizes[0]} and {sizes[1]} tracks merged")
 

@@ -12,6 +12,7 @@ import textwrap
 import time
 import unittest
 from pathlib import Path
+from typing import ClassVar
 from unittest import mock
 
 from huntarr import http_client, mb
@@ -45,7 +46,7 @@ CHILD_REQUEST = textwrap.dedent(
 
 class _Resp:
     status_code = 200
-    headers: dict = {}
+    headers: ClassVar[dict] = {}
     text = ""
 
     @staticmethod

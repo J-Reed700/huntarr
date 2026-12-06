@@ -3,6 +3,7 @@ read-modify-write of the ``nd_playlists`` map, so the pass mirror and
 playlists created from the web UI never drop each other's entries."""
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import tempfile
@@ -76,10 +77,8 @@ class NavidromeOwnershipRaceTests(unittest.TestCase):
         real_save = playlist_sync._save_owned_playlists
 
         def save_after_rendezvous(state: HuntarrState, owned: dict[str, str]) -> None:
-            try:
+            with contextlib.suppress(threading.BrokenBarrierError):
                 barrier.wait()
-            except threading.BrokenBarrierError:
-                pass
             real_save(state, owned)
 
         results: list[dict] = []

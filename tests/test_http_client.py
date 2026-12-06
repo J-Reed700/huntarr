@@ -78,13 +78,13 @@ class HttpSessionTests(unittest.TestCase):
         resp_200.json.return_value = {"done": 1}
 
         sleeps: list[float] = []
-        with HttpSession(user_agent=_UA, min_interval=1.0, max_retries=1) as s:
-            with (
-                mock.patch.object(s._session, "request", side_effect=[resp_429, resp_200]),
-                mock.patch("huntarr.http_client.time.sleep", side_effect=sleeps.append),
-                mock.patch("huntarr.http_client.time.monotonic", side_effect=[10.0, 12.0, 12.0]),
-            ):
-                self.assertEqual(s.get_json("http://example.test/api"), {"done": 1})
+        with (
+            HttpSession(user_agent=_UA, min_interval=1.0, max_retries=1) as s,
+            mock.patch.object(s._session, "request", side_effect=[resp_429, resp_200]),
+            mock.patch("huntarr.http_client.time.sleep", side_effect=sleeps.append),
+            mock.patch("huntarr.http_client.time.monotonic", side_effect=[10.0, 12.0, 12.0]),
+        ):
+            self.assertEqual(s.get_json("http://example.test/api"), {"done": 1})
         self.assertEqual(sleeps, [2.0])
 
 

@@ -83,9 +83,8 @@ def _quarantine_index(cfg: HuntarrConfig) -> dict[str, str]:
                                     return out
                         except OSError:
                             pass
-                    if not nested:
-                        if not record(entry.name, f"{cat} ({stamp})"):
-                            return out
+                    if not nested and not record(entry.name, f"{cat} ({stamp})"):
+                        return out
         except OSError as exc:
             log.debug("quarantine walk failed for %s: %s", cat, exc)
     log.info("quarantine index: %d entries across %d category roots", len(out), len(roots))

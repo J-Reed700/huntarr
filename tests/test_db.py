@@ -109,7 +109,7 @@ class DbTests(unittest.TestCase):
                 c = open_huntarr_db(self.db_path)
                 c.execute("SELECT COUNT(*) FROM wants").fetchone()
                 c.close()
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - any error in a worker thread fails the test
                 errors.append(exc)
 
         threads = [threading.Thread(target=worker) for _ in range(8)]

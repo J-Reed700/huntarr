@@ -42,9 +42,9 @@ def enclosing_mount(path: str, mountinfo: str = MOUNTINFO) -> tuple[str, str] | 
         if len(fields) < 5 or not tail:
             continue
         mp = _unescape(fields[4])
-        if path == mp or path.startswith(mp.rstrip("/") + "/"):
-            if best is None or len(mp) >= len(best[0]):
-                best = (mp, tail[0])
+        under = path == mp or path.startswith(mp.rstrip("/") + "/")
+        if under and (best is None or len(mp) >= len(best[0])):
+            best = (mp, tail[0])
     return best
 
 

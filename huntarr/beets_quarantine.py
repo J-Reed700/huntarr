@@ -4,6 +4,7 @@ Layer 4 — shares ``beets_watcher.cache`` for TTL invalidation parity.
 """
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 from pathlib import Path
@@ -165,10 +166,8 @@ def quarantine_entry(
         files = domain.walk_confined(p)
         rt = p / "_reason.txt"
         if rt.is_file() and domain.resolve_under(p, rt) is not None:
-            try:
+            with contextlib.suppress(OSError):
                 reason_txt = rt.read_text(errors="replace")[:4000]
-            except OSError:
-                pass
     else:
         try:
             sz = p.stat().st_size

@@ -12,7 +12,7 @@ import struct
 import threading
 import time
 import unittest
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 from unittest import mock
 
 from huntarr.config import clear_config_cache
@@ -62,12 +62,10 @@ class _AdmissionCase(_LiveServer):
         """Status of a fresh GET; 0 if the server reset the connection."""
         xff = f"X-Forwarded-For: {client}\r\n" if client else ""
         with socket.create_connection(("127.0.0.1", self.port), timeout=3) as s:
-            try:
+            with suppress(OSError):  # refused at accept: the 503 may already be waiting
                 s.sendall(
                     f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n{xff}Connection: close\r\n\r\n".encode()
                 )
-            except OSError:
-                pass  # refused at accept: the 503 may already be waiting
             try:
                 head = s.recv(4096)
             except (ConnectionResetError, BrokenPipeError):
@@ -167,10 +165,8 @@ class ConnectionCapTests(_AdmissionCase):
             return ours
 
         def healthz(s: socket.socket) -> bytes:
-            try:
+            with suppress(OSError):  # refused at accept: the 503 is already waiting
                 s.sendall(b"GET /healthz HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
-            except OSError:
-                pass  # refused at accept: the 503 is already waiting
             try:
                 return s.recv(4096)[:12]
             except OSError:

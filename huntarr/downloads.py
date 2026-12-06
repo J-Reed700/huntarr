@@ -32,7 +32,7 @@ import time
 import uuid
 import zipfile
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from huntarr import domain, libquery
@@ -220,10 +220,8 @@ def get(cfg: HuntarrConfig, bid: str) -> dict | None:
 def _unlink_artifacts(cfg: HuntarrConfig, bid: str, suffixes: tuple[str, ...] = (".zip", ".zip.part", ".files.json")) -> None:
     base = _dir(cfg)
     for suffix in suffixes:
-        try:
+        with suppress(OSError):
             os.remove(base / f"{bid}{suffix}")
-        except OSError:
-            pass
 
 
 def _expired(bundle: dict, now: float) -> bool:
@@ -501,7 +499,7 @@ def _build(cfg: HuntarrConfig, bid: str) -> None:
                 src = fe["src"]
                 try:
                     st = os.stat(src)
-                    fin = open(src, "rb")
+                    fin = open(src, "rb")  # noqa: SIM115 - opened apart so a missing file is skipped, then closed by `with fin`
                 except OSError:
                     skipped_n += 1
                     continue

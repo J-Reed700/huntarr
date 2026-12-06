@@ -21,6 +21,7 @@ Hardened for internet exposure behind a reverse proxy:
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import logging
 import mimetypes
@@ -606,7 +607,7 @@ class _Server(ThreadingHTTPServer):
         peer = client_address[0]
         proxy = peer_is_trusted(peer, self.config())
         if not self.connections.admit(netaddr.client_key(peer), exempt=proxy):
-            try:
+            with contextlib.suppress(OSError):
                 request.sendall(
                     b"HTTP/1.1 503 Service Unavailable\r\n"
                     b"Content-Type: application/json\r\n"
@@ -614,8 +615,6 @@ class _Server(ThreadingHTTPServer):
                     b"Connection: close\r\n\r\n"
                     b'{"error":"server overloaded"}'
                 )
-            except OSError:
-                pass
             self.shutdown_request(request)
             return
         try:
