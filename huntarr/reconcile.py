@@ -419,7 +419,13 @@ def reconcile(
                     stats["exhausted"] += 1
                 continue
             dl = (dl_states or {}).get((want.grabbed_username or "", norm_dir(want.grabbed_dir or "")))
-            if want.status == "grabbed" and dl and dl.get("state") == "succeeded":
+            finished = (
+                dl is not None
+                and not dl.get("active")
+                and int(dl.get("succeeded") or 0) > 0
+                and not _is_fast_fail(dl, want.track_count, cfg.owned_coverage)
+            )
+            if want.status == "grabbed" and finished:
                 if state.set_status(
                     want.id,
                     "done",

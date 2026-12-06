@@ -27,7 +27,7 @@ class BrowseDownloadTest(unittest.TestCase):
         _create_beets_db(self.cfg.beets_db)
         self.lib = BeetsLibrary(self.cfg.beets_db)
         self.st = HuntarrState(self.cfg.state_db)
-        self.st.upsert_want(_KEY, "search label", "Some Folder", 0, 3, "browse")
+        self.st.upsert_want(_KEY, "search label", "Some Folder", 0, 0, "browse")
         want = self.st.want_by_key(_KEY)
         assert want is not None
         self.wid = want.id
@@ -49,6 +49,15 @@ class BrowseDownloadTest(unittest.TestCase):
     def test_finished_transfer_is_done(self) -> None:
         self._grab()
         self.assertEqual(self._reconcile(total=3, succeeded=3, errored=0, state="succeeded"), "done")
+
+    def test_mostly_finished_transfer_is_done(self) -> None:
+        self._grab()
+        status = self._reconcile(total=5, succeeded=4, errored=1, state="partial_error")
+        self.assertEqual(status, "done")
+
+    def test_unfinished_transfer_stays_grabbed(self) -> None:
+        self._grab()
+        self.assertEqual(self._reconcile(total=3, succeeded=1, errored=0, active=2, state="active"), "grabbed")
 
     def test_failed_transfer_is_not_hunted_again(self) -> None:
         self._grab()
