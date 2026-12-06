@@ -5,15 +5,25 @@ from __future__ import annotations
 import dataclasses
 import json
 import os
+import sqlite3
 import tempfile
 import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import config, hunting, reconcile, ytdlp, ytmusic_download, ytmusic_errors
+from huntarr import (
+    blocklist,
+    config,
+    hunting,
+    reconcile,
+    ytdlp,
+    ytmusic_download,
+    ytmusic_errors,
+)
 from huntarr.audit import RefusalTally
-from huntarr.db import reset_schema_cache
+from huntarr.db import is_busy, reset_schema_cache
+from huntarr.repos.peers import PeersRepo
 from huntarr.slskd_client import SlskdClient, SlskdError
 from huntarr.state import HuntarrState
 from huntarr.throttle import Throttle
@@ -152,6 +162,27 @@ class OnDemandGrabsTest(unittest.TestCase):
         self.assertEqual(code, 200)
         w = self.st.want_by_key("browse:p1:War")
         self.assertEqual((w.status, w.grabbed_username, w.grabbed_dir, w.attempts), ("grabbed", "p1", "U2/War", 1))
+
+    def test_browse_download_of_a_blocked_artist_sent_is_not_answered_retry(self) -> None:
+        """A browse download for a blocked artist is untracked, so nothing stops a retry
+        from enqueueing it again: a busy DB on the peer count after a send that succeeded
+        must not answer the retryable 503, and a retry must not re-send."""
+        blocklist.add_entries(["Blocked Band"], self.cfg)
+        self.addCleanup(blocklist.invalidate)
+        busy = sqlite3.OperationalError("database is locked")
+        busy.sqlite_errorcode = sqlite3.SQLITE_BUSY
+        body = {"username": "p1", "dir": "BB/LP", "label": "Blocked Band", "files": [{"filename": "BB/LP/01.flac"}]}
+        with (
+            mock.patch("huntarr.slskd_client.SlskdClient") as client,
+            mock.patch.object(PeersRepo, "record_peer_grab", side_effect=busy),
+        ):
+            try:
+                code, _ = self._post(discover_routes.slskd_download, body)
+            except sqlite3.OperationalError as exc:
+                code = 503 if is_busy(exc) else 500  # what the server answers
+        self.assertIsNone(self.st.want_by_key("browse:p1:LP"))
+        self.assertEqual(client.return_value.__enter__.return_value.enqueue.call_count, 1)
+        self.assertEqual(code, 200, "a sent download was answered with a retry that re-sends it")
 
     def test_manual_grab_of_a_grabbed_want_says_how_to_proceed(self) -> None:
         """DATA-8 (R1-E15): /api/grab refuses an already-grabbed want with what to do next."""
