@@ -16,6 +16,7 @@ from unittest import mock
 
 from huntarr import config, libops
 from huntarr.helpers import library_remove
+from tests.support.mountinfo import ROOT_ONLY_MOUNTINFO
 
 # beets' own flex-attribute tables carry UNIQUE(entity_id, key) ON CONFLICT REPLACE.
 _SCHEMA = """
@@ -133,6 +134,7 @@ class BeetsLibrary:
             "beets_automation_dir": self.root / "no-automation",
             "docker_sock": str(self.root / "no-docker.sock"),
             "storage_fstype": "",
+            "mountinfo": ROOT_ONLY_MOUNTINFO,
         }
         fields.update(overrides)
         return dataclasses.replace(base, **fields)
