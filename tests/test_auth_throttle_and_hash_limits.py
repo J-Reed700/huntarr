@@ -144,7 +144,7 @@ class ThrottleTests(_AuthCase):
 
     def test_ipv6_clients_are_throttled_per_64(self) -> None:
         """SEC-2: one host rotating through its IPv6 /64 is still one client."""
-        with mock.patch.object(auth_mod, "IP_LOCKOUT_AFTER", 3), Auth(self.db_path) as a:
+        with mock.patch.object(auth_mod, "IP_LOCKOUT_AFTER", 3, create=True), Auth(self.db_path) as a:
             for i in range(3):
                 self._codes(a.authenticate, f"ghost{i}", "wrong-pass", ip=f"2001:db8:1:2::{i + 1:x}")
             self.assertEqual(
@@ -181,16 +181,16 @@ class LoginRaceTests(_AuthCase):
 
     def _login_while(self, sql: str) -> tuple[int, int]:
         """Log in while *sql* commits on another connection mid-login."""
-        real_rehashed = auth_mod._rehashed
+        real_verify = auth_mod.verify_password
 
-        def meanwhile(stored: str, password: str) -> str | None:
+        def meanwhile(password: str, stored: str) -> bool:
             with closing(sqlite3.connect(self.db_path)) as other:
                 other.execute(sql)
                 other.commit()
-            return real_rehashed(stored, password)
+            return real_verify(password, stored)
 
         with (
-            mock.patch.object(auth_mod, "_rehashed", side_effect=meanwhile),
+            mock.patch.object(auth_mod, "verify_password", side_effect=meanwhile),
             Auth(self.db_path) as a,
         ):
             code = self._codes(a.authenticate, "alice", "correct-horse-99", ip="198.51.100.40")

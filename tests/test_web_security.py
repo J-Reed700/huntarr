@@ -16,7 +16,8 @@ from huntarr import auth as authmod
 from huntarr.auth import Auth
 from huntarr.config import HuntarrConfig, clear_config_cache
 from huntarr.db import reset_schema_cache
-from huntarr.web import common, router, server as server_mod
+from huntarr.web import common, router
+from huntarr.web.identity import RequestIdentity
 from huntarr.web.server import STATIC_DIR, Ctx, start_ui
 
 
@@ -527,11 +528,10 @@ class WebSecurityTests(unittest.TestCase):
         self.assertEqual(st_xfh, 200)
 
         # All-private X-Forwarded-For hops fall back to actual peer IP, not spoofed leftmost private hop
-        handler = object.__new__(server_mod._Handler)
-        handler.client_address = ("172.18.0.5", 12345)
-        handler.headers = http.client.HTTPMessage()
-        handler.headers["X-Forwarded-For"] = "10.99.99.99, 172.18.0.2"
-        self.assertEqual(handler._client_ip(self.cfg), "172.18.0.5")
+        headers = http.client.HTTPMessage()
+        headers["X-Forwarded-For"] = "10.99.99.99, 172.18.0.2"
+        who = RequestIdentity.resolve(headers, "172.18.0.5", tls=False, cfg=self.cfg)
+        self.assertEqual(who.client_ip, "172.18.0.5")
 
         # Nested secret redaction in audit body summary
         summary = authmod.summarize_body({"nested": {"api_token": "secret123", "ok": 1}})

@@ -178,7 +178,7 @@ class BodyAfterAuthTests(_WithUsers):
     def test_unparsable_target_cannot_smuggle_its_body(self) -> None:
         """SEC-BODY: a request that fails early still frames (and closes on) its body."""
         smuggled = b"GET /healthz HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
-        with mock.patch.object(server_mod, "_IDLE_TIMEOUT_S", 0.5):
+        with mock.patch.object(server_mod, "_IDLE_TIMEOUT_S", 0.5, create=True):
             got, closed = self._exchange(
                 b"POST http://[/a HTTP/1.1\r\nHost: 127.0.0.1\r\n"
                 b"Content-Type: application/json\r\n"
@@ -205,7 +205,7 @@ class BodyAfterAuthTests(_WithUsers):
         """SEC-BODY: a header line without a colon ends Python's header parse, so
         a later Content-Length is lost and the body would be read as a request."""
         smuggled = b"GET /api/second-request-from-body HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
-        with mock.patch.object(server_mod, "_IDLE_TIMEOUT_S", 0.5):
+        with mock.patch.object(server_mod, "_IDLE_TIMEOUT_S", 0.5, create=True):
             got, closed = self._exchange(
                 b"POST /api/apply HTTP/1.1\r\nHost: 127.0.0.1\r\nBroken header line\r\n"
                 b"Content-Type: application/json\r\n"
@@ -252,6 +252,8 @@ class BodyAfterAuthTests(_WithUsers):
                         "SEC-BODY: connection reset after the refusal (body not drained);"
                         f" received {got[:40]!r}"
                     )
+                except TimeoutError:
+                    self.fail(f"SEC-BODY: no complete refusal within 5 s; received {got[:40]!r}")
             self.assertTrue(got.startswith(b"HTTP/1.1 401"), got[:80])
 
     def test_continue_is_sent_only_when_the_body_is_wanted(self) -> None:
@@ -362,42 +364,37 @@ class AuditFailureTests(_WithUsers):
 
 class UiTokenThrottleTests(_WithUsers):
     def test_concurrent_wrong_tokens_cannot_exceed_the_threshold(self) -> None:
-        """SEC-2: a UI-token attempt is charged before the token is compared."""
+        """SEC-2: a UI-token attempt is checked and charged in one atomic step
+        (A-09: auth.verify_ui_token), so concurrent guesses cannot overshoot."""
         n = authmod.LOCKOUT_AFTER + 4
-        real_compare = server_mod.hmac.compare_digest
+        real_compare = authmod.hmac.compare_digest
         expected = self.cfg.ui_token.encode()
-        cond = threading.Condition()
-        state = {"compared": 0, "done": 0}
-        release = threading.Event()
+        lock = threading.Lock()
+        state = {"compared": 0}
         codes: list[int] = []
+        start = threading.Barrier(n)
 
-        def gated_compare(a, b):
+        def counted_compare(a, b):
             if b == expected:
-                with cond:
+                with lock:
                     state["compared"] += 1
-                    cond.notify_all()
-                release.wait(3)
             return real_compare(a, b)
 
         def guess() -> None:
+            start.wait(5)
             st, _h, _d = _http_req(
                 self.port, "GET", "/api/transfers", headers={"X-Huntarr-Token": "wrong-token-00"}
             )
-            with cond:
+            with lock:
                 codes.append(st)
-                state["done"] += 1
-                cond.notify_all()
 
-        with mock.patch.object(server_mod.hmac, "compare_digest", side_effect=gated_compare):
+        with mock.patch.object(authmod.hmac, "compare_digest", side_effect=counted_compare):
             threads = [threading.Thread(target=guess) for _ in range(n)]
             for t in threads:
                 t.start()
-            with cond:
-                cond.wait_for(lambda: state["compared"] + state["done"] >= n, timeout=5)
-                compared = state["compared"]
-            release.set()
             for t in threads:
-                t.join(5)
+                t.join(10)
+        compared = state["compared"]
         self.assertLessEqual(
             compared,
             authmod.LOCKOUT_AFTER,
@@ -513,56 +510,55 @@ def _header_message(headers: dict[str, str] | list[tuple[str, str]]) -> http.cli
 
 
 class TrustedProxyDefaultTests(_LiveServer):
-    def _handler(
-        self, peer: str, headers: dict[str, str] | list[tuple[str, str]]
-    ) -> server_mod._Handler:
-        handler = object.__new__(server_mod._Handler)
-        handler.client_address = (peer, 40000)
-        handler.headers = _header_message(headers)
-        return handler
+    def setUp(self) -> None:
+        super().setUp()
+        # Imported here, not at module level, so the rest of the file also
+        # runs against commits that predate web/identity.py.
+        from huntarr.web import identity
+
+        self.identity = identity
+
+    def _identity(self, peer: str, headers: dict[str, str] | list[tuple[str, str]]):
+        return self.identity.RequestIdentity.resolve(
+            _header_message(headers), peer, tls=False, cfg=self.cfg
+        )
 
     def test_default_config_does_not_trust_lan_peers(self) -> None:
         """SEC-2: by default only loopback may set X-Forwarded-For/-Proto/-Host."""
-        lan = self._handler(
-            "192.168.1.20",
-            {
-                "X-Forwarded-For": "203.0.113.9",
-                "X-Forwarded-Proto": "https",
-                "X-Forwarded-Host": "evil.example",
-                "Host": "huntarr.lan:8080",
-                "Origin": "https://evil.example",
-            },
-        )
-        self.assertEqual(
-            lan._client_ip(self.cfg), "192.168.1.20", "SEC-2: LAN peer can spoof its address"
-        )
-        self.assertFalse(lan._is_https(self.cfg), "SEC-2: LAN peer can forge X-Forwarded-Proto")
-        _peer, trusted = lan._peer_trusted(self.cfg)
-        self.assertFalse(lan._same_origin(is_https=True, trusted_peer=trusted))
+        headers = {
+            "X-Forwarded-For": "203.0.113.9",
+            "X-Forwarded-Proto": "https",
+            "X-Forwarded-Host": "evil.example",
+            "Host": "huntarr.lan:8080",
+            "Origin": "https://evil.example",
+        }
+        lan = self._identity("192.168.1.20", headers)
+        self.assertEqual(lan.client_ip, "192.168.1.20", "SEC-2: LAN peer can spoof its address")
+        self.assertFalse(lan.https, "SEC-2: LAN peer can forge X-Forwarded-Proto")
+        self.assertEqual(lan.host, "huntarr.lan:8080", "SEC-2: LAN peer can forge X-Forwarded-Host")
+        self.assertFalse(self.identity.same_origin(_header_message(headers), lan))
 
-        loop = self._handler("127.0.0.1", {"X-Forwarded-For": "203.0.113.9"})
-        self.assertEqual(loop._client_ip(self.cfg), "203.0.113.9")
+        loop = self._identity("127.0.0.1", {"X-Forwarded-For": "203.0.113.9"})
+        self.assertEqual(loop.client_ip, "203.0.113.9")
 
     def test_forwarded_for_spans_every_header_line(self) -> None:
         """SEC-2: a proxy that appends its own X-Forwarded-For line (HAProxy) is
         still read right-to-left, so the client's own line cannot pick its address."""
-        h = self._handler(
+        h = self._identity(
             "127.0.0.1",
             [("X-Forwarded-For", "203.0.113.9"), ("X-Forwarded-For", "198.51.100.50")],
         )
         self.assertEqual(
-            h._client_ip(self.cfg), "198.51.100.50", "SEC-2: client-written X-Forwarded-For line used"
+            h.client_ip, "198.51.100.50", "SEC-2: client-written X-Forwarded-For line used"
         )
 
     def test_unparsable_forwarded_hop_ends_the_walk(self) -> None:
         """SEC-2: an unparsable X-Forwarded-For hop cannot launder an address to its left."""
         for xff in ("203.0.113.9, unknown", "203.0.113.9, _hidden, 198.51.100.4"):
             with self.subTest(xff=xff):
-                h = self._handler("127.0.0.1", {"X-Forwarded-For": xff})
+                h = self._identity("127.0.0.1", {"X-Forwarded-For": xff})
                 expected = "198.51.100.4" if xff.endswith("198.51.100.4") else "127.0.0.1"
-                self.assertEqual(
-                    h._client_ip(self.cfg), expected, "SEC-2: walked past an unparsable hop"
-                )
+                self.assertEqual(h.client_ip, expected, "SEC-2: walked past an unparsable hop")
 
 
 class UntrustedForwarderHintTests(_LiveServer):

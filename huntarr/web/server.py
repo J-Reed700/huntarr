@@ -1,14 +1,18 @@
 """HTTP server + request context. stdlib only, threaded, bounded concurrency.
 
 Hardened for internet exposure behind a reverse proxy:
-  * Short idle/header timeout, per-request concurrency cap, total and per-IP
-    connection caps (idle sockets cannot starve service) + queue size 32
+  * Short idle/header timeout; request line, header lines and header block
+    bounded (414/431); total and per-peer connection caps (a trusted proxy
+    counts toward the total only), per-client request slots and a global cap
+    on handlers running at once (web/admission.py) + queue size 32
   * HTTP/1.1 keep-alive safety (close_connection on invalid/oversize body,
-    truncated stream, or a response sent with the body unread)
+    truncated stream, or a response sent with the body unread; web/framing.py)
   * Body read only after authentication + authorization (public routes aside)
   * Optional Host allowlist (HUNTARR_ALLOWED_HOSTS), checked before routing
   * Trusted-proxy-aware right-to-left X-Forwarded-For + HTTPS / HSTS
-  * Constant-time HUNTARR_UI_TOKEN with IP lockout and query-token log redaction
+    (web/identity.py, resolved once per request)
+  * Constant-time HUNTARR_UI_TOKEN with per-client lockout (and one for all
+    clients while the token is under 32 characters) and query-token log redaction
   * Strict CSRF validation (Sec-Fetch-Site, scheme+host Origin, JSON Content-Type,
     fail-closed on cookie POSTs missing origin headers, login/setup covered)
   * must_change_pw blocks ALL non-auth GET & POST routes
@@ -17,10 +21,6 @@ Hardened for internet exposure behind a reverse proxy:
 from __future__ import annotations
 
 import hashlib
-import hmac
-import io
-import ipaddress
-import json
 import logging
 import mimetypes
 import os
@@ -28,18 +28,21 @@ import re
 import socket
 import sqlite3
 import ssl
+import sys
 import threading
-import time
+from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, quote, urlparse
+from urllib.parse import ParseResult, parse_qs, urlparse
 
-from huntarr import auth as authmod, domain
-from huntarr.auth import Auth, Principal
+from huntarr import auth as authmod, domain, netaddr
+from huntarr.auth import Auth, Perm, Principal
 from huntarr.config import HuntarrConfig
-from huntarr.web import router
-from huntarr.web.context import Ctx, Response, _content_disposition, _json_default
+from huntarr.web import framing, router
+from huntarr.web.admission import Admission
+from huntarr.web.context import Ctx, Response
+from huntarr.web.identity import RequestIdentity, peer_is_trusted, same_origin
 
 log = logging.getLogger("huntarr.webui")
 
@@ -48,15 +51,17 @@ _ETAGS: dict[str, tuple[int, str]] = {}
 _ETAGS_LOCK = threading.Lock()
 
 _MAX_BODY_BYTES = 1_048_576
+_MAX_DRAIN_BYTES = 4 * 1_048_576  # refused input swallowed before closing; past it, reset
 _IDLE_TIMEOUT_S = 10.0          # whole request line + headers (incl. keep-alive idle)
 _SOCKET_TIMEOUT_S = 30.0        # whole body read; each response write
 _LINGER_S = 2.0                 # draining a refused body before closing
-_MAX_INFLIGHT = 64              # requests being handled at once
-_MAX_INFLIGHT_PER_IP = 16
+_MAX_INFLIGHT = 64              # route handlers running at once (response writes excluded)
+_MAX_REQUESTS_PER_CLIENT = 16   # per client (its /64 if IPv6), headers read to response sent
 _MAX_CONNECTIONS = 256          # open sockets, idle keep-alive included
-_MAX_CONNECTIONS_PER_IP = 32    # per-IP caps key on the TCP peer: a proxy is one peer
+_MAX_CONNECTIONS_PER_IP = 32    # per TCP peer; a trusted proxy is exempt (it carries many clients)
 _MAX_FORWARDER_NOTES = 16       # untrusted peers warned about for sending X-Forwarded-*
 _FORWARDED_HEADERS = ("X-Forwarded-For", "X-Forwarded-Proto", "X-Forwarded-Host")
+_CSRF_CHECKED_PUBLIC = ("/api/auth/login", "/api/auth/setup")
 _MUST_CHANGE_ALLOW = frozenset({
     "/api/auth/me",
     "/api/auth/password",
@@ -86,165 +91,90 @@ def _sanitize_path(raw: str) -> str:
     return _TOKEN_REDACT_RE.sub(r"\1***", raw or "")
 
 
-def _norm_host(netloc: str, scheme: str) -> str:
-    h = (netloc or "").strip().lower()
-    if not h:
-        return ""
-    default_port = ":443" if scheme == "https" else ":80" if scheme == "http" else ""
-    if default_port and h.endswith(default_port):
-        prefix = h[: -len(default_port)]
-        if prefix and (":" not in prefix or prefix.endswith("]")):
-            return prefix
-    return h
-
-
-def _parse_ip(raw: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
-    try:
-        ip = ipaddress.ip_address((raw or "").strip())
-    except ValueError:
-        return None
-    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
-        return ip.ipv4_mapped
-    return ip
-
-
-def _ip_in_nets(
-    ip: ipaddress.IPv4Address | ipaddress.IPv6Address | None,
-    nets: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...],
-) -> bool:
-    if ip is None:
-        return False
-    return any(ip in net for net in nets)
-
-
-def _split_host_port(raw: str) -> tuple[str, str]:
-    """``"Host.Example.:8080"`` → ``("host.example", "8080")``;
-    ``"[::1]:80"`` → ``("::1", "80")``; a bare IPv6 literal has no port."""
-    h = raw.strip().lower()
-    if h.startswith("["):
-        host, _, rest = h[1:].partition("]")
-        port = rest[1:] if rest.startswith(":") else ""
-    else:
-        host, sep, port = h.rpartition(":")
-        if not sep or ":" in host:
-            host, port = h, ""
-    return host.rstrip("."), port
-
-
-def _host_allowed(raw_host: str, allowed: tuple[str, ...]) -> bool:
-    """An entry without a port admits any port; with one, only that port."""
-    host, port = _split_host_port(raw_host)
-    for entry in allowed:
-        a_host, a_port = _split_host_port(entry)
-        if host == a_host and (not a_port or a_port == port):
-            return True
-    return False
-
-
-class _DeadlineReader(io.RawIOBase):
-    """A socket's read side with a deadline for a whole phase (headers, body).
-
-    A socket timeout bounds each recv(), so a peer trickling one byte at a time
-    never trips it; this bounds the phase as a whole. The socket's own timeout,
-    which bounds writes, is left as found.
-    """
-
-    def __init__(self, sock: socket.socket):
-        self._sock = sock
-        self._deadline = 0.0
-
-    def start_phase(self, seconds: float) -> None:
-        self._deadline = time.monotonic() + seconds
-
-    def readable(self) -> bool:
-        return True
-
-    def readinto(self, buf) -> int:
-        left = self._deadline - time.monotonic()
-        if left <= 0:
-            raise TimeoutError("read deadline passed")
-        write_timeout = self._sock.gettimeout()
-        self._sock.settimeout(left)
-        try:
-            return self._sock.recv_into(buf)
-        finally:
-            self._sock.settimeout(write_timeout)
-
-
-class _RequestReader(io.BufferedReader):
-    """Buffered request input that notes a bare CR in any line it reads.
-
-    Lines are the request line and headers (bodies are read with ``read``).
-    Python's header parser takes a bare CR as a line break where a proxy in
-    front may not, so the two would see different headers.
-    """
-
-    bare_cr = False
-
-    def readline(self, size: int | None = -1) -> bytes:
-        line = super().readline(size)
-        end = 2 if line.endswith(b"\r\n") else 1 if line.endswith(b"\n") else 0
-        if b"\r" in line[: len(line) - end]:
-            self.bare_cr = True
-        return line
-
-
-class _BodyError(Exception):
-    def __init__(self, code: int, msg: str, close: bool = False):
-        super().__init__(msg)
-        self.code = code
-        self.msg = msg
-        self.close = close
-
-
 class _Handler(BaseHTTPRequestHandler):
     server_version = "huntarr"
     protocol_version = "HTTP/1.1"
-    _unread_body = 0  # declared Content-Length not yet consumed for this request
+    rfile: framing.RequestReader
+    _unread_input = 0  # request input still on the wire, to drain before closing
     _continue_due = False  # client awaits "100 Continue" before sending the body
 
     def setup(self) -> None:
         super().setup()
         self.connection.settimeout(_SOCKET_TIMEOUT_S)  # each write
         self.rfile.close()
-        self._reader = _DeadlineReader(self.connection)
-        self.rfile = _RequestReader(self._reader)
+        self._reader = framing.DeadlineReader(self.connection)
+        self.rfile = framing.RequestReader(self._reader)
 
     def handle_one_request(self) -> None:
         # The request line and headers must all arrive within the idle timeout,
         # so silent and slowloris sockets are dropped before a request counts.
         self._reader.start_phase(_IDLE_TIMEOUT_S)
         self._continue_due = False
-        self.rfile.bare_cr = False
+        self.rfile.start_request()
         super().handle_one_request()
-        if self._unread_body:
+        if self._unread_input:
             self._linger()
+
+    def parse_request(self) -> bool:
+        if self.rfile.line_too_long:
+            # As the stdlib does for a request line past its own limit.
+            self.requestline, self.request_version, self.command, self.path = "", "", "", ""
+            self._refuse_unread(414, "request line too long")
+            return False
+        return super().parse_request()
+
+    def send_error(self, code: int, message: str | None = None, explain: str | None = None) -> None:
+        """The stdlib's own refusals (a bad request line or version, an unknown
+        method) read nothing further either: drain what follows, as for ours."""
+        self._unread_input = _MAX_DRAIN_BYTES
+        super().send_error(code, message, explain)
 
     def handle_expect_100(self) -> bool:
         self._continue_due = True  # sent by _read_body, once the body is wanted
         return True
 
+    def _refuse_unread(self, code: int, msg: str) -> None:
+        """Refuse a request without reading the rest of its input: answer, then
+        drain what follows (its length may be unknown) and close."""
+        self.close_connection = True
+        self._unread_input = _MAX_DRAIN_BYTES
+        self._send(Ctx.error(code, msg))
+
     def _dispatch(self, method: str) -> None:
-        """Run one parsed request within the server's in-flight caps."""
+        """Frame, identify and admit one parsed request, then answer it."""
+        if self.rfile.overflow:
+            return self._refuse_unread(431, "request header fields too large")
         self._reader.start_phase(_SOCKET_TIMEOUT_S)  # for the body, if it is read
         try:
-            self._unread_body = self._validate_framing(method)
-        except _BodyError as exc:
-            self.close_connection = True
-            self._write(Ctx.error(exc.code, exc.msg))
-            return
-        peer = self.client_address[0]
-        if not self.server.inflight.admit(peer):
-            self.close_connection = True
-            self._write(Ctx.error(503, "server overloaded"))
-            return
+            self._unread_input = framing.declared_length(
+                self.headers, self.rfile, method, _MAX_BODY_BYTES
+            )
+        except framing.BodyError as exc:
+            return self._refuse_unread(exc.code, exc.msg)
         try:
-            self._handle(method)
+            url = urlparse(self.path)
+        except ValueError:  # e.g. "http://[/x": the client's error, not ours
+            self.close_connection = True
+            return self._send(Ctx.error(400, "invalid request target"))
+        cfg = HuntarrConfig.from_env()
+        who = RequestIdentity.resolve(
+            self.headers,
+            self.client_address[0] if self.client_address else "",
+            tls=isinstance(self.connection, ssl.SSLSocket),
+            cfg=cfg,
+        )
+        if not who.peer_trusted and any(map(self.headers.get, _FORWARDED_HEADERS)):
+            self.server.note_untrusted_forwarder(who.peer)
+        if not self.server.requests.admit(who.client_key):
+            self.close_connection = True
+            return self._send(Ctx.error(503, "too many requests in progress"), who.https)
+        try:
+            self._send(self._respond(method, url, cfg, who), who.https)
         finally:
-            self.server.inflight.release(peer)
+            self.server.requests.release(who.client_key)
 
     def _linger(self) -> None:
-        """Swallow, unparsed, the body of a request refused without reading it.
+        """Swallow, unparsed, the input left by a request refused without reading it.
 
         Closing a socket with unread input resets the connection, which can
         destroy the response before the client reads it.
@@ -252,10 +182,10 @@ class _Handler(BaseHTTPRequestHandler):
         try:
             self.connection.shutdown(socket.SHUT_WR)
             self._reader.start_phase(_LINGER_S)
-            self.rfile.read(self._unread_body)
+            framing.drain(self.rfile, self._unread_input)
         except OSError:
             pass
-        self._unread_body = 0
+        self._unread_input = 0
 
     def log_message(self, fmt: str, *args: Any) -> None:
         try:
@@ -264,60 +194,7 @@ class _Handler(BaseHTTPRequestHandler):
             msg = f"{fmt} {args!r}"
         log.debug("ui: %s", _sanitize_path(msg))
 
-    # ---- identity / proxy --------------------------------------------------
-
-    def _peer_trusted(self, cfg: HuntarrConfig) -> tuple[str, bool]:
-        peer_raw = (self.client_address[0] if self.client_address else "").strip()
-        peer_ip = _parse_ip(peer_raw)
-        return peer_raw, _ip_in_nets(peer_ip, cfg.trusted_proxies)
-
-    def _forwarded(self, name: str) -> list[str]:
-        """Header *name*'s comma-separated values across all its lines, in order
-        (a proxy may append a line of its own instead of extending the last)."""
-        return [
-            v.strip()
-            for line in self.headers.get_all(name) or []
-            for v in line.split(",")
-            if v.strip()
-        ]
-
-    def _client_ip(self, cfg: HuntarrConfig) -> str:
-        peer_raw, trusted = self._peer_trusted(cfg)
-        if not trusted:
-            return peer_raw[:64]
-        for hop in reversed(self._forwarded("X-Forwarded-For")):
-            parsed = _parse_ip(hop)
-            if parsed is None:
-                break  # an unparsable hop: nothing to its left can be trusted
-            if not _ip_in_nets(parsed, cfg.trusted_proxies):
-                return str(parsed)[:64]
-        return peer_raw[:64]
-
-    def _is_https(self, cfg: HuntarrConfig) -> bool:
-        if isinstance(getattr(self, "connection", None), ssl.SSLSocket):
-            return True
-        _peer_raw, trusted = self._peer_trusted(cfg)
-        if not trusted:
-            return False
-        return next(iter(self._forwarded("X-Forwarded-Proto")), "").lower() == "https"
-
-    def _hosts_allowed(self, allowed: tuple[str, ...], trusted_peer: bool) -> bool:
-        """Every host the request names must be allowed: its one Host header
-        and, from a trusted proxy, each X-Forwarded-Host value."""
-        hosts = list(self.headers.get_all("Host") or [])
-        if len(hosts) != 1:
-            return False
-        if trusted_peer:
-            hosts.extend(self._forwarded("X-Forwarded-Host"))
-        return all(_host_allowed(h, allowed) for h in hosts)
-
-    def _effective_host(self, trusted_peer: bool) -> str:
-        """The host the client addressed: a trusted proxy's X-Forwarded-Host, else Host."""
-        if trusted_peer:
-            xfh = next(iter(self._forwarded("X-Forwarded-Host")), "")
-            if xfh:
-                return xfh
-        return (self.headers.get("Host") or "").strip()
+    # ---- authentication ----------------------------------------------------
 
     def _token_supplied(
         self, method: str, path: str, query: dict[str, list[str]]
@@ -344,63 +221,88 @@ class _Handler(BaseHTTPRequestHandler):
         """Returns ``(principal, token_locked_out)``."""
         tok = self._token_supplied(method, path, query)
         if tok:
-            if authmod.reserve_token_attempt(ip):
-                return None, True
-            if cfg.ui_token and hmac.compare_digest(
-                tok.encode("utf-8"), cfg.ui_token.encode("utf-8")
-            ):
-                authmod.clear_token_failure(ip)
-                return authmod.token_principal(), False
-            return None, False
-
+            return authmod.verify_ui_token(ip, tok, cfg.ui_token)
         cookies = authmod.parse_cookies(self.headers.get("Cookie", ""))
         raw = cookies.get(authmod.SESSION_COOKIE, "") or cookies.get("hunter_session", "")
         if raw:
-            return auth.principal_for_token(raw, ip=ip, lifetime=cfg.session_lifetime), False
+            return auth.principal_for_token(raw, ip=ip), False
         return None, False
 
-    def _same_origin(
+    def _authorize(
         self,
-        *,
-        is_https: bool,
-        trusted_peer: bool = False,
-        allow_absent_headers: bool = False,
-    ) -> bool:
-        expected_scheme = "https" if is_https else "http"
-        host = _norm_host(self._effective_host(trusted_peer), expected_scheme)
-
-        sfs = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
-        if sfs and sfs not in ("same-origin", "none"):
-            return False
-
-        origin = (self.headers.get("Origin") or "").strip()
-        if origin:
-            parsed = urlparse(origin)
-            ps = parsed.scheme.lower()
-            return (
-                ps == expected_scheme
-                and bool(host)
-                and _norm_host(parsed.netloc, ps) == host
-            )
-
-        referer = (self.headers.get("Referer") or "").strip()
-        if referer:
-            parsed = urlparse(referer)
-            ps = parsed.scheme.lower()
-            return (
-                ps == expected_scheme
-                and bool(host)
-                and _norm_host(parsed.netloc, ps) == host
-            )
-
-        if sfs in ("same-origin", "none"):
-            return True
-        return allow_absent_headers
+        cfg: HuntarrConfig,
+        method: str,
+        path: str,
+        query: dict[str, list[str]],
+        perm: Perm,
+        who: RequestIdentity,
+    ) -> tuple[Principal | None, Response | None]:
+        """The caller and, when the request is refused, the refusal: UI-token
+        lockout, cross-origin POST, setup or sign-in required, role, or a
+        required password change."""
+        action, target = f"{method} {path}", _sanitize_path(self.path)
+        with Auth(cfg.state_db, session_lifetime=cfg.session_lifetime) as auth:
+            user, tok_locked = self._principal(cfg, method, path, query, who.client_ip, auth)
+            if tok_locked:
+                auth.note_refusal("ui-token 429")
+                return None, Ctx.error(429, "too many invalid token attempts")
+            if method == "POST" and (
+                (user is not None and user.via == "cookie") or path in _CSRF_CHECKED_PUBLIC
+            ):
+                has_cookie = bool(
+                    authmod.parse_cookies(self.headers.get("Cookie", "")).get(
+                        authmod.SESSION_COOKIE
+                    )
+                )
+                allow_absent = user is None and not has_cookie and path in _CSRF_CHECKED_PUBLIC
+                if not same_origin(self.headers, who, allow_absent=allow_absent):
+                    if user is None:
+                        auth.note_refusal("cross-origin refused")
+                    else:
+                        auth.audit(
+                            user, action, target, "cross-origin refused", who.client_ip, ok=False
+                        )
+                    return user, Ctx.error(403, "cross-origin request refused")
+            if perm.is_public:
+                return user, None
+            if auth.setup_required:
+                return user, Ctx.json(401, {"error": "setup required", "setup_required": True})
+            if user is None:
+                return None, Ctx.json(401, {"error": "sign in required", "setup_required": False})
+            if not user.can(perm.role):
+                auth.audit(user, action, target, f"needs {perm.role}", who.client_ip, ok=False)
+                return user, Ctx.error(
+                    403,
+                    f"this action needs the {perm.role} role (you are {user.role})",
+                    role=user.role,
+                    needs=perm.role,
+                )
+            if user.must_change_pw and path not in _MUST_CHANGE_ALLOW:
+                return user, Ctx.error(403, "password change required", must_change_pw=True)
+        return user, None
 
     # ---- plumbing ----------------------------------------------------------
 
+    def _send(self, resp: Response | None, https: bool = False) -> None:
+        """Write *resp* (None: the client is gone, so nothing). A failed write
+        is the client's doing: one WARNING, and the connection is closed
+        without another write."""
+        if resp is None:
+            self.close_connection = True
+            return
+        try:
+            self._write(resp, is_https=https)
+        except OSError as exc:
+            self.close_connection = True
+            log.warning(
+                "%s %s: response not delivered: %s",
+                self.command,
+                _sanitize_path(self.path),
+                exc or type(exc).__name__,
+            )
+
     def _write(self, resp: Response, *, is_https: bool = False) -> None:
-        if self._unread_body:
+        if self._unread_input:
             # The declared body is still on the wire; the stream can't be reused.
             self.close_connection = True
         self.send_response(resp.code)
@@ -445,265 +347,125 @@ class _Handler(BaseHTTPRequestHandler):
             if close:
                 close()
 
-    def _validate_framing(self, method: str) -> int:
-        # A header block the parser had to guess at (bare CR, a line without a
-        # colon) may frame differently in a proxy in front: refuse it.
-        if self.rfile.bare_cr or self.headers.defects:
-            raise _BodyError(400, "malformed request headers", close=True)
-        te_vals = [
-            v.strip() for v in self.headers.get_all("Transfer-Encoding", []) if v.strip()
-        ]
-        if te_vals:
-            raise _BodyError(411, "Transfer-Encoding not supported", close=True)
-
-        cl_vals = [v.strip() for v in self.headers.get_all("Content-Length", [])]
-        if len(cl_vals) > 1:
-            raise _BodyError(400, "multiple Content-Length headers", close=True)
-        if not cl_vals or not cl_vals[0]:
-            return 0
-        # Digits only: int() would also take "+5", "1_0" and non-ASCII digits,
-        # which a proxy in front may frame differently.
-        if not (cl_vals[0].isascii() and cl_vals[0].isdigit()):
-            raise _BodyError(400, "invalid Content-Length", close=True)
-        length = int(cl_vals[0])
-        if method not in ("POST", "PUT", "PATCH"):
-            if length > 0:
-                raise _BodyError(400, f"{method} body not supported", close=True)
-            return 0
-        if length > _MAX_BODY_BYTES:
-            raise _BodyError(413, "request body too large", close=True)
-        return length
-
     def _read_body(self, method: str) -> dict[str, Any]:
-        """Consume and parse the body ``_validate_framing`` admitted."""
-        length = self._unread_body
+        """Consume and parse the body ``framing.declared_length`` admitted."""
+        length = self._unread_input
         if length == 0:
             return {}
-
         if method == "POST":
             ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
             if ctype != "application/json":
-                raise _BodyError(
-                    415, "Content-Type must be application/json", close=True
-                )
+                raise framing.BodyError(415, "Content-Type must be application/json", close=True)
+        try:
+            if self._continue_due:
+                self._continue_due = False
+                self._send_continue()
+            raw = framing.read_body(self.rfile, length)
+        finally:
+            self._unread_input = 0  # read, or the stream is abandoned: never drain it
+        return framing.parse_json(raw)
 
-        if self._continue_due:
-            self._continue_due = False
+    def _send_continue(self) -> None:
+        """The interim 100 the client awaits before it sends the body."""
+        try:
             self.send_response_only(100)
             self.end_headers()
+        except OSError as exc:
+            raise framing.BodyError(
+                400, f"connection lost: {exc}", close=True, peer_gone=True
+            ) from exc
+
+    # ---- routing -----------------------------------------------------------
+
+    def _respond(
+        self, method: str, url: ParseResult, cfg: HuntarrConfig, who: RequestIdentity
+    ) -> Response | None:
+        """The response to one admitted request; None if the client is gone."""
         try:
-            raw = self.rfile.read(length)
-        except TimeoutError as exc:
-            raise _BodyError(408, "request body timed out", close=True) from exc
-        finally:
-            self._unread_body = 0  # read, or the stream is abandoned: never drain it
-        if len(raw) != length:
-            raise _BodyError(400, "incomplete request body", close=True)
-        try:
-            data = json.loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-            raise _BodyError(400, "invalid JSON body") from exc
-        return data if isinstance(data, dict) else {"_": data}
-
-    def _handle(self, method: str) -> None:
-        cfg = HuntarrConfig.from_env()
-        is_https = False
-        try:
-            is_https = self._is_https(cfg)
-            peer_raw, trusted_peer = self._peer_trusted(cfg)
-            if not trusted_peer and any(map(self.headers.get, _FORWARDED_HEADERS)):
-                self.server.note_untrusted_forwarder(peer_raw)
-            url = urlparse(self.path)
-            path, query = url.path, parse_qs(url.query)
-            # The body (framing checked in _dispatch) is read once the caller is authorized.
-            if cfg.allowed_hosts and not self._hosts_allowed(
-                cfg.allowed_hosts, trusted_peer
-            ):
-                return self._write(Ctx.error(400, "unknown host"), is_https=is_https)
-
-            is_static_path = (
-                path == "/healthz"
-                or path == "/"
-                or path == "/index.html"
-                or path.startswith("/static/")
-            )
-            if method == "OPTIONS":
-                allowed = router.allowed_methods(path)
-                if is_static_path:
-                    allowed = sorted(set(allowed) | {"GET", "HEAD"})
-                if not allowed:
-                    return self._write(Ctx.error(404, "not found"), is_https=is_https)
-                return self._write(
-                    Response(204, b"", "text/plain", {"Allow": ", ".join(allowed)}),
-                    is_https=is_https,
-                )
-            if is_static_path:
-                if method != "GET":
-                    return self._write(
-                        Ctx.json(
-                            405,
-                            {"error": "method not allowed"},
-                            {"Allow": "GET, HEAD"},
-                        ),
-                        is_https=is_https,
-                    )
-                if path == "/healthz":
-                    return self._write(Ctx.json(200, {"ok": True}), is_https=is_https)
-                if path == "/" or path == "/index.html":
-                    return self._write(
-                        self._static("index.html", shell=True), is_https=is_https
-                    )
-                return self._write(
-                    self._static(path[len("/static/"):]), is_https=is_https
-                )
-
-            hit = router.resolve(method, path)
-            if hit is None:
-                allowed = router.allowed_methods(path)
-                if allowed:
-                    return self._write(
-                        Ctx.json(
-                            405,
-                            {"error": "method not allowed"},
-                            {"Allow": ", ".join(allowed)},
-                        ),
-                        is_https=is_https,
-                    )
-                return self._write(Ctx.error(404, "not found"), is_https=is_https)
-            fn, perm = hit
-            ip = self._client_ip(cfg)
-            with Auth(cfg.state_db) as auth:
-                user, tok_locked = self._principal(cfg, method, path, query, ip, auth)
-                if tok_locked:
-                    return self._write(
-                        Ctx.error(429, "too many invalid token attempts"),
-                        is_https=is_https,
-                    )
-                setup = auth.setup_required
-                has_cookie = bool(
-                    authmod.parse_cookies(self.headers.get("Cookie", "")).get(
-                        authmod.SESSION_COOKIE
-                    )
-                )
-                if method == "POST" and (
-                    (user is not None and user.via == "cookie")
-                    or path in ("/api/auth/login", "/api/auth/setup")
-                ):
-                    allow_absent = (
-                        user is None
-                        and not has_cookie
-                        and path in ("/api/auth/login", "/api/auth/setup")
-                    )
-                    if not self._same_origin(
-                        is_https=is_https,
-                        trusted_peer=trusted_peer,
-                        allow_absent_headers=allow_absent,
-                    ):
-                        auth.audit(
-                            user,
-                            f"{method} {path}",
-                            "",
-                            "cross-origin refused",
-                            ip,
-                            ok=False,
-                        )
-                        return self._write(
-                            Ctx.error(403, "cross-origin request refused"),
-                            is_https=is_https,
-                        )
-                if not perm.is_public:
-                    if setup:
-                        return self._write(
-                            Ctx.json(
-                                401,
-                                {"error": "setup required", "setup_required": True},
-                            ),
-                            is_https=is_https,
-                        )
-                    if user is None:
-                        return self._write(
-                            Ctx.json(
-                                401,
-                                {"error": "sign in required", "setup_required": False},
-                            ),
-                            is_https=is_https,
-                        )
-                    if not user.can(perm.role):
-                        auth.audit(
-                            user,
-                            f"{method} {path}",
-                            "",
-                            f"needs {perm.role}",
-                            ip,
-                            ok=False,
-                        )
-                        return self._write(
-                            Ctx.error(
-                                403,
-                                f"this action needs the {perm.role} role"
-                                f" (you are {user.role})",
-                                role=user.role,
-                                needs=perm.role,
-                            ),
-                            is_https=is_https,
-                        )
-                    if user.must_change_pw and path not in _MUST_CHANGE_ALLOW:
-                        return self._write(
-                            Ctx.error(
-                                403,
-                                "password change required",
-                                must_change_pw=True,
-                            ),
-                            is_https=is_https,
-                        )
-
-            body = self._read_body(method)
-            ctx = Ctx(
-                self,
-                cfg,
-                method,
-                path,
-                query,
-                body,
-                user,
-                ip,
-                is_https=is_https,
-            )
-            resp = fn(ctx)
-            if not isinstance(resp, Response):
-                resp = Ctx.json(
-                    200, resp if resp is not None else {"ok": True}
-                )
-            if perm.audit and 200 <= resp.code < 300 and user is not None:
-                try:
-                    with Auth(cfg.state_db) as auth:
-                        auth.audit(
-                            user,
-                            f"{method} {path}",
-                            authmod.target_of(body),
-                            authmod.summarize_body(body),
-                            ip,
-                            ok=True,
-                        )
-                except (sqlite3.Error, OSError):
-                    # Auth.audit absorbs write failures; this is the store failing
-                    # to open. The action already happened: a 500 would invite a retry.
-                    log.exception("audit store unavailable for %s %s", method, path)
-            self._write(resp, is_https=is_https)
-        except _BodyError as exc:
+            return self._route(method, url, cfg, who)
+        except framing.BodyError as exc:
             if exc.close:
                 self.close_connection = True
-            self._write(Ctx.error(exc.code, exc.msg), is_https=is_https)
+            if exc.peer_gone:
+                log.warning("%s %s: %s", method, _sanitize_path(self.path), exc.msg)
+                return None
+            return Ctx.error(exc.code, exc.msg)
         except Exception:                             # noqa: BLE001
             log.exception("%s %s failed", method, _sanitize_path(self.path))
             self.close_connection = True  # the request's stream state is unknown
-            try:
-                self._write(
-                    Ctx.error(500, "internal server error"),
-                    is_https=is_https,
+            return Ctx.error(500, "internal server error")
+
+    def _route(
+        self, method: str, url: ParseResult, cfg: HuntarrConfig, who: RequestIdentity
+    ) -> Response:
+        path, query = url.path, parse_qs(url.query)
+        # The body (framing checked in _dispatch) is read once the caller is authorized.
+        if not who.hosts_allowed:
+            return Ctx.error(400, "unknown host")
+        is_static_path = path in ("/healthz", "/", "/index.html") or path.startswith("/static/")
+        if method == "OPTIONS":
+            allowed = router.allowed_methods(path)
+            if is_static_path:
+                allowed = sorted(set(allowed) | {"GET", "HEAD"})
+            if not allowed:
+                return Ctx.error(404, "not found")
+            return Response(204, b"", "text/plain", {"Allow": ", ".join(allowed)})
+        if is_static_path:
+            if method != "GET":
+                return Ctx.json(405, {"error": "method not allowed"}, {"Allow": "GET, HEAD"})
+            if path == "/healthz":
+                return Ctx.json(200, {"ok": True})
+            if path in ("/", "/index.html"):
+                return self._static("index.html", shell=True)
+            return self._static(path[len("/static/"):])
+
+        hit = router.resolve(method, path)
+        if hit is None:
+            allowed = router.allowed_methods(path)
+            if allowed:
+                return Ctx.json(
+                    405, {"error": "method not allowed"}, {"Allow": ", ".join(allowed)}
                 )
-            except Exception:                         # noqa: BLE001
-                self.close_connection = True
+            return Ctx.error(404, "not found")
+        fn, perm = hit
+        user, refusal = self._authorize(cfg, method, path, query, perm, who)
+        if refusal is not None:
+            return refusal
+        body = self._read_body(method)
+        ctx = Ctx(self, cfg, method, path, query, body, user, who.client_ip, is_https=who.https)
+        return self._run(fn, perm, ctx)
+
+    def _run(self, fn: Callable[[Ctx], Any], perm: Perm, ctx: Ctx) -> Response:
+        """Run the route handler in a global in-flight slot, released before
+        the response is written (a client that never reads holds none)."""
+        if not self.server.inflight.admit():
+            self.close_connection = True
+            return Ctx.error(503, "server overloaded")
+        try:
+            resp = fn(ctx)
+            if not isinstance(resp, Response):
+                resp = Ctx.json(200, resp if resp is not None else {"ok": True})
+            if perm.audit and 200 <= resp.code < 300 and ctx.user is not None:
+                self._audit_success(ctx)
+            return resp
+        finally:
+            self.server.inflight.release()
+
+    def _audit_success(self, ctx: Ctx) -> None:
+        try:
+            with Auth(ctx.cfg.state_db, session_lifetime=ctx.cfg.session_lifetime) as auth:
+                auth.audit(
+                    ctx.user,
+                    f"{ctx.method} {ctx.path}",
+                    authmod.target_of(ctx.body),
+                    authmod.summarize_body(ctx.body),
+                    ctx.ip,
+                    ok=True,
+                )
+        except (sqlite3.Error, OSError):
+            # Auth.audit absorbs write failures; this is the store failing to
+            # open. The action already happened: a 500 would invite a retry.
+            log.exception("audit store unavailable for %s %s", ctx.method, ctx.path)
 
     def do_GET(self) -> None:
         self._dispatch("GET")
@@ -779,48 +541,16 @@ class _Handler(BaseHTTPRequestHandler):
         )
 
 
-class _Admission:
-    """Admission control with a total cap and a per-peer cap.
-
-    ``_Server`` holds one for open sockets (accept to close, idle keep-alive
-    included) and one for requests in flight, so no single peer can hold every
-    handler thread or every request slot.
-    """
-
-    def __init__(self, total: int, per_ip: int):
-        self._total = total
-        self._per_ip = per_ip
-        self._lock = threading.Lock()
-        self._open = 0
-        self._by_ip: dict[str, int] = {}
-
-    def admit(self, ip: str) -> bool:
-        with self._lock:
-            n = self._by_ip.get(ip, 0)
-            if self._open >= self._total or n >= self._per_ip:
-                return False
-            self._open += 1
-            self._by_ip[ip] = n + 1
-            return True
-
-    def release(self, ip: str) -> None:
-        with self._lock:
-            self._open -= 1
-            n = self._by_ip[ip] - 1
-            if n:
-                self._by_ip[ip] = n
-            else:
-                del self._by_ip[ip]
-
-
 class _Server(ThreadingHTTPServer):
     request_queue_size = 32
     daemon_threads = True
     allow_reuse_address = True
 
-    def __init__(self, server_address: tuple[str, int], RequestHandlerClass):
-        self.inflight = _Admission(_MAX_INFLIGHT, _MAX_INFLIGHT_PER_IP)
-        self.connections = _Admission(_MAX_CONNECTIONS, _MAX_CONNECTIONS_PER_IP)
+    def __init__(self, server_address: tuple[str, int], RequestHandlerClass, state_db: Path):
+        self._state_db = state_db  # for the refusal tally left at shutdown
+        self.connections = Admission(_MAX_CONNECTIONS, _MAX_CONNECTIONS_PER_IP)
+        self.requests = Admission(None, _MAX_REQUESTS_PER_CLIENT)
+        self.inflight = Admission(_MAX_INFLIGHT, None)
         self._untrusted_forwarders: set[str] = set()
         self._untrusted_forwarders_lock = threading.Lock()
         super().__init__(server_address, RequestHandlerClass)
@@ -840,12 +570,13 @@ class _Server(ThreadingHTTPServer):
             "ignoring X-Forwarded-* headers from %s: it is not in HUNTARR_TRUSTED_PROXIES."
             " If it is your reverse proxy, add it there (until then HTTPS sign-ins"
             " through it are refused as cross-origin)",
-            peer[:64],
+            peer,
         )
 
     def process_request(self, request, client_address) -> None:
         peer = client_address[0]
-        if not self.connections.admit(peer):
+        proxy = peer_is_trusted(peer, HuntarrConfig.from_env())
+        if not self.connections.admit(netaddr.client_key(peer), exempt=proxy):
             try:
                 request.sendall(
                     b"HTTP/1.1 503 Service Unavailable\r\n"
@@ -861,14 +592,81 @@ class _Server(ThreadingHTTPServer):
         try:
             super().process_request(request, client_address)
         except Exception:
-            self.connections.release(peer)
+            self.connections.release(netaddr.client_key(peer))
             raise
 
     def process_request_thread(self, request, client_address) -> None:
         try:
             super().process_request_thread(request, client_address)
         finally:
-            self.connections.release(client_address[0])
+            self.connections.release(netaddr.client_key(client_address[0]))
+
+    def server_close(self) -> None:
+        super().server_close()
+        authmod.write_refusal_tally(self._state_db)
+
+    def handle_error(self, request, client_address) -> None:
+        """A connection's unhandled error: a peer that reset or vanished
+        mid-request is one WARNING line; anything else is logged in full."""
+        exc = sys.exc_info()[1]
+        peer = client_address[0] if client_address else "?"
+        if isinstance(exc, OSError):
+            log.warning("connection from %s ended abruptly: %s", peer, exc or type(exc).__name__)
+        else:
+            log.exception("unhandled error serving %s", peer)
+
+
+def _warn_about_weak_settings(cfg: HuntarrConfig) -> None:
+    """Startup WARNINGs for settings that leave the UI easier to attack."""
+    broad = netaddr.broad_networks(cfg.trusted_proxies)
+    if broad:
+        log.warning(
+            "HUNTARR_TRUSTED_PROXIES trusts %s: every host in those networks may set"
+            " X-Forwarded-For/-Proto/-Host, and so choose the client address that"
+            " sign-in throttling and the audit trail record. List only your reverse"
+            " proxy: its address (e.g. 172.18.0.2/32) or its Docker network"
+            " (e.g. 172.18.0.0/16)",
+            ", ".join(map(str, broad)),
+        )
+    if cfg.ui_token and len(cfg.ui_token) < authmod.UI_TOKEN_MIN_LENGTH:
+        log.warning(
+            "HUNTARR_UI_TOKEN is %d characters; use at least %d random characters"
+            " (e.g. the output of `openssl rand -hex 32`). Until then wrong tokens"
+            " from all clients count toward one lockout, which also refuses the"
+            " right one",
+            len(cfg.ui_token),
+            authmod.UI_TOKEN_MIN_LENGTH,
+        )
+
+
+def _arm_setup_token(cfg: HuntarrConfig, n_users: int, port: int) -> None:
+    """Issue the first-run setup token, unless users are known to exist (then
+    remove any left over). Runs before the server serves, so setup is never
+    reachable without its token."""
+    setup_token = authmod.SetupToken(cfg.state_dir)
+    if n_users > 0:
+        setup_token.discard()
+        return
+    try:
+        token = setup_token.issue()
+    except OSError as exc:
+        log.error(
+            "the setup token could not be written to %s (%s) — first-run setup"
+            " is unavailable until it can be",
+            setup_token.path,
+            exc,
+        )
+        return
+    log.warning(
+        "%s Open port %d and create the admin account with this one-time setup"
+        " token: %s (also in %s; valid until setup completes)",
+        "no users yet — the UI is in SETUP mode."
+        if n_users == 0
+        else "could not count users — if no account exists yet, the UI is in SETUP mode.",
+        port,
+        token,
+        setup_token.path,
+    )
 
 
 def start_ui(
@@ -880,20 +678,22 @@ def start_ui(
         return None
     from huntarr.web import routes  # noqa: F401
     try:
-        server = _Server((host, bind_port), _Handler)
+        server = _Server((host, bind_port), _Handler, cfg.state_db)
     except OSError as exc:
         log.error("webui failed to bind :%d — %s (UI disabled)", bind_port, exc)
         return None
-    threading.Thread(
-        target=server.serve_forever, name="webui", daemon=True
-    ).start()
+    _warn_about_weak_settings(cfg)
     try:
-        with Auth(cfg.state_db) as a:
+        with Auth(cfg.state_db, session_lifetime=cfg.session_lifetime) as a:
             n_users = a.user_count()
     except Exception as exc:                          # noqa: BLE001
         log.warning("auth store unavailable: %s", exc)
         n_users = -1
     actual_port = server.server_address[1]
+    _arm_setup_token(cfg, n_users, actual_port)
+    threading.Thread(
+        target=server.serve_forever, name="webui", daemon=True
+    ).start()
     log.info(
         "webui listening on :%d (%d routes, %d users, api token %s)",
         actual_port,
@@ -901,28 +701,6 @@ def start_ui(
         n_users,
         "set" if cfg.ui_token else "not set",
     )
-    setup_token = authmod.SetupToken(cfg.state_dir)
-    if n_users == 0:
-        try:
-            token = setup_token.issue()
-        except OSError as exc:
-            log.error(
-                "no users yet, and the setup token could not be written to %s"
-                " (%s) — first-run setup is unavailable until it can be",
-                setup_token.path,
-                exc,
-            )
-        else:
-            log.warning(
-                "no users yet — the UI is in SETUP mode. Open port %d and create"
-                " the admin account with this one-time setup token: %s"
-                " (also in %s; valid until setup completes)",
-                actual_port,
-                token,
-                setup_token.path,
-            )
-    elif n_users > 0:
-        setup_token.discard()
     return server
 
 

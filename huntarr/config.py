@@ -25,6 +25,7 @@ from typing import Any, ClassVar
 
 from huntarr import lock
 from huntarr.domain import atomic_write_json, atomic_write_text, env_get, env_present
+from huntarr.netaddr import IpNetwork, split_host
 
 log = logging.getLogger("huntarr.config")
 
@@ -41,18 +42,17 @@ _ENV_PREFIXES = (
     "BEETS_",
     "DOCKER_SOCK",
 )
-_IpNetwork = ipaddress.IPv4Network | ipaddress.IPv6Network
 # Loopback only: a LAN reverse proxy must be listed in HUNTARR_TRUSTED_PROXIES,
 # otherwise any LAN peer could forge X-Forwarded-For/-Proto/-Host.
-_DEFAULT_TRUSTED_PROXIES: tuple[_IpNetwork, ...] = (
+_DEFAULT_TRUSTED_PROXIES: tuple[IpNetwork, ...] = (
     ipaddress.ip_network("127.0.0.1/32"),
     ipaddress.ip_network("::1/128"),
 )
 _DEFAULT_SESSION_LIFETIME_DAYS = 30
 
 
-def _parse_networks(name: str, cidrs: tuple[str, ...]) -> tuple[_IpNetwork, ...]:
-    nets: list[_IpNetwork] = []
+def _parse_networks(name: str, cidrs: tuple[str, ...]) -> tuple[IpNetwork, ...]:
+    nets: list[IpNetwork] = []
     for cidr in cidrs:
         try:
             nets.append(ipaddress.ip_network(cidr, strict=False))
@@ -410,8 +410,9 @@ class HuntarrConfig:
     # --- Layer 0/1 additions (defaulted for SimpleNamespace/ctor compat) ---
     spotify_proxy: str = ""
     storage_fstype: str | None = None
-    trusted_proxies: tuple[_IpNetwork, ...] = _DEFAULT_TRUSTED_PROXIES
-    allowed_hosts: tuple[str, ...] = ()  # Host allowlist, "host[:port]"; () = any
+    trusted_proxies: tuple[IpNetwork, ...] = _DEFAULT_TRUSTED_PROXIES
+    # Host allowlist as netaddr.split_host (host, port) pairs, port "" = any; () = any host
+    allowed_hosts: tuple[tuple[str, str], ...] = ()
     session_lifetime: int = _DEFAULT_SESSION_LIFETIME_DAYS * 86_400  # absolute, seconds
     app_name: str = "Huntarr"
     user_agent_contact: str = ""
@@ -695,7 +696,7 @@ class HuntarrConfig:
                 )
                 or _DEFAULT_TRUSTED_PROXIES
             ),
-            allowed_hosts=_env_csv("HUNTARR_ALLOWED_HOSTS", ()),
+            allowed_hosts=tuple(map(split_host, _env_csv("HUNTARR_ALLOWED_HOSTS", ()))),
             session_lifetime=86_400 * _env_int(
                 "HUNTARR_SESSION_LIFETIME_DAYS", _DEFAULT_SESSION_LIFETIME_DAYS, 1, 365
             ),

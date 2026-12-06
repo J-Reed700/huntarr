@@ -4,7 +4,6 @@ Real sockets against a server bound to port 0, with small patched limits.
 """
 from __future__ import annotations
 
-import itertools
 import os
 import socket
 import tempfile
@@ -14,9 +13,12 @@ import unittest
 from contextlib import ExitStack
 from unittest import mock
 
+from huntarr.auth import Perm
 from huntarr.config import HuntarrConfig, clear_config_cache
 from huntarr.db import reset_schema_cache
+from huntarr.web import router
 from huntarr.web import server as server_mod
+from huntarr.web.context import Ctx
 from huntarr.web.server import start_ui
 
 
@@ -44,6 +46,44 @@ class ConnectionLimitTests(unittest.TestCase):
         self.addCleanup(server.shutdown)
         self.port = server.server_address[1]
 
+    def _hold_route(self) -> tuple[threading.Event, threading.Event]:
+        """GET /api/_test/hold: signals *entered*, then runs until *release*."""
+        entered, release = threading.Event(), threading.Event()
+
+        def hold(_ctx: Ctx) -> Ctx:
+            entered.set()
+            release.wait(3)
+            return Ctx.json(200, {"ok": True})
+
+        self.stack.enter_context(
+            mock.patch.dict(router._EXACT["GET"], {"/api/_test/hold": (hold, Perm("public", False))})
+        )
+        return entered, release
+
+    def _get(self, path: str) -> int:
+        """Status of a fresh GET *path*; 0 if the server reset the connection."""
+        try:
+            with socket.create_connection(("127.0.0.1", self.port), timeout=3) as s:
+                s.sendall(f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n".encode())
+                head = s.recv(4096)
+        except (ConnectionResetError, BrokenPipeError):
+            return 0
+        return int(head.split(b" ", 2)[1])
+
+    def _while_one_is_held(self, path: str) -> int:
+        """Status of GET *path* while another request holds /api/_test/hold."""
+        entered, release = self._hold_route()
+        codes: list[int] = []
+        busy = threading.Thread(target=lambda: codes.append(self._get("/api/_test/hold")))
+        busy.start()
+        try:
+            self.assertTrue(entered.wait(3))
+            return self._get(path)
+        finally:
+            release.set()
+            busy.join(5)
+            self.assertEqual(codes, [200])
+
     def _idle(self, n: int) -> list[socket.socket]:
         socks = [socket.create_connection(("127.0.0.1", self.port), timeout=3) for _ in range(n)]
         for s in socks:
@@ -51,14 +91,7 @@ class ConnectionLimitTests(unittest.TestCase):
         return socks
 
     def _healthz(self) -> int:
-        """Status of a fresh GET /healthz; 0 if the server reset the connection."""
-        try:
-            with socket.create_connection(("127.0.0.1", self.port), timeout=3) as s:
-                s.sendall(b"GET /healthz HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
-                head = s.recv(4096)
-        except (ConnectionResetError, BrokenPipeError):
-            return 0
-        return int(head.split(b" ", 2)[1])
+        return self._get("/healthz")
 
     def _greeting(self) -> bytes:
         """What a fresh connection receives before sending anything (a refusal, or nothing)."""
@@ -91,52 +124,18 @@ class ConnectionLimitTests(unittest.TestCase):
         self.assertEqual(self._healthz(), 200, "SEC-5: idle sockets starved /healthz")
 
     def test_in_flight_requests_are_still_bounded(self) -> None:
-        """SEC-5: the per-request cap still refuses work beyond _MAX_INFLIGHT."""
+        """SEC-5: route handlers beyond _MAX_INFLIGHT are refused (A-02: the
+        cap covers handler execution, so the second must reach a handler)."""
         self._start(_MAX_INFLIGHT=1)
-        entered, release = threading.Event(), threading.Event()
-        calls = itertools.count()
+        self.assertEqual(self._while_one_is_held("/api/_test/hold"), 503)
 
-        def from_env() -> HuntarrConfig:
-            if next(calls) == 0:
-                entered.set()
-                release.wait(3)
-            return self.cfg
-
-        codes: list[int] = []
-        with mock.patch.object(server_mod.HuntarrConfig, "from_env", side_effect=from_env):
-            busy = threading.Thread(target=lambda: codes.append(self._healthz()))
-            busy.start()
-            self.assertTrue(entered.wait(3))
-            try:
-                self.assertEqual(self._healthz(), 503)
-            finally:
-                release.set()
-                busy.join(5)
-        self.assertEqual(codes, [200])
-
-    def test_in_flight_requests_are_capped_per_ip(self) -> None:
-        """SEC-5: one peer cannot take every request slot."""
-        self._start(_MAX_INFLIGHT=100, _MAX_INFLIGHT_PER_IP=1)
-        entered, release = threading.Event(), threading.Event()
-        calls = itertools.count()
-
-        def from_env() -> HuntarrConfig:
-            if next(calls) == 0:
-                entered.set()
-                release.wait(3)
-            return self.cfg
-
-        codes: list[int] = []
-        with mock.patch.object(server_mod.HuntarrConfig, "from_env", side_effect=from_env):
-            busy = threading.Thread(target=lambda: codes.append(self._healthz()))
-            busy.start()
-            self.assertTrue(entered.wait(3))
-            try:
-                self.assertEqual(self._healthz(), 503, "SEC-5: per-IP in-flight cap not enforced")
-            finally:
-                release.set()
-                busy.join(5)
-        self.assertEqual(codes, [200])
+    def test_in_flight_requests_are_capped_per_client(self) -> None:
+        """SEC-5: one client cannot take every request slot (A-02:
+        _MAX_REQUESTS_PER_CLIENT, keyed on the client, not the TCP peer)."""
+        self._start(_MAX_INFLIGHT=100, _MAX_REQUESTS_PER_CLIENT=1)
+        self.assertEqual(
+            self._while_one_is_held("/healthz"), 503, "SEC-5: per-client request cap not enforced"
+        )
 
     def test_trickled_headers_hit_a_total_deadline(self) -> None:
         """SEC-5: headers trickled faster than any single read timeout still time out."""
@@ -178,7 +177,11 @@ class ConnectionLimitTests(unittest.TestCase):
         self._assert_closed_by_server(keepalive, "an idle keep-alive connection")
 
     def test_connections_per_ip_are_capped(self) -> None:
-        """SEC-5: one peer cannot hold more than _MAX_CONNECTIONS_PER_IP sockets."""
+        """SEC-5: one peer cannot hold more than _MAX_CONNECTIONS_PER_IP sockets
+        (A-02: loopback, a trusted proxy by default, is exempt, so trust another)."""
+        env = mock.patch.dict(os.environ, {"HUNTARR_TRUSTED_PROXIES": "10.9.9.9/32"})
+        self.stack.enter_context(env)
+        clear_config_cache()
         self._start(_MAX_CONNECTIONS=100, _MAX_CONNECTIONS_PER_IP=2, _IDLE_TIMEOUT_S=5.0)
         idle = self._idle(2)
         self.assertTrue(

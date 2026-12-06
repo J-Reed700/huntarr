@@ -8,7 +8,7 @@ One container, four responsibilities, replacing Lidarr + soularr ×3:
     MIRROR     Spotify playlists → Navidrome playlists (Subsonic)
 
 Strict 6-layer DAG architecture (enforced by tests/test_architecture.py):
-    Layer 0  domain.py, ports.py, config.py, storage.py, lock.py
+    Layer 0  domain.py, ports.py, config.py, storage.py, lock.py, netaddr.py
     Layer 1  db.py, http_client.py, dockerctl.py, notify.py, proc_registry.py,
              ttl_cache.py
     Layer 2  repos/ (base, wants, peers, artists, events, spotify), state.py,
@@ -22,20 +22,22 @@ Strict 6-layer DAG architecture (enforced by tests/test_architecture.py):
              beets_scripts.py, beetsops.py, jobs.py, libops.py, downloads.py,
              recovery.py, helpers/library_remove.py
     Layer 5  __main__.py, cli.py, scheduler.py,
-             web/ (context, router, common, server, routes/*)
+             web/ (context, router, common, server, framing, admission,
+             identity, routes/*)
 """
 from __future__ import annotations
 
 __version__ = "5.0.0"
 
 LAYER_MAP: dict[str, int] = {
-    # Layer 0 — pure domain, ports, config, storage, locks
+    # Layer 0 — pure domain, ports, config, storage, locks, address normalisation
     "huntarr": 0,
     "huntarr.domain": 0,
     "huntarr.ports": 0,
     "huntarr.lock": 0,
     "huntarr.config": 0,
     "huntarr.storage": 0,
+    "huntarr.netaddr": 0,
     # Layer 1 — infrastructure (DB, HTTP, Docker, notify, process/cache primitives)
     "huntarr.db": 1,
     "huntarr.http_client": 1,
@@ -98,6 +100,9 @@ LAYER_MAP: dict[str, int] = {
     "huntarr.web.router": 5,
     "huntarr.web.common": 5,
     "huntarr.web.server": 5,
+    "huntarr.web.framing": 5,
+    "huntarr.web.admission": 5,
+    "huntarr.web.identity": 5,
     "huntarr.web.routes": 5,
     "huntarr.web.routes.artists": 5,
     "huntarr.web.routes.auth": 5,

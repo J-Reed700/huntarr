@@ -99,7 +99,10 @@ def login(ctx: Ctx):
                 remember=ctx.bb("remember"),
             )
         except AuthError as exc:
-            a.audit(None, "auth.login", username[:64], str(exc), ctx.ip, ok=False)
+            if exc.code in (429, 503):  # throttled or busy: counted, not a row each
+                a.note_refusal(f"auth.login {exc.code}")
+            else:
+                a.audit(None, "auth.login", username[:64], str(exc), ctx.ip, ok=False)
             return _fail(ctx, exc)
         a.audit(
             p,
