@@ -98,3 +98,10 @@ test("X4: before status names the open statuses, no track is offered to hunt", a
     b.route("/api/status", () => STATUS);
   }
 });
+
+test("R3-3: a playlist's track whose want nothing hunts says it is idle", async () => {
+  const idle = /idle — no hunting source/;
+  assert.match((await trackRow({ id: 9, status: "wanted", active: false }, "idle")).textContent, idle, "R3-3: an idle want looked hunted");
+  assert.doesNotMatch((await trackRow({ id: 9, status: "wanted", active: true }, "hunted")).textContent, idle);
+  assert.doesNotMatch((await trackRow({ id: 9, status: "wanted" }, "unsent")).textContent, idle, "R3-6: a want whose activity is unknown is not called idle");
+});

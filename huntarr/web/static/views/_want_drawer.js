@@ -4,10 +4,11 @@ import { statusBadge, idleBadge, ownedBadge, field } from "./_primitives.js";
 import { pickCandidates, pickYtMusic } from "./_pickers.js";
 import { openAlbum } from "./_library_drawers.js";
 
+// A want's status, and whether nothing hunts it: h() children, as h() flattens.
 export function wantBadge(w) {
   if (!w) return null;
   const s = w.status;
-  return h("a", { class: "badge " + s, href: "#/queue?q=", title: `want #${w.id}`, onClick: (e) => { e.preventDefault(); e.stopPropagation(); openWant(w.id); } }, s === "wanted" ? "wanted" : s === "grabbed" ? "downloading" : s);
+  return [h("a", { class: "badge " + s, href: "#/queue?q=", title: `want #${w.id}`, onClick: (e) => { e.preventDefault(); e.stopPropagation(); openWant(w.id); } }, s === "wanted" ? "wanted" : s === "grabbed" ? "downloading" : s), idleBadge(w)];
 }
 
 export function ownedOrWant(x) {

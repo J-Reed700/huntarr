@@ -752,14 +752,12 @@ class WantsRepo:
     def wants_status_map(self, keys: list[str]) -> dict[str, dict[str, Any]]:
         out: dict[str, dict[str, Any]] = {}
         clean = [k for k in keys if k]
+        cols = f"wants.id, wants.status, wants.attempts, {ACTIVE_WANT_SQL} AS active"
         for sql in (
+            f"SELECT spotify_album_id AS key, {cols} FROM wants WHERE spotify_album_id IN ({{ph}})",
             (
-                "SELECT spotify_album_id AS key, id, status, attempts FROM wants"
-                " WHERE spotify_album_id IN ({ph})"
-            ),
-            (
-                "SELECT a.key, w.id, w.status, w.attempts FROM want_aliases a"
-                " JOIN wants w ON w.id = a.want_id WHERE a.key IN ({ph})"
+                f"SELECT a.key, {cols} FROM want_aliases a"
+                " JOIN wants ON wants.id = a.want_id WHERE a.key IN ({ph})"
             ),
         ):
             for r in self._db.chunked_rows(sql, clean):
@@ -767,6 +765,7 @@ class WantsRepo:
                     "id": r["id"],
                     "status": r["status"],
                     "attempts": r["attempts"],
+                    "active": bool(r["active"]),
                 }
         return out
 
