@@ -3,13 +3,13 @@
    the grab route's 409s. */
 import { test, before, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { bootApp, until, tick, STATUS } from "./support/browser.mjs";
+import { bootApp, until, tick, reply, STATUS } from "./support/browser.mjs";
 import { FakeEvent } from "./support/dom.mjs";
 
 const IDLE = "idle — no hunting source";
 
 const want = (id, status, extra = {}) => ({
-  id, status, artist: "Air", album: `Album ${id}`, source: "gapfill", track_count: 10, attempts: 0, search_misses: 0,
+  id, status, active: true, artist: "Air", album: `Album ${id}`, source: "gapfill", track_count: 10, attempts: 0, search_misses: 0,
   upd: 0, note: "", grabbed_username: "", priority: 0, spotify_album_id: `gapfill:beets:${id}`, created_ts: 0, updated_ts: 0, ...extra,
 });
 
@@ -19,6 +19,10 @@ before(async () => {
     "/api/status": () => status,
     "/api/wants": () => ({ wants: rows, total: rows.length, sources: ["gapfill"] }),
     "/api/transfers": () => ({ grabbed: [] }),
+    "/api/want": (url) => {
+      const w = rows.find((r) => r.id === +url.searchParams.get("id"));
+      return w ? { want: w, attempts: [], events: [], owned: null } : reply(404, { error: "unknown want" });
+    },
   } });
 });
 afterEach(() => {
@@ -38,6 +42,16 @@ function setStatus(next) {
   status = next;
   b.app.store.status = next;
 }
+
+test("X3: an open want no source is hunting says so, in its queue row and in its drawer", async () => {
+  await showQueue([want(1, "wanted", { active: false }), want(2, "wanted"), want(3, "done", { active: false })], "x3");
+  assert.ok(rowOf(1).textContent.includes(IDLE), "X3: an open want with active false must say no source is hunting it");
+  assert.ok(!rowOf(2).textContent.includes(IDLE), "X3: an active want is being hunted");
+  assert.ok(!rowOf(3).textContent.includes(IDLE), "X3: a done want is not hunted by design; idle says nothing about it");
+  rowOf(1).click();
+  const drawer = await until(() => b.$("#drawer-host .drawer")?.textContent.includes("Retry now") && b.$("#drawer-host .drawer"), { what: "the want drawer" });
+  assert.ok(drawer.textContent.includes(IDLE), "X3: the want drawer must say it too");
+});
 
 test("X4: which statuses are open comes from status.open_statuses", async () => {
   await showQueue([want(4, "exhausted")], "x4a");

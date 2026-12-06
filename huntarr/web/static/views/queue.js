@@ -1,5 +1,5 @@
 import { api, h, mount, fmt, toast, action, busy, sel, setQuery, confirm, refreshStatusSoon, setTopActions, store, can, passToast, isOpen, openStatuses } from "../app.js";
-import { openWant, pickCandidates, pickYtMusic, openJob, statusBadge, debouncedInput } from "./_shared.js";
+import { openWant, pickCandidates, pickYtMusic, openJob, statusBadge, idleBadge, debouncedInput } from "./_shared.js";
 
 const STATUSES = ["wanted", "grabbed", "exhausted", "done", "skipped"];
 
@@ -65,9 +65,9 @@ export default {
       const chk = op ? h("span", { class: "check" + (sel.has(w.id) ? " on" : ""), onClick: (e) => { e.stopPropagation(); chk.classList.toggle("on", sel.toggle(w.id, w)); tr.classList.toggle("sel", sel.has(w.id)); } }, "✓") : null;
       const tr = h("tr", { class: "click" + (sel.has(w.id) ? " sel" : ""), onClick: () => openWant(w.id) },
         op ? h("td", {}, chk) : null,
-        h("td", {}, statusBadge(w.status), w.status === "grabbed" && d ? h("div", { class: "progress mt" + (d.errored ? " bad" : ""), style: { width: "70px", marginTop: "4px" } }, h("div", { style: { width: d.pct + "%" } })) : null),
+        h("td", {}, statusBadge(w.status), idleBadge(w), w.status === "grabbed" && d ? h("div", { class: "progress mt" + (d.errored ? " bad" : ""), style: { width: "70px", marginTop: "4px" } }, h("div", { style: { width: d.pct + "%" } })) : null),
         h("td", {}, h("div", { class: "b ellip", style: { maxWidth: "420px" } }, `${w.artist} — ${w.album}`), h("div", { class: "muted xs ellip", style: { maxWidth: "420px" } }, w.note || (w.grabbed_username ? `from ${w.grabbed_username}` : ""), d ? ` · ${d.succeeded}/${d.total} files${d.errored ? ` · ${d.errored} failed` : ""}` : "")),
-        h("td", {}, h("span", { class: "badge dim" }, w.source.replace(/^playlist:/, "pl:").slice(0, 26))),
+        h("td", {}, w.source ? h("span", { class: "badge dim" }, w.source.replace(/^playlist:/, "pl:").slice(0, 26)) : null),
         h("td", { class: "num" }, w.track_count || ""), h("td", { class: "num", title: `${w.search_misses || 0} search misses` }, w.attempts, w.search_misses ? h("span", { class: "dim2" }, `/${w.search_misses}`) : null),
         h("td", { class: "muted small nowrap" }, fmt.agoStr(w.upd)),
         h("td", {}, op ? h("div", { class: "actions" },

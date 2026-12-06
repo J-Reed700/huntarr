@@ -18,7 +18,7 @@ export default {
       if (!scope.alive()) return;
       const c = p.counts || {};
       mount(stats,
-        statCard("Wanted", fmt.num(c.wanted || 0), "hunting on next pass", "#/queue?status=wanted"),
+        statCard("Wanted", fmt.num(c.wanted || 0), "not found yet", "#/queue?status=wanted"),
         statCard("Downloading", fmt.num(c.grabbed || 0), t?.slskd_ok ? `${t.queue_active} files active in slskd` : "slskd unreachable", "#/queue?status=grabbed"),
         statCard("Done", fmt.num(c.done || 0), "landed in beets", "#/queue?status=done"),
         statCard("Exhausted", fmt.num(c.exhausted || 0), "need a manual pick", "#/queue?status=exhausted", c.exhausted ? "warn" : ""),
@@ -42,7 +42,7 @@ export default {
       const doneCard = h("div", { class: "card" }, h("h3", {}, "Recently landed", h("a", { class: "right", href: "#/queue?status=done" }, "all →")),
         p.recent_done.length ? h("div", { class: "list" }, ...p.recent_done.map(w => {
           const rg = w.spotify_album_id?.startsWith?.("request:rg:") || w.spotify_album_id?.startsWith?.("release:rg:") ? w.spotify_album_id.slice(11) : "";
-          return h("div", { class: "item click", onClick: () => openWant(w.id) }, cover(rg ? artUrl(rg) : "", { size: "" }), h("div", { class: "main" }, h("div", { class: "t" }, `${w.artist} — ${w.album}`), h("div", { class: "s" }, w.source, " · ", fmt.agoStr(w.upd))), h("div", { class: "end" }, h("span", { class: "badge ok" }, "done")));
+          return h("div", { class: "item click", onClick: () => openWant(w.id) }, cover(rg ? artUrl(rg) : "", { size: "" }), h("div", { class: "main" }, h("div", { class: "t" }, `${w.artist} — ${w.album}`), h("div", { class: "s" }, w.source ? `${w.source} · ` : "", fmt.agoStr(w.upd))), h("div", { class: "end" }, h("span", { class: "badge ok" }, "done")));
         })) : h("div", { class: "empty small" }, "Nothing yet."));
 
       // activity

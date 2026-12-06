@@ -10,6 +10,7 @@ export {
   startLibraryJob,
   queueDownload,
   statusBadge,
+  idleBadge,
   modeBadge,
   covBar,
   qualityBadge,

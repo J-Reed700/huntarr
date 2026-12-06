@@ -1,6 +1,6 @@
 /* Want detail drawer, want editor, request actions, and MusicBrainz artist drawer. */
 import { api, h, mount, fmt, toast, busy, action, drawer, modal, confirm, cover, artUrl, navigate, link, qs, refreshStatusSoon, can, passToast, isOpen } from "../app.js";
-import { statusBadge, ownedBadge, field } from "./_primitives.js";
+import { statusBadge, idleBadge, ownedBadge, field } from "./_primitives.js";
 import { pickCandidates, pickYtMusic } from "./_pickers.js";
 import { openAlbum } from "./_library_drawers.js";
 
@@ -47,7 +47,7 @@ export async function openWant(id) {
     const rg = w.spotify_album_id?.startsWith("request:rg:") || w.spotify_album_id?.startsWith("release:rg:") ? w.spotify_album_id.slice(11) : "";
     mount(d.body,
       h("div", { class: "row mb" }, rg ? cover(artUrl(rg), { size: "lg" }) : cover("", { size: "lg" }),
-        h("div", { class: "stack gap-xs" }, h("div", { class: "row" }, statusBadge(w.status), h("span", { class: "badge dim" }, w.source), w.year ? h("span", { class: "muted" }, w.year) : null),
+        h("div", { class: "stack gap-xs" }, h("div", { class: "row" }, statusBadge(w.status), idleBadge(w), w.source ? h("span", { class: "badge dim" }, w.source) : null, w.year ? h("span", { class: "muted" }, w.year) : null),
           h("div", { class: "muted small" }, `${w.track_count ? w.track_count + " tracks · " : ""}${w.attempts} grab${w.attempts === 1 ? "" : "s"} · ${w.search_misses || 0} search misses · priority ${w.priority ?? 0}`),
           data.owned ? h("div", { class: "row small" }, data.owned.owned ? h("span", { class: "badge ok" }, `owned ${data.owned.have}/${data.owned.expected || "?"}`) : h("span", { class: "badge dim" }, `library: ${data.owned.have}/${data.owned.expected || "?"}`),
             data.owned.album_id ? h("a", { class: "btn xs ghost", href: "#", onClick: (e) => { e.preventDefault(); d.close().then(() => openAlbum(data.owned.album_id)); } }, "Open in library") : null) : null)),
