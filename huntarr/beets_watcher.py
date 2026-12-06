@@ -293,9 +293,9 @@ def log_sources(cfg: HuntarrConfig) -> dict[str, tuple[str, str]]:
         "beets-notifications": ("file", str(a / "logs" / "notifications.log")),
         "beets-maintenance": ("newest", str(a / "logs" / "maintenance_")),
         "beets-container": ("docker", cfg.beets_container),
-        "huntarr-container": ("docker", getattr(cfg, "huntarr_container", "huntarr") or "huntarr"),
-        "slskd-container": ("docker", getattr(cfg, "slskd_container", "slskd") or "slskd"),
-        "navidrome-container": ("docker", getattr(cfg, "navidrome_container", "navidrome") or "navidrome"),
+        "huntarr-container": ("docker", cfg.huntarr_container),
+        "slskd-container": ("docker", cfg.slskd_container),
+        "navidrome-container": ("docker", cfg.navidrome_container),
         "huntarr-pass": ("newest", str(cfg.log_dir / "huntarr_")),
     }
 

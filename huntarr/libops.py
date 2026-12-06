@@ -66,13 +66,12 @@ def _removal_exec_spec(cfg: HuntarrConfig, extra_args: list[str]) -> tuple[list[
     beets — always this copy, whose flags and RESULT keys this module uses,
     never a same-named script from the automation directory."""
     argv = [
-        huntarr_config.beets_python_bin(cfg), "-c", _HELPER_BOOTSTRAP,
+        cfg.beets_python, "-c", _HELPER_BOOTSTRAP,
         "--music-root", cfg.effective_beets_music_root,
         "--quarantine-root", cfg.effective_beets_quarantine_root,
     ]
-    fstype = (getattr(cfg, "storage_fstype", "") or "").strip()
-    if fstype:
-        argv += ["--required-fstype", fstype]
+    if cfg.storage_fstype:
+        argv += ["--required-fstype", cfg.storage_fstype]
     argv += extra_args
     return argv, {"_HUNTARR_HELPER_B64": _bundled_removal_b64()}
 
@@ -476,7 +475,7 @@ def removal_preflight(cfg: HuntarrConfig, *, max_age: float = 30.0,
     it? `library_remove.py --preflight` checks that both storage roots are
     live mounts of the union, the quarantine is writable and has room."""
     cache_key = (
-        str(getattr(cfg, "beets_container", "beets")),
+        cfg.beets_container,
         cfg.effective_beets_quarantine_root,
     )
     with _PREFLIGHT_LOCK:
@@ -494,7 +493,7 @@ def removal_preflight(cfg: HuntarrConfig, *, max_age: float = 30.0,
                     r = docker.exec_run(
                         cfg.beets_container,
                         pf_argv,
-                        user=huntarr_config.beets_exec_user_str(cfg),
+                        user=cfg.beets_exec_user,
                         timeout=25,
                         env=pf_env,
                     )
@@ -688,11 +687,11 @@ def blocklist_edit(cfg: HuntarrConfig, docker: DockerClient, *, add: list[str],
                 res = docker.exec_run(
                     cfg.beets_container,
                     [
-                        huntarr_config.beets_python_bin(cfg),
+                        cfg.beets_python,
                         huntarr_config.beets_job_script(cfg, "blocklist_ctl.py"),
                         "--json", op, "--", *names,
                     ],
-                    user=huntarr_config.beets_exec_user_str(cfg),
+                    user=cfg.beets_exec_user,
                     timeout=30,
                 )
             except DockerError as exc:

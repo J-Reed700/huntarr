@@ -3,19 +3,18 @@ import threading
 import time
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from unittest import mock
 
 from huntarr import jobs as jobs_mod
 from huntarr import proc_registry
 from huntarr.jobs import Jobs
 from tests.job_rows import seed_job
+from tests.support.configs import make_cfg
 
 
 def _cfg(d: str):
-    return SimpleNamespace(state_db=Path(d) / "huntarr.db", log_dir=Path(d) / "logs",
-                           beets_automation_dir=Path(d) / "auto", docker_sock=f"{d}/no.sock",
-                           beets_container="beets", beets_exec_user="abc")
+    return make_cfg(state_dir=Path(d), beets_automation_dir=Path(d) / "auto",
+                    docker_sock=f"{d}/no.sock", beets_exec_user="abc")
 
 
 class FinalizerTests(unittest.TestCase):

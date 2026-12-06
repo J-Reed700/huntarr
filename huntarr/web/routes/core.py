@@ -76,11 +76,11 @@ def status(ctx: Ctx):
             "slskd": cfg.slskd_configured,
             "prowlarr": cfg.prowlarr_configured,
             "navidrome": bool(cfg.navidrome_user),
-            "audiomuse": bool(getattr(cfg, "audiomuse_token", "")),
+            "audiomuse": bool(cfg.audiomuse_token),
             "music_root": str(cfg.music_root) if is_op else "",
             "quarantine_dir": (
                 str(cfg.quarantine_dir)
-                if is_op and getattr(cfg, "quarantine_enabled", True)
+                if is_op and cfg.quarantine_enabled
                 else None
             ),
         },
@@ -417,19 +417,18 @@ def services(ctx: Ctx):
     if not d.available:
         return ctx.json(200, {"available": False, "services": []})
 
-    explicit = getattr(cfg, "services", ()) or ()
-    if explicit:
+    if cfg.services:
         return ctx.json(
-            200, {"available": True, "services": [d.state(n) for n in explicit]}
+            200, {"available": True, "services": [d.state(n) for n in cfg.services]}
         )
 
-    huntarr_name = getattr(cfg, "huntarr_container", "huntarr") or "huntarr"
+    huntarr_name = cfg.huntarr_container
     candidates = list(dict.fromkeys([
         huntarr_name,
-        getattr(cfg, "beets_container", "beets") or "beets",
-        getattr(cfg, "slskd_container", "slskd") or "slskd",
-        getattr(cfg, "navidrome_container", "navidrome") or "navidrome",
-        getattr(cfg, "prowlarr_container", "prowlarr") or "prowlarr",
+        cfg.beets_container,
+        cfg.slskd_container,
+        cfg.navidrome_container,
+        cfg.prowlarr_container,
     ]))
     out = []
     for name in candidates:

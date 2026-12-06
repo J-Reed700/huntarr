@@ -36,16 +36,13 @@ def dl_track(ctx: Ctx):
 @post("/api/downloads/estimate", role="viewer", audit=False)
 def estimate(ctx: Ctx):
     sel = downloads.resolve(ctx.cfg, **_sel(ctx))
-    max_bytes = getattr(
-        ctx.cfg, "dl_max_bundle_bytes", downloads.MAX_BUNDLE_BYTES
-    )
     return ctx.json(
         200,
         {
             "count": sel["count"],
             "bytes": sel["bytes"],
             "missing": sel["missing"],
-            "max_bundle_bytes": max_bytes,
+            "max_bundle_bytes": ctx.cfg.dl_max_bundle_bytes,
         },
     )
 

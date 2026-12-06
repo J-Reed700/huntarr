@@ -456,31 +456,9 @@ def delete_spotify_token(target: "Path | HuntarrConfig") -> None:
         clear_config_cache()
 
 
-# --- Normalized beets-container accessors (also accept SimpleNamespace) ---
-# A blank or missing value falls back to the HuntarrConfig field default.
-
-def _stripped(cfg: Any, name: str) -> str:
-    val = getattr(cfg, name, None)
-    return val.strip() if isinstance(val, str) else ""
-
-
-def beets_python_bin(cfg: Any) -> str:
-    return _stripped(cfg, "beets_python") or HuntarrConfig.beets_python
-
-
-def beets_automation_dir_str(cfg: Any) -> str:
-    return (
-        _stripped(cfg, "beets_automation_container_dir").rstrip("/")
-        or HuntarrConfig.beets_automation_container_dir
-    )
-
-
-def beets_exec_user_str(cfg: Any) -> str:
-    return _stripped(cfg, "beets_exec_user")
-
-
-def beets_job_script(cfg: Any, name: str) -> str:
-    return f"{beets_automation_dir_str(cfg)}/jobs/{name.lstrip('/')}"
+def beets_job_script(cfg: HuntarrConfig, name: str) -> str:
+    """Path of the automation job script *name* as the beets container sees it."""
+    return f"{cfg.beets_automation_container_dir}/jobs/{name.lstrip('/')}"
 
 
 @dataclass(frozen=True)
@@ -959,10 +937,7 @@ __all__ = [
     "FALSE_WORDS",
     "HuntarrConfig",
     "TRUE_WORDS",
-    "beets_automation_dir_str",
-    "beets_exec_user_str",
     "beets_job_script",
-    "beets_python_bin",
     "clear_config_cache",
     "delete_spotify_app",
     "delete_spotify_token",

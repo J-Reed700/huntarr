@@ -5,13 +5,13 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from unittest import mock
 
 from huntarr import libops
 from huntarr.jobs import Jobs
 from huntarr.state import HuntarrState
 from tests.library_fixture import FakeJobs
+from tests.support.configs import make_cfg
 
 
 def _want(st, key, artist, album, status="wanted"):
@@ -55,13 +55,11 @@ class FinishRemovalTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         d = self.tmp.name
-        self.cfg = SimpleNamespace(state_db=Path(d) / "huntarr.db", quarantine_dir=Path(d) / "q",
-                                   beets_automation_dir=Path(d) / "auto", log_dir=Path(d) / "logs",
-                                   beets_db=Path(d) / "beets.db", docker_sock=f"{d}/no.sock",
-                                   beets_container="beets", beets_exec_user="abc",
-                                   music_root=Path(d) / "merged",
-                                   effective_beets_music_root="/merged",
-                                   effective_beets_quarantine_root="/quarantine")
+        self.cfg = make_cfg(state_dir=Path(d), quarantine_dir=Path(d) / "q",
+                            beets_automation_dir=Path(d) / "auto",
+                            beets_db=Path(d) / "beets.db", docker_sock=f"{d}/no.sock",
+                            beets_exec_user="abc", music_root=Path(d) / "merged",
+                            beets_music_root="/merged", beets_quarantine_root="/quarantine")
         (Path(d) / "q").mkdir()
         self.st = HuntarrState(self.cfg.state_db)
         _want(self.st, "k1", "Drake", "Scorpion")
@@ -108,18 +106,16 @@ class LibOpsHardeningTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         d = Path(self.tmp.name)
-        self.cfg = SimpleNamespace(
-            state_db=d / "huntarr.db",
+        self.cfg = make_cfg(
+            state_dir=d,
             quarantine_dir=d / "q",
             beets_automation_dir=d / "auto",
-            log_dir=d / "logs",
             beets_db=d / "beets.db",
             docker_sock=str(d / "docker.sock"),
-            beets_container="beets",
             beets_exec_user="abc",
             music_root=d / "merged",
-            effective_beets_music_root="/merged",
-            effective_beets_quarantine_root="/quarantine",
+            beets_music_root="/merged",
+            beets_quarantine_root="/quarantine",
         )
         (d / "q" / "library_prune").mkdir(parents=True)
         (d / "auto" / "lib").mkdir(parents=True)

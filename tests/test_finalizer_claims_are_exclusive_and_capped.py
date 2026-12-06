@@ -12,12 +12,12 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from unittest import mock
 
 from huntarr import jobs as jobs_mod
 from huntarr.jobs import Jobs
 from tests.job_rows import seed_job
+from tests.support.configs import make_cfg
 
 _DAY = 86_400
 
@@ -31,9 +31,9 @@ class FinalizerClaims(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         d = Path(self.tmp.name)
-        self.cfg = SimpleNamespace(
-            state_db=d / "huntarr.db", log_dir=d / "logs", beets_automation_dir=d / "auto",
-            docker_sock=f"{d}/no.sock", beets_container="beets", beets_exec_user="abc",
+        self.cfg = make_cfg(
+            state_dir=d, beets_automation_dir=d / "auto",
+            docker_sock=f"{d}/no.sock", beets_exec_user="abc",
         )
         self.now = int(time.time())
         clock = mock.patch("huntarr.jobs.time.time", side_effect=lambda: self.now)
