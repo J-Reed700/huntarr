@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest import mock
 
 from huntarr import throttle
-from huntarr.audit import AuditLog, RefusalTally, summarize_body
+from huntarr.audit import AuditLog, RefusalTally, open_audit_log, summarize_body
 from huntarr.auth import Auth
 from huntarr.db import open_huntarr_db, reset_schema_cache
 from huntarr.passwords import AuthError
@@ -54,6 +54,20 @@ class AuthTests(unittest.TestCase):
         self.assertEqual(outcomes.count("err:409"), 3)
         with Auth(self.db_path) as a:
             self.assertEqual(a.user_count(), 1)
+
+    def test_a_refused_duplicate_user_holds_no_write_lock(self):
+        """A refused create_user rolls back, so the request's audit row, on a
+        connection of its own, is written at once, not after the lock times out."""
+        with Auth(self.db_path) as a:
+            a.create_first_admin("alice", "correct-horse-99")
+            with self.assertRaises(AuthError):
+                a.create_user("alice", "correct-horse-99", role="viewer")
+            with open_audit_log(self.db_path, RefusalTally(), timeout=0.2) as trail:
+                trail.record(None, "user.create", "alice", ok=False)
+                self.assertEqual(
+                    trail.rows(action="user.create")["total"], 1,
+                    "the refused create left a write lock that cost the audit row",
+                )
 
     def test_authenticate_uniform_error_for_missing_wrong_pw_and_disabled(self):
         with Auth(self.db_path) as a:
