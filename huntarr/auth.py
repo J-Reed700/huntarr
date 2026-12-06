@@ -722,6 +722,7 @@ class Auth:
             for r in rows
         ]
 
+
 def token_principal() -> Principal:
     return Principal(0, "token", "API token", "admin", "token", "")
 

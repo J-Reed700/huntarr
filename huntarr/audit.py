@@ -29,6 +29,7 @@ def _should_redact(key: str) -> bool:
     lk = key.lower()
     return lk in _REDACT_EXACT or any(s in lk for s in _REDACT_SUBSTR)
 
+
 _AUDIT_KEEP = 20_000            # rows kept, anonymous failures aside
 _AUDIT_KEEP_ANONYMOUS = 5_000   # anonymous failed rows (failed sign-ins) kept
 _ANONYMOUS_FAILURE = "user='anonymous' AND ok=0"
