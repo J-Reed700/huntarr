@@ -1,6 +1,7 @@
-"""Anonymous traffic cannot wipe the audit trail: anonymous failures have their
-own retention cap, throttled and refused requests are tallied into one summary
-row per window, and refusal rows name the request (R1 A-04, A-22)."""
+"""Refusals cannot wipe the audit trail: anonymous failures have their own
+retention cap, and requests refused for free, signed in or not, are tallied
+into one summary row per window under who, what and why, never the query
+(R1 A-04, A-22; A-27, A-28)."""
 from __future__ import annotations
 
 import json
@@ -160,9 +161,50 @@ class ShutdownSummaryTests(unittest.TestCase):
         self.assertIn("cross-origin refused=1", "\n".join(logs.output))
 
 
-class RefusalTargetTests(_WithUsers):
-    def test_refusal_rows_record_the_sanitised_request_target(self) -> None:
-        """A-22: a refused request's audit row names its target, tokens redacted."""
+class SignedInRefusalTests(_WithUsers):
+    def _rows(self) -> list[tuple[str, str, str, str]]:
+        """Every audit row: (user, action, target, detail)."""
+        with sqlite3.connect(self.cfg.state_db) as conn:
+            return conn.execute("SELECT user, action, target, detail FROM audit ORDER BY id").fetchall()
+
+    def test_a_signed_in_users_refusals_cannot_push_the_trail_out(self) -> None:
+        """A-28: a signed-in user refused by role is counted under who, what
+        and why, not written a row each, so a viewer's 2,000 tries at an
+        admin page leave the admin's earlier rows in the trail."""
+        audit._refusals.clear()  # process-wide
+        admin = self._login("admin1", "admin-pass-12345")
+        st, _h, _d = _http_req(
+            self.port,
+            "POST",
+            "/api/apply",
+            body={"apply": True},
+            headers={"Cookie": admin, **self._origin()},
+        )
+        self.assertEqual(st, 200)
+        viewer = self._login("view1", "view-pass-12345")
+        with mock.patch.object(audit, "_AUDIT_KEEP", 50):
+            codes = {
+                _http_req(self.port, "GET", "/api/audit", headers={"Cookie": viewer})[0]
+                for _ in range(2000)
+            }
+        self.assertEqual(codes, {403})
+        self.assertEqual(
+            [action for user, action, _t, _d in self._rows() if user == "admin1"],
+            ["auth.login", "POST /api/apply"],
+            "A-28: a viewer's refused requests pushed the admin's rows out of the trail",
+        )
+        self.server.shutdown()
+        self.server.server_close()
+        self.assertEqual(
+            [detail for _u, action, _t, detail in self._rows() if action == "audit.refusals"],
+            ["view1 GET /api/audit needs admin=2000"],
+        )
+
+    def test_refusals_are_counted_by_user_action_and_reason_without_the_query(self) -> None:
+        """A-22, A-28: a signed-in user's refusals, by role or by origin, are
+        counted under the user, the method and path, and the reason; the
+        query, which may hold a token, is recorded nowhere."""
+        audit._refusals.clear()  # process-wide
         cookie = self._login("view1", "view-pass-12345")
         st, _h, _d = _http_req(
             self.port,
@@ -180,19 +222,38 @@ class RefusalTargetTests(_WithUsers):
             headers={"Cookie": cookie, "Origin": "http://evil.example"},
         )
         self.assertEqual(st, 403)
-        with sqlite3.connect(self.cfg.state_db) as conn:
-            targets = [
-                r[0]
-                for r in conn.execute(
-                    "SELECT target FROM audit WHERE action='POST /api/apply' AND ok=0 ORDER BY id"
-                )
-            ]
+        self.server.shutdown()
+        self.server.server_close()
+        rows = self._rows()
         self.assertEqual(
-            targets,
-            ["/api/apply?token=***&x=1", "/api/apply?token=***"],
-            "A-22: refusal rows do not name the sanitised target",
+            [row for row in rows if row[1] != "auth.login"],
+            [
+                (
+                    "system",
+                    "audit.refusals",
+                    "",
+                    "view1 POST /api/apply cross-origin refused=1,"
+                    " view1 POST /api/apply needs operator=1",
+                )
+            ],
+            "A-28: a signed-in user's refusals were not counted by user, action and reason",
         )
-        self.assertNotIn("s3cret", json.dumps(targets))
+        self.assertNotIn("s3cret", json.dumps(rows))
+
+
+class RefusalTallyBoundTests(unittest.TestCase):
+    def test_distinct_reasons_are_bounded(self) -> None:
+        """A-28: a signed-in user's refusals are keyed by path, which a prefix
+        route leaves open, so the tally keeps a bounded number of reasons and
+        counts the rest as "other"."""
+        tally = audit._RefusalTally()
+        for i in range(5000):
+            tally.add(f"view1 GET /api/art/{i} needs admin", 0.0)
+        closed = tally.take_closed(float("inf"))
+        self.assertIsNotNone(closed)
+        parts = closed[1].split(", ")
+        self.assertLessEqual(len(parts), 101, "A-28: the refusal tally grows without bound")
+        self.assertEqual(sum(int(p.rsplit("=", 1)[1]) for p in parts), 5000)
 
 
 if __name__ == "__main__":
