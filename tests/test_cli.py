@@ -14,7 +14,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from huntarr import cli
-from huntarr.audit import open_audit_log
+from huntarr.audit import RefusalTally, open_audit_log
 from huntarr.auth import Auth
 from huntarr.config import HuntarrConfig, clear_config_cache
 from huntarr.db import reset_schema_cache
@@ -191,7 +191,10 @@ class TestCli(unittest.TestCase):
                     )
                 self.assertEqual(cli.main(["user", "role", "alice", "operator"]), 0)
                 self.assertEqual(cli.main(["user", "role", "alice", "--role", "admin"]), 0)
-                with Auth(tmp / "huntarr.db") as a, open_audit_log(tmp / "huntarr.db") as trail:
+                with (
+                    Auth(tmp / "huntarr.db") as a,
+                    open_audit_log(tmp / "huntarr.db", RefusalTally()) as trail,
+                ):
                     u = a.user_by_name("alice")
                     self.assertEqual(u["role"], "admin")
                     aud = trail.rows(limit=10)["rows"]
