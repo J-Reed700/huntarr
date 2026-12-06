@@ -25,7 +25,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 import huntarr
-from huntarr import config, state
+from huntarr import spotify_creds, state
 from huntarr.web import common
 from huntarr.web.context import Ctx, Response
 from tests.http_harness import LiveServer
@@ -206,7 +206,7 @@ class RoutesReportTheirPassRequest(unittest.TestCase):
     def test_a_spotify_album_queued_as_a_free_text_want_asks_for_a_pass(self) -> None:
         """No MusicBrainz match, and not owned: the album is wanted as free
         text, and a pass looks for it."""
-        config.save_spotify_token(self.srv.cfg, {"sp_dc": "cookie"})
+        spotify_creds.save_spotify_token(self.srv.cfg, {"sp_dc": "cookie"})
         album = SimpleNamespace(artist="Nobody", name="Unmatched", year=2020, total_tracks=10)
         with mock.patch("huntarr.spotify.SpotifyClient", _spotify_client(album=album)), \
              mock.patch("huntarr.mb.search", return_value=[]):

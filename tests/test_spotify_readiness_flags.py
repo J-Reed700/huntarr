@@ -21,7 +21,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import config, spsync
+from huntarr import spotify_creds, spsync
 from huntarr.audit import RefusalTally
 from huntarr.config import HuntarrConfig, clear_config_cache
 from huntarr.spotify import SpotifyClient
@@ -262,7 +262,7 @@ class AppPairGrantTests(_SpotifyRouteCase):
     def test_changing_the_pair_keeps_the_sp_dc_cookie(self) -> None:
         """The sp_dc cookie belongs to no app, so it stays."""
         self._link_app("ui-id")
-        config.save_spotify_token(self.state_dir / "spotify_token.json", {"sp_dc": "cookie"})
+        spotify_creds.save_spotify_token(self.state_dir / "spotify_token.json", {"sp_dc": "cookie"})
         self._save_pair("other-id")
         self.assertEqual(self._token(), {"sp_dc": "cookie"})
 

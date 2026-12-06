@@ -14,7 +14,7 @@ from unittest.mock import MagicMock, patch
 
 import requests
 
-from huntarr import config, spgql, spsync
+from huntarr import spgql, spotify_creds, spsync
 from huntarr import library as lib_mod
 from huntarr.config import HuntarrConfig, clear_config_cache
 from huntarr.db import reset_schema_cache
@@ -291,9 +291,9 @@ class RefreshRecordsGrantTests(unittest.TestCase):
     def test_a_change_made_during_the_refresh_survives_it(self) -> None:
         """D-34: the refresh records its grant only over the token it refreshed."""
         others = {
-            "disconnect": (config.delete_spotify_token, None),
+            "disconnect": (spotify_creds.delete_spotify_token, None),
             "rotated or relinked elsewhere": (
-                lambda f: config.save_spotify_grant(f, "R1", "cid"),
+                lambda f: spotify_creds.save_spotify_grant(f, "R1", "cid"),
                 {"refresh_token": "R1", "client_id": "cid"},
             ),
         }

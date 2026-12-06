@@ -9,7 +9,7 @@ from typing import Any
 
 import requests
 
-from huntarr import config as config_mod, domain, http_client, libquery, storage, ytmusic_account
+from huntarr import domain, http_client, libquery, storage, ui_settings, ytmusic_account
 from huntarr.web import common
 from huntarr.web.router import get, post
 from huntarr.web.context import Ctx
@@ -339,7 +339,7 @@ def set_apply(ctx: Ctx):
     if "apply" not in ctx.body:
         return ctx.error(400, "apply boolean required")
     target = ctx.bb("apply")
-    config_mod.save_apply_override(ctx.cfg, target)
+    ui_settings.save_apply_override(ctx.cfg, target)
     common.log.info("apply mode set to %s via UI", target)
     return ctx.json(200, {"apply": target})
 

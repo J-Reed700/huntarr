@@ -21,7 +21,7 @@ import sys
 import time
 from datetime import datetime
 
-from huntarr import blocklist, config, domain, pipeline, spotify, storage
+from huntarr import blocklist, domain, pipeline, spotify, spotify_creds, storage
 from huntarr.audit import RefusalTally, open_audit_log
 from huntarr.auth import ROLES, Auth
 from huntarr.config import HuntarrConfig
@@ -279,7 +279,7 @@ def cmd_auth(cfg: HuntarrConfig, _args: argparse.Namespace) -> int:
         print(f"no refresh_token in response: {tok}")
         return 1
 
-    config.save_spotify_grant(cfg.token_file, refresh_token, cfg.spotify_client_id)
+    spotify_creds.save_spotify_grant(cfg.token_file, refresh_token, cfg.spotify_client_id)
     print(f"\nrefresh token saved → {cfg.token_file}")
     print("passes will sync Spotify from here on. Done.")
     return 0

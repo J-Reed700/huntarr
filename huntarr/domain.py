@@ -611,6 +611,16 @@ def atomic_write_json(
     atomic_write_text(path, json.dumps(obj, indent=indent), mode=mode)
 
 
+def read_json_dict(path: Path) -> dict[str, Any]:
+    """The JSON object stored at *path*, or ``{}`` when it is missing,
+    unreadable, or not an object."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
 __all__ = [
     "ARTIST_SOURCE_KINDS",
     "AUDIO_EXTENSIONS",
@@ -657,6 +667,7 @@ __all__ = [
     "norm_artist",
     "normalize",
     "period_end",
+    "read_json_dict",
     "resolve_under",
     "split_source_label",
     "strip_feat",

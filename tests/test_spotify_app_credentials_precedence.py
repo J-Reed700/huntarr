@@ -11,7 +11,8 @@ from pathlib import Path
 from unittest import mock
 
 from huntarr.audit import RefusalTally
-from huntarr.config import HuntarrConfig, clear_config_cache, save_spotify_app
+from huntarr.config import HuntarrConfig, clear_config_cache
+from huntarr.spotify_creds import save_spotify_app
 from huntarr.throttle import Throttle
 from huntarr.web.context import Ctx
 from huntarr.web.routes import spotify as spotify_routes

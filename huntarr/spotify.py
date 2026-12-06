@@ -4,7 +4,7 @@ No spotipy. Every HTTP call uses a context-managed HttpSession with explicit
 timeouts, 429s honor Retry-After (via http_client.parse_retry_after) without
 double-sleeping or negative-sleep crashes, and what a successful refresh
 proves (the app, any rotated token) is recorded under the token-file locks
-the whole refresh holds (config.refreshing_spotify_grant), so two processes
+the whole refresh holds (spotify_creds.refreshing_spotify_grant), so two processes
 never post the same refresh token.
 """
 from __future__ import annotations
@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
-from huntarr import config
+from huntarr import config, spotify_creds
 from huntarr.domain import extract_year
 from huntarr.http_client import (
     HttpError,
@@ -428,7 +428,7 @@ class SpotifyClient:
         if state.get("sp_dc"):
             self._refresh_web(str(state["sp_dc"]))
             return
-        with config.refreshing_spotify_grant(self.token_file) as record:
+        with spotify_creds.refreshing_spotify_grant(self.token_file) as record:
             # Read again under the lock: another process may have rotated it.
             self._refresh_grant(self._state(), record)
 

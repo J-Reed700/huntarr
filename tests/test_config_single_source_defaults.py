@@ -97,7 +97,7 @@ class SingleSourceDefaultsTests(unittest.TestCase):
         with (
             mock.patch.dict(HuntarrConfig.UI_TUNABLE, narrowed),
             mock.patch.dict(os.environ, {"HUNTARR_STATE_DIR": self.tmp.name, **env}, clear=True),
-            mock.patch("huntarr.config.log"),
+            mock.patch("huntarr.envparse.log"),
         ):
             built = HuntarrConfig.from_env()
         for key in int_tunables:
