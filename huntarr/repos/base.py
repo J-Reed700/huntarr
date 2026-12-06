@@ -19,14 +19,15 @@ class StateDB:
 
     def __init__(self, db_path: Path) -> None:
         self.conn: sqlite3.Connection = open_huntarr_db(db_path)
+        # Autocommit: a write outside ``transaction()`` commits at once, and a
+        # transaction is open only inside ``transaction()``. With Python's
+        # implicit transactions a mutator's failed second write left its first
+        # pending, for the next transaction to commit along with its own.
+        self.conn.isolation_level = None
         self._tx_depth = 0
 
     def execute(self, sql: str, params: Any = ()) -> sqlite3.Cursor:
         return self.conn.execute(sql, params)
-
-    def commit(self) -> None:
-        if self._tx_depth == 0:
-            self.conn.commit()
 
     def close(self) -> None:
         self.conn.close()
@@ -66,8 +67,7 @@ class StateDB:
         (ignoring ``busy_timeout``) if another connection committed in between.
         """
         if self._tx_depth == 0:
-            if not self.conn.in_transaction:
-                self.conn.execute("BEGIN IMMEDIATE")
+            self.conn.execute("BEGIN IMMEDIATE")
             self._tx_depth += 1
             try:
                 yield
