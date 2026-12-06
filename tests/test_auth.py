@@ -10,13 +10,9 @@ from unittest import mock
 
 from huntarr import throttle
 from huntarr.audit import summarize_body
-from huntarr.auth import (
-    Auth,
-    AuthError,
-    clear_cookie,
-    session_cookie,
-)
+from huntarr.auth import Auth, AuthError
 from huntarr.db import reset_schema_cache
+from huntarr.web.cookies import clear_cookie, session_cookie
 
 
 class AuthTests(unittest.TestCase):

@@ -41,7 +41,7 @@ from huntarr import auth as authmod, db, domain, netaddr, throttle
 from huntarr.audit import summarize_body, target_of, write_refusal_tally
 from huntarr.auth import Auth, Perm, Principal
 from huntarr.config import HuntarrConfig
-from huntarr.web import framing, router
+from huntarr.web import cookies, framing, router
 from huntarr.web.admission import Admission
 from huntarr.web.context import Ctx, Response
 from huntarr.web.identity import RequestIdentity, peer_is_trusted, same_origin
@@ -255,7 +255,7 @@ class _Handler(BaseHTTPRequestHandler):
         required password change. A refusal is counted, not written as a row:
         it costs the sender nothing to repeat."""
         action = f"{method} {path}"
-        session = authmod.session_token(self.headers.get("Cookie", ""))
+        session = cookies.session_token(self.headers.get("Cookie", ""))
         with Auth(cfg.state_db, session_lifetime=cfg.session_lifetime) as auth:
             user, tok_locked = self._principal(
                 cfg, method, path, query, session, who.client_ip, auth

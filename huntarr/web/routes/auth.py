@@ -4,7 +4,7 @@ from __future__ import annotations
 from huntarr import auth as authmod
 from huntarr.audit import summarize_body
 from huntarr.auth import AuthError
-from huntarr.web import common
+from huntarr.web import common, cookies
 from huntarr.web.router import get, post
 from huntarr.web.context import Ctx
 
@@ -78,7 +78,7 @@ def setup(ctx: Ctx):
     return ctx.json(
         200,
         {"user": p.public()},
-        {"Set-Cookie": authmod.session_cookie(token, max_age, secure=ctx.is_https)},
+        {"Set-Cookie": cookies.session_cookie(token, max_age, secure=ctx.is_https)},
     )
 
 
@@ -115,7 +115,7 @@ def login(ctx: Ctx):
     return ctx.json(
         200,
         {"user": p.public()},
-        {"Set-Cookie": authmod.session_cookie(token, max_age, secure=ctx.is_https)},
+        {"Set-Cookie": cookies.session_cookie(token, max_age, secure=ctx.is_https)},
     )
 
 
@@ -128,7 +128,7 @@ def logout(ctx: Ctx):
     return ctx.json(
         200,
         {"ok": True},
-        {"Set-Cookie": authmod.clear_cookie(secure=ctx.is_https)},
+        {"Set-Cookie": cookies.clear_cookie(secure=ctx.is_https)},
     )
 
 
