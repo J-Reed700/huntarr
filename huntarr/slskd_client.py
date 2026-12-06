@@ -15,6 +15,7 @@ from __future__ import annotations
 import logging
 import time
 import urllib.parse
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
@@ -148,6 +149,14 @@ def _dir_of(filename: str) -> str:
     # Soulseek paths are windows-style more often than not; handle both.
     norm = (filename or "").replace("\\", "/")
     return norm_dir(norm.rsplit("/", 1)[0]) if "/" in norm else ""
+
+
+def lossless_folder(files: Iterable[dict]) -> bool:
+    """Whether a folder of slskd files is a lossless copy: it has audio files and all of
+    them are lossless. The one test of a Soulseek copy's quality, for a ranked candidate
+    and for a folder the user picks to grab."""
+    audio = [ext for f in files if (ext := _ext(f.get("filename") or "")) in AUDIO_EXTENSIONS]
+    return bool(audio) and all(ext in LOSSLESS_EXTENSIONS for ext in audio)
 
 
 class SlskdClient:
@@ -373,9 +382,10 @@ def rank_candidates(
     banned: set[str] | None = None,
     min_files: int = 3,
     reputation: dict[str, float] | None = None,
+    lossless_only: bool = False,
 ) -> list[Candidate]:
-    """Group each peer's files by remote dir, filter to album-shaped dirs,
-    return best-first."""
+    """Group each peer's files by remote dir, filter to album-shaped dirs (lossless ones
+    only for a want only a lossless copy satisfies), return best-first."""
     norm_exclude = {(u, norm_dir(d)) for u, d in exclude}
     has_expected = bool(expected_tracks and expected_tracks > 0)
     candidates: list[Candidate] = []
@@ -405,7 +415,9 @@ def rank_candidates(
                 continue                     # (browse passes min_files=1)
             if any(_safe_int(f.get("size")) <= 0 for f in files):
                 continue                     # reject 0-byte corrupt files (lossy or lossless)
-            lossless = all(_ext(f.get("filename") or "") in LOSSLESS_EXTENSIONS for f in files)
+            lossless = lossless_folder(files)
+            if lossless_only and not lossless:
+                continue
             bitrate, reported = _avg_bitrate(files)
             if min_bitrate and not lossless:
                 if bitrate <= 0 or (reported and bitrate < min_bitrate):

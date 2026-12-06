@@ -1,7 +1,7 @@
 """Huntarr state DB facade — composes focused repositories over a shared ``StateDB``.
 
-Layer 2 — delegates wants, peer reputation, followed artists/calendar/canon,
-events/passes/meta, and Spotify cache persistence to ``huntarr.repos.*`` while
+Layer 2 — delegates wants, want sources, peer reputation, followed artists/calendar/
+canon, events/passes/meta, and Spotify cache persistence to ``huntarr.repos.*`` while
 preserving the full ``HuntarrState`` API for callers and tests.
 """
 from __future__ import annotations
@@ -16,6 +16,7 @@ from huntarr.repos import (
     ArtistsRepo,
     EventsRepo,
     PeersRepo,
+    SourcesRepo,
     SpotifyRepo,
     StateDB,
     Want,
@@ -24,17 +25,19 @@ from huntarr.repos import (
 
 
 class HuntarrState:
-    """Thin facade composing the five domain repositories over one ``StateDB``."""
+    """Thin facade composing the six domain repositories over one ``StateDB``."""
 
     def __init__(self, db_path: Path) -> None:
         self.db = StateDB(db_path)
         self.events_repo = EventsRepo(self.db)
-        self.wants = WantsRepo(self.db, self.events_repo, owner=self)
+        self.sources = SourcesRepo(self.db)
+        self.wants = WantsRepo(self.db, self.events_repo, self.sources, owner=self)
         self.peers = PeersRepo(self.db)
         self.artists = ArtistsRepo(self.db)
         self.spotify = SpotifyRepo(self.db)
         self._repos: tuple[Any, ...] = (
             self.wants,
+            self.sources,
             self.peers,
             self.artists,
             self.events_repo,
@@ -72,6 +75,7 @@ __all__ = [
     "EventsRepo",
     "HuntarrState",
     "PeersRepo",
+    "SourcesRepo",
     "SpotifyRepo",
     "StateDB",
     "Want",

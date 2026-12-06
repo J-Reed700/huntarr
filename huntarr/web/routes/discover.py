@@ -154,20 +154,32 @@ def slskd_download(ctx: Ctx):
         return ctx.error(400, f"username + 1-{_MAX_ENQUEUE_FILES} files required")
     from huntarr.slskd_client import SlskdClient, SlskdError
 
-    try:
+    def enqueue() -> None:
         with SlskdClient(cfg.slskd_url, cfg.slskd_api_key) as slskd:
             slskd.enqueue(username, files)
-    except SlskdError as exc:
-        return ctx.error(502, f"slskd: {exc}")
+
     leaf = domain.dir_leaf(dir_) or "download"
     key = f"browse:{username}:{leaf[:80]}"
     with common.state(cfg) as st:
-        st.upsert_want(
-            key, label or username, leaf, 0, len(files), "browse", resurrect=True, cfg=cfg
-        )
-        want_id = st.want_id_by_key(key)
-        if want_id is not None:
-            st.mark_grabbed(want_id, username, dir_)
+        # Tracked as a want claimed before the enqueue, so a grab already in flight is
+        # never overwritten and a refused enqueue hands the want back (DATA-8).
+        with st.transaction():
+            st.upsert_want(key, label or username, leaf, 0, len(files), "browse", cfg=cfg)
+            w = st.want_by_key(key)
+            if w is not None and w.status == "grabbed":
+                return ctx.error(409, f"already grabbed from {w.grabbed_username} — Retry to release it first")
+            if w is not None and not st.claim_grab(w.id, username, dir_, from_statuses=(w.status,)):
+                return ctx.error(409, "want changed meanwhile — reload and try again")
+        try:
+            if w is None:  # a blocked artist: downloaded as asked, but not tracked
+                enqueue()
+            else:
+                with st.claim_held(w.id, username, dir_, to_status=w.status):
+                    enqueue()
+        except SlskdError as exc:
+            return ctx.error(502, f"slskd: {exc}")
+        if w is not None:
+            st.record_grab(w.id, username, dir_)
         st.record_peer_grab(username)
     log.info("browse download: %s from %s (%d files)", leaf, username, len(files))
     return ctx.json(200, {"queued": len(files)})

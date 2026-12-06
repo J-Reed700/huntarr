@@ -12,6 +12,7 @@ import re
 import secrets
 import unicodedata
 from collections.abc import Iterable, Iterator
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TypeVar
 
@@ -59,6 +60,35 @@ PRIORITY_DEFAULT = 0
 PRIORITY_MIN = -1000
 PRIORITY_MAX = 100
 
+# Want lifecycle statuses. Open wants are still to be acquired — neither done nor
+# dismissed (skipped).
+WANT_STATUSES = ("wanted", "grabbed", "done", "exhausted", "skipped")
+OPEN_STATUSES = ("wanted", "grabbed", "exhausted")
+
+# Want source kinds. A release-watch link's ref is the followed artist's MBID; a playlist
+# link's the Spotify playlist id; a program's links have none and follow its pause.
+ARTIST_SOURCE_KINDS = ("release", "drop")
+PROGRAM_KINDS = ("gapfill", "upgrade")
+# Hunt order among wanted albums: the most urgent source wanting one (lower is sooner).
+SOURCE_KIND_RANK: dict[str, int] = {
+    "request": 0, "manual": 0, "drop": 0, "gapfill": 2, "upgrade": 3,
+}
+DEFAULT_SOURCE_KIND_RANK = 1
+
+
+def counted_misses(search_misses: int, window_misses: int) -> int:
+    """The empty searches that count against a want: those outside a drop window. The
+    miss cap and the backoff read these; the fallbacks read every miss."""
+    return search_misses - window_misses
+
+
+def misses_exhausted(
+    search_misses: int, window_misses: int, *, in_drop_window: bool, cap: int
+) -> bool:
+    """Whether a want has missed enough searches to be unfindable: ``cap`` counted misses
+    (``counted_misses``), checked outside its drop window."""
+    return not in_drop_window and counted_misses(search_misses, window_misses) >= cap
+
 _FEAT_RE = re.compile(
     r"\s*[(\[]\s*(?:feat\.?|ft\.?|featuring)\b.*$|"
     r"\s+(?:feat\.?|ft\.?|featuring)(?=\s|\.|$).*$",
@@ -80,6 +110,9 @@ _DASH_EDITION_RE = re.compile(
 )
 _PUNCT_UNDERSCORE_RE = re.compile(r"[\W_]+", re.UNICODE)
 _WS_RE = re.compile(r"\s+")
+_APOSTROPHE_RE = re.compile(r"['\u2018\u2019`]")
+_AND_WORDS = frozenset({"&", "+", "and"})
+_COMPILATION_ARTISTS = frozenset({"various artists", "various", "va"})
 
 _NUMWORDS: dict[str, str] = {
     "zero": "0", "one": "1", "two": "2", "three": "3", "four": "4",
@@ -132,6 +165,27 @@ def norm_album(album: str | None) -> str:
     stripped = _PARENS_EDITION_RE.sub("", album)
     stripped = _DASH_EDITION_RE.sub("", stripped)
     return normalize(stripped)
+
+
+def identity_name(text: str | None) -> str:
+    """A name as album identity compares it: folded, apostrophes dropped, ``&``, ``+``
+    and ``and`` one word when they stand alone, other punctuation a space. Unlike
+    ``norm_artist``/``norm_album`` it keeps edition qualifiers and a leading "the", which
+    tell albums and artists apart."""
+    if not text:
+        return ""
+    words = _APOSTROPHE_RE.sub("", _fold(text)).split()
+    return normalize(" ".join("and" if w in _AND_WORDS else w for w in words))
+
+
+MANUAL_KEY_PREFIX = "manual:"
+
+
+def manual_key(artist: str, album: str) -> str:
+    """The want key of an album asked for by name rather than by id. Its title is read as
+    album identity reads it (``identity_name``), so an edition (Taylor's Version, a
+    Platinum Edition) is its own want."""
+    return f"{MANUAL_KEY_PREFIX}{norm_artist(artist)}:{identity_name(album)}"
 
 
 def blocklist_norm(text: str | None) -> str:
@@ -273,6 +327,11 @@ def extract_year(date_str: str | None) -> int:
     return int(s[:4]) if len(s) >= 4 and s[:4].isdigit() else 0
 
 
+# Keys of wants bound to one beets album or one browse download: never merged with
+# another want for the same album.
+_BOUND_KEY_PREFIXES = ("upgrade:", "gapfill:", "recovery:", "browse:")
+
+
 def extract_rgid_from_key(key: str | None) -> str | None:
     """Extract a MusicBrainz release-group ID from a want key, if present."""
     if not key:
@@ -283,6 +342,77 @@ def extract_rgid_from_key(key: str | None) -> str | None:
             val = s[len(prefix):].strip()
             return val or None
     return None
+
+
+def bound_kind(key: str) -> str:
+    """What a bound want key is for (``'upgrade'``, ``'gapfill'``, ``'recovery'``,
+    ``'browse'``), or ``''`` for an album wanted as such. Its key, not its sources, says
+    so: clearing an upgrade want's program never makes it a lossy hunt."""
+    for prefix in _BOUND_KEY_PREFIXES:
+        if key.startswith(prefix):
+            return prefix[:-1]
+    return ""
+
+
+def lossless_only(key: str) -> bool:
+    """Whether only a lossless copy satisfies the want: an upgrade want, by its key, so
+    clearing its program and retrying it never makes it a lossy hunt."""
+    return bound_kind(key) == "upgrade"
+
+
+def split_source_label(label: str) -> tuple[str, str]:
+    """A want source label is ``kind`` or ``kind:name``: ``'playlist:Road Trip'`` →
+    ``('playlist', 'Road Trip')``, ``'drop'`` → ``('drop', '')``."""
+    kind, _, name = label.partition(":")
+    return kind, name
+
+
+@dataclass(frozen=True)
+class AlbumIdentity:
+    """Canonical identity of a wanted album across its want keys: the MusicBrainz
+    release group (``rgid``), or artist + title (``names``, see ``identity_name``) and
+    ``year``, at a size (``tracks``). Empty fields, year 0 and 0 tracks are unknown. A
+    compilation, a name that normalises to nothing and a bound key have no name identity;
+    a bound key matches nothing.
+
+    Two keys merge into one want only when they surely name one album: duplicates are
+    safe, wrong merges aren't. A title-track single, EP or maxi-single and its album share
+    artist, title and year, so names match only at close sizes: the same album listed with
+    or without a few bonus tracks. An unknown size is no evidence either way."""
+
+    rgid: str
+    names: str
+    year: int
+    tracks: int
+
+    @staticmethod
+    def stored(key: str, artist: str, album: str) -> tuple[str, str]:
+        """The ``(rgid, names)`` a want stores (``ident_rgid``, ``ident_names``); its year
+        and size are its own columns."""
+        if key.startswith(_BOUND_KEY_PREFIXES):
+            return "", ""
+        a = identity_name(_FEAT_RE.sub("", artist or ""))
+        b = identity_name(album)
+        named = a and b and a not in _COMPILATION_ARTISTS
+        return extract_rgid_from_key(key) or "", f"{a}|{b}" if named else ""
+
+    @classmethod
+    def of(cls, key: str, artist: str, album: str, year: int, tracks: int | None) -> AlbumIdentity:
+        return cls(*cls.stored(key, artist, album), year or 0, tracks or 0)
+
+    def matches(self, other: AlbumIdentity) -> bool:
+        """The same album: the same release group when both know theirs, else the same
+        names in the same known year where neither size is under three quarters of the
+        other."""
+        if self.rgid and other.rgid:
+            return self.rgid == other.rgid
+        small, large = sorted((self.tracks, other.tracks))
+        return (
+            bool(self.names)
+            and self.names == other.names
+            and 0 != self.year == other.year
+            and not (small and 4 * small < 3 * large)
+        )
 
 
 def grab_provider(username: str | None) -> str:
@@ -426,21 +556,31 @@ def atomic_write_json(
 
 
 __all__ = [
+    "ARTIST_SOURCE_KINDS",
     "AUDIO_EXTENSIONS",
+    "DEFAULT_SOURCE_KIND_RANK",
     "LOSSLESS_EXTENSIONS",
     "LOSSLESS_FORMATS",
     "LOSSLESS_SQL",
+    "MANUAL_KEY_PREFIX",
+    "OPEN_STATUSES",
     "PRIORITY_DEFAULT",
     "PRIORITY_MAX",
     "PRIORITY_MIN",
     "PRIORITY_OPERATOR",
     "PRIORITY_URGENT",
+    "PROGRAM_KINDS",
+    "SOURCE_KIND_RANK",
+    "WANT_STATUSES",
+    "AlbumIdentity",
     "atomic_write_bytes",
     "atomic_write_json",
     "atomic_write_text",
     "blocklist_norm",
+    "bound_kind",
     "chunked",
     "container_to_host_path",
+    "counted_misses",
     "dir_leaf",
     "env_get",
     "escape_like",
@@ -448,11 +588,16 @@ __all__ = [
     "extract_rgid_from_key",
     "extract_year",
     "grab_provider",
+    "identity_name",
     "is_external_grab",
+    "lossless_only",
+    "manual_key",
+    "misses_exhausted",
     "norm_album",
     "norm_artist",
     "normalize",
     "resolve_under",
+    "split_source_label",
     "tail_file",
     "tokens_match_path",
 ]

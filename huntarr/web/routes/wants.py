@@ -31,9 +31,7 @@ def wants(ctx: Ctx):
         )
         total = st.wants_count_filtered(statuses=statuses, source=source, text=text)
         sources = st.want_sources()
-    return ctx.json(
-        200, {"wants": [dict(r) for r in rows], "total": total, "sources": sources}
-    )
+    return ctx.json(200, {"wants": rows, "total": total, "sources": sources})
 
 
 @get("/api/want")
@@ -229,7 +227,7 @@ def add(ctx: Ctx, ask_for_pass: common.PassAsker):
             return ctx.json(200, {"added": False, **common.owned_payload(have)})
     with common.state(cfg) as st:
         new = st.upsert_want(
-            f"manual:{norm_artist(artist)}:{norm_album(album)}",
+            domain.manual_key(artist, album),
             artist,
             album,
             year,
@@ -255,20 +253,23 @@ def drop(ctx: Ctx):
         ids = [want_id]
     else:
         return ctx.error(400, "id or ids required")
-    with common.state(ctx.cfg) as st:
-        with st.transaction():
-            for i in ids:
-                st.set_status(i, "skipped", "dropped via ui")
-    return ctx.json(200, {"dropped": len(ids)})
+    with common.state(ctx.cfg) as st, st.transaction():
+        n = sum(
+            st.set_status(i, "skipped", "dropped via ui", from_statuses=domain.OPEN_STATUSES)
+            for i in ids
+        )
+    return ctx.json(200, {"dropped": n})
 
 
 @post("/api/drop_source")
 def drop_source(ctx: Ctx):
+    """Clear a source (``kind:name``, or a bare kind for all of it): it no longer wants
+    any album, and open wants no other source wants are skipped."""
     src = ctx.b("source")
     if not src:
         return ctx.error(400, "source required")
     with common.state(ctx.cfg) as st:
-        n = st.drop_wants("%", "%", src, literal=True)
+        n = st.clear_source(src)
         st.log_event(
             "automation", detail=f"source {src!r} CLEARED via ui: {n} wants skipped"
         )
@@ -382,6 +383,7 @@ def candidates(ctx: Ctx):
                     min_bitrate=cfg.min_bitrate,
                     banned=banned,
                     reputation=rep,
+                    lossless_only=want_obj.lossless_only,
                 )
                 used = text
                 if ranked:
@@ -410,21 +412,28 @@ def grab(ctx: Ctx):
         or not all(isinstance(f, dict) and f.get("filename") for f in files)
     ):
         return ctx.error(400, f"id, username, and 1-{_MAX_ENQUEUE_FILES} files required")
+    from huntarr.slskd_client import SlskdClient, SlskdError, lossless_folder
+
     with common.state(cfg) as st:
         w = st.get_want(want_id)
         if w is None:
             return ctx.error(404, "unknown want")
+        if w.lossless_only and not lossless_folder(files):
+            return ctx.error(400, "a lossless upgrade takes only a lossless copy")
         if w.status == "grabbed":
-            return ctx.error(409, "want is already grabbed")
-    from huntarr.slskd_client import SlskdClient, SlskdError
-
-    try:
-        with SlskdClient(cfg.slskd_url, cfg.slskd_api_key) as slskd:
-            slskd.enqueue(username, files)
-    except SlskdError as exc:
-        return ctx.error(502, f"slskd: {exc}")
+            return ctx.error(409, f"already grabbed from {w.grabbed_username} — Retry to release it first")
+        if not st.claim_grab(want_id, username, dir_, from_statuses=(w.status,)):
+            return ctx.error(409, "want changed meanwhile — reload and try again")
     with common.state(cfg) as st:
-        st.mark_grabbed(want_id, username, dir_)
+        try:
+            with (
+                st.claim_held(want_id, username, dir_, to_status=w.status),
+                SlskdClient(cfg.slskd_url, cfg.slskd_api_key) as slskd,
+            ):
+                slskd.enqueue(username, files)
+        except SlskdError as exc:
+            return ctx.error(502, f"slskd: {exc}")
+        st.record_grab(want_id, username, dir_)
         st.record_peer_grab(username)
     log.info("manual grab via ui: want %d from %s", want_id, username)
     return ctx.json(200, {"grabbed": True})
@@ -579,7 +588,7 @@ def resolve_url(ctx: Ctx, ask_for_pass: common.PassAsker):
             )
         with common.state(cfg) as st:
             st.upsert_want(
-                f"manual:{norm_artist(sp_album.artist)}:{norm_album(sp_album.name)}",
+                domain.manual_key(sp_album.artist, sp_album.name),
                 sp_album.artist,
                 sp_album.name,
                 sp_album.year,

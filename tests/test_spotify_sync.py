@@ -473,7 +473,7 @@ class TestSpSync(unittest.TestCase):
             with HuntarrState(cfg.state_db) as st:
                 w = st.want_by_key("alb1")
                 self.assertIsNotNone(w)
-                self.assertEqual(w.source, "saved_albums")
+                self.assertEqual(st.want_row(w.id)["source"], "saved_albums")
                 ov = spsync.overview(st, cfg)
                 self.assertFalse(ov["busy"])
 

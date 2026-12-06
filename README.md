@@ -63,6 +63,35 @@ Huntarr mounts your library read-only and never deletes or modifies media files 
 
 ---
 
+## Upgrading: Want Sources
+
+This release replaces each want's single `source` label with links to every source that wants the album: playlists by Spotify id, followed artists by MBID, the gap-fill/upgrade programs, requests. The first start converts the state DB, one way:
+
+- **Backup first.** Before changing anything, Huntarr copies the state DB to `huntarr.db.pre-want-sources` beside it. An existing file of that name is never overwritten.
+- **SQLite ≥ 3.35.** The conversion drops a column. The Docker image ships a new enough SQLite; on an older platform Huntarr refuses to start with `huntarr's schema upgrade needs SQLite ≥ 3.35 (found X); use the Docker image or a newer platform` and leaves the DB as it was.
+- **Rolling back.** Stop Huntarr, delete `huntarr.db-wal` and `huntarr.db-shm`, and move `huntarr.db.pre-want-sources` over `huntarr.db`. Changes made since the upgrade are lost.
+- **What carries over.** A program whose last Pause, Resume or Clear in the old release was a Pause stays paused (read from its event log); one last cleared is not paused, and its cleared wants stay skipped. Wants the old release parked because their playlist's hunt was off, or their program paused, return as `wanted` but idle, and are hunted again when that source is turned back on (or at once, if another hunted playlist holds the album). The old release recorded nothing to tell a playlist's cleared wants from its parked ones, so those return the same way. A `wanted` want the old release hunted that no source would hunt now keeps hunting as the user's own (`manual`) where the user asked for it: a pick from a playlist whose hunt is off or that was forgotten, or a want of a paused program that was requested from the library or retried. Other wants of a paused program wait for resume; releases of artists no longer followed stop. Explicit drops, blocklist skips and removal-job parks stay as they were. An album asked for by name is keyed by its full title, edition included, so an edition and its plain album are two wants.
+
+### How sources decide what is hunted
+- A want is hunted while it is `wanted` and one of its sources is active: a playlist with hunt on, a followed artist, an unpaused program, or a source without a switch (request, manual, saved albums).
+- Turning a source off (hunt off, forgetting a playlist, unfollowing an artist, pausing a program) changes no want's status: its wants stay `wanted`, idle, until it or another source wants them again. `skipped` means an explicit drop, a Clear, a blocklist hit or a removal job.
+- **Retry** on an idle want makes it the user's own (a `manual` source), so it is hunted. So does a grab you start of a dropped, exhausted or finished want, once it is sent: the want is hunted afresh if the grab fails. A grab slskd refuses leaves the want as it was. Completing or upgrading one album from the library is a `request` as well as the program's: hunted while the program is paused, kept when it is cleared.
+- **Clear** (a program's Clear, or `/api/drop_source` with `kind:name` or a bare kind for all sources of that kind) unlinks that source from every want, then skips the open wants no other source wants, noted `cleared: <source>`. Clearing a program also lifts its pause.
+- A grab is claimed before it is sent, by the hunter only while a source still wants the album; a failed send hands the claim back. A claim whose process died before sending is released by reconcile once it is older than 2 × (`HUNTARR_PASS_DEADLINE` + 900 s), if nothing was recorded for it and slskd shows no transfer. No grab goes stale before that bound either, whatever `HUNTARR_GRAB_STALE_SECONDS` says; a stale claim with nothing recorded is released the same way, its peer uncharged, when slskd shows no transfer for it or cannot be asked (then a cancel of any transfer it left is tried; it fails while slskd is unreachable). A claim whose transfer slskd shows was sent fails like any grab, fast or at stale. One that fails fast before its grab is recorded waits for the record, or, if its process died, for that same bound, when the grab is counted if slskd still lists the failed transfer then: an attempt spent, its peer charged, and its folder not sent again. One whose failed transfer slskd cleared before the bound is released as unsent.
+
+### API changes
+- `/api/wants` and `/api/want` rows add `active` (bool): whether a source that is not paused or cleared still wants the album (a playlist with its hunt off counts as paused). A `wanted` want is hunted only while it is active. `source` stays the label of the want's first source.
+- `/api/wants` and `/api/want` rows add `lossless_only` (bool): only a lossless copy satisfies the want. It is the rule the hunter, Prowlarr, YouTube Music and the manual grab apply: true for an upgrade want, cleared and retried or not. For such a want `/api/candidates` lists only lossless folders, and `/api/grab` answers 400 `a lossless upgrade takes only a lossless copy` to a folder with no audio file or with an audio file whose extension is not a lossless one. The check is by file extension, so ALAC in `.m4a` is not recognised as lossless.
+- `/api/status` adds `open_statuses` (`["wanted", "grabbed", "exhausted"]`): what counts as open in the queue, the Spotify views and `huntarr status`.
+- `/api/automation` adds `programs.gapfill_paused` and `programs.upgrade_paused` (bool). Program and `sources` counts count each want once per source kind.
+- `/api/automation/program`: `pause` returns `paused` (wants that stopped hunting) and `resume` returns `resumed` (wants that started again).
+- `/api/drop` returns in `dropped` the wants actually dropped (open ones), not the number of ids sent.
+- `/api/grab` answers 409 `already grabbed from <peer> — Retry to release it first` for a want already grabbed, and 409 `want changed meanwhile — reload and try again` if it changed during the request; `/api/slskd_download` answers the same for a folder whose want is already grabbed.
+- `/api/playlist_toggle` with hunt on returns `moved` (wants already linked to the playlist that it queues again; with hunt off, the ones it idles) and `added` (albums its sync then queues: new wants, or existing ones newly linked to it). `/api/spotify/playlist_forget`'s `parked` counts the wants that stopped hunting.
+- `/api/spotify/request` with `source: "playlist:<name>"` records the albums as a request (`request:<name>`); the playlist itself wants only what its sync links.
+
+---
+
 ## Architecture Overview
 
 Huntarr is organized into strict, acyclic layers under `huntarr/` (the authoritative map is `LAYER_MAP` in `huntarr/__init__.py`, enforced by `tests/test_architecture.py`):
