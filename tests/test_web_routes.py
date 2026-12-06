@@ -393,6 +393,7 @@ class WebRoutesTest(unittest.TestCase):
             self.assertEqual(st_code, 200)
             payload = json.loads(raw)
             self.assertEqual(payload["queued"], 2)
+            self.assertEqual(payload["pass_request"], "queued", "R4-2: requeued, no pass asked")
             self.assertEqual(m_state.call_count, 1)
 
         st = state.HuntarrState(self.cfg.state_db)
@@ -413,6 +414,27 @@ class WebRoutesTest(unittest.TestCase):
             self.assertEqual(w2["priority"], domain.PRIORITY_OPERATOR)
         finally:
             st.close()
+
+    def test_recovery_requeue_that_adds_no_want_asks_for_no_pass(self) -> None:
+        """R4-2: every album already wanted, so nothing is requeued."""
+        with (
+            mock.patch.object(recovery_routes.storage, "summary", return_value={"ok": True}),
+            mock.patch.object(recovery_routes.recovery, "scan", return_value={"trusted": True}),
+            mock.patch.object(recovery_routes.recovery, "verify", return_value=[1, 2]),
+            mock.patch.object(recovery_routes.recovery, "requeue_albums", return_value=(0, 2)),
+        ):
+            st_code, _, raw = _http_req(
+                self.port,
+                "POST",
+                "/api/recovery/requeue",
+                body={"item_ids": [1, 2]},
+                headers=self._op_headers(post=True),
+            )
+        self.assertEqual(st_code, 200)
+        payload = json.loads(raw)
+        self.assertEqual((payload["queued"], payload["skipped"]), (0, 2))
+        self.assertEqual(payload["pass_request"], "not_needed",
+                         "R4-2: nothing requeued, pass asked")
 
     def test_beets_preview_single_pass_and_nonzero_exit_code(self) -> None:
         with mock.patch("huntarr.web.routes.beets.DockerClient") as m_docker:
