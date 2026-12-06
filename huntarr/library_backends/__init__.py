@@ -16,6 +16,7 @@ from contextlib import contextmanager
 from typing import Any
 
 from huntarr.library_backends.beets import BeetsLibraryBackend
+from huntarr.library_backends.navidrome import NavidromeLibraryBackend
 from huntarr.ports import LibraryBackend, UnknownLibraryBackendError
 
 BackendFactory = Callable[[], LibraryBackend]
@@ -24,6 +25,7 @@ _LOCK = threading.RLock()
 _DEFAULT_BACKEND = "beets"
 _BACKENDS: dict[str, LibraryBackend | BackendFactory] = {
     "beets": BeetsLibraryBackend(),
+    "navidrome": NavidromeLibraryBackend(),
 }
 _OVERRIDE: LibraryBackend | None = None
 
@@ -126,6 +128,7 @@ def override_backend(backend_or_name: LibraryBackend | str) -> Iterator[LibraryB
 __all__ = [
     "BackendFactory",
     "BeetsLibraryBackend",
+    "NavidromeLibraryBackend",
     "available_backends",
     "get_backend",
     "override_backend",

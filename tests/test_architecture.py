@@ -201,7 +201,11 @@ class ArchitectureTests(unittest.TestCase):
                 continue
             deps = self.graph.get(mod, set())
             for tgt in sorted(deps):
-                if tgt.startswith("huntarr.library_backends.beets") or tgt.startswith("huntarr.libquery_"):
+                if (
+                    tgt.startswith("huntarr.library_backends.beets")
+                    or tgt.startswith("huntarr.library_backends.navidrome")
+                    or tgt.startswith("huntarr.libquery_")
+                ):
                     violations.append(f"{mod} -> {tgt}")
             tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
             for node in ast.walk(tree):
