@@ -59,12 +59,13 @@ def seed_gaps(
         rows = rows[:limit]
     if not apply:
         return len(rows)
+    be = (getattr(cfg, "library_backend", "beets") or "beets").strip().lower()
     new = 0
     with state.transaction():
         for album_id, artist, album, year, _have, expected in rows:
             new += int(
                 state.upsert_want(
-                    f"gapfill:beets:{album_id}",
+                    f"gapfill:{be}:{album_id}",
                     artist,
                     album,
                     year or 0,
@@ -91,12 +92,13 @@ def seed_upgrades(
         rows = rows[:limit]
     if not apply:
         return len(rows)
+    be = (getattr(cfg, "library_backend", "beets") or "beets").strip().lower()
     new = 0
     with state.transaction():
         for album_id, artist, album, year, n in rows:
             new += int(
                 state.upsert_want(
-                    f"upgrade:beets:{album_id}",
+                    f"upgrade:{be}:{album_id}",
                     artist,
                     album,
                     year or 0,

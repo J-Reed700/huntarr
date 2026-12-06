@@ -537,9 +537,15 @@ class NavidromeBackendTests(unittest.TestCase):
         self.assertEqual(len(rows), 4)
 
         # Pipeline reconcile marks owned Daft Punk album done via Navidrome oracle
+        # AND does NOT falsely retire cross-backend upgrade:beets:* / gapfill:beets:*
+        # wants when another album happens to share the same integer rowid in Navidrome!
         with HuntarrState(cfg.state_db) as st:
             with st.transaction():
                 st.upsert_want("manual:dp:disc", "Daft Punk", "Discovery", 2001, 4, "manual", cfg=cfg)
+                # rowid=3 in navidrome.db is lossless Radiohead - Kid A, NOT Daft Punk - Discovery (lossy)
+                st.upsert_want("upgrade:beets:3", "Daft Punk", "Discovery", 2001, 4, "upgrade", cfg=cfg)
+                # rowid=9999 does not exist in navidrome.db; Pink Floyd - The Wall is still incomplete (4/8)
+                st.upsert_want("gapfill:beets:9999", "Pink Floyd", "The Wall", 1979, 8, "gapfill", cfg=cfg)
         rc = pipeline.run_pass(
             cfg,
             apply=False,
@@ -554,6 +560,14 @@ class NavidromeBackendTests(unittest.TestCase):
             self.assertIsNotNone(w)
             assert w is not None
             self.assertEqual(w.status, "done")
+            w_up = st.want_by_key("upgrade:beets:3")
+            self.assertIsNotNone(w_up)
+            assert w_up is not None
+            self.assertEqual(w_up.status, "wanted")
+            w_gap = st.want_by_key("gapfill:beets:9999")
+            self.assertIsNotNone(w_gap)
+            assert w_gap is not None
+            self.assertEqual(w_gap.status, "wanted")
 
     def test_legacy_navidrome_schema_compatibility(self) -> None:
         leg_music = self.root / "legacy_music"

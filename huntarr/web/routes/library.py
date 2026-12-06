@@ -88,9 +88,10 @@ def album_groups(ctx: Ctx):
 
 
 def _attach_wants(ctx: Ctx, rows: list[dict]) -> None:
+    be = (getattr(ctx.cfg, "library_backend", "beets") or "beets").strip().lower()
     keys = []
     for r in rows:
-        keys += [f"gapfill:beets:{r['id']}", f"upgrade:beets:{r['id']}"]
+        keys += [f"gapfill:{be}:{r['id']}", f"upgrade:{be}:{r['id']}"]
         if r.get("rgid"):
             keys.append(f"request:rg:{r['rgid']}")
     with common.state(ctx.cfg) as st:
@@ -99,8 +100,8 @@ def _attach_wants(ctx: Ctx, rows: list[dict]) -> None:
         r["wants"] = {
             k: v
             for k, v in (
-                ("gapfill", wm.get(f"gapfill:beets:{r['id']}")),
-                ("upgrade", wm.get(f"upgrade:beets:{r['id']}")),
+                ("gapfill", wm.get(f"gapfill:{be}:{r['id']}")),
+                ("upgrade", wm.get(f"upgrade:{be}:{r['id']}")),
                 ("request", wm.get(f"request:rg:{r['rgid']}") if r.get("rgid") else None),
             )
             if v
@@ -361,7 +362,8 @@ def want(ctx: Ctx):
         return ctx.json(
             200, {"added": False, "detail": "album is already complete"}
         )
-    key = f"{kind}:beets:{album_id}"
+    be = (getattr(cfg, "library_backend", "beets") or "beets").strip().lower()
+    key = f"{kind}:{be}:{album_id}"
     with common.state(cfg) as st:
         added = st.upsert_want(
             key,
