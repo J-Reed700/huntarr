@@ -467,6 +467,7 @@ class HuntarrConfig:
     ytmusic_sleep_seconds: float = 2.0
     ytmusic_cookies_file: Path | None = None
     provider_priority: tuple[str, ...] = _DEFAULT_PROVIDER_PRIORITY
+    library_backend: str = "beets"
 
     # Knobs the web UI may override live via /state/settings.json.
     UI_TUNABLE: ClassVar[dict[str, tuple[int, int] | str | None]] = {
@@ -787,6 +788,7 @@ class HuntarrConfig:
             ),
             ytmusic_cookies_file=state_dir / "yt_cookies.txt",
             provider_priority=ov_priority(env_provider_priority),
+            library_backend=_env_str("HUNTARR_LIBRARY_BACKEND", "beets").lower(),
         )
 
     @property

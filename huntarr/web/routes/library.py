@@ -12,6 +12,18 @@ from huntarr.web.context import Ctx
 log = common.log
 
 
+@get("/api/library/backend")
+def backend_info(ctx: Ctx):
+    caps = libquery.capabilities(ctx.cfg)
+    return ctx.json(
+        200,
+        {
+            "active": caps.to_dict(),
+            "available": list(libquery.available_backends()),
+        },
+    )
+
+
 @get("/api/library/overview")
 def overview(ctx: Ctx):
     return ctx.json(200, libquery.overview(ctx.cfg))
@@ -374,6 +386,9 @@ def want(ctx: Ctx):
 @post("/api/library/beet")
 def beet_action(ctx: Ctx):
     cfg = ctx.cfg
+    caps = libquery.capabilities(cfg)
+    if not caps.supports_mutations:
+        return ctx.error(501, f"library backend '{caps.name}' does not support tag/file actions")
     action = ctx.b("action")
     album_id = ctx.bi("album_id")
     item_id = ctx.bi("item_id")
@@ -447,6 +462,9 @@ def beet_action(ctx: Ctx):
 def modify(ctx: Ctx):
     """Guarded `beet modify`: enforces blast-radius count + confirm_count on apply."""
     cfg = ctx.cfg
+    caps = libquery.capabilities(cfg)
+    if not caps.supports_mutations:
+        return ctx.error(501, f"library backend '{caps.name}' does not support metadata modification")
     album_id = ctx.bi("album_id")
     item_ids = ctx.body.get("item_ids")
     query = ctx.b("query")
@@ -627,6 +645,9 @@ def rematch_release(ctx: Ctx):
 @post("/api/library/rematch")
 def rematch_apply(ctx: Ctx):
     cfg = ctx.cfg
+    caps = libquery.capabilities(cfg)
+    if not caps.supports_rematch:
+        return ctx.error(501, f"library backend '{caps.name}' does not support rematching")
     if not cfg.beets_console_available:
         return ctx.error(503, "docker socket not mounted")
     kind = (ctx.b("kind") or "").strip().lower()
@@ -696,6 +717,9 @@ def remove_plan(ctx: Ctx):
 
 @post("/api/library/remove")
 def remove(ctx: Ctx):
+    caps = libquery.capabilities(ctx.cfg)
+    if not caps.supports_mutations:
+        return ctx.error(501, f"library backend '{caps.name}' does not support library removals")
     if not ctx.cfg.beets_console_available:
         return ctx.error(503, "docker socket not mounted")
     artists_t, album_ids_t, item_ids_t = _targets(ctx)
@@ -794,6 +818,9 @@ def removal(ctx: Ctx):
 
 @post("/api/library/removal/undo")
 def removal_undo(ctx: Ctx):
+    caps = libquery.capabilities(ctx.cfg)
+    if not caps.supports_mutations:
+        return ctx.error(501, f"library backend '{caps.name}' does not support removal undo")
     if not ctx.cfg.beets_console_available:
         return ctx.error(503, "docker socket not mounted")
     pf = libops.removal_preflight(ctx.cfg, force=True)

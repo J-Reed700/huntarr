@@ -9,6 +9,7 @@ import time
 import requests
 
 from huntarr import config as config_mod, domain, http_client, libquery, storage, ytmusic
+from huntarr.ports import LibraryBackendError
 from huntarr.web import common
 from huntarr.web.router import get, post
 from huntarr.web.context import Ctx
@@ -105,7 +106,7 @@ def pulse(ctx: Ctx):
 
     try:
         lib = libquery.pulse_counts(cfg)
-    except (sqlite3.Error, OSError) as exc:
+    except (LibraryBackendError, sqlite3.Error, OSError) as exc:
         common.log.debug("pulse library counts unavailable: %s", exc)
         lib = None
 
@@ -339,9 +340,17 @@ def settings(ctx: Ctx):
     yt_stat = ytmusic.status_summary(cfg)
     yt_probe = yt_stat.get("probe") or {}
     yt_cookies = yt_stat.get("cookies") or {}
+    try:
+        lib_caps = libquery.capabilities(cfg).to_dict()
+    except LibraryBackendError as exc:
+        lib_caps = {"name": cfg.library_backend, "error": str(exc)}
     return ctx.json(
         200,
         {
+            "library_backend": {
+                **lib_caps,
+                "available": list(libquery.available_backends()),
+            },
             "spotify": {
                 "creds_set": bool(cfg.spotify_client_id and cfg.spotify_client_secret),
                 "connected": cfg.spotify_configured,

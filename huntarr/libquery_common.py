@@ -16,7 +16,7 @@ from huntarr.domain import (
     chunked,
     container_to_host_path,
 )
-from huntarr.library import album_total_subquery, has_items_column
+from huntarr.library_backends.beets_oracle import album_total_subquery, has_items_column
 
 _LOSSLESS_EXPR = f"UPPER(COALESCE(i.format,'')) IN {LOSSLESS_SQL}"
 _TRACK_FROM = " FROM items i LEFT JOIN albums a ON i.album_id=a.id"

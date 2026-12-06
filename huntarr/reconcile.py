@@ -14,7 +14,7 @@ import time
 from huntarr import domain, libquery
 from huntarr.config import HuntarrConfig
 from huntarr.notify import Notifier
-from huntarr.ports import LibraryOracle, TransferClient
+from huntarr.ports import LibraryBackendError, LibraryOracle, TransferClient
 from huntarr.slskd_client import SlskdError, norm_dir
 from huntarr.state import HuntarrState, Want
 
@@ -91,7 +91,7 @@ def _recovery_files_present(
     ``source == 'recovery'`` want to be marked ``done``."""
     try:
         paths = libquery.album_item_paths(cfg, album_id)
-    except (sqlite3.Error, OSError):
+    except (LibraryBackendError, sqlite3.Error, OSError):
         return False
 
     if not paths:

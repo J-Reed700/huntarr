@@ -16,7 +16,7 @@ import requests
 from huntarr import domain, http_client, libops, library as library_mod, mb, proc_registry
 from huntarr.config import HuntarrConfig
 from huntarr.jobs import Jobs
-from huntarr.library import BeetsLibrary
+from huntarr.ports import LibraryOracle
 from huntarr.state import HuntarrState
 
 log = logging.getLogger("huntarr.webui")
@@ -51,7 +51,7 @@ _children_lock = proc_registry._lock
 _children = _ChildrenSetView()
 
 
-def library(cfg: HuntarrConfig) -> BeetsLibrary | None:
+def library(cfg: HuntarrConfig) -> LibraryOracle | None:
     return library_mod.get_cached_library(cfg)
 
 

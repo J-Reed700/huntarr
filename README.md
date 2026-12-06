@@ -68,8 +68,8 @@ Huntarr is organized into strict, acyclic layers under `huntarr/`:
 
 1. **Layer 0–1 — Foundation (`domain.py`, `config.py`, `storage.py`, `lock.py`, `db.py`, `http_client.py`, `dockerctl.py`, `notify.py`):**
    Pure normalization and path-confinement helpers, env/override configuration (`HuntarrConfig`), mount and filesystem health probes, `flock` concurrency locks, SQLite schema/WAL helpers, bounded-timeout HTTP sessions, Docker socket client, and rate-limited webhook alerts.
-2. **Layer 2 — Data & Auth (`state.py`, `auth.py`, `library.py`, `blocklist.py`, `libquery.py`, `sp_store.py`):**
-   `huntarr.db` wants/events/audit store, scrypt password hashing + cookie/token RBAC, read-only beets library queries (`mode=ro`), faceted album/artist/track filtering, duplicate detection, Spotify cache storage, and import blocklist reader.
+2. **Layer 2 — Data & Auth (`state.py`, `auth.py`, `library_backends/`, `library.py`, `blocklist.py`, `libquery.py`, `sp_store.py`):**
+   `huntarr.db` wants/events/audit store, scrypt password hashing + cookie/token RBAC, pluggable `LibraryBackend` registry (`library_backends/`) with the built-in `BeetsLibraryBackend` (`mode=ro`), backend-agnostic owned-oracle and catalog query facades (`library.py`, `libquery.py`), Spotify cache storage, and import blocklist reader.
 3. **Layer 3 — External Clients (`slskd_client.py`, `prowlarr.py`, `ytmusic.py`, `spotify.py`, `spgql.py`, `spsync.py`, `playlist_sync.py`, `subsonic.py`, `mb.py`, `listenbrainz.py`):**
    Integrations for Soulseek (`slskd`), Prowlarr fallback search, YouTube Music Tier-3 official album/single fallback (with optional YouTube Premium cookie sign-in for 256 kbps AAC format `141`), resumable Spotify sync (OAuth Web API + cookie GraphQL), Subsonic/Navidrome playlist mirroring, MusicBrainz metadata/cover art, and ListenBrainz popularity data.
 4. **Layer 4 — Operations & Pipelines (`pipeline.py`, `beetcmd.py`, `beetsops.py`, `jobs.py`, `libops.py`, `downloads.py`, `recovery.py`, `helpers/library_remove.py`):**
@@ -97,6 +97,7 @@ See [`.env.example`](.env.example) for the complete annotated list. Key variable
 | `HUNTARR_PASS_DEADLINE` | `1200` | Wall-clock timeout in seconds for a single pass |
 | `HUNTARR_STATE_DIR` | `/state` | Persistent directory for `huntarr.db`, logs, art cache, tokens, and backups |
 | `HUNTARR_MUSIC_ROOT` | `/music` | Music library root mounted inside Huntarr (read-only) |
+| `HUNTARR_LIBRARY_BACKEND` | `beets` | Pluggable library data backend (built-in: `beets`) |
 | `HUNTARR_BEETS_DB` | `/beets/musiclibrary.db` | Path to beets SQLite database (opened `mode=ro`) |
 | `HUNTARR_NAVIDROME_DB` | `/navidrome/navidrome.db` | Optional Navidrome SQLite DB (read-only) for play-weighted backlog sorting |
 | `HUNTARR_QUARANTINE_DIR` | `/quarantine` | Quarantine root; disabled automatically if unset and `/quarantine` does not exist |

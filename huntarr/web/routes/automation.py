@@ -6,8 +6,9 @@ import sqlite3
 import threading
 import time
 
-from huntarr import config as config_mod, db
+from huntarr import config as config_mod, db, libquery
 from huntarr.config import HuntarrConfig
+from huntarr.ports import LibraryBackendError
 from huntarr.web import common
 from huntarr.web.router import get, post
 from huntarr.web.context import Ctx
@@ -229,9 +230,12 @@ def backups(ctx: Ctx):
     except OSError:
         pass
     try:
-        out["beets_db_size"] = cfg.beets_db.stat().st_size
-    except OSError:
-        pass
+        lib_size = libquery.db_size_bytes(cfg)
+    except (LibraryBackendError, OSError):
+        lib_size = None
+    if lib_size is not None:
+        out["beets_db_size"] = lib_size
+        out["library_db_size"] = lib_size
     return ctx.json(200, out)
 
 
