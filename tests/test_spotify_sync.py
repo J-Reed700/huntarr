@@ -296,6 +296,24 @@ class RefreshRecordsGrantTests(unittest.TestCase):
                 after = self._refresh_while({"refresh_token": "R0", "sp_dc": ""}, lambda f: None, body)
                 self.assertEqual(after, {"refresh_token": token, "client_id": "cid", "sp_dc": ""})
 
+    def test_a_failed_refresh_records_nothing(self) -> None:
+        """Review D-36: a refresh Spotify refuses proves nothing about the
+        token's app, so the file stays exactly as it was. Recording the app
+        here would hand a token of unknown app to the wrong one (D-33)."""
+        answers = {
+            "400 invalid_client": _resp(400, {"error": "invalid_client"}, text='{"error":"invalid_client"}'),
+            "200 without access_token": _resp(200, {"expires_in": 3600}),
+        }
+        for label, answer in answers.items():
+            with self.subTest(answer=label):
+                self.token_file.write_text(json.dumps({"refresh_token": "rt"}), encoding="utf-8")
+                before = self.token_file.read_bytes()
+                with SpotifyClient("cid", "csec", self.token_file, proxy="") as sp, \
+                        patch.object(sp._http, "post", return_value=answer):
+                    with self.assertRaises(SpotifyError):
+                        sp._refresh()
+                self.assertEqual(self.token_file.read_bytes(), before, f"D-36: a refresh answered {label} recorded a grant")
+
 
 class TestSpotifyGQL(unittest.TestCase):
     def test_http_200_persisted_query_not_found_self_heals(self) -> None:
