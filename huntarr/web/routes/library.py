@@ -25,6 +25,18 @@ def _is_operator(ctx: Ctx) -> bool:
     return bool(ctx.user and ctx.user.can("operator"))
 
 
+@get("/api/library/backend")
+def backend_info(ctx: Ctx):
+    caps = libquery.capabilities(ctx.cfg)
+    return ctx.json(
+        200,
+        {
+            "active": caps.to_dict(),
+            "available": list(libquery.available_backends()),
+        },
+    )
+
+
 @get("/api/library/overview")
 def overview(ctx: Ctx):
     return ctx.json(200, libquery.overview(ctx.cfg))
@@ -358,6 +370,9 @@ def remove_plan(ctx: Ctx):
 
 @post("/api/library/remove")
 def remove(ctx: Ctx):
+    caps = libquery.capabilities(ctx.cfg)
+    if not caps.supports_mutations:
+        return ctx.error(501, f"library backend '{caps.name}' does not support library removals")
     if not ctx.cfg.beets_console_available:
         return ctx.error(503, "docker socket not mounted")
     artists_t, album_ids_t, item_ids_t = _targets(ctx)
@@ -416,6 +431,9 @@ def removal(ctx: Ctx):
 
 @post("/api/library/removal/undo")
 def removal_undo(ctx: Ctx):
+    caps = libquery.capabilities(ctx.cfg)
+    if not caps.supports_mutations:
+        return ctx.error(501, f"library backend '{caps.name}' does not support removal undo")
     if not ctx.cfg.beets_console_available:
         return ctx.error(503, "docker socket not mounted")
     res = removal_saga.undo_removal(

@@ -22,10 +22,10 @@ from huntarr.hunting import (
     search_texts_for_want,
     ytmusic_grab_wants,
 )
-from huntarr.library import BeetsLibrary
+from huntarr.library import open_library
 from huntarr.lock import LockBusy, hold, is_locked
 from huntarr.notify import Notifier
-from huntarr.ports import LibraryOracle
+from huntarr.ports import LibraryBackendError, LibraryOracle
 from huntarr.prowlarr import ProwlarrClient
 from huntarr.reconcile import reconcile
 from huntarr.seeding import (
@@ -321,11 +321,11 @@ def run_pass(
                     log.warning("storage degraded: %s", summary["storage"]["error"])
 
                 with HuntarrState(cfg.state_db) as state:
-                    lib: BeetsLibrary | None = None
+                    lib: LibraryOracle | None = None
                     try:
-                        lib = BeetsLibrary(cfg.beets_db)
-                    except (sqlite3.Error, OSError) as exc:
-                        log.warning("beets DB unavailable (%s)", exc)
+                        lib = open_library(cfg)
+                    except (LibraryBackendError, sqlite3.Error, OSError) as exc:
+                        log.warning("library backend unavailable (%s)", exc)
 
                     with ExitStack() as stack:
                         slskd_cm = (

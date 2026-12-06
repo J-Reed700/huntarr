@@ -22,16 +22,18 @@ import os
 import sqlite3
 import threading
 import time
+from typing import Any
 
 from huntarr import domain, libquery, storage
 from huntarr.config import HuntarrConfig
+from huntarr.ports import LibraryBackendError
 
 log = logging.getLogger(__name__)
 
-_CACHE: dict[tuple[str, str], tuple[float, dict]] = {}
+_CACHE: dict[tuple[Any, ...], tuple[float, dict]] = {}
 _CACHE_TTL = 300.0
 _LOCK = threading.Lock()
-_INFLIGHT: dict[tuple[str, str], tuple[threading.Event, dict[str, dict | None]]] = {}
+_INFLIGHT: dict[tuple[Any, ...], tuple[threading.Event, dict[str, dict | None]]] = {}
 
 # Above this share of the library missing we assume a broken mount, not a
 # deletion. A real accident takes a slice; an unmounted disk takes everything.
@@ -47,8 +49,12 @@ _SORTS = {
 }
 
 
-def _cache_key(cfg: HuntarrConfig) -> tuple[str, str]:
-    return (str(cfg.beets_db), str(cfg.music_root))
+def _cache_key(cfg: HuntarrConfig) -> tuple[Any, ...]:
+    try:
+        lib_key: Any = libquery.cache_key(cfg)
+    except Exception:  # noqa: BLE001
+        lib_key = str(cfg.beets_db)
+    return (lib_key, str(cfg.music_root))
 
 
 def _est_bytes(length: float, bitrate: int, fmt: str) -> int:
@@ -136,9 +142,9 @@ def _run_scan(cfg: HuntarrConfig) -> dict:
                     })
                 if mount_err:
                     break
-        except sqlite3.Error as exc:
+        except (LibraryBackendError, sqlite3.Error) as exc:
             db_error = str(exc)
-            log.warning("recovery: beets read failed: %s", exc)
+            log.warning("recovery: library read failed: %s", exc)
 
     mappable = total - unmapped
     if ok and not db_error and not mount_err and total > 0:
@@ -311,8 +317,8 @@ def verify(cfg: HuntarrConfig, item_ids: list[int]) -> list[dict]:
         rows, album_totals = libquery.recovery_items_by_ids(
             cfg, item_ids, connect_fn=libquery.connect
         )
-    except sqlite3.Error as exc:
-        log.warning("recovery verify DB read failed: %s", exc)
+    except (LibraryBackendError, sqlite3.Error) as exc:
+        log.warning("recovery verify library read failed: %s", exc)
         return []
 
     out: list[dict] = []

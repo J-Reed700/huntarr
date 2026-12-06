@@ -23,7 +23,10 @@ _HUNTARR_ARTIST_FLAGS = {"followed", "unfollowed", "blocked", "unblocked"}
 def _attach_wants(cfg: HuntarrConfig, rows: list[dict]) -> None:
     keys = []
     for r in rows:
-        keys += [f"gapfill:beets:{r['id']}", f"upgrade:beets:{r['id']}"]
+        keys += [
+            domain.library_want_key("gapfill", cfg.library_backend, r["id"]),
+            domain.library_want_key("upgrade", cfg.library_backend, r["id"]),
+        ]
         if r.get("rgid"):
             keys.append(domain.request_key(r["rgid"]))
     with HuntarrState(cfg.state_db) as st:
@@ -32,8 +35,8 @@ def _attach_wants(cfg: HuntarrConfig, rows: list[dict]) -> None:
         r["wants"] = {
             k: v
             for k, v in (
-                ("gapfill", wm.get(f"gapfill:beets:{r['id']}")),
-                ("upgrade", wm.get(f"upgrade:beets:{r['id']}")),
+                ("gapfill", wm.get(domain.library_want_key("gapfill", cfg.library_backend, r["id"]))),
+                ("upgrade", wm.get(domain.library_want_key("upgrade", cfg.library_backend, r["id"]))),
                 ("request", wm.get(domain.request_key(r["rgid"])) if r.get("rgid") else None),
             )
             if v

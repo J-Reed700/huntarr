@@ -22,6 +22,7 @@ class Refusal(enum.Enum):
     TOO_LARGE = "too_large"              # it asks for more than one request may hold
     NO_SPACE = "no_space"                # there is no room to store what it makes
     UNAVAILABLE = "unavailable"          # something it needs is busy or missing now
+    UNSUPPORTED = "unsupported"          # the active backend does not support this action
     UPSTREAM_FAILED = "upstream_failed"  # a service it relies on failed
 
 
