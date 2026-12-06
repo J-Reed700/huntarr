@@ -173,11 +173,11 @@ class RoutesReportTheirPassRequest(unittest.TestCase):
         client = _spotify_client(get_access_token="token", me={"display_name": "Listener"})
         with mock.patch("huntarr.spotify.SpotifyClient", client):
             self.assertEqual(self._post("/api/spotify/spdc", {"sp_dc": "cookie"}), (200, {
-                "connected": True, "user": "Listener", "pass_request": "queued"}))
+                "sync_ready": True, "api_ready": True, "user": "Listener", "pass_request": "queued"}))
             self._marker().unlink()
             self._break_the_marker()
             self.assertEqual(self._post("/api/spotify/spdc", {"sp_dc": "cookie"}), (200, {
-                "connected": True, "user": "Listener", "pass_request": "failed"}))
+                "sync_ready": True, "api_ready": True, "user": "Listener", "pass_request": "failed"}))
 
     def test_connecting_spotify_by_oauth_asks_for_a_pass(self) -> None:
         self.assertEqual(self._post("/api/spotify/creds",
@@ -186,7 +186,7 @@ class RoutesReportTheirPassRequest(unittest.TestCase):
                         return_value={"refresh_token": "r"}):
             self.assertEqual(
                 self._post("/api/spotify/exchange", {"url": "http://127.0.0.1/cb?code=abc"}),
-                (200, {"connected": True, "pass_request": "queued"}))
+                (200, {"sync_ready": False, "api_ready": True, "pass_request": "queued"}))
 
     def test_a_playlist_asks_for_a_pass_only_when_its_hunt_is_turned_on(self) -> None:
         st = state.HuntarrState(self.srv.cfg.state_db)
