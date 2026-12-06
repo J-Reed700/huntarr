@@ -51,7 +51,7 @@ def setup(ctx: Ctx):
     """
     setup_token = authmod.SetupToken(ctx.cfg.state_dir)
     token_ok = setup_token.matches(ctx.b("setup_token"))
-    with ctx.auth() as a:
+    with ctx.auth() as a, ctx.audit() as trail:
         if not a.setup_required:
             return ctx.error(409, "setup already completed")
         if not token_ok:
@@ -73,7 +73,7 @@ def setup(ctx: Ctx):
             )
         except AuthError as exc:
             return _fail(ctx, exc)
-        a.audit.record(p, "auth.setup", u["username"], "admin account created", ctx.ip)
+        trail.record(p, "auth.setup", u["username"], "admin account created", ctx.ip)
     log.info("setup complete: admin %s created from %s", u["username"], ctx.ip)
     return ctx.json(
         200,
@@ -85,7 +85,7 @@ def setup(ctx: Ctx):
 @post("/api/auth/login", role="public", audit=False)
 def login(ctx: Ctx):
     username = ctx.b("username")
-    with ctx.auth() as a:
+    with ctx.auth() as a, ctx.audit() as trail:
         if a.setup_required:
             return ctx.json(
                 401, {"error": "setup required", "setup_required": True}
@@ -101,11 +101,11 @@ def login(ctx: Ctx):
             )
         except AuthError as exc:
             if exc.code == 401:  # a password checked under the throttle: a row each
-                a.audit.record(None, "auth.login", username[:64], str(exc), ctx.ip, ok=False)
+                trail.record(None, "auth.login", username[:64], str(exc), ctx.ip, ok=False)
             else:  # malformed, throttled or busy, free to repeat: counted
-                a.audit.note_refusal(f"auth.login {exc.code}")
+                trail.note_refusal(f"auth.login {exc.code}")
             return _fail(ctx, exc)
-        a.audit.record(
+        trail.record(
             p,
             "auth.login",
             p.username,
@@ -122,9 +122,9 @@ def login(ctx: Ctx):
 @post("/api/auth/logout", role="viewer", audit=False)
 def logout(ctx: Ctx):
     if ctx.user and ctx.user.session_id:
-        with ctx.auth() as a:
+        with ctx.auth() as a, ctx.audit() as trail:
             a.logout(ctx.user.session_id)
-            a.audit.record(ctx.user, "auth.logout", "", "", ctx.ip)
+            trail.record(ctx.user, "auth.logout", "", "", ctx.ip)
     return ctx.json(
         200,
         {"ok": True},
@@ -136,9 +136,9 @@ def logout(ctx: Ctx):
 def logout_all(ctx: Ctx):
     if not ctx.user or ctx.user.via != "cookie":
         return ctx.error(400, "cookie session required")
-    with ctx.auth() as a:
+    with ctx.auth() as a, ctx.audit() as trail:
         n = a.revoke_all(ctx.user.id, except_session=ctx.user.session_id)
-        a.audit.record(ctx.user, "auth.logout_all", "", f"{n} sessions revoked", ctx.ip)
+        trail.record(ctx.user, "auth.logout_all", "", f"{n} sessions revoked", ctx.ip)
     return ctx.json(200, {"revoked": n})
 
 
@@ -146,7 +146,7 @@ def logout_all(ctx: Ctx):
 def password(ctx: Ctx):
     if not ctx.user or ctx.user.via != "cookie":
         return ctx.error(400, "cookie session required")
-    with ctx.auth() as a:
+    with ctx.auth() as a, ctx.audit() as trail:
         try:
             cur_pw = _raw_pw(ctx, "current")
             new_pw = _raw_pw(ctx, "new")
@@ -158,9 +158,9 @@ def password(ctx: Ctx):
                 ip=ctx.ip,
             )
         except AuthError as exc:
-            a.audit.record(ctx.user, "auth.password", "", str(exc), ctx.ip, ok=False)
+            trail.record(ctx.user, "auth.password", "", str(exc), ctx.ip, ok=False)
             return _fail(ctx, exc)
-        a.audit.record(ctx.user, "auth.password", "", "changed", ctx.ip)
+        trail.record(ctx.user, "auth.password", "", "changed", ctx.ip)
     return ctx.json(200, {"ok": True})
 
 
@@ -178,12 +178,12 @@ def sessions(ctx: Ctx):
 def session_revoke(ctx: Ctx):
     if not ctx.user or ctx.user.via != "cookie":
         return ctx.error(400, "cookie session required")
-    with ctx.auth() as a:
+    with ctx.auth() as a, ctx.audit() as trail:
         try:
             n = a.revoke_session(ctx.b("id"), user_id=ctx.user.id)
         except AuthError as exc:
             return _fail(ctx, exc)
-        a.audit.record(
+        trail.record(
             ctx.user,
             "auth.session.revoke",
             ctx.b("id")[:12],
@@ -203,7 +203,7 @@ def users(ctx: Ctx):
 
 @post("/api/users/create", role="admin", audit=False)
 def users_create(ctx: Ctx):
-    with ctx.auth() as a:
+    with ctx.auth() as a, ctx.audit() as trail:
         try:
             pw = _raw_pw(ctx, "password")
             u = a.create_user(
@@ -216,7 +216,7 @@ def users_create(ctx: Ctx):
             )
         except AuthError as exc:
             return _fail(ctx, exc)
-        a.audit.record(ctx.user, "users.create", u["username"], f"role={u['role']}", ctx.ip)
+        trail.record(ctx.user, "users.create", u["username"], f"role={u['role']}", ctx.ip)
     return ctx.json(200, {"user": u})
 
 
@@ -233,7 +233,7 @@ def users_update(ctx: Ctx):
             return ctx.error(409, "you cannot change your own role")
         if disabled:
             return ctx.error(409, "you cannot disable yourself")
-    with ctx.auth() as a:
+    with ctx.auth() as a, ctx.audit() as trail:
         try:
             u = a.update_user(
                 uid,
@@ -243,7 +243,7 @@ def users_update(ctx: Ctx):
             )
         except AuthError as exc:
             return _fail(ctx, exc)
-        a.audit.record(
+        trail.record(
             ctx.user,
             "users.update",
             u["username"],
@@ -264,7 +264,7 @@ def users_password(ctx: Ctx):
         return ctx.error(
             400, "use /api/auth/password to change your own password"
         )
-    with ctx.auth() as a:
+    with ctx.auth() as a, ctx.audit() as trail:
         u = a.user(uid)
         if not u:
             return ctx.error(404, "unknown user")
@@ -278,7 +278,7 @@ def users_password(ctx: Ctx):
             )
         except AuthError as exc:
             return _fail(ctx, exc)
-        a.audit.record(ctx.user, "users.password", u["username"], "reset", ctx.ip)
+        trail.record(ctx.user, "users.password", u["username"], "reset", ctx.ip)
     return ctx.json(200, {"ok": True})
 
 
@@ -289,7 +289,7 @@ def users_delete(ctx: Ctx):
         return ctx.error(400, "id required")
     if ctx.user and uid == ctx.user.id:
         return ctx.error(409, "you cannot delete yourself")
-    with ctx.auth() as a:
+    with ctx.auth() as a, ctx.audit() as trail:
         u = a.user(uid)
         if not u:
             return ctx.error(404, "unknown user")
@@ -297,7 +297,7 @@ def users_delete(ctx: Ctx):
             a.delete_user(uid)
         except AuthError as exc:
             return _fail(ctx, exc)
-        a.audit.record(ctx.user, "users.delete", u["username"], "", ctx.ip)
+        trail.record(ctx.user, "users.delete", u["username"], "", ctx.ip)
     return ctx.json(200, {"ok": True})
 
 
@@ -312,13 +312,13 @@ def users_revoke(ctx: Ctx):
     uid = ctx.bi("id")
     if uid <= 0:
         return ctx.error(400, "id required")
-    with ctx.auth() as a:
+    with ctx.auth() as a, ctx.audit() as trail:
         u = a.user(uid)
         if not u:
             return ctx.error(404, "unknown user")
         keep = ctx.user.session_id if (ctx.user and uid == ctx.user.id) else ""
         n = a.revoke_all(uid, except_session=keep)
-        a.audit.record(ctx.user, "users.revoke", u["username"], f"{n} sessions", ctx.ip)
+        trail.record(ctx.user, "users.revoke", u["username"], f"{n} sessions", ctx.ip)
     return ctx.json(200, {"revoked": n})
 
 
@@ -326,10 +326,10 @@ def users_revoke(ctx: Ctx):
 
 @get("/api/audit", role="admin")
 def audit(ctx: Ctx):
-    with ctx.auth() as a:
+    with ctx.audit() as trail:
         return ctx.json(
             200,
-            a.audit.rows(
+            trail.rows(
                 user=ctx.q("user"),
                 action=ctx.q("action"),
                 q=ctx.q("q"),

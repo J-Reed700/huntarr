@@ -11,6 +11,8 @@ import math
 import sqlite3
 import threading
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -252,6 +254,18 @@ class AuditLog:
         return {"total": total, "rows": rows, "users": users}
 
 
+@contextmanager
+def open_audit_log(db_path: Path, *, timeout: float = 15.0) -> Iterator[AuditLog]:
+    """The audit trail of the huntarr DB at *db_path*, on a connection of its
+    own that is closed on exit; *timeout* is how long a locked store is
+    waited on."""
+    conn = open_huntarr_db(db_path, timeout=timeout)
+    try:
+        yield AuditLog(conn)
+    finally:
+        conn.close()
+
+
 def write_refusal_tally(db_path: Path) -> None:
     """Write the refusals counted so far as their summary row, whether or not
     their window has run its course: at server shutdown, so they are not lost
@@ -263,11 +277,8 @@ def write_refusal_tally(db_path: Path) -> None:
     if pending is None:
         return
     try:
-        conn = open_huntarr_db(db_path, timeout=_SHUTDOWN_WAIT_S)
-        try:
-            AuditLog(conn).write_refusals(*pending)
-        finally:
-            conn.close()
+        with open_audit_log(db_path, timeout=_SHUTDOWN_WAIT_S) as trail:
+            trail.write_refusals(*pending)
     except (sqlite3.Error, OSError):
         log.exception(
             "refusal summary not written: %s", "; ".join(f"{u} {s}" for u, _r, s in pending[1])
@@ -336,6 +347,7 @@ def target_of(body: dict) -> str:
 __all__ = [
     "Actor",
     "AuditLog",
+    "open_audit_log",
     "summarize_body",
     "target_of",
     "write_refusal_tally",

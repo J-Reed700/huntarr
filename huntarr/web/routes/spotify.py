@@ -477,8 +477,8 @@ def spdc(ctx: Ctx, ask_for_pass: common.PassAsker):
 
     config_mod.save_spotify_token(cfg, {"sp_dc": sp_dc})
     if ctx.user:
-        with ctx.auth() as a:
-            a.audit.record(ctx.user, "POST /api/spotify/spdc", f"user={name}", "", ctx.ip)
+        with ctx.audit() as trail:
+            trail.record(ctx.user, "POST /api/spotify/spdc", f"user={name}", "", ctx.ip)
     log.info("spotify connected via sp_dc cookie (user %s)", name)
     ask_for_pass()
     return ctx.json(200, {**cfg.spotify_readiness, "user": name})
@@ -535,8 +535,8 @@ def exchange(ctx: Ctx, ask_for_pass: common.PassAsker):
         return ctx.error(502, "no refresh_token returned")
     config_mod.save_spotify_grant(cfg, refresh_token, cfg.spotify_client_id)
     if ctx.user:
-        with ctx.auth() as a:
-            a.audit.record(ctx.user, "POST /api/spotify/exchange", "oauth", "", ctx.ip)
+        with ctx.audit() as trail:
+            trail.record(ctx.user, "POST /api/spotify/exchange", "oauth", "", ctx.ip)
     ask_for_pass()
     return ctx.json(200, cfg.spotify_readiness)
 

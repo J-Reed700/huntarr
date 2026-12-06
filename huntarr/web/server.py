@@ -38,7 +38,7 @@ from typing import Any
 from urllib.parse import ParseResult, parse_qs, urlparse
 
 from huntarr import auth as authmod, db, domain, netaddr, throttle
-from huntarr.audit import summarize_body, target_of, write_refusal_tally
+from huntarr.audit import open_audit_log, summarize_body, target_of, write_refusal_tally
 from huntarr.auth import Auth, Perm, Principal
 from huntarr.config import HuntarrConfig
 from huntarr.web import cookies, framing, router
@@ -261,7 +261,7 @@ class _Handler(BaseHTTPRequestHandler):
                 cfg, method, path, query, session, who.client_ip, auth
             )
             if tok_locked:
-                auth.audit.note_refusal("ui-token 429")
+                self._note_refusal(cfg, "ui-token 429")
                 return None, Ctx.error(429, "too many invalid token attempts")
             if method == "POST" and (
                 (user is not None and user.via == "cookie") or path in _CSRF_CHECKED_PUBLIC
@@ -269,9 +269,9 @@ class _Handler(BaseHTTPRequestHandler):
                 allow_absent = user is None and not session and path in _CSRF_CHECKED_PUBLIC
                 if not same_origin(self.headers, who, allow_absent=allow_absent):
                     if user is None:
-                        auth.audit.note_refusal("cross-origin refused")
+                        self._note_refusal(cfg, "cross-origin refused")
                     else:
-                        auth.audit.note_refusal(f"{action} cross-origin refused", user)
+                        self._note_refusal(cfg, f"{action} cross-origin refused", user)
                     return user, Ctx.error(403, "cross-origin request refused")
             if perm.is_public:
                 return user, None
@@ -280,7 +280,7 @@ class _Handler(BaseHTTPRequestHandler):
             if user is None:
                 return None, Ctx.json(401, {"error": "sign in required", "setup_required": False})
             if not user.can(perm.role):
-                auth.audit.note_refusal(f"{action} needs {perm.role}", user)
+                self._note_refusal(cfg, f"{action} needs {perm.role}", user)
                 return user, Ctx.error(
                     403,
                     f"this action needs the {perm.role} role (you are {user.role})",
@@ -290,6 +290,11 @@ class _Handler(BaseHTTPRequestHandler):
             if user.must_change_pw and path not in _MUST_CHANGE_ALLOW:
                 return user, Ctx.error(403, "password change required", must_change_pw=True)
         return user, None
+
+    @staticmethod
+    def _note_refusal(cfg: HuntarrConfig, reason: str, user: Principal | None = None) -> None:
+        with open_audit_log(cfg.state_db) as trail:
+            trail.note_refusal(reason, user)
 
     # ---- plumbing ----------------------------------------------------------
 
@@ -468,8 +473,8 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _audit_success(self, ctx: Ctx) -> None:
         try:
-            with Auth(ctx.cfg.state_db, session_lifetime=ctx.cfg.session_lifetime) as auth:
-                auth.audit.record(
+            with ctx.audit() as trail:
+                trail.record(
                     ctx.user,
                     f"{ctx.method} {ctx.path}",
                     target_of(ctx.body),

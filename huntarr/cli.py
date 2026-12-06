@@ -22,6 +22,7 @@ import time
 from datetime import datetime
 
 from huntarr import blocklist, config, domain, pipeline, spotify, storage
+from huntarr.audit import open_audit_log
 from huntarr.auth import ROLES, Auth, AuthError
 from huntarr.config import HuntarrConfig
 from huntarr.http_client import RedactingLogFilter
@@ -304,7 +305,10 @@ def cmd_user(cfg: HuntarrConfig, args: argparse.Namespace) -> int:
 
     sub = args.user_cmd
     name = getattr(args, "username", "") or ""
-    with Auth(cfg.state_db, session_lifetime=cfg.session_lifetime) as a:
+    with (
+        Auth(cfg.state_db, session_lifetime=cfg.session_lifetime) as a,
+        open_audit_log(cfg.state_db) as trail,
+    ):
         try:
             if sub == "list":
                 rows = a.users()
@@ -324,7 +328,7 @@ def cmd_user(cfg: HuntarrConfig, args: argparse.Namespace) -> int:
             if sub == "add":
                 role = args.role or ("admin" if a.setup_required else "viewer")
                 u = a.create_user(name, read_pw(), role, created_by="cli")
-                a.audit.record(None, "cli.user.add", u["username"], f"role={u['role']}", "cli")
+                trail.record(None, "cli.user.add", u["username"], f"role={u['role']}", "cli")
                 print(f"created {u['username']} ({u['role']})")
                 return 0
             u = a.user_by_name(name)
@@ -353,7 +357,7 @@ def cmd_user(cfg: HuntarrConfig, args: argparse.Namespace) -> int:
             elif sub == "revoke":
                 n = a.revoke_all(u["id"])
                 print(f"{n} session(s) revoked for {name}")
-            a.audit.record(None, f"cli.user.{sub}", name, "via huntarr CLI", "cli")
+            trail.record(None, f"cli.user.{sub}", name, "via huntarr CLI", "cli")
         except AuthError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 1

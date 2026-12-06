@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import json
 import mimetypes
+from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
+from huntarr.audit import AuditLog, open_audit_log
 from huntarr.auth import Auth, Principal
 from huntarr.config import FALSE_WORDS, TRUE_WORDS, HuntarrConfig
 
@@ -144,6 +146,9 @@ class Ctx:
 
     def auth(self) -> Auth:
         return Auth(self.cfg.state_db, session_lifetime=self.cfg.session_lifetime)
+
+    def audit(self) -> AbstractContextManager[AuditLog]:
+        return open_audit_log(self.cfg.state_db)
 
     # ---- output -------------------------------------------------------------
 

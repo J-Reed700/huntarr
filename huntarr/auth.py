@@ -1,8 +1,8 @@
 """Authentication + authorization for the huntarr console: users, passwords
 and sessions.
 
-Layer 2 — uses ``huntarr.db.open_huntarr_db``, ``huntarr.domain``,
-``huntarr.throttle`` and ``huntarr.audit``.
+Layer 2 — uses ``huntarr.db.open_huntarr_db``, ``huntarr.domain`` and
+``huntarr.throttle``.
 """
 from __future__ import annotations
 
@@ -20,7 +20,6 @@ from pathlib import Path
 from typing import Any
 
 from huntarr import domain, throttle
-from huntarr.audit import AuditLog
 from huntarr.db import open_huntarr_db
 
 log = logging.getLogger("huntarr.auth")
@@ -255,7 +254,6 @@ class Auth:
         """
         self._conn = open_huntarr_db(db_path, timeout=15.0)
         self._lifetime = session_lifetime
-        self.audit = AuditLog(self._conn)
         if session_lifetime is not None:
             try:
                 self._clamp_session_expiry()
