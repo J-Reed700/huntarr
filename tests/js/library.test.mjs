@@ -184,3 +184,13 @@ test("R2-5: undoing a removal from its drawer refreshes the facets once the undo
   const n = await facetFetchesAroundUndo(await until(() => b.button("Undo removal"), { what: "the removal drawer" }));
   assert.equal(n.after, n.during + 1, "R2-5: facets read while the undo ran were kept after it, without the restored albums");
 });
+
+test("an artist's albums with closed wants offer Complete and Request again", async () => {
+  const album = { id: 5, album: "Moon Safari", year: 1998, tracks: 2, tracktotal: 10, lossless_share: 1, formats: "FLAC", wants: { gapfill: { id: 1, status: "done" } } };
+  b.route("/api/library/artist", () => ({ ...shelf(2), albums: [album] }));
+  b.route("/api/canon", () => ({ canon: [{ rgid: "rg1", album: "Talkie Walkie", year: 2004, score: 0.9, owned: false, want: { id: 2, status: "skipped" } }], total: 1, owned: 0, note: "" }));
+  await b.navigate("#/library?tab=overview");
+  await b.navigate("#/library/artist/Air", () => /Talkie Walkie/.test(b.$("#view").textContent));
+  assert.ok(b.button("Complete", b.$("#view")), "a done gap-fill want hid Complete");
+  assert.ok(b.button("Request", b.$("#view")), "a skipped request hid Request");
+});

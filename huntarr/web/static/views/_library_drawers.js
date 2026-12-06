@@ -1,5 +1,5 @@
 /* Library drawers & guarded dialogs: album, track, modify tags, remove, block, removal manifest. */
-import { api, h, mount, fmt, toast, busy, action, drawer, modal, confirm, cover, artUrl, libArtUrl, navigate, link, refreshStatusSoon, store, can, loadError, passToast } from "../app.js";
+import { api, h, mount, fmt, toast, busy, action, drawer, modal, confirm, cover, artUrl, libArtUrl, navigate, link, refreshStatusSoon, store, can, loadError, passToast, requestable } from "../app.js";
 import { statusBadge, covBar, qualityBadge, queueDownload, libraryJobDone, startLibraryJob } from "./_primitives.js";
 import { openJob } from "./_jobs_drawer.js";
 import { wantBadge } from "./_want_drawer.js";
@@ -29,8 +29,8 @@ export async function openAlbum(albumId) {
           h("div", { class: "mono xs muted ellip", title: a.dirs.join("\n") }, a.dirs[0] || ""))),
       h("div", { class: "section-title" }, "Acquire"),
       h("div", { class: "row mb" },
-        op && missing && !w.gapfill ? h("button", { class: "btn sm primary", onClick: action(null, async () => { const r = await api("/api/library/want", { album_id: albumId, kind: "gapfill" }); passToast(r.added ? `Hunting ${missing} missing track${missing > 1 ? "s" : ""}` : (r.detail || "already queued"), r, r.added ? "ok" : ""); refreshStatusSoon(); load(); }) }, `Complete album (${missing} missing)`) : null,
-        op && a.lossless_share < 1 && !w.upgrade ? h("button", { class: "btn sm", onClick: action(null, async () => { const r = await api("/api/library/want", { album_id: albumId, kind: "upgrade" }); passToast(r.added ? "Upgrade want queued (lossless only)" : "already queued", r, r.added ? "ok" : ""); refreshStatusSoon(); load(); }) }, "Upgrade to lossless") : null,
+        op && missing && requestable(w.gapfill) ? h("button", { class: "btn sm primary", onClick: action(null, async () => { const r = await api("/api/library/want", { album_id: albumId, kind: "gapfill" }); passToast(r.added ? `Hunting ${missing} missing track${missing > 1 ? "s" : ""}` : (r.detail || "already queued"), r, r.added ? "ok" : ""); refreshStatusSoon(); load(); }) }, `Complete album (${missing} missing)`) : null,
+        op && a.lossless_share < 1 && requestable(w.upgrade) ? h("button", { class: "btn sm", onClick: action(null, async () => { const r = await api("/api/library/want", { album_id: albumId, kind: "upgrade" }); passToast(r.added ? "Upgrade want queued (lossless only)" : "already queued", r, r.added ? "ok" : ""); refreshStatusSoon(); load(); }) }, "Upgrade to lossless") : null,
         a.rgid ? h("button", { class: "btn sm ghost", onClick: () => navigate(link("discover", { q: `${a.artist} ${a.album}` })) }, "Search MB") : null,
         op ? h("button", { class: "btn sm ghost", onClick: () => navigate(link("discover", { q: `${a.artist} ${a.album}`, tab: "soulseek" })) }, "Browse Soulseek") : null),
       h("div", { class: "section-title" }, "Files"),

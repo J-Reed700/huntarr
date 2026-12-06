@@ -1,0 +1,44 @@
+"""Asking again for an album whose want is done hunts it again.
+
+A done want was closed for good: a user who removed the album, or whose
+gap-fill finished but left tracks missing, asked again and got "already
+queued" while nothing was hunted. Only automatic sources leave a closed
+want closed; an explicit request (``resurrect=True``) reopens it.
+"""
+from __future__ import annotations
+
+import tempfile
+import unittest
+from pathlib import Path
+
+from huntarr.state import HuntarrState
+
+
+class RerequestTest(unittest.TestCase):
+    def setUp(self) -> None:
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        self.st = HuntarrState(Path(td.name) / "huntarr.db")
+        self.addCleanup(self.st.close)
+
+    def _want(self, status: str, source: str = "request") -> int:
+        key = "request:rg:rg-1"
+        self.assertTrue(self.st.upsert_want(key, "Air", "Talkie Walkie", 2004, 11, source))
+        want = self.st.want_by_key(key)
+        self.assertTrue(self.st.set_status(want.id, status, from_statuses=("wanted",)))
+        return want.id
+
+    def test_an_explicit_request_reopens_a_done_want(self) -> None:
+        wid = self._want("done")
+        added = self.st.upsert_want("request:rg:rg-1", "Air", "Talkie Walkie", 2004, 11, "request", resurrect=True)
+        self.assertTrue(added, "re-requesting a done album queued nothing")
+        self.assertEqual(self.st.get_want(wid).status, "wanted")
+
+    def test_an_automatic_source_leaves_a_done_want_closed(self) -> None:
+        wid = self._want("done", source="playlist:Gym")
+        self.assertFalse(self.st.upsert_want("request:rg:rg-1", "Air", "Talkie Walkie", 2004, 11, "playlist:Run"))
+        self.assertEqual(self.st.get_want(wid).status, "done")
+
+
+if __name__ == "__main__":
+    unittest.main()
