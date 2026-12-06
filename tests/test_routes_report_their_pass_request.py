@@ -23,6 +23,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 import huntarr
+from huntarr import config, state
 from tests.http_harness import LiveServer
 
 _ARTIST_ID = "aaaaaaaa-0000-0000-0000-000000000001"
@@ -46,6 +47,18 @@ _REFUSED = {
     "/api/spotify/spdc": {},
     "/api/spotify/exchange": {},
 }
+
+
+def _spotify_client(**answers: object) -> mock.MagicMock:
+    """A stand-in for the SpotifyClient class: its clients, used as context
+    managers, answer each method named in *answers* with its value."""
+    client = mock.MagicMock()
+    for method, value in answers.items():
+        getattr(client, method).return_value = value
+    cls = mock.MagicMock()
+    cls.return_value.__enter__.return_value = client
+    cls.return_value.__exit__.return_value = False
+    return cls
 
 
 class RoutesReportTheirPassRequest(unittest.TestCase):
@@ -121,6 +134,9 @@ class RoutesReportTheirPassRequest(unittest.TestCase):
                                   "artist": "Artist", "album": "Owned"}, 200),
                 ("/api/retry", {"id": 999}, 404),
                 ("/api/artist_check", {"mbid": "not-followed"}, 404),
+                ("/api/spotify/request", {"items": [{"artist": "Artist", "album": "Owned"}]}, 200),
+                ("/api/request_bulk", {"items": [{"rgid": "dddddddd-0000-0000-0000-000000000002",
+                                                  "artist": "Artist", "album": "Owned"}]}, 200),
             ):
                 with self.subTest(route):
                     got, out = self._post(route, body)
@@ -148,6 +164,54 @@ class RoutesReportTheirPassRequest(unittest.TestCase):
         self.assertEqual(self._post("/api/pass", {}), (503, {
             "error": "pass request could not be recorded", "pass_request": "failed"}))
 
+    def test_connecting_spotify_by_cookie_asks_for_a_pass(self) -> None:
+        """R4-2: a new Spotify login asks for a pass, so the sync runs now."""
+        client = _spotify_client(get_access_token="token", me={"display_name": "Listener"})
+        with mock.patch("huntarr.spotify.SpotifyClient", client):
+            self.assertEqual(self._post("/api/spotify/spdc", {"sp_dc": "cookie"}), (200, {
+                "connected": True, "user": "Listener", "pass_request": "queued"}))
+            self._marker().unlink()
+            self._break_the_marker()
+            self.assertEqual(self._post("/api/spotify/spdc", {"sp_dc": "cookie"}), (200, {
+                "connected": True, "user": "Listener", "pass_request": "failed"}))
+
+    def test_connecting_spotify_by_oauth_asks_for_a_pass(self) -> None:
+        self.assertEqual(self._post("/api/spotify/creds",
+                                    {"client_id": "i", "client_secret": "s"})[0], 200)
+        with mock.patch("huntarr.spotify.oauth_exchange_code",
+                        return_value={"refresh_token": "r"}):
+            self.assertEqual(
+                self._post("/api/spotify/exchange", {"url": "http://127.0.0.1/cb?code=abc"}),
+                (200, {"connected": True, "pass_request": "queued"}))
+
+    def test_a_playlist_asks_for_a_pass_only_when_its_hunt_is_turned_on(self) -> None:
+        st = state.HuntarrState(self.srv.cfg.state_db)
+        try:
+            st.upsert_playlist("pl1", "Mix", 1)
+        finally:
+            st.close()
+        for hunt, pass_request in ((False, "not_needed"), (True, "queued")):
+            with self.subTest(hunt=hunt):
+                status, out = self._post("/api/playlist_toggle",
+                                         {"id": "pl1", "field": "hunt", "value": hunt})
+                self.assertEqual((status, out.get("name")), (200, "Mix"), out)
+                self.assertEqual(out.get("pass_request"), pass_request,
+                                 "R4-2: /api/playlist_toggle misreports its pass request")
+                self.assertEqual(self._marker().exists(), hunt)
+
+    def test_a_spotify_album_queued_as_a_free_text_want_asks_for_a_pass(self) -> None:
+        """No MusicBrainz match, and not owned: the album is wanted as free
+        text, and a pass looks for it."""
+        config.save_spotify_token(self.srv.cfg, {"sp_dc": "cookie"})
+        album = SimpleNamespace(artist="Nobody", name="Unmatched", year=2020, total_tracks=10)
+        with mock.patch("huntarr.spotify.SpotifyClient", _spotify_client(album=album)), \
+             mock.patch("huntarr.mb.search", return_value=[]):
+            status, out = self._post("/api/resolve_url",
+                                     {"url": "https://open.spotify.com/album/abc123"})
+        self.assertEqual(status, 200, out)
+        self.assertEqual((out.get("kind"), out.get("pass_request")), ("queued", "queued"))
+        self.assertTrue(self._want_id("Unmatched"))
+
     def test_the_pass_route_says_started_when_it_runs_the_pass_as_a_job(self) -> None:
         """R4-1: a tracked pass runs as a job of the route's own, so it asks
         the scheduler for nothing, and the client must not read "nothing will
@@ -164,11 +228,11 @@ class RoutesReportTheirPassRequest(unittest.TestCase):
         self.assertFalse(self._marker().exists(), "R4-1: the route ran a pass and asked for one")
 
 
-class _Calls(ast.NodeVisitor):
-    """(module, enclosing scope) of each call to one of *names*."""
+class _Scoped(ast.NodeVisitor):
+    """Walks one module, noting finds with the dotted name of their scope."""
 
-    def __init__(self, module: str, names: set[str]) -> None:
-        self.module, self.names, self.scope, self.found = module, names, [], []
+    def __init__(self, module: str) -> None:
+        self.module, self.scope, self.found = module, [], []
 
     def _enter(self, node: ast.AST) -> None:
         self.scope.append(node.name)
@@ -177,28 +241,76 @@ class _Calls(ast.NodeVisitor):
 
     visit_ClassDef = visit_FunctionDef = visit_AsyncFunctionDef = _enter
 
+    def _note(self, what: str) -> None:
+        self.found.append((what, self.module, ".".join(self.scope)))
+
+
+class _Calls(_Scoped):
+    """Calls to one of *names*, as a bare name or an attribute."""
+
+    def __init__(self, module: str, names: set[str]) -> None:
+        super().__init__(module)
+        self.names = names
+
     def visit_Call(self, node: ast.Call) -> None:
         func = node.func
         name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", None)
         if name in self.names:
-            self.found.append((name, self.module, ".".join(self.scope)))
+            self._note(name)
         self.generic_visit(node)
+
+
+class _MarkerWrites(_Scoped):
+    """Calls to ``pass_trigger.request``, however the module or the function
+    was imported."""
+
+    def __init__(self, module: str) -> None:
+        super().__init__(module)
+        self.spellings = {"huntarr.pass_trigger.request"}
+
+    def visit_Import(self, node: ast.Import) -> None:
+        for alias in node.names:
+            if alias.name == "huntarr.pass_trigger" and alias.asname:
+                self.spellings.add(f"{alias.asname}.request")
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        for alias in node.names:
+            if alias.name == "pass_trigger":
+                self.spellings.add(f"{alias.asname or alias.name}.request")
+            elif (node.module or "").endswith("pass_trigger") and alias.name == "request":
+                self.spellings.add(alias.asname or alias.name)
+
+    def visit_Call(self, node: ast.Call) -> None:
+        if ast.unparse(node.func) in self.spellings:
+            self._note("pass_trigger.request")
+        self.generic_visit(node)
+
+
+def _find(visitor: type[_Scoped], *args: object) -> list[tuple[str, str, str]]:
+    """What *visitor* finds across the huntarr package, sorted."""
+    package = Path(huntarr.__file__).parent
+    found = []
+    for path in sorted(package.rglob("*.py")):
+        v = visitor(str(path.relative_to(package)), *args)
+        v.visit(ast.parse(path.read_text(encoding="utf-8")))
+        found += v.found
+    return sorted(found)
 
 
 class OnlyTheAskerRequestsPasses(unittest.TestCase):
     def test_routes_ask_only_through_the_asker_the_field_comes_from(self) -> None:
         """R3-PQ2: a route that called request_pass itself, or built its own
         asker, could ask for a pass without its responses saying so."""
-        package = Path(huntarr.__file__).parent
-        found = []
-        for path in sorted(package.rglob("*.py")):
-            calls = _Calls(str(path.relative_to(package)), {"request_pass", "PassAsker"})
-            calls.visit(ast.parse(path.read_text(encoding="utf-8")))
-            found += calls.found
-        self.assertEqual(sorted(found), [
+        self.assertEqual(_find(_Calls, {"request_pass", "PassAsker"}), [
             ("PassAsker", "web/common.py", "reports_pass_request.handler"),
             ("request_pass", "web/common.py", "PassAsker.__call__"),
         ])
+
+    def test_only_the_scheduler_and_request_pass_write_the_marker(self) -> None:
+        """R4-2: nor may a route write the marker by calling pass_trigger
+        itself. The scheduler rewrites it to keep a request it could not serve."""
+        writes = [w for w in _find(_MarkerWrites) if w[1] != "scheduler.py"]
+        self.assertEqual(writes, [("pass_trigger.request", "web/common.py", "request_pass")])
 
 
 if __name__ == "__main__":
