@@ -5,6 +5,7 @@ Layer 1 — imports stdlib and ``huntarr.domain`` only.
 from __future__ import annotations
 
 import os
+import re
 import secrets
 import sqlite3
 import threading
@@ -364,9 +365,14 @@ def _paused_by_legacy(conn: sqlite3.Connection, kind: str) -> bool:
     return row is not None and row[0].startswith(f"{kind} paused (")
 
 
+# The old code logged forgetting a playlist as this, the name as its repr.
+_LEGACY_FORGET = re.compile(r"playlist (.+) forgotten via ui \(")
+
+
 class _LegacySources:
     """What the legacy labels resolve against, read once: playlists by name, artists by
-    name, the playlists holding each album, and the programs the old code left paused."""
+    name, the playlists holding each album, the programs the old code left paused, and
+    the playlists it forgot."""
 
     def __init__(self, conn: sqlite3.Connection) -> None:
         self.playlists = conn.execute(
@@ -374,6 +380,14 @@ class _LegacySources:
         ).fetchall()
         self.hunted = {p["spotify_id"] for p in self.playlists if p["hunt"]}
         self.paused_programs = {k for k in domain.PROGRAM_KINDS if _paused_by_legacy(conn, k)}
+        self.forgotten = {
+            m.group(1)
+            for (detail,) in conn.execute(
+                "SELECT detail FROM events WHERE kind = 'automation'"
+                " AND detail LIKE 'playlist % forgotten via ui (%'"
+            )
+            if (m := _LEGACY_FORGET.match(detail))
+        }
         self.artists: dict[str, list[str]] = {}
         for mbid, name in conn.execute("SELECT mbid, name FROM artists ORDER BY rowid"):
             self.artists.setdefault(name, []).append(mbid)
@@ -386,16 +400,16 @@ class _LegacySources:
 
     def label_links(self, want: sqlite3.Row, kind: str, name: str) -> list[tuple[str, str, str]]:
         """``(kind, ref, name)`` links for the source a want's legacy label names. A label
-        naming no current source keeps ref '', which no source matches."""
+        naming no current source keeps ref '', which no source matches. One naming no
+        current playlist names a renamed one, the playlist holding the album, unless the
+        old code forgot a playlist of that name."""
         holding = self.holding.get(want["spotify_album_id"], set())
         refs = [("", name)]
         if kind == "playlist":
             named = [p for p in self.playlists if p["name"] == name]
-            found = (
-                [p for p in named if p["spotify_id"] in holding]
-                or named
-                or [p for p in self.playlists if p["spotify_id"] in holding]
-            )
+            found = [p for p in named if p["spotify_id"] in holding] or named
+            if not found and repr(name) not in self.forgotten:
+                found = [p for p in self.playlists if p["spotify_id"] in holding]
             refs = [(p["spotify_id"], p["name"]) for p in found] or refs
         elif kind in domain.ARTIST_SOURCE_KINDS:
             artist = name if kind == "release" else want["artist"]

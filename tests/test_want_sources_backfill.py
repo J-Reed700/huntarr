@@ -272,6 +272,22 @@ class LegacySourceBackfillTest(unittest.TestCase):
         st.set_playlist_flag("pl-mix-2", "hunt", True)
         self.assertTrue(self._hunted("alb-mix2", st), "R2-2: hunt on for its own playlist hunted nothing")
 
+    def test_park_of_a_forgotten_playlist_returns_beside_a_hunted_holder(self) -> None:
+        """ACQ-3 (R2r-2): a want the old release parked when its playlist was forgotten
+        returns, hunted at once, when another hunted playlist holds the album: the holder
+        is not taken for the forgotten playlist renamed."""
+        st = self._open_legacy(
+            "INSERT INTO playlists (spotify_id, name, hunt, last_seen_ts) VALUES ('pl-rt', 'Road Trip', 1, 1);"
+            "INSERT INTO sp_tracks (track_id, title, artist, album, album_id) VALUES ('t1', 'Song', 'G', 'Album G', 'alb-fg');"
+            "INSERT INTO sp_playlist_tracks (playlist_id, track_id) VALUES ('pl-rt', 't1');"
+            "INSERT INTO wants (spotify_album_id, artist, album, source, status, note, created_ts, updated_ts)"
+            " VALUES ('alb-fg', 'G', 'Album G', 'playlist:Gone', 'skipped', '', 1, 1);"
+            "INSERT INTO events (ts, kind, detail) VALUES"
+            " (5, 'automation', 'playlist ''Gone'' forgotten via ui (1 wants parked)');"
+        )
+        self.assertEqual(st.want_by_key("alb-fg").status, "wanted", "R2r-2: the forgotten playlist's park stayed skipped")
+        self.assertTrue(self._hunted("alb-fg", st))
+
     def test_skip_on_a_still_hunted_playlist_stays_skipped(self) -> None:
         """ACQ-3 (R2-3): a skipped want of a playlist that was still hunting was not parked
         by hunt off (a Clear or a drop), so the upgrade leaves it skipped."""
