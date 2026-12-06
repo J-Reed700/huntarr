@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import requests
 
-from huntarr import mb
+from huntarr import domain, mb
 from huntarr.web import common
 from huntarr.web.router import get, post
 from huntarr.web.context import Ctx
@@ -173,7 +173,7 @@ def canon(ctx: Ctx):
         rows = st.canon_for_artist(mbid)
         if not name and rows:
             name = rows[0]["artist"] or ""
-        wm = st.wants_status_map([f"request:rg:{r['rgid']}" for r in rows])
+        wm = st.wants_status_map([domain.request_key(r["rgid"]) for r in rows])
 
     lib = common.library(cfg)
     out = []
@@ -193,7 +193,7 @@ def canon(ctx: Ctx):
                 "owned": owned,
                 "have": have,
                 "album_id": album_id,
-                "want": wm.get(f"request:rg:{r['rgid']}"),
+                "want": wm.get(domain.request_key(r["rgid"])),
             }
         )
     return ctx.json(

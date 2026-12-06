@@ -25,7 +25,7 @@ def _attach_wants(cfg: HuntarrConfig, rows: list[dict]) -> None:
     for r in rows:
         keys += [f"gapfill:beets:{r['id']}", f"upgrade:beets:{r['id']}"]
         if r.get("rgid"):
-            keys.append(f"request:rg:{r['rgid']}")
+            keys.append(domain.request_key(r["rgid"]))
     with HuntarrState(cfg.state_db) as st:
         wm = st.wants_status_map(keys)
     for r in rows:
@@ -34,7 +34,7 @@ def _attach_wants(cfg: HuntarrConfig, rows: list[dict]) -> None:
             for k, v in (
                 ("gapfill", wm.get(f"gapfill:beets:{r['id']}")),
                 ("upgrade", wm.get(f"upgrade:beets:{r['id']}")),
-                ("request", wm.get(f"request:rg:{r['rgid']}") if r.get("rgid") else None),
+                ("request", wm.get(domain.request_key(r["rgid"])) if r.get("rgid") else None),
             )
             if v
         }
