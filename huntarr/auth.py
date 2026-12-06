@@ -35,6 +35,7 @@ SESSION_TTL_REMEMBER = 30 * 86_400  # "remember me"
 SESSION_TOUCH_EVERY = 300           # write last_seen at most this often
 
 MIN_PASSWORD = 8
+MAX_PASSWORD = 256
 FAIL_DELAY = 0.3
 
 
@@ -162,7 +163,7 @@ def _dummy_hash() -> str:
 def check_password_policy(password: str) -> None:
     if len(password) < MIN_PASSWORD:
         raise AuthError(f"password must be at least {MIN_PASSWORD} characters")
-    if len(password) > 256:
+    if len(password) > MAX_PASSWORD:
         raise AuthError("password too long")
     if password.strip() != password:
         raise AuthError("password must not start or end with whitespace")
@@ -189,6 +190,8 @@ def _verify_attempt(ip: str, subject: str, password: str, stored: str | None) ->
     rem = throttle.reserve_attempt(ip, subject)
     if rem:
         raise AuthError(f"too many attempts — try again in {rem} s", 429)
+    if len(password) > MAX_PASSWORD:
+        return False    # no account has one this long: refuse it unhashed
     try:
         return verify_password(password, _dummy_hash() if stored is None else stored)
     except AuthError:
