@@ -143,7 +143,7 @@ test("R2-6: a batch sent one request at a time words the pass by its worst answe
   assert.equal(t.textContent, "2 gap-fill wants. A pass is queued");
   failing = 2;
   t = await complete();
-  assert.equal(t.textContent, "Saved, but no pass could be queued — see the logs", "R2-6: one request of the batch could not queue its pass");
+  assert.equal(t.textContent, "2 gap-fill wants. No pass could be queued — see the logs", "R2-6: one request of the batch could not queue its pass");
   assert.ok(t.classList.contains("warn"));
 });
 

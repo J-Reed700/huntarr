@@ -37,7 +37,7 @@ test("R2-6: hunting an album whose pass request failed says so instead of claimi
   const toasts = () => b.$$("#toasts .toast"), n = toasts().length;
   hunt.click();
   const t = await until(() => toasts().length > n && toasts().at(-1), { what: "the hunt toast" });
-  assert.equal(t.textContent, "Saved, but no pass could be queued — see the logs", "R2-6: the want was saved but no pass is coming");
+  assert.equal(t.textContent, "Hunting the album. No pass could be queued — see the logs", "R2-6: the want was saved but no pass is coming");
   assert.ok(t.classList.contains("warn"));
 });
 

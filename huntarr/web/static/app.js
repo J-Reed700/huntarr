@@ -181,7 +181,7 @@ export function errToast(e) { toast(e?.message || String(e), "bad", 5000); }
 // request at a time, whose worst answer stands for the batch.
 export function passToast(done, r, kind = "ok") {
   const pass = [r].flat().map((x) => x?.pass_request);
-  if (pass.includes("failed")) toast("Saved, but no pass could be queued — see the logs", "warn", 6000);
+  if (pass.includes("failed")) toast([done, "No pass could be queued — see the logs"].filter(Boolean).join(". "), "warn", 6000);
   else if (pass.includes("queued")) toast([done, "A pass is queued"].filter(Boolean).join(". "), kind);
   else if (done) toast(done, kind);
 }

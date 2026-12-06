@@ -71,7 +71,7 @@ test("R2-6: adding a want words the pass as the server's pass_request says", asy
   assert.ok(t.classList.contains("ok"));
   pass = "failed";
   t = await add();
-  assert.equal(t.textContent, "Saved, but no pass could be queued — see the logs", "R2-6: the pass request failed, so the toast must not promise one");
+  assert.equal(t.textContent, "Want added. No pass could be queued — see the logs", "R2-6: the pass request failed, so the toast must not promise one");
   assert.ok(t.classList.contains("warn"));
   pass = "not_needed";
   t = await add();
