@@ -160,6 +160,15 @@ test("X8: a paused program offers Resume, not Pause, even with nothing open", as
   assert.equal(badgeOf(card), "paused", "X8: paused is the server's flag; pausing leaves no count behind");
   assert.ok(b.button("Resume", card), "X8: a paused program can be resumed whatever its counts");
   assert.ok(!b.button("Pause", card));
+  assert.ok(b.button("Clear", card), "R3-5: a paused program with nothing open still has a source to clear");
+});
+
+test("R3-5: a paused program keeps its open wants, and offers Resume and Clear, not Pause", async () => {
+  const card = await gapfillCard({ wanted: 4 }, true);
+  assert.equal(badgeOf(card), "paused");
+  assert.ok(!b.button("Pause", card), "R3-5: a paused program with open wants was offered Pause again");
+  assert.ok(b.button("Resume", card));
+  assert.ok(b.button("Clear", card));
 });
 
 test("X8: a program with open wants that is not paused offers Pause, not Resume", async () => {
