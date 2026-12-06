@@ -8,7 +8,8 @@ One container, four responsibilities, replacing Lidarr + soularr ×3:
     MIRROR     Spotify playlists → Navidrome playlists (Subsonic)
 
 Strict 6-layer DAG architecture (enforced by tests/test_architecture.py):
-    Layer 0  domain.py, ports.py, config.py, storage.py, lock.py, matching.py,
+    Layer 0  domain.py, ports.py, config.py, envparse.py, ui_settings.py,
+             spotify_creds.py, storage.py, lock.py, matching.py,
              proc_identity.py, pass_trigger.py, netaddr.py
     Layer 1  db.py, http_client.py, dockerctl.py, notify.py, proc_registry.py,
              ttl_cache.py, throttle.py, passwords.py
@@ -40,6 +41,9 @@ LAYER_MAP: dict[str, int] = {
     "huntarr.ports": 0,
     "huntarr.lock": 0,
     "huntarr.config": 0,
+    "huntarr.envparse": 0,
+    "huntarr.ui_settings": 0,
+    "huntarr.spotify_creds": 0,
     "huntarr.storage": 0,
     "huntarr.proc_identity": 0,
     "huntarr.pass_trigger": 0,

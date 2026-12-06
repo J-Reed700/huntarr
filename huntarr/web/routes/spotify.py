@@ -6,7 +6,7 @@ import tempfile
 import threading
 from pathlib import Path
 
-from huntarr import blocklist, config as config_mod, spotify as spotify_mod
+from huntarr import blocklist, spotify as spotify_mod, spotify_creds
 from huntarr.domain import OPEN_STATUSES, manual_key, norm_artist
 from huntarr.http_client import HttpError, HttpSession, default_user_agent
 from huntarr.web import common
@@ -463,7 +463,7 @@ def spdc(ctx: Ctx, ask_for_pass: common.PassAsker):
     name = "?"
     with tempfile.TemporaryDirectory() as td:
         probe_file = Path(td) / "probe_token.json"
-        config_mod.save_spotify_token(probe_file, {"sp_dc": sp_dc})
+        spotify_creds.save_spotify_token(probe_file, {"sp_dc": sp_dc})
         try:
             with SpotifyClient("", "", probe_file, cfg=cfg) as probe:
                 probe.get_access_token(force_refresh=True)
@@ -475,7 +475,7 @@ def spdc(ctx: Ctx, ask_for_pass: common.PassAsker):
         except SpotifyError as exc:
             return ctx.error(502, str(exc))
 
-    config_mod.save_spotify_token(cfg, {"sp_dc": sp_dc})
+    spotify_creds.save_spotify_token(cfg, {"sp_dc": sp_dc})
     if ctx.user:
         with ctx.audit() as trail:
             trail.record(ctx.user, "POST /api/spotify/spdc", f"user={name}", "", ctx.ip)
@@ -489,7 +489,7 @@ def creds(ctx: Ctx):
     cid, secret = ctx.b("client_id"), ctx.b("client_secret")
     if not cid or not secret:
         return ctx.error(400, "client_id and client_secret required")
-    config_mod.save_spotify_app(ctx.cfg, cid, secret)
+    spotify_creds.save_spotify_app(ctx.cfg, cid, secret)
     return ctx.json(200, {"saved": True})
 
 
@@ -498,7 +498,7 @@ def clear_creds(ctx: Ctx):
     """Forget the app credentials saved in the UI; the env pair, if set,
     applies. Reports the Spotify readiness flags, as the refresh token goes
     with the app that obtained it."""
-    config_mod.delete_spotify_app(ctx.cfg)
+    spotify_creds.delete_spotify_app(ctx.cfg)
     return ctx.json(200, ctx.cfg.spotify_readiness)
 
 
@@ -533,7 +533,7 @@ def exchange(ctx: Ctx, ask_for_pass: common.PassAsker):
     refresh_token = tok.get("refresh_token") if isinstance(tok, dict) else ""
     if not refresh_token:
         return ctx.error(502, "no refresh_token returned")
-    config_mod.save_spotify_grant(cfg, refresh_token, cfg.spotify_client_id)
+    spotify_creds.save_spotify_grant(cfg, refresh_token, cfg.spotify_client_id)
     if ctx.user:
         with ctx.audit() as trail:
             trail.record(ctx.user, "POST /api/spotify/exchange", "oauth", "", ctx.ip)
@@ -544,7 +544,7 @@ def exchange(ctx: Ctx, ask_for_pass: common.PassAsker):
 @post("/api/spotify/disconnect")
 def disconnect(ctx: Ctx):
     """Remove the sp_dc cookie and the OAuth refresh token (both flags)."""
-    config_mod.delete_spotify_token(ctx.cfg)
+    spotify_creds.delete_spotify_token(ctx.cfg)
     return ctx.json(200, ctx.cfg.spotify_readiness)
 
 

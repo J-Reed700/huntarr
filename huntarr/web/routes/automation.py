@@ -6,7 +6,7 @@ import sqlite3
 import threading
 import time
 
-from huntarr import config as config_mod, db, domain
+from huntarr import db, domain, ui_settings
 from huntarr.config import HuntarrConfig
 from huntarr.web import common
 from huntarr.web.router import get, post
@@ -119,7 +119,7 @@ def automation(ctx: Ctx):
 @post("/api/automation/settings")
 def settings(ctx: Ctx):
     updates = ctx.body if isinstance(ctx.body, dict) else {}
-    applied = config_mod.save_tunables(ctx.cfg, updates)
+    applied = ui_settings.save_tunables(ctx.cfg, updates)
     if not applied:
         return ctx.error(400, "no valid settings in body")
     log.info("automation settings updated via ui: %s", applied)

@@ -10,7 +10,8 @@ from urllib.parse import quote
 
 from huntarr.audit import AuditLog, RefusalTally, open_audit_log
 from huntarr.auth import Auth, Principal
-from huntarr.config import FALSE_WORDS, TRUE_WORDS, HuntarrConfig
+from huntarr.config import HuntarrConfig
+from huntarr.envparse import FALSE_WORDS, TRUE_WORDS
 from huntarr.throttle import Throttle
 
 
