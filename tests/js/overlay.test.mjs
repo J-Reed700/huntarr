@@ -117,17 +117,53 @@ test("R2-2: two stacked drawers close one per Escape, even pressed back to back"
   assert.equal(b.history.index, start, "R2-2: two quick Escapes on two drawers left a history entry behind");
 });
 
-test("R2-2: a sheet whose close was overtaken by a newer sheet can still be closed", async () => {
-  const { hash } = await freshView("overtaken");
+const titles = () => b.$$("#drawer-host h2").map((t) => t.textContent);
+
+test("R2-2: a sheet opened while another's Back is pending leaves that Back to close the sheet it was for", async () => {
+  const { hash, start } = await freshView("overtaken");
+  const album = b.app.drawer({ title: "Album", body: b.app.h("button", {}, "x") });
+  press("Escape");                               // its Back is pending...
+  b.app.drawer({ title: "Job", body: b.app.h("button", {}, "y") });   // ...when a newer sheet opens
+  let closed = false;
+  album.close().then(() => { closed = true; });
+  await tick(20);
+  assert.deepEqual(titles(), ["Job"], "R2-2: the pending Back must close Album, not the sheet opened after it");
+  assert.ok(closed, "R2-2: Album's close must resolve once its Back lands");
+  assert.equal(b.history.index, start + 1, "R2-2: Job must own exactly one entry over the view");
+  press("Escape");
+  await until(() => !titles().length, { what: "Job to close" });
+  await tick(10);
+  assert.equal(b.location.hash, hash);
+  assert.equal(b.history.index, start);
+});
+
+test("R2-2: Ctrl+K while a drawer's Back is pending opens the palette, and the drawer still closes", async () => {
+  const { hash, start } = await freshView("palette-pending");
   b.app.drawer({ title: "Album", body: b.app.h("button", {}, "x") });
   press("Escape");                               // its Back is pending...
-  b.app.drawer({ title: "Job", body: b.app.h("button", {}, "y") });   // ...when a newer sheet pushes over it
-  await until(() => b.$$("#drawer-host .drawer").length === 1, { what: "the Back to land on the newer sheet" });
-  await tick(10);
-  press("Escape");
+  b.key(b.document.activeElement, "k", { ctrlKey: true });   // ...when the palette opens
   await tick(20);
-  assert.equal(b.$$("#drawer-host .drawer").length, 0, "R2-2: the sheet left open still counted as closing, so Escape could not close it");
+  assert.deepEqual(titles(), [], "R2-2: the drawer the user dismissed must close");
+  assert.ok(!b.$("#palette").hidden, "R2-2: the pending Back tore down the palette opened after it");
+  assert.equal(b.history.index, start + 1, "R2-2: the palette must own exactly one entry over the view");
+  press("Escape");
+  await until(() => b.$("#palette").hidden, { what: "the palette to close" });
+  await tick(10);
   assert.equal(b.location.hash, hash);
+  assert.equal(b.history.index, start);
+});
+
+test("R2-1: a sheet opened once the sheet over a retired one has closed stays open", async () => {
+  const { hash, start } = await freshView("retired-next");
+  const lower = b.app.drawer({ title: "Lower", body: b.app.h("button", {}, "x") });
+  const upper = b.app.drawer({ title: "Upper", body: b.app.h("button", {}, "y") });
+  lower.close();                                 // retired: Upper still sits on its entry
+  await upper.close();
+  b.app.drawer({ title: "Next", body: b.app.h("button", {}, "z") });
+  await tick(20);
+  assert.deepEqual(titles(), ["Next"], "R2-1: the Back stepping over the retired sheet tore down the sheet opened after the close resolved");
+  assert.equal(b.location.hash, hash);
+  assert.equal(b.history.index, start + 1, "R2-1: the new sheet must own exactly one entry over the view");
 });
 
 test("R2-2: pressing Enter twice in promptText answers once and stays on the view", async () => {
