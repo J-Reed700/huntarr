@@ -122,15 +122,30 @@ Each of these has its own commit and a test that failed first.
   - A refusal is counted in memory by `audit.note_refusal`, which opens the store only to write a window that has closed.
   - A refused `create_user` rolls back, so it holds no write lock.
 
+## Done on `refactor/split-modules`
+
+- **Module splits.** Each large module is now split into one module per responsibility:
+  - `ytmusic.py` → `ytmusic_errors`, `ytmusic_cookies`, `ytdlp`, `ytmusic_account`, `ytmusic_search`, `ytmusic_download`.
+  - `libops.py` → `removal_helper`, `removal_plan`, `removal_runs`, `blocklist_admin`, `removal_saga`.
+  - `libquery_browse.py` → `libquery_albums`, `libquery_artists`, `libquery_tracks`, `libquery_facets`.
+  - `config.py` (951 → 684 lines) → `envparse`, `ui_settings`, `spotify_creds`.
+  - `WantsRepo` → `want_rows`, `wants`, `grabs`, `hunt_queue`, `want_status`, `want_queries`. All six share the state's one connection, and none commits on its own.
+- **Thin routes.** The library, wants and Spotify routes parse the request, call a service and answer. The rules moved to `library_catalogue`, `beet_actions`, `album_requests`, `link_resolver`, `spotify_views`, `hunting`, `seeding`, `spsync` and `playlist_sync`.
+- **One refusal mechanism.** Every service refusal raises `refusal.Refused(kind, message, **detail)`. `web/context.py` maps kind → status in one table, and `answer()` turns a refusal into the response. The per-service exception classes, the `(status, body)` tuples and the per-route status tables are gone.
+- **One way to write an audit row.** `audit.record_row`, reached from a request through `Ctx.record`, writes a row after the `Auth` connection has closed, and only on paths that write. Neither a refused sign-in nor a locked-out UI token opens a store, and `_authorize` counts its refusals after `Auth` exits. `RefusalTally.count` adds a refusal and closes its window under one lock.
+- **Fixes:**
+  - `/api/add` asks the owned check with the track count it was given.
+  - A blocked artist sent with a bad count still gets 409.
+  - `/api/candidates` closes the state before its slskd search.
+  - Every request key comes from `domain.request_key`.
+
 ## Still open
 
 6. **Linux verification.**
-   - CI runs Linux, but this work was done on macOS. These tests are Linux-only and skipped here, so they need a Linux run:
-     - the reaper race test (`tests/test_pid1_reaper.py`);
-     - the PDEATHSIG thread-count test;
-     - the mountinfo and Btrfs paths.
-   - Build the Docker image (`python:3.12-alpine`). Run it as `PUID`/`PGID` and check the HEALTHCHECK.
-   - Run the full suite inside a Linux container. Confirm the declared-dependencies test passes there (`urllib3>=2.0`).
+   - On `fix/config-sweep` (`d180e2c`), a review ran the suite on Linux. The three Linux-only tests passed: the reaper race (`tests/test_pid1_reaper.py`), the PDEATHSIG thread count, and the mountinfo and Btrfs paths. The only failures were the four `tests/test_ytdlp_cookie_jar_isolation.py` tests, because that host lacked the declared `yt-dlp`.
+   - Still to do:
+     - Build the Docker image (`python:3.12-alpine`). Run it as `PUID`/`PGID` and check the HEALTHCHECK.
+     - Run the full suite inside the container, with yt-dlp installed. Confirm the declared-dependencies test passes there (`urllib3>=2.0`).
 
 17. **Lint gate.**
     - Add `[tool.ruff]` to `pyproject.toml` (E, F, W, I, B, SIM, UP, RUF; ignore E501) and fix every finding.
@@ -138,9 +153,14 @@ Each of these has its own commit and a test that failed first.
     - mypy must show nothing new; 65 errors are pre-existing.
 
 18. **Small leftovers found in review.**
-    - libops' `blocklist.invalidate()` calls look redundant: `blocklist_edit` already invalidates, and an undo never touches the blocklist.
+    - `removal_saga`'s two `blocklist.invalidate()` calls look redundant: `blocklist_admin` already invalidates, and an undo never touches the blocklist.
     - A browse download for a blocked artist records `record_peer_grab` after the slskd enqueue. If that write meets a busy DB, the client gets a 503 asking for a retry, and a retry enqueues again. Tracked wants are safe, because their claim is committed before the enqueue.
     - `proc_registry.run_group` kills the group on an interrupt even when `communicate()` has already reaped the child. The PGID stays reserved while any grandchild lives, so this only matters once the whole group is gone and a new group leader has taken the PID.
+    - Private names cross modules:
+      - `hunting` imports `reconcile._backoff`;
+      - `beets_quarantine` imports `beets_watcher._safe_seg` and `_walk_confined`;
+      - `hunting.__all__` exports `_prowlarr_fallback`, `_ytmusic_fallback` and `_ytmusic_grab_dir`.
+    - Routes still turn upstream client errors into statuses themselves: `SlskdError`, `MBUnavailable`, `RequestException`, `SpotifyError`, `YtMusicError`, `DockerError` and `beetcmd.PolicyError`. They are failures, not refusals, but one central mapping like `answer()` would serve them too.
 
 ## P3: front end (WP-F round-3 review): done on `fix/ui-bugs`
 
@@ -181,5 +201,4 @@ The UI lives in `huntarr/web/static/`. JS tests live in `tests/js/`.
 
 ## Roadmap (larger refactors, not started)
 
-- `WantsRepo` (`huntarr/repos/wants.py`, 933 lines): split it by concern.
-- Remove the `HuntarrState.__getattr__` facade: callers should use the repos directly.
+- Remove the `HuntarrState.__getattr__` facade, so callers use the repos directly. That is about 300 call sites in `huntarr/` and 600 in tests. It also removes `WantsRepo`'s `owner` back-reference, which exists only to reach `has_want` through the facade.
