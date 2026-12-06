@@ -76,7 +76,7 @@ export default {
       paint();
     }
     function toggle(p, field, cls) {
-      return h("button", { class: `toggle ${cls}` + (p[field] ? " on" : ""), disabled: !op, onClick: op ? action(null, async (e) => { e.stopPropagation(); const btn = e.currentTarget; /* null after the await — capture first */ const on = !btn.classList.contains("on"); const r = await api("/api/playlist_toggle", { id: p.spotify_id, field, value: on }); p[field] = on ? 1 : 0; btn.classList.toggle("on", on); passToast(field !== "hunt" ? "" : on ? `Hunt on: ${r.added} new wants, ${r.moved} resurrected` : `Hunt off: ${r.moved} wants parked`, r, on ? "ok" : ""); refreshStatusSoon(); }) : (e) => e.stopPropagation() });
+      return h("button", { class: `toggle ${cls}` + (p[field] ? " on" : ""), disabled: !op, onClick: op ? action(null, async (e) => { e.stopPropagation(); const btn = e.currentTarget; /* null after the await — capture first */ const on = !btn.classList.contains("on"); const r = await api("/api/playlist_toggle", { id: p.spotify_id, field, value: on }); p[field] = on ? 1 : 0; btn.classList.toggle("on", on); passToast(field !== "hunt" ? "" : on ? `Hunt on: ${r.added} new wants, ${r.moved} back in the queue` : `Hunt off: ${r.moved} wants idle`, r, on ? "ok" : ""); refreshStatusSoon(); }) : (e) => e.stopPropagation() });
     }
     function pasteUrl(reload) {
       const inp = h("input", { class: "input", placeholder: "https://open.spotify.com/playlist/…" });
