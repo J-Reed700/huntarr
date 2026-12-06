@@ -46,23 +46,34 @@ def client_key(raw: str) -> str:
     return str(ip)
 
 
+def _is_ipv6(text: str) -> bool:
+    try:
+        ipaddress.IPv6Address(text)
+    except ValueError:
+        return False
+    return True
+
+
 def split_host(raw: str, scheme: str = "") -> tuple[str, str]:
     """``"Host.Example.:8080"`` → ``("host.example", "8080")``.
 
-    ``"[::1]:80"`` → ``("::1", "80")``; a bare IPv6 literal has no port. A
-    missing port is the *scheme*'s default (80, 443), or "" with no scheme, so
-    ``nas.lan`` and ``nas.lan:80`` compare equal over http. Anything but
-    nothing or ``:<digits>`` after the host (or its ``]``) is no host:
+    ``"[::1]:80"`` → ``("::1", "80")``; bare text with several colons is an
+    IPv6 literal with no port. A missing port is the *scheme*'s default (80,
+    443), or "" with no scheme, so ``nas.lan`` and ``nas.lan:80`` compare
+    equal over http. An IPv6 literal that does not parse as one, or anything
+    but nothing or ``:<digits>`` after the host (or its ``]``), is no host:
     ``("", "")``, which ``host_allowed`` and an origin check match to nothing.
     """
     h = (raw or "").strip().lower()
     if h.startswith("["):
         host, bracket, rest = h[1:].partition("]")
-        if not bracket:
+        if not bracket or not _is_ipv6(host):
             return "", ""
     else:
         name, sep, tail = h.rpartition(":")
         host, rest = (h, "") if not sep or ":" in name else (name, sep + tail)
+        if ":" in host and not _is_ipv6(host):
+            return "", ""
     port = rest[1:]
     if rest and not (rest[0] == ":" and port.isascii() and port.isdigit()):
         return "", ""
