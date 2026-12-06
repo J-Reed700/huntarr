@@ -6,13 +6,14 @@ import dataclasses
 import json
 import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import config, hunting, ytmusic
+from huntarr import config, hunting, reconcile, ytmusic
 from huntarr.db import reset_schema_cache
-from huntarr.slskd_client import SlskdError
+from huntarr.slskd_client import SlskdClient, SlskdError
 from huntarr.state import HuntarrState
 from huntarr.web.context import Ctx
 from huntarr.web.routes import discover as discover_routes
@@ -157,6 +158,68 @@ class OnDemandGrabsTest(unittest.TestCase):
         self.assertEqual(code, 409)
         self.assertIn("already grabbed from p1", out["error"], "R1-E15: the 409 does not say who holds the grab")
         self.assertIn("Retry", out["error"], "R1-E15: the 409 does not say how to proceed")
+
+
+    # --- R2-6: an on-demand grab of a dropped or exhausted want hunts it afresh ----------
+
+    def _spent(self, wid: int, status: str, note: str) -> None:
+        """A want the hunt has given up on: attempts and misses spent."""
+        self.st._conn.execute(
+            "UPDATE wants SET status=?, note=?, attempts=?, search_misses=7, window_misses=2 WHERE id=?",
+            (status, note, self.cfg.max_attempts, wid),
+        )
+        self.st._conn.commit()
+
+    def _assert_afresh(self, wid: int, msg: str) -> None:
+        w = self.st.get_want(wid)
+        self.assertEqual(
+            (w.status, w.note, w.attempts, w.search_misses, w.window_misses),
+            ("grabbed", "re-requested", 1, 0, 0),
+            msg,
+        )
+
+    def test_browse_download_of_a_dropped_want_hunts_it_afresh(self) -> None:
+        """DATA-8 (R2-6): downloading a dropped browse folder again is a new request: the
+        drop note and spent attempts go, so its failure is retried, not exhausted."""
+        key = "browse:p1:War"
+        self.st.upsert_want(key, "p1", "War", 0, 2, "browse")
+        wid = self.st.want_id_by_key(key)
+        self._spent(wid, "skipped", "dropped via ui")
+        body = {"username": "p1", "dir": "U2/War", "label": "p1", "files": [{"filename": "U2/War/01.flac"}]}
+        with mock.patch("huntarr.slskd_client.SlskdClient"):
+            code, _ = self._post(discover_routes.slskd_download, body)
+        self.assertEqual(code, 200)
+        self._assert_afresh(wid, "R2-6: the browse download kept the dropped want's hunt state")
+        lib = mock.MagicMock()
+        lib.lookup_owned.return_value.owned = False
+        slskd = mock.MagicMock(spec=SlskdClient)
+        failed = {"total": 1, "succeeded": 0, "errored": 1, "active": 0, "state": "failed"}
+        slskd.download_states.return_value = {("p1", "U2/War"): failed}
+        reconcile.reconcile(self.cfg, self.st, lib, slskd, now=time.time() + 60)
+        self.assertEqual(self.st.get_want(wid).status, "wanted", "R2-6: the re-requested download's failure exhausted it")
+
+    def test_yt_grab_of_an_exhausted_want_hunts_it_afresh(self) -> None:
+        """DATA-8 (R2-6): a YouTube Music grab of an exhausted want forgets its spent hunt."""
+        self._spent(self.wid, "exhausted", "3 attempts, never landed")
+        self.assertEqual(self._yt_grab(lambda *_a, **_k: self._landed()), 0)
+        self._assert_afresh(self.wid, "R2-6: the YouTube Music grab kept the exhausted want's hunt state")
+
+    def test_manual_grab_of_a_skipped_want_hunts_it_afresh(self) -> None:
+        """DATA-8 (R2-6): a manual peer grab of a dropped want forgets its spent hunt."""
+        self._spent(self.wid, "skipped", "dropped via ui")
+        body = {"id": self.wid, "username": "p2", "dir": "U2/War", "files": [{"filename": "U2/War/01.flac"}]}
+        with mock.patch("huntarr.slskd_client.SlskdClient"):
+            code, _ = self._post(wants_routes.grab, body)
+        self.assertEqual(code, 200)
+        self._assert_afresh(self.wid, "R2-6: the manual grab kept the dropped want's hunt state")
+
+    def test_on_demand_grab_of_a_wanted_want_keeps_its_hunt(self) -> None:
+        """DATA-8 (R2-6): grabbing a want still hunted is one more attempt, not a reset."""
+        self.st._conn.execute("UPDATE wants SET attempts=1, search_misses=2 WHERE id=?", (self.wid,))
+        self.st._conn.commit()
+        self.assertEqual(self._yt_grab(lambda *_a, **_k: self._landed()), 0)
+        w = self.st.get_want(self.wid)
+        self.assertEqual((w.attempts, w.search_misses, w.note), (2, 2, ""))
 
 
 if __name__ == "__main__":
