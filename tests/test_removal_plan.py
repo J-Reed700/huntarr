@@ -6,8 +6,10 @@ from __future__ import annotations
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from huntarr import libops
+from huntarr.helpers import library_remove
 from huntarr.helpers.library_remove import HUGE
 from library_fixture import BeetsLibrary
 
@@ -118,6 +120,19 @@ class RemovalPlanTests(unittest.TestCase):
         """The job blocks the plan's artists: one asked for by name is among
         them even with nothing of theirs left to remove."""
         self.assertEqual(self._plan(["Ghost"])["artists"], ["Ghost"])
+
+    def test_the_plan_asks_for_every_column_it_reads(self) -> None:
+        """R4-n3: the plan read album_id and albumartist, which only what the
+        helper's resolver reads for itself fetched; it asks for them."""
+        aid, (iid,) = self._album("A", "Alb", 1)
+        self.lib.sql("UPDATE items SET artist='A feat. B' WHERE id=?", (iid,))
+        empty = self.lib.add_album("A", "Empty")
+
+        with mock.patch.object(library_remove, "_ITEM_COLUMNS", ("id", "album_id", "path")), \
+                mock.patch.object(library_remove, "_ALBUM_COLUMNS", ("id", "added")):
+            plan = self._plan(album_ids=[aid, empty])
+
+        self.assertEqual((self._row(plan, aid)["artist"], self._row(plan, empty)["artist"]), ("A", "A"))
 
 
 if __name__ == "__main__":

@@ -217,8 +217,10 @@ def resolve_targets(conn: sqlite3.Connection, artists: list[str], album_ids: lis
     and their tracks, the tracks; then which albums lose every track. The
     preview (huntarr.libquery) and the job both resolve through this, so the
     job removes exactly what the preview fingerprinted. *conn* yields Rows of
-    the columns resolving reads, and *item_columns* and *album_columns* more."""
-    item_cols, album_cols = (*_ITEM_COLUMNS, *item_columns), (*_ALBUM_COLUMNS, *album_columns)
+    the columns resolving reads and of *item_columns* and *album_columns*,
+    each column once."""
+    item_cols = tuple(dict.fromkeys((*_ITEM_COLUMNS, *item_columns)))
+    album_cols = tuple(dict.fromkeys((*_ALBUM_COLUMNS, *album_columns)))
     albums = {r["id"]: r for key, vals in (("albumartist", artists), ("id", album_ids))
               for r in _rows_in(conn, "albums", album_cols, key, vals)}
     items = {r["id"]: r for key, vals in (("albumartist", artists), ("album_id", album_ids), ("id", item_ids))
