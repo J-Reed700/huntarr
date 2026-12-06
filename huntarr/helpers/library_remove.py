@@ -518,10 +518,11 @@ def _preflight(db_path: Path, music_root: Path, quarantine_root: Path, required_
     if required_fstype:
         for label, p in (("music_root", music_root), ("quarantine", quarantine_root)):
             got = _mount_fstype(p)
-            if got and got != required_fstype:
+            if got != required_fstype:
+                found = f"is {got!r}" if got else "could not be read"
                 return {
                     Result.OK: False,
-                    Result.ERROR: f"{label} fstype is {got!r}, expected {required_fstype!r}",
+                    Result.ERROR: f"{label} fstype {found}, expected {required_fstype!r}",
                 }
 
     try:
