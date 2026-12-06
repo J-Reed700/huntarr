@@ -13,8 +13,6 @@ from huntarr.auth import (
     Auth,
     AuthError,
     clear_cookie,
-    clear_token_failure,
-    reserve_token_attempt,
     session_cookie,
     summarize_body,
 )
@@ -87,15 +85,18 @@ class AuthTests(unittest.TestCase):
 
     def test_bounded_lockout_eviction_and_token_throttle(self):
         # Fill above capacity: must evict oldest entries without wiping recent lockouts
+        # (A-09: UI tokens are checked by verify_ui_token, lock and compare in one step)
+        token = "t" * 20  # short: its failures also charge the all-clients bucket
         with mock.patch.object(auth_mod, "_MAX_THROTTLE_ENTRIES", 5):
             for i in range(6):
-                self.assertEqual(reserve_token_attempt(f"10.0.0.{i}"), 0)
+                self.assertEqual(auth_mod.verify_ui_token(f"10.0.0.{i}", "wrong", token), (None, False))
             for _ in range(auth_mod.LOCKOUT_AFTER):
-                self.assertEqual(reserve_token_attempt("10.0.0.99"), 0)
-            self.assertGreater(reserve_token_attempt("10.0.0.99"), 0)
+                self.assertEqual(auth_mod.verify_ui_token("10.0.0.99", "wrong", token), (None, False))
+            self.assertEqual(auth_mod.verify_ui_token("10.0.0.99", token, token), (None, True))
             self.assertEqual(len(auth_mod._fails), 5)
-            clear_token_failure("10.0.0.99")
-            self.assertEqual(reserve_token_attempt("10.0.0.99"), 0)
+            self.assertIn(auth_mod._TOKEN_ALL_CLIENTS, auth_mod._fails, "the global bucket is pinned")
+            principal, locked = auth_mod.verify_ui_token("10.0.0.7", token, token)
+            self.assertEqual((principal, locked), (auth_mod.token_principal(), False))
 
     def test_audit_is_best_effort(self):
         """SEC-9: a failing audit insert is logged and leaves no open transaction."""

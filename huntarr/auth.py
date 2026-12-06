@@ -1,15 +1,16 @@
 """Authentication + authorization for the huntarr console.
 
-Layer 2 — uses ``huntarr.db.open_huntarr_db`` and ``huntarr.domain``.
+Layer 2 — uses ``huntarr.db.open_huntarr_db``, ``huntarr.domain`` and
+``huntarr.netaddr``.
 """
 from __future__ import annotations
 
 import base64
 import hashlib
 import hmac
-import ipaddress
 import json
 import logging
+import math
 import os
 import secrets
 import sqlite3
@@ -22,6 +23,7 @@ from typing import Any
 
 from huntarr import domain
 from huntarr.db import open_huntarr_db
+from huntarr.netaddr import client_key
 
 log = logging.getLogger("huntarr.auth")
 
@@ -49,7 +51,10 @@ def _should_redact(key: str) -> bool:
     lk = key.lower()
     return lk in _REDACT_EXACT or any(s in lk for s in _REDACT_SUBSTR)
 
-_AUDIT_KEEP = 20_000
+_AUDIT_KEEP = 20_000            # rows kept, anonymous failures aside
+_AUDIT_KEEP_ANONYMOUS = 5_000   # anonymous failed rows (failed sign-ins) kept
+_ANONYMOUS_FAILURE = "user='anonymous' AND ok=0"
+_REFUSAL_WINDOW_S = 300         # refusals are summed into one audit row per window
 
 
 class AuthError(Exception):
@@ -126,8 +131,17 @@ def hash_password(password: str) -> str:
 
 
 def needs_rehash(stored: str) -> bool:
-    """True when *stored* was not produced with the current scrypt parameters."""
-    return not stored.startswith(f"scrypt${_SCRYPT_N}${_SCRYPT_R}${_SCRYPT_P}$")
+    """True when *stored* is not scrypt or any of its parameters is weaker than
+    the current ones. A hash no weaker in any parameter is kept as it is, so
+    a stronger one is never downgraded; a mixed one (a parameter above the
+    current value, another below) is brought to the current parameters."""
+    try:
+        algo, n, r, p, _salt, _digest = stored.split("$")
+        params = (int(n), int(r), int(p))
+    except ValueError:
+        return True
+    current = (_SCRYPT_N, _SCRYPT_R, _SCRYPT_P)
+    return algo != "scrypt" or any(have < want for have, want in zip(params, current))
 
 
 def _rehashed(stored: str, password: str) -> str | None:
@@ -192,31 +206,23 @@ def check_username(username: str) -> str:
 # locked_until lies ahead, and its count starts afresh once its last failure is
 # LOCKOUT_SECONDS old. Password checks charge two buckets: (client, subject)
 # and, keyed by the bare client (never contains "|"), the client across all
-# subjects.
+# subjects. UI-token checks charge (client, token) and, while the configured
+# token is shorter than UI_TOKEN_MIN_LENGTH, one bucket for every client
+# together, so rotating addresses buys no extra guesses at a short token.
 IP_LOCKOUT_AFTER = 30
+UI_TOKEN_LOCKOUT_AFTER = 60  # wrong UI tokens from all clients per LOCKOUT_SECONDS
+UI_TOKEN_MIN_LENGTH = 32  # shorter tokens are warned about and throttled across clients
 
 _fails: OrderedDict[str, tuple[int, float, float]] = OrderedDict()
 _fails_lock = threading.Lock()
 _TOKEN_SUBJECT = "__ui_token__"
+_TOKEN_ALL_CLIENTS = f"*|{_TOKEN_SUBJECT}"  # no client key is "*"
+_NEVER_EVICTED = frozenset({_TOKEN_ALL_CLIENTS})  # a flood of new keys must not reset it
 _MAX_SUBJECT_KEY = 64  # longer than any valid username: bounds key memory
 
 
-def _client_key(ip: str) -> str:
-    """A client's throttle identity: an IPv6 client is its /64, the block one
-    host can rotate through at will."""
-    try:
-        addr = ipaddress.ip_address(ip)
-    except ValueError:
-        return ip
-    if isinstance(addr, ipaddress.IPv6Address):
-        if addr.ipv4_mapped:
-            return str(addr.ipv4_mapped)
-        return str(ipaddress.ip_network((addr, 64), strict=False))
-    return ip
-
-
 def _throttle_key(ip: str, subject: str) -> str:
-    return f"{_client_key(ip)}|{subject.lower()[:_MAX_SUBJECT_KEY]}"
+    return f"{client_key(ip)}|{subject.lower()[:_MAX_SUBJECT_KEY]}"
 
 
 def _evict_if_full(now: float) -> None:
@@ -229,13 +235,16 @@ def _evict_if_full(now: float) -> None:
         _fails.pop(k, None)
     if len(_fails) <= target_size:
         return
-    non_locked = [k for k, (_n, _last, until) in _fails.items() if until <= now]
+    non_locked = [
+        k for k, (_n, _last, until) in _fails.items() if until <= now and k not in _NEVER_EVICTED
+    ]
     for k in non_locked:
         _fails.pop(k, None)
         if len(_fails) <= target_size:
             return
-    while len(_fails) > target_size:
-        _fails.popitem(last=False)
+    oldest = [k for k in _fails if k not in _NEVER_EVICTED]
+    for k in oldest[: len(_fails) - target_size]:
+        del _fails[k]
 
 
 def _locked_remaining(key: str, now: float) -> int:
@@ -275,7 +284,7 @@ def _reserve_attempt(ip: str, subject: str) -> None:
     Check and charge are one atomic step, so N concurrent wrong guesses can
     never exceed the threshold. Raises 429, charging nothing, while locked.
     """
-    key, client = _throttle_key(ip, subject), _client_key(ip)
+    key, client = _throttle_key(ip, subject), client_key(ip)
     now = time.monotonic()
     with _fails_lock:
         rem = max(_locked_remaining(key, now), _locked_remaining(client, now))
@@ -289,14 +298,14 @@ def _refund_attempt(ip: str, subject: str) -> None:
     """The attempt reached no verdict (e.g. hashing busy): return its charge."""
     with _fails_lock:
         _refund(_throttle_key(ip, subject), LOCKOUT_AFTER)
-        _refund(_client_key(ip), IP_LOCKOUT_AFTER)
+        _refund(client_key(ip), IP_LOCKOUT_AFTER)
 
 
 def _attempt_succeeded(ip: str, subject: str) -> None:
     """Correct password: forget the subject's failures, return the client charge."""
     with _fails_lock:
         _fails.pop(_throttle_key(ip, subject), None)
-        _refund(_client_key(ip), IP_LOCKOUT_AFTER)
+        _refund(client_key(ip), IP_LOCKOUT_AFTER)
 
 
 def _verify_attempt(ip: str, subject: str, password: str, stored: str | None) -> bool:
@@ -314,21 +323,79 @@ def _verify_attempt(ip: str, subject: str, password: str, stored: str | None) ->
         raise
 
 
-def reserve_token_attempt(ip: str) -> int:
-    """Charge a UI-token attempt as a failure *before* it is compared, in one
-    atomic step. Returns the seconds left on the lock (nothing charged), or 0."""
-    key = _throttle_key(ip, _TOKEN_SUBJECT)
+def verify_ui_token(ip: str, supplied: str, expected: str) -> tuple[Principal | None, bool]:
+    """Check a supplied HUNTARR_UI_TOKEN under the throttle: ``(principal,
+    locked)``. Lock check, comparison and charge are one atomic step, so
+    concurrent guesses cannot overshoot a threshold and concurrent correct
+    tokens are never refused. While a bucket it charges is locked, nothing
+    is compared.
+
+    The client's own bucket always applies. A token shorter than
+    UI_TOKEN_MIN_LENGTH could be guessed by spreading attempts over many
+    addresses, so its failures also count in one bucket for all clients. A
+    longer one cannot be, and that bucket would only let anyone lock the
+    token out for everyone."""
+    buckets = [(_throttle_key(ip, _TOKEN_SUBJECT), LOCKOUT_AFTER)]
+    if len(expected) < UI_TOKEN_MIN_LENGTH:
+        buckets.append((_TOKEN_ALL_CLIENTS, UI_TOKEN_LOCKOUT_AFTER))
     now = time.monotonic()
     with _fails_lock:
-        rem = _locked_remaining(key, now)
-        if not rem:
-            _charge(key, LOCKOUT_AFTER, now)
-        return rem
+        if any(_locked_remaining(key, now) for key, _limit in buckets):
+            return None, True
+        if expected and hmac.compare_digest(supplied.encode("utf-8"), expected.encode("utf-8")):
+            _fails.pop(buckets[0][0], None)
+            return token_principal(), False
+        for key, limit in buckets:
+            _charge(key, limit, now)
+        return None, False
 
 
-def clear_token_failure(ip: str) -> None:
-    with _fails_lock:
-        _fails.pop(_throttle_key(ip, _TOKEN_SUBJECT), None)
+# --------------------------------------------------------------------------
+# refusal tally: counted, not written row by row
+# --------------------------------------------------------------------------
+
+
+class _RefusalTally:
+    """Counts, by reason, refusals that cost the sender nothing to repeat:
+    throttled or busy sign-ins (429, 503), anonymous cross-origin POSTs and
+    locked-out UI tokens.
+
+    A row each would let a flood push the real trail out of the audit table,
+    so they are counted here and written as one summary row per window
+    (``Auth.note_refusal``), and what is left at shutdown as one more
+    (``write_refusal_tally``). Process-wide like ``_fails``, for the same
+    reason: each request opens its own Auth, so no instance could own it.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.clear()
+
+    def clear(self) -> None:
+        with self._lock:
+            self._opened: float | None = None  # monotonic start of the open window
+            self._since = 0  # its wall-clock start, for the summary row
+            self._counts: dict[str, int] = {}
+
+    def add(self, reason: str, now: float) -> None:
+        with self._lock:
+            if self._opened is None:
+                self._opened, self._since = now, int(time.time())
+            self._counts[reason] = self._counts.get(reason, 0) + 1
+
+    def take_closed(self, now: float) -> tuple[int, str] | None:
+        """``(window start, "reason=count, …")`` of a window that has run its
+        course, which is then forgotten; None while it is still open."""
+        with self._lock:
+            if self._opened is None or now - self._opened < _REFUSAL_WINDOW_S:
+                return None
+            summary = ", ".join(f"{r}={n}" for r, n in sorted(self._counts.items()))
+            since = self._since
+            self._opened, self._counts = None, {}
+            return since, summary
+
+
+_refusals = _RefusalTally()
 
 
 # --------------------------------------------------------------------------
@@ -411,8 +478,38 @@ class SetupToken:
 
 
 class Auth:
-    def __init__(self, db_path: Path):
+    def __init__(self, db_path: Path, *, session_lifetime: int | None = None):
+        """*session_lifetime*: the absolute session lifetime in seconds
+        (HUNTARR_SESSION_LIFETIME_DAYS). When given, every stored expiry is
+        held to ``created + lifetime`` on open, and new and renewed sessions
+        never outlive it, so the stored expiry alone says when a session ends.
+        None (tools that mint no sessions) leaves stored expiries as they are.
+        """
         self._conn = open_huntarr_db(db_path, timeout=15.0)
+        self._lifetime = session_lifetime
+        if session_lifetime is not None:
+            try:
+                self._clamp_session_expiry()
+            except BaseException:  # e.g. "database is locked": no caller holds it to close
+                self._conn.close()
+                raise
+
+    def _clamp_session_expiry(self) -> None:
+        """Hold stored expiries to the lifetime, which may have been lowered
+        since the sessions were made. Writes only when one needs it."""
+        over = "expires_ts > created_ts + ?"
+        if self._conn.execute(
+            f"SELECT 1 FROM sessions WHERE {over} LIMIT 1", (self._lifetime,)
+        ).fetchone():
+            self._conn.execute(
+                f"UPDATE sessions SET expires_ts = created_ts + ? WHERE {over}",
+                (self._lifetime, self._lifetime),
+            )
+            self._conn.commit()
+
+    def _session_ttl(self, remember: bool) -> int:
+        ttl = SESSION_TTL_REMEMBER if remember else SESSION_TTL
+        return ttl if self._lifetime is None else min(ttl, self._lifetime)
 
     def close(self) -> None:
         self._conn.close()
@@ -699,7 +796,7 @@ class Auth:
         upgraded_pw = _rehashed(r["pw"], password)
         token = secrets.token_urlsafe(32)
         now = int(time.time())
-        ttl = SESSION_TTL_REMEMBER if remember else SESSION_TTL
+        ttl = self._session_ttl(remember)  # so the cookie's Max-Age is the stored expiry
         sid = _tok_hash(token)
         self._conn.execute("BEGIN IMMEDIATE")
         try:
@@ -738,11 +835,9 @@ class Auth:
         )
         return p, token, (ttl if remember else None)
 
-    def principal_for_token(
-        self, token: str, *, ip: str = "", lifetime: int
-    ) -> Principal | None:
-        """Resolve a session cookie. Activity slides ``expires_ts``, but never
-        past ``created_ts + lifetime`` (the absolute session lifetime, s)."""
+    def principal_for_token(self, token: str, *, ip: str = "") -> Principal | None:
+        """Resolve a session cookie against its stored expiry. Activity slides
+        the expiry, never past the session's absolute lifetime."""
         if not token:
             return None
         sid = _tok_hash(token)
@@ -753,16 +848,15 @@ class Auth:
             " FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.id=?",
             (sid,),
         ).fetchone()
-        if not r:
-            return None
-        deadline = r["session_created_ts"] + lifetime
-        if min(r["expires_ts"], deadline) <= now or r["disabled"]:
+        if not r or r["expires_ts"] <= now or r["disabled"]:
             return None
         if now - r["last_seen_ts"] > SESSION_TOUCH_EVERY:
-            ttl = SESSION_TTL_REMEMBER if r["remember"] else SESSION_TTL
+            renewed = now + self._session_ttl(bool(r["remember"]))
+            if self._lifetime is not None:
+                renewed = min(renewed, r["session_created_ts"] + self._lifetime)
             self._conn.execute(
                 "UPDATE sessions SET last_seen_ts=?, expires_ts=?, ip=? WHERE id=?",
-                (now, min(now + ttl, deadline), ip[:64], sid),
+                (now, renewed, ip[:64], sid),
             )
             self._conn.commit()
         return Principal(
@@ -835,32 +929,64 @@ class Auth:
     ) -> None:
         """Append an audit row. Best-effort: the action it records has already
         happened, so a failed write is logged, never raised to the caller."""
+        self._flush_refusals(time.monotonic())
+        username, role = (user.username, user.role) if user else ("anonymous", "")
+        self._append_audit(int(time.time()), username, role, action, target, detail, ip, ok)
+
+    def note_refusal(self, reason: str) -> None:
+        """Count a refusal that gets no row of its own (see ``_RefusalTally``)."""
+        now = time.monotonic()
+        self._flush_refusals(now)
+        _refusals.add(reason, now)
+
+    def _flush_refusals(self, now: float) -> None:
+        """Write a refusal window that has run its course by *now*."""
+        closed = _refusals.take_closed(now)
+        if closed:
+            self._append_refusals(*closed)
+
+    def _append_refusals(self, since: int, summary: str) -> None:
+        """A refusal window's ``audit.refusals`` row, by ``system`` (a reserved username)."""
+        self._append_audit(since, "system", "", "audit.refusals", "", summary, "", ok=False)
+
+    def _append_audit(
+        self,
+        ts: int,
+        username: str,
+        role: str,
+        action: str,
+        target: str,
+        detail: str,
+        ip: str,
+        ok: bool,
+    ) -> None:
         try:
             cur = self._conn.execute(
                 "INSERT INTO audit (ts, user, role, action, target, detail, ip, ok)"
                 " VALUES (?,?,?,?,?,?,?,?)",
-                (
-                    int(time.time()),
-                    user.username if user else "anonymous",
-                    user.role if user else "",
-                    action[:120],
-                    target[:200],
-                    detail[:600],
-                    ip[:64],
-                    int(ok),
-                ),
+                (ts, username, role, action[:120], target[:200], detail[:600], ip[:64], int(ok)),
             )
             if (cur.lastrowid or 0) % 200 == 0:
-                self._conn.execute(
-                    "DELETE FROM audit WHERE id NOT IN"
-                    " (SELECT id FROM audit ORDER BY id DESC LIMIT ?)",
-                    (_AUDIT_KEEP,),
-                )
+                self._prune_audit()
             self._conn.commit()
         except sqlite3.Error:
             log.exception("audit write failed: %s %s", action[:120], target[:200])
             if self._conn.in_transaction:
                 self._conn.rollback()
+
+    def _prune_audit(self) -> None:
+        """Keep the newest rows of each partition: anonymous failures (failed
+        sign-ins, which anyone can cause) have their own cap, so a flood of
+        them cannot push the rest of the trail out."""
+        for where, keep in (
+            (_ANONYMOUS_FAILURE, _AUDIT_KEEP_ANONYMOUS),
+            (f"NOT ({_ANONYMOUS_FAILURE})", _AUDIT_KEEP),
+        ):
+            self._conn.execute(
+                f"DELETE FROM audit WHERE {where} AND id NOT IN"
+                f" (SELECT id FROM audit WHERE {where} ORDER BY id DESC LIMIT ?)",
+                (keep,),
+            )
 
     def audit_rows(
         self,
@@ -906,6 +1032,23 @@ class Auth:
             )
         ]
         return {"total": total, "rows": rows, "users": users}
+
+
+def write_refusal_tally(db_path: Path) -> None:
+    """Write the refusals counted so far as their summary row, whether or not
+    their window has run its course: at server shutdown, so they are not lost
+    with the process (one a handler still running counts after this is).
+    The store is opened only when there is something to write, waiting as
+    long as any other write for a locked one; a failure is logged, as for any
+    audit row."""
+    pending = _refusals.take_closed(math.inf)  # by then every window has closed
+    if pending is None:
+        return
+    try:
+        with Auth(db_path) as auth:
+            auth._append_refusals(*pending)
+    except (sqlite3.Error, OSError):
+        log.exception("refusal summary not written: %s", pending[1])
 
 
 # --------------------------------------------------------------------------
@@ -998,18 +1141,20 @@ __all__ = [
     "SESSION_COOKIE",
     "SESSION_TTL",
     "SESSION_TTL_REMEMBER",
+    "UI_TOKEN_LOCKOUT_AFTER",
+    "UI_TOKEN_MIN_LENGTH",
     "SetupToken",
     "check_password_policy",
     "check_username",
     "clear_cookie",
-    "clear_token_failure",
     "hash_password",
     "needs_rehash",
     "parse_cookies",
-    "reserve_token_attempt",
     "session_cookie",
     "summarize_body",
     "target_of",
     "token_principal",
     "verify_password",
+    "verify_ui_token",
+    "write_refusal_tally",
 ]

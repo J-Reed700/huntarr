@@ -143,7 +143,7 @@ class Ctx:
         return self.user.username if self.user else "anonymous"
 
     def auth(self) -> Auth:
-        return Auth(self.cfg.state_db)
+        return Auth(self.cfg.state_db, session_lifetime=self.cfg.session_lifetime)
 
     # ---- output -------------------------------------------------------------
 

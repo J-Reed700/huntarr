@@ -262,7 +262,7 @@ def cmd_user(cfg: HuntarrConfig, args: argparse.Namespace) -> int:
 
     sub = args.user_cmd
     name = getattr(args, "username", "") or ""
-    with Auth(cfg.state_db) as a:
+    with Auth(cfg.state_db, session_lifetime=cfg.session_lifetime) as a:
         try:
             if sub == "list":
                 rows = a.users()
