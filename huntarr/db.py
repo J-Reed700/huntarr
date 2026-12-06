@@ -456,6 +456,23 @@ def _asked_for_by_user(want: sqlite3.Row) -> bool:
     )
 
 
+def _rekey_by_title(conn: sqlite3.Connection, wants: list[sqlite3.Row]) -> None:
+    """Key each want asked for by name by its title (``domain.manual_key``), in one step,
+    whatever order the wants were made in and whatever keys they hold. Of wants whose
+    titles share one key, the one already holding it keeps it, otherwise the first made;
+    each other is a duplicate and gets an inert key, which ``manual_key`` never makes (it
+    has a ``#``), so it is listed and handled by id but no title reaches it."""
+    by_name = [w for w in wants if w["spotify_album_id"].startswith(domain.MANUAL_KEY_PREFIX)]
+    new = {w["id"]: domain.manual_key(w["artist"], w["album"]) for w in by_name}
+    keeper: dict[str, int] = {}
+    for w in sorted(by_name, key=lambda w: (w["spotify_album_id"] != new[w["id"]], w["id"])):
+        keeper.setdefault(new[w["id"]], w["id"])
+    final = [(key if keeper[key] == wid else f"{key}#{wid}", wid) for wid, key in new.items()]
+    # Every old key is freed first, so no final key meets one still held.
+    conn.executemany("UPDATE wants SET spotify_album_id = ? WHERE id = ?", [(f"#{wid}", wid) for _, wid in final])
+    conn.executemany("UPDATE wants SET spotify_album_id = ? WHERE id = ?", final)
+
+
 def _migrate_want_sources(conn: sqlite3.Connection) -> None:
     """Replace the legacy ``wants.source`` label (first writer wins, keyed by display
     name) with ``want_sources`` links and backfill each want's album identity
@@ -469,10 +486,7 @@ def _migrate_want_sources(conn: sqlite3.Connection) -> None:
       the user requested or retried. A reseed or failed grab of a paused program waits
       for resume; a release of an artist no longer followed is not hunted (ACQ-10).
     - The old code keyed an album asked for by name without its edition, so an edition
-      held its plain title's key. Each is keyed by ``domain.manual_key`` now, whichever
-      was made first: a want waits for the one holding its new key to move to its own.
-      Of two titles with one new key, the first to take it keeps it and the other keeps
-      its old key.
+      held its plain title's key. Each is keyed by its title now (``_rekey_by_title``).
 
     One-way (``_back_up_legacy`` copied the DB first). Idempotent: it runs while the
     column exists and drops it, under the write lock, so concurrent openers wait and then
@@ -520,19 +534,7 @@ def _migrate_want_sources(conn: sqlite3.Connection) -> None:
         elif revivable and _parked_by_its_source(want):
             revive.append(want["id"])
     conn.executemany("UPDATE wants SET status = 'wanted' WHERE id = ?", [(i,) for i in revive])
-    rekeys = [
-        (domain.manual_key(want["artist"], want["album"]), want["id"])
-        for want in wants
-        if want["spotify_album_id"].startswith(domain.MANUAL_KEY_PREFIX)
-    ]
-    while True:  # a want waits while another holds its new key, until that one moves on
-        before = conn.total_changes
-        conn.executemany(
-            "UPDATE OR IGNORE wants SET spotify_album_id = ?1 WHERE id = ?2 AND spotify_album_id != ?1",
-            rekeys,
-        )
-        if conn.total_changes == before:
-            break
+    _rekey_by_title(conn, wants)
     conn.executemany(
         "INSERT OR IGNORE INTO want_sources (want_id, kind, ref, name) VALUES (?, 'manual', '', '')",
         [(i,) for i in keep_hunting],
