@@ -139,6 +139,18 @@ Each of these has its own commit and a test that failed first.
   - `/api/candidates` closes the state before its slskd search.
   - Every request key comes from `domain.request_key`.
 
+## Done on `fix/leftovers`
+
+- **Item 18, small leftovers.**
+  - A blocked-artist browse download whose post-send `record_peer_grab` meets a busy DB is logged and answered 200, not 503, so a retry doesn't send it again.
+  - `removal_saga`'s two `blocklist.invalidate()` calls are gone. `blocklist_admin.edit` invalidates on every write.
+  - No private name crosses modules. The shared helpers are `domain.backoff_delay`, `domain.is_safe_segment` and `domain.walk_confined`. No `__all__` or re-export lists a private name.
+  - `answer()` maps `SlskdError`, `MBUnavailable`, `YtMusicError` and `DockerError` to their statuses, beside the refusal mapping. A test pins every moved site. Three mappings stay per route, on purpose:
+    - `RequestException`/`ValueError` → `"musicbrainz: …"`: the types aren't MusicBrainz's own.
+    - The two Spotify routes, which disagree on the message.
+    - `PolicyError`, a `ValueError` caught as input validation.
+  - `run_group` killing the group after `communicate()` reaped the child is correct, so it stays. The group outlives the child while any member lives, and that member keeps the PGID reserved. Skipping the signal would leave yt-dlp's ffmpeg running after a Ctrl-C, and a test now pins this.
+
 ## Still open
 
 6. **Linux verification.**
@@ -151,16 +163,6 @@ Each of these has its own commit and a test that failed first.
     - Add `[tool.ruff]` to `pyproject.toml` (E, F, W, I, B, SIM, UP, RUF; ignore E501) and fix every finding.
     - Add a CI lint job with ruff pinned.
     - mypy must show nothing new; 65 errors are pre-existing.
-
-18. **Small leftovers found in review.**
-    - `removal_saga`'s two `blocklist.invalidate()` calls look redundant: `blocklist_admin` already invalidates, and an undo never touches the blocklist.
-    - A browse download for a blocked artist records `record_peer_grab` after the slskd enqueue. If that write meets a busy DB, the client gets a 503 asking for a retry, and a retry enqueues again. Tracked wants are safe, because their claim is committed before the enqueue.
-    - `proc_registry.run_group` kills the group on an interrupt even when `communicate()` has already reaped the child. The PGID stays reserved while any grandchild lives, so this only matters once the whole group is gone and a new group leader has taken the PID.
-    - Private names cross modules:
-      - `hunting` imports `reconcile._backoff`;
-      - `beets_quarantine` imports `beets_watcher._safe_seg` and `_walk_confined`;
-      - `hunting.__all__` exports `_prowlarr_fallback`, `_ytmusic_fallback` and `_ytmusic_grab_dir`.
-    - Routes still turn upstream client errors into statuses themselves: `SlskdError`, `MBUnavailable`, `RequestException`, `SpotifyError`, `YtMusicError`, `DockerError` and `beetcmd.PolicyError`. They are failures, not refusals, but one central mapping like `answer()` would serve them too.
 
 ## P3: front end (WP-F round-3 review): done on `fix/ui-bugs`
 
