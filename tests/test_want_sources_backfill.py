@@ -298,6 +298,31 @@ class LegacySourceBackfillTest(unittest.TestCase):
         st.set_playlist_flag("pl-mix-2", "hunt", True)
         self.assertTrue(self._hunted("alb-mix2", st), "R2-2: hunt on for its own playlist hunted nothing")
 
+    def test_hunt_off_on_one_of_two_namesake_playlists_reads_the_same_either_way(self) -> None:
+        """ACQ-3 (R4-4): two playlists named 'Mix' both hold the album and both hunted,
+        then the old release skipped it, labelled 'playlist:Mix', with hunt off on one.
+        Whether that one was made first or second changes nothing: the want is linked to
+        both, and as a playlist holding it still hunts, the skip counts as a Clear."""
+        seen = {}
+        for off, hunt in (("first", (0, 1)), ("second", (1, 0))):
+            st = self._open_legacy(
+                "INSERT INTO playlists (spotify_id, name, hunt, last_seen_ts) VALUES"
+                f" ('pl-a', 'Mix', {hunt[0]}, 1), ('pl-b', 'Mix', {hunt[1]}, 1);"
+                "INSERT INTO sp_tracks (track_id, title, artist, album, album_id) VALUES"
+                " ('t0', 'Song', 'M', 'Album M', 'alb-m'), ('t1', 'Song', 'M', 'Album M', 'alb-m');"
+                "INSERT INTO sp_playlist_tracks (playlist_id, track_id) VALUES ('pl-a', 't0'), ('pl-b', 't1');"
+                "INSERT INTO wants (spotify_album_id, artist, album, source, status, note, created_ts, updated_ts)"
+                " VALUES ('alb-m', 'M', 'Album M', 'playlist:Mix', 'skipped', '', 1, 1);",
+                name=f"mix-{off}.db",
+            )
+            links = st._conn.execute(
+                "SELECT ref FROM want_sources WHERE want_id = ? AND kind = 'playlist' ORDER BY ref",
+                (st.want_id_by_key("alb-m"),),
+            ).fetchall()
+            seen[off] = (st.want_by_key("alb-m").status, [row[0] for row in links])
+        self.assertEqual(seen["first"], seen["second"], "R4-4: which namesake was made first changed the upgrade")
+        self.assertEqual(seen["first"], ("skipped", ["pl-a", "pl-b"]))
+
     def test_park_of_a_forgotten_playlist_returns_beside_a_hunted_holder(self) -> None:
         """ACQ-3 (R2r-2): a want the old release parked when its playlist was forgotten
         returns, hunted at once, when another hunted playlist holds the album: the holder
