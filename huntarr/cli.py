@@ -68,6 +68,10 @@ def _setup_logging(cfg: HuntarrConfig, verbose: bool) -> None:
     cfg.log_dir.mkdir(parents=True, exist_ok=True)
     root = logging.getLogger()
     root.setLevel(logging.DEBUG if verbose else logging.INFO)
+    # urllib3's DEBUG lines quote each request's path and query (Subsonic's
+    # t and s) and the host:port it connects to, which for a malformed proxy
+    # URL is its user name and password: -v stops short of them.
+    logging.getLogger("urllib3").setLevel(logging.INFO)
     if getattr(root, "_huntarr_configured", False):
         return
     fmt = logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")

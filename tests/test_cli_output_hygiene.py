@@ -1,26 +1,32 @@
 """CLI output hygiene: the daily log file (account names, services, library
-paths and their errors) is private to the service user, and `huntarr user`
-reports password problems on stderr (R1 A-15, A-25)."""
+paths and their errors) is private to the service user, a verbose run logs no
+secret from a request URL, and `huntarr user` reports password problems on
+stderr (R1 A-15, A-25; G1)."""
 from __future__ import annotations
 
 import datetime as dt
+import http.server
 import io
 import logging
 import os
+import socket
 import stat
 import tempfile
+import threading
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
 from huntarr import cli
-from huntarr.config import clear_config_cache
+from huntarr.config import HuntarrConfig, clear_config_cache
 from huntarr.db import reset_schema_cache
+from huntarr.http_client import HttpError, HttpSession
 
 # The module, not its TestCase: a TestCase bound here would also run here.
 from tests import test_cli_password_input as password_input
 from tests.test_cli_password_input import _Stdin
+from tests.test_proxy_error_text import _PROXY_ENV, _ip_literals_only
 
 
 class _CliCase(unittest.TestCase):
@@ -156,6 +162,57 @@ class LogFilePrivateModeTests(_CliCase):
                 self.assertTrue(
                     any("A-15 probe line" in ln for ln in lines), "A-15 (F3): the log file was not appended to"
                 )
+
+
+class _Ok(http.server.BaseHTTPRequestHandler):
+    def do_GET(self) -> None:
+        self.send_response(200)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def log_message(self, *_args: object) -> None:
+        pass
+
+
+class VerboseLogTests(_CliCase):
+    def test_a_verbose_run_logs_no_url_secrets(self) -> None:
+        """G1: with -v the root logger takes DEBUG, where urllib3 names each
+        request's path and query (Subsonic's t and s) and the host:port it
+        connects to, which for a malformed proxy URL is its user name and
+        password. Neither reaches the log file or stdout."""
+        target = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Ok)
+        threading.Thread(target=target.serve_forever, daemon=True).start()
+        self.addCleanup(target.server_close)
+        self.addCleanup(target.shutdown)
+        urllib3_log = logging.getLogger("urllib3")
+        self.addCleanup(urllib3_log.setLevel, urllib3_log.level)
+        out = io.StringIO()
+        with (
+            mock.patch.dict(os.environ, dict.fromkeys(_PROXY_ENV, "")),
+            mock.patch.object(socket, "getaddrinfo", side_effect=_ip_literals_only),
+            redirect_stdout(out),
+        ):
+            cli._setup_logging(HuntarrConfig.from_env(), verbose=True)
+            with HttpSession() as session:
+                session.request(
+                    "GET",
+                    f"http://127.0.0.1:{target.server_address[1]}/rest/ping.view"
+                    "?u=alice&t=TokEn5ecret&s=5altSecret",
+                    retries=0,
+                )
+            with (
+                HttpSession(proxy="http://proxyuser:4321/zz@proxy.invalid:3128") as session,
+                self.assertRaises(HttpError),
+            ):
+                session.request("GET", "http://lidarr:8686/api", retries=0, timeout=2)
+            logging.getLogger("huntarr").debug("G1 probe line")
+        for h in logging.getLogger().handlers:
+            h.flush()
+        logged = (self.state_dir / "logs" / f"huntarr_{dt.datetime.now():%Y%m%d}.log").read_text()
+        self.assertIn("G1 probe line", logged, "the verbose run did not log at DEBUG")
+        for where, text in (("log file", logged), ("stdout", out.getvalue())):
+            leaked = [s for s in ("TokEn5ecret", "5altSecret", "proxyuser", "4321") if s in text]
+            self.assertEqual(leaked, [], f"G1: a verbose run's {where} quotes {leaked}")
 
 
 class PasswordErrorStreamTests(_CliCase):
