@@ -226,6 +226,24 @@ def request_key(rgid: str) -> str:
     return f"request:rg:{rgid}"
 
 
+def library_want_key(kind: str, backend: str, album_id: int) -> str:
+    """The want key of a library-seeded want (``gapfill`` or ``upgrade``),
+    namespaced by the active library backend so album IDs never collide across backends."""
+    be = (backend or "beets").strip().lower() or "beets"
+    return f"{kind}:{be}:{album_id}"
+
+
+def parse_library_want_key(key: str, prefix: str) -> tuple[str, int] | None:
+    """Parse ``<prefix>:<backend>:<album_id>`` (e.g. ``upgrade:beets:42``)."""
+    parts = (key or "").split(":")
+    if len(parts) != 3 or parts[0] != prefix or not parts[1]:
+        return None
+    try:
+        return parts[1].strip().lower(), int(parts[2])
+    except ValueError:
+        return None
+
+
 def spotify_want_key(album_id: str, artist: str, album: str) -> str:
     """The want key of an album in the Spotify cache: its Spotify id, or its name
     (``manual_key``) when the cache has no id for it."""
@@ -708,12 +726,14 @@ __all__ = [
     "identity_name",
     "is_external_grab",
     "is_safe_segment",
+    "library_want_key",
     "lossless_only",
     "manual_key",
     "misses_exhausted",
     "norm_album",
     "norm_artist",
     "normalize",
+    "parse_library_want_key",
     "period_end",
     "read_json_dict",
     "request_key",

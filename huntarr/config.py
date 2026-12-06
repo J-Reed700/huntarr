@@ -309,6 +309,7 @@ class HuntarrConfig:
     ytmusic_drop_dir: Path | None = None
     ytmusic_proxy: str = ""
     ytmusic_sleep_seconds: float = 2.0
+    library_backend: str = "beets"
 
     # Knobs the web UI may override live via /state/settings.json; the bounds also
     # bound the matching env var in from_env().
@@ -606,6 +607,10 @@ class HuntarrConfig:
             ytmusic_proxy=envparse.env_str("HUNTARR_YTMUSIC_PROXY", cls.ytmusic_proxy),
             ytmusic_sleep_seconds=envparse.env_float(
                 "HUNTARR_YTMUSIC_SLEEP_SECONDS", cls.ytmusic_sleep_seconds, 0.0, 30.0
+            ),
+            library_backend=(
+                envparse.env_str("HUNTARR_LIBRARY_BACKEND", cls.library_backend).strip().lower()
+                or cls.library_backend
             ),
         )
 

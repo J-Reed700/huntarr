@@ -77,7 +77,7 @@ def start_removal(cfg: HuntarrConfig, jobs: Jobs, plan: dict, *, block: bool,
     label = removal_plan.label(plan)
     # artist-wide parking ONLY for explicit artist targets — an album
     # removal must not park the artist's other wants
-    park_keys = removal_plan.park_keys(plan)
+    park_keys = removal_plan.park_keys(plan, backend=cfg.library_backend)
     side_plan = {"drop_wants": bool(drop_wants), "unfollow": bool(unfollow),
                  "artists": t.artists, "park_keys": park_keys,
                  "label": label, "tracks": plan["tracks"],
@@ -319,6 +319,14 @@ def prepare_removal(cfg: HuntarrConfig, artists: list[str], album_ids: list[int]
                     item_ids: list[int]) -> dict:
     """The plan of a removal about to be applied: refused when it matches
     nothing or the storage it needs is not ready."""
+    from huntarr import libquery
+
+    caps = libquery.capabilities(cfg)
+    if not caps.supports_mutations:
+        raise Refused(
+            Refusal.UNSUPPORTED,
+            f"library backend '{caps.name}' does not support library removals",
+        )
     plan = removal_plan.build(cfg, artists, album_ids, item_ids)
     if plan["empty"]:
         raise Refused(Refusal.INVALID, "nothing matched — exact names/ids only")
@@ -344,6 +352,14 @@ def start_confirmed_removal(cfg: HuntarrConfig, jobs: Jobs, plan: dict, *,
 
 def undo_removal(cfg: HuntarrConfig, jobs: Jobs, run_id: str, requested_by: str) -> dict:
     """start_undo, once the storage passes the preflight."""
+    from huntarr import libquery
+
+    caps = libquery.capabilities(cfg)
+    if not caps.supports_mutations:
+        raise Refused(
+            Refusal.UNSUPPORTED,
+            f"library backend '{caps.name}' does not support removal undo",
+        )
     _require_storage(cfg)
     return start_undo(cfg, jobs, run_id, requested_by)
 

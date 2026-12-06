@@ -109,7 +109,7 @@ def _release_groups(targets: Targets) -> list[str]:
     return sorted({str(a["mb_releasegroupid"]) for a in albums if a["mb_releasegroupid"]})
 
 
-def park_keys(plan: dict) -> list[str]:
+def park_keys(plan: dict, *, backend: str = "beets") -> list[str]:
     """Canonical want keys associated with the full albums in a removal plan."""
     all_album_ids = plan.get("all_album_ids")
     if all_album_ids is None:
@@ -117,7 +117,7 @@ def park_keys(plan: dict) -> list[str]:
             a["album_id"] for a in plan.get("albums", []) if a.get("full") and a.get("album_id")
         ]
     keys = [
-        f"{k}:beets:{aid}"
+        domain.library_want_key(k, backend, aid)
         for aid in all_album_ids
         if aid
         for k in ("gapfill", "upgrade")

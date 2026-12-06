@@ -43,6 +43,12 @@ def start_action(cfg: HuntarrConfig, jobs: Jobs, action: str, *, album_id: int, 
                  artist: str, force: bool, allow_all: bool,
                  confirm_count: int) -> dict[str, Any]:
     """Run one of ACTIONS on an album, a track or every album of an artist."""
+    caps = libquery.capabilities(cfg)
+    if not caps.supports_mutations:
+        raise Refused(
+            Refusal.UNSUPPORTED,
+            f"library backend '{caps.name}' does not support beets actions",
+        )
     if action not in ACTIONS:
         raise Refused(Refusal.INVALID, f"action must be one of {sorted(ACTIONS)}")
     if album_id:
@@ -95,6 +101,12 @@ def start_modify(cfg: HuntarrConfig, jobs: Jobs, *, album_id: int, item_ids: lis
                  apply: bool, allow_all: bool, confirm_count: int) -> dict[str, Any]:
     """Guarded `beet modify`: enforces blast-radius count + confirm_count on apply.
     The tracks are *album_id*'s, else *item_ids* (None when not given), else *query*'s."""
+    caps = libquery.capabilities(cfg)
+    if not caps.supports_mutations:
+        raise Refused(
+            Refusal.UNSUPPORTED,
+            f"library backend '{caps.name}' does not support library metadata edits",
+        )
     if album_id:
         query = f"album_id:{album_id}"
     elif item_ids is not None:
