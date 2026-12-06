@@ -10,7 +10,6 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from unittest import mock
 
 from huntarr import blocklist, libops
@@ -49,7 +48,7 @@ class _RemovalOfA(unittest.TestCase):
         log.write_text(f"# job\n{'RESULT ' + json.dumps(res) if res else ''}\nexit={rc}\n")
         job = {"id": started["job_id"], "kind": "library", "title": "Remove A", "status": status,
                "exit_code": rc, "log": str(log), "started_ts": int(time.time()), "meta": started["meta"]}
-        libops.on_library_job(SimpleNamespace(cfg=self.cfg), job)
+        libops.on_library_job(FakeJobs(self.cfg), job)
 
     def _assert_compensated(self) -> None:
         with HuntarrState(self.cfg.state_db) as st:

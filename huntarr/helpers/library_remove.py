@@ -336,7 +336,7 @@ def _atomic_write_json(path: Path, data: dict) -> None:
     fd, tmp = tempfile.mkstemp(prefix=".manifest.", suffix=".tmp", dir=str(path.parent))
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(data, fh, ensure_ascii=False, indent=1)
+            json.dump(data, fh, indent=1)  # ASCII escapes keep undecodable path bytes writable
             fh.flush()
             os.fsync(fh.fileno())
         os.replace(tmp, path)
@@ -518,10 +518,11 @@ def _preflight(db_path: Path, music_root: Path, quarantine_root: Path, required_
     if required_fstype:
         for label, p in (("music_root", music_root), ("quarantine", quarantine_root)):
             got = _mount_fstype(p)
-            if got and got != required_fstype:
+            if got != required_fstype:
+                found = f"is {got!r}" if got else "could not be read"
                 return {
                     Result.OK: False,
-                    Result.ERROR: f"{label} fstype is {got!r}, expected {required_fstype!r}",
+                    Result.ERROR: f"{label} fstype {found}, expected {required_fstype!r}",
                 }
 
     try:
@@ -969,9 +970,14 @@ class _Removal:
 
     def _sweep_extras(self) -> None:
         """Move what is left in folders that no longer hold anything beets
-        tracks (at any depth) into quarantine, and prune empty parents."""
+        tracks (at any depth) into quarantine, and prune empty parents. Only
+        folders inside the music root: beets can track a file elsewhere (an
+        in-place import), and what else is in that folder is not the library's."""
         live = _dirs_in_use(self._conn, self._touched)
+        root = self._music_root.resolve()
         for folder in sorted(self._touched - live, key=lambda p: len(p.parts), reverse=True):
+            if not folder.resolve().is_relative_to(root):
+                continue
             files = _leftovers(folder)
             if files is None:
                 continue

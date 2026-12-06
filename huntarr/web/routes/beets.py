@@ -214,12 +214,8 @@ def commands(ctx: Ctx):
     )
 
 
-def _allowed_roots(ctx: Ctx) -> tuple[str, ...]:
-    return (ctx.cfg.effective_beets_music_root, ctx.cfg.effective_beets_quarantine_root)
-
-
 def _build(ctx: Ctx, apply: bool, for_preview: bool = False) -> list[str]:
-    roots = _allowed_roots(ctx)
+    roots = beetcmd.allowed_roots(ctx.cfg)
     raw = ctx.b("raw")
     if raw:
         return beetcmd.build_raw(

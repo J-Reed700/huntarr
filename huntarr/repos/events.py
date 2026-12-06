@@ -74,7 +74,6 @@ class EventsRepo:
                 f" AND id NOT IN (SELECT id FROM events WHERE kind NOT IN"
                 f" {_OPERATOR_EVENT_KINDS} ORDER BY id DESC LIMIT 2000)"
             )
-        self._db.commit()
 
     def events(
         self,
@@ -129,7 +128,6 @@ class EventsRepo:
             " ON CONFLICT(key) DO UPDATE SET value=excluded.value",
             (key, value),
         )
-        self._db.commit()
 
     # --- pass history -------------------------------------------------------
 

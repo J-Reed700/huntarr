@@ -29,7 +29,10 @@ import re
 import shlex
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from huntarr.config import HuntarrConfig
 
 BEET_ARGV = ["beet"]
 
@@ -254,20 +257,23 @@ def _looks_like_flag(tok: str) -> bool:
     return not tok[1:].replace(".", "", 1).isdigit()
 
 
-_DEFAULT_ALLOWED_ROOTS = ("/music", "/merged", "/quarantine")
+def allowed_roots(cfg: HuntarrConfig) -> tuple[str, ...]:
+    """The container folders a beets path option may name: the music and
+    quarantine roots as the beets container sees them."""
+    return (cfg.effective_beets_music_root, cfg.effective_beets_quarantine_root)
 
 
 def _norm_allowed_roots(allowed_roots: tuple[str, ...] | list[str] | None) -> tuple[str, ...]:
-    if not allowed_roots:
-        return _DEFAULT_ALLOWED_ROOTS
+    """The absolute roots in *allowed_roots*; none when it names none, so a
+    path option is refused rather than confined to roots nobody configured."""
     out: list[str] = []
-    for r in allowed_roots:
+    for r in allowed_roots or ():
         if not isinstance(r, str):
             continue
         s = r.strip().rstrip("/")
         if s and s.startswith("/"):
             out.append(s)
-    return tuple(dict.fromkeys(out)) or _DEFAULT_ALLOWED_ROOTS
+    return tuple(dict.fromkeys(out))
 
 
 def _is_confined_container_path(
@@ -299,6 +305,8 @@ def _validate_flag_value(
     if (cmd.name == "extractart" and flag == "-o") or (cmd.name == "embedart" and flag == "-f"):
         if not _is_confined_container_path(val, allowed_roots):
             roots = " or ".join(r + "/" for r in _norm_allowed_roots(allowed_roots))
+            if not roots:
+                raise PolicyError(f"{cmd.name} {flag}: no folder is allowed for a path here")
             raise PolicyError(
                 f"{cmd.name} {flag}: path must be under {roots} without '..'"
             )
