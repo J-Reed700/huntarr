@@ -129,6 +129,9 @@ def pulse(ctx: Ctx):
 @get("/api/transfers")
 def transfers(ctx: Ctx):
     cfg = ctx.cfg
+    want_raw = ctx.q("raw") == "1"
+    if want_raw and not (ctx.user and ctx.user.can("operator")):
+        return ctx.error(403, "raw transfer data needs the operator role")
     with common.state(cfg) as st:
         grabbed = [
             dict(r)
@@ -151,7 +154,7 @@ def transfers(ctx: Ctx):
                     user_k = w.get("grabbed_username") or ""
                     raw_d = w.get("grabbed_dir") or ""
                     w["dl"] = dl.get((user_k, norm_dir(raw_d))) or dl.get((user_k, raw_d))
-                if ctx.q("raw") == "1":
+                if want_raw:
                     raw_dl = client.raw_download_summaries(limit=60)
         except SlskdError as exc:
             common.log.warning("transfers fetch failed: %s", exc)

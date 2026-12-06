@@ -12,6 +12,7 @@ nothing is enqueued and no playlist is written. Set 1 in .env to go live.
 """
 from __future__ import annotations
 
+import ipaddress
 import json
 import logging
 import math
@@ -26,6 +27,7 @@ from typing import Any, ClassVar
 
 from huntarr import lock, storage
 from huntarr.domain import atomic_write_json, atomic_write_text, env_get
+from huntarr.netaddr import IpNetwork, split_host
 
 log = logging.getLogger("huntarr.config")
 
@@ -42,13 +44,25 @@ _ENV_PREFIXES = (
     "BEETS_",
     "DOCKER_SOCK",
 )
-_DEFAULT_TRUSTED_PROXIES = (
-    "127.0.0.0/8",
-    "::1/128",
-    "10.0.0.0/8",
-    "172.16.0.0/12",
-    "192.168.0.0/16",
+# Loopback only: a LAN reverse proxy must be listed in HUNTARR_TRUSTED_PROXIES,
+# otherwise any LAN peer could forge X-Forwarded-For/-Proto/-Host.
+_DEFAULT_TRUSTED_PROXIES: tuple[IpNetwork, ...] = (
+    ipaddress.ip_network("127.0.0.1/32"),
+    ipaddress.ip_network("::1/128"),
 )
+_DEFAULT_SESSION_LIFETIME_DAYS = 30
+
+
+def _parse_networks(name: str, cidrs: tuple[str, ...]) -> tuple[IpNetwork, ...]:
+    nets: list[IpNetwork] = []
+    for cidr in cidrs:
+        try:
+            nets.append(ipaddress.ip_network(cidr, strict=False))
+        except ValueError:
+            log.warning("%s: ignoring invalid CIDR %r", name, cidr)
+    return tuple(nets)
+
+
 _DEFAULT_BACKOFF = (86_400, 259_200, 604_800)
 # Yes/no words for boolean settings, matched case-insensitively; env vars and web forms share them.
 TRUE_WORDS = frozenset({"1", "true", "yes", "on", "y", "enable", "enabled"})
@@ -521,7 +535,10 @@ class HuntarrConfig:
     spotify_proxy: str = ""
     storage_fstype: str | None = None
     mountinfo: str = storage.MOUNTINFO   # mount table storage health reads; constructor only
-    trusted_proxies: tuple[str, ...] = _DEFAULT_TRUSTED_PROXIES
+    trusted_proxies: tuple[IpNetwork, ...] = _DEFAULT_TRUSTED_PROXIES
+    # Host allowlist as netaddr.split_host (host, port) pairs, port "" = any; () = any host
+    allowed_hosts: tuple[tuple[str, str], ...] = ()
+    session_lifetime: int = _DEFAULT_SESSION_LIFETIME_DAYS * 86_400  # absolute, seconds
     app_name: str = "Huntarr"
     user_agent_contact: str = ""
     miss_retry_seconds: int = 259_200
@@ -783,7 +800,16 @@ class HuntarrConfig:
             music_root=music_root,
             spotify_proxy=_env_str("SPOTIFY_PROXY", cls.spotify_proxy),
             storage_fstype=storage_fstype,
-            trusted_proxies=_env_csv("HUNTARR_TRUSTED_PROXIES", _DEFAULT_TRUSTED_PROXIES),
+            trusted_proxies=(
+                _parse_networks(
+                    "HUNTARR_TRUSTED_PROXIES", _env_csv("HUNTARR_TRUSTED_PROXIES", ())
+                )
+                or _DEFAULT_TRUSTED_PROXIES
+            ),
+            allowed_hosts=tuple(map(split_host, _env_csv("HUNTARR_ALLOWED_HOSTS", ()))),
+            session_lifetime=86_400 * _env_int(
+                "HUNTARR_SESSION_LIFETIME_DAYS", _DEFAULT_SESSION_LIFETIME_DAYS, 1, 365
+            ),
             app_name=_env_str("HUNTARR_APP_NAME", cls.app_name),
             user_agent_contact=_env_str("HUNTARR_USER_AGENT_CONTACT", cls.user_agent_contact),
             miss_retry_seconds=_env_int(
