@@ -41,6 +41,7 @@ def want(ctx: Ctx):
         events = [dict(r) for r in st.events.want_events(row["artist"], row["album"], 30)]
     lib = common.library(ctx.cfg)
     owned = None
+    want_rgid = row.get("ident_rgid") or domain.extract_rgid_from_key(row.get("spotify_album_id") or "") or ""
     if lib is not None:
         res = lib.lookup_owned(
             row["artist"],
@@ -54,7 +55,14 @@ def want(ctx: Ctx):
             "have": res.item_count,
             "expected": res.expected,
             "album_id": res.album_id,
+            "rgid": want_rgid,
         }
+        if res.album_id is not None:
+            meta = common.owned_album_summary(ctx.cfg, res.album_id)
+            if meta:
+                owned.update(meta)
+                if not owned["rgid"] and want_rgid:
+                    owned["rgid"] = want_rgid
     return ctx.json(
         200,
         {"want": row, "attempts": attempts, "events": events, "owned": owned},

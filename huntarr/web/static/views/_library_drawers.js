@@ -3,7 +3,7 @@ import { api, h, mount, fmt, busy, action, drawer, modal, confirm, cover, artUrl
 import { store, requestable } from "../core/status.js";
 import { toast } from "../core/toast.js";
 import { passToast } from "../core/pass.js";
-import { statusBadge, covBar, qualityBadge, queueDownload, libraryJobDone, startLibraryJob } from "./_primitives.js";
+import { statusBadge, covBar, qualityBadge, queueDownload, libraryJobDone, startLibraryJob, coverArt } from "./_primitives.js";
 import { openJob } from "./_jobs_drawer.js";
 import { wantBadge } from "./_want_drawer.js";
 
@@ -21,7 +21,7 @@ export async function openAlbum(albumId) {
     const w = a.wants || {};
     mount(d.body,
       h("div", { class: "row mb align-start" },
-        cover(a.has_art ? libArtUrl(a.id) : (a.rgid ? artUrl(a.rgid) : ""), { size: "xl" }),
+        coverArt(a, { size: "xl" }),
         h("div", { class: "stack flex-1 gap-sm" },
           h("div", { class: "row" }, h("a", { class: "b", href: link("library", {}, "artist", a.artist) }, a.artist), a.year ? h("span", { class: "muted" }, a.year) : null, a.albumtype ? h("span", { class: "badge dim" }, a.albumtype) : null, a.genre ? h("span", { class: "badge dim" }, a.genre) : null),
           h("div", { class: "row" }, qualityBadge(a), covBar(a.tracks, a.tracktotal), h("span", { class: "muted small" }, fmt.mmss(a.length), " · ", (a.formats || "").toLowerCase(), a.max_samplerate ? ` · ${(a.max_samplerate / 1000).toFixed(1)} kHz` : "", a.max_bitdepth ? ` / ${a.max_bitdepth}-bit` : ""),

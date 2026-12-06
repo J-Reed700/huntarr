@@ -10,15 +10,16 @@ import enum
 import functools
 import json
 import logging
+import sqlite3
 from collections.abc import Callable
 from contextlib import contextmanager
 from typing import Any
 
-from huntarr import domain, http_client, pass_trigger
+from huntarr import domain, http_client, libquery, pass_trigger
 from huntarr import library as library_mod
 from huntarr.config import HuntarrConfig
 from huntarr.jobs import Jobs
-from huntarr.ports import LibraryOracle
+from huntarr.ports import LibraryBackendError, LibraryOracle
 from huntarr.state import HuntarrState
 from huntarr.web.context import Ctx, Response, answer
 
@@ -39,6 +40,31 @@ def owned_payload(res) -> dict[str, Any]:
         "have": res.item_count,
         "expected": res.expected,
         "album_id": res.album_id,
+    }
+
+
+def owned_album_summary(cfg: HuntarrConfig, album_id: int) -> dict[str, Any] | None:
+    """Compact library metadata + art fields for an imported album, or None if unavailable."""
+    try:
+        alb = libquery.album(cfg, album_id)
+    except (LibraryBackendError, sqlite3.Error, OSError):
+        return None
+    if not alb:
+        return None
+    return {
+        "has_art": bool(alb.get("has_art")),
+        "rgid": alb.get("rgid") or "",
+        "formats": alb.get("formats") or "",
+        "lossless": int(alb.get("lossless") or 0),
+        "lossless_share": float(alb.get("lossless_share") or 0.0),
+        "tracks": int(alb.get("tracks") or 0),
+        "max_bitrate": int(alb.get("max_bitrate") or 0),
+        "max_bitdepth": int(alb.get("max_bitdepth") or 0),
+        "label": alb.get("label") or "",
+        "genre": alb.get("genre") or "",
+        "year": int(alb.get("year") or 0),
+        "albumtype": alb.get("albumtype") or "",
+        "mb_albumid": alb.get("mb_albumid") or "",
     }
 
 
