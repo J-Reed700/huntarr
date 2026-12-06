@@ -105,7 +105,7 @@ def watch_artists(
             if t.strip()
         }
         try:
-            rgs = mb.artist_release_groups(artist["mbid"], want_types | _CALENDAR_TYPES)
+            rgs = mb.artist_release_groups(artist["mbid"], want_types | _CALENDAR_TYPES, cfg=cfg)
         except Exception as exc:                       # noqa: BLE001
             log.warning("artist check failed for %s: %s", artist["name"], exc)
             continue
@@ -161,7 +161,7 @@ def watch_artists(
             ) is not None:
                 continue
 
-            tcount = mb.rg_track_count(rg["rgid"])
+            tcount = mb.rg_track_count(rg["rgid"], cfg=cfg)
 
             if lib is not None and tcount and lib.already_have(
                 artist["name"],

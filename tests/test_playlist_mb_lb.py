@@ -1,7 +1,7 @@
 """Unit tests for huntarr.playlist_sync, huntarr.mb, and huntarr.listenbrainz."""
 from __future__ import annotations
 
-import os
+import dataclasses
 import tempfile
 import threading
 import time
@@ -13,7 +13,6 @@ import requests
 
 from huntarr import listenbrainz as lb
 from huntarr import mb
-from huntarr.config import clear_config_cache
 from huntarr.db import reset_schema_cache
 from huntarr.http_client import HttpError, default_user_agent
 from huntarr.playlist_sync import (
@@ -27,6 +26,7 @@ from huntarr.playlist_sync import (
 from huntarr.spotify import SpAlbum, SpPlaylist, SpTrack
 from huntarr.state import HuntarrState
 from tests.support.clients import client_cfg
+from tests.support.configs import make_cfg
 
 
 def _resp(status: int = 200, json_data=None, text: str = "", headers: dict | None = None):
@@ -189,36 +189,37 @@ class TestMusicBrainz(unittest.TestCase):
     def setUp(self) -> None:
         with mb._cache_lock:
             mb._cache.clear()
-        mb._limiter().reset()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.cfg = make_cfg(state_dir=Path(tmp.name))
+        self.client = mb._client(self.cfg)
+        self.client.limiter.reset()
 
     def test_user_agent_dynamic_contact_and_thread_local_session(self) -> None:
-        clear_config_cache()
-        with patch.dict(os.environ, {"HUNTARR_USER_AGENT_CONTACT": "ops@example.org"}):
-            clear_config_cache()
-            ua = mb._user_agent()
-            self.assertIn("ops@example.org", ua)
-            self.assertNotIn("gmail.com", ua)
-            sessions: list[object] = []
+        cfg = dataclasses.replace(self.cfg, user_agent_contact="ops@example.org")
+        ua = mb._client(cfg).user_agent(cfg)
+        self.assertIn("ops@example.org", ua)
+        self.assertNotIn("gmail.com", ua)
+        sessions: list[object] = []
 
-            def grab():
-                sessions.append(mb._session())
+        def grab():
+            sessions.append(mb._client(cfg).session(cfg))
 
-            t1 = threading.Thread(target=grab)
-            t2 = threading.Thread(target=grab)
-            t1.start(); t2.start()
-            t1.join(); t2.join()
-            self.assertEqual(len(sessions), 2)
-            self.assertIsNot(sessions[0], sessions[1])
-        clear_config_cache()
+        t1 = threading.Thread(target=grab)
+        t2 = threading.Thread(target=grab)
+        t1.start(); t2.start()
+        t1.join(); t2.join()
+        self.assertEqual(len(sessions), 2)
+        self.assertIsNot(sessions[0], sessions[1])
 
     def test_rg_track_count_handles_mb_unavailable(self) -> None:
         with patch.object(mb, "mb_get", side_effect=mb.MBUnavailable("503")):
-            self.assertIsNone(mb.rg_track_count("rg-1"))
+            self.assertIsNone(mb.rg_track_count("rg-1", cfg=self.cfg))
 
     def test_search_escapes_lucene_and_guards_year(self) -> None:
         captured: list[str] = []
 
-        def fake_mb_get(path, params):
+        def fake_mb_get(path, params, *, cfg):
             captured.append(params["query"])
             if path == "/recording":
                 return {
@@ -244,12 +245,12 @@ class TestMusicBrainz(unittest.TestCase):
             return {"artists": []}
 
         with patch.object(mb, "mb_get", side_effect=fake_mb_get):
-            mb.search("artist", "AC/DC (Live): Re!Zero")
+            mb.search("artist", "AC/DC (Live): Re!Zero", cfg=self.cfg)
             self.assertIn(r"AC\/DC", captured[-1])
             self.assertIn(r"\(Live\)\:", captured[-1])
             self.assertIn(r"Re\!Zero", captured[-1])
 
-            songs = mb.search("song", "Panic! at the Disco")
+            songs = mb.search("song", "Panic! at the Disco", cfg=self.cfg)
             self.assertEqual(len(songs), 1)
             self.assertEqual(songs[0]["year"], 0)
 
@@ -261,7 +262,7 @@ class TestMusicBrainz(unittest.TestCase):
             "mb_get",
             side_effect=[{"release-groups": page1}, {"release-groups": page2}],
         ) as mock_get:
-            rgs = mb.artist_release_groups("art-1")
+            rgs = mb.artist_release_groups("art-1", cfg=self.cfg)
         self.assertEqual(len(rgs), 101)
         self.assertEqual(mock_get.call_count, 2)
 
@@ -274,13 +275,13 @@ class TestMusicBrainz(unittest.TestCase):
             clock["now"] += secs
 
         with patch.object(
-            mb._session(),
+            self.client.session(self.cfg),
             "get",
             return_value=_resp(503, headers={"Retry-After": "999"}),
         ), patch("huntarr.http_client.time.sleep", side_effect=fake_sleep), \
              patch("huntarr.http_client.time.monotonic", side_effect=lambda: clock["now"]):
             with self.assertRaises(mb.MBUnavailable):
-                mb.mb_get("/artist", {"query": "test_no_sleep"})
+                mb.mb_get("/artist", {"query": "test_no_sleep"}, cfg=self.cfg)
         # 4 attempts -> retry sleeps only on attempts 0, 1, 2 (each capped at 30s)
         retry_sleeps = [s for s in sleeps if s >= 10.0]
         self.assertEqual(len(retry_sleeps), 3)
@@ -290,16 +291,17 @@ class TestMusicBrainz(unittest.TestCase):
         observed_locked: list[bool] = []
 
         def fake_get(url, **kw):
-            observed_locked.append(mb._limiter()._lock.locked())
+            observed_locked.append(self.client.limiter._lock.locked())
             return _resp(200, {"artists": []})
 
-        with patch.object(mb._session(), "get", side_effect=fake_get):
-            mb.mb_get("/artist", {"query": "lock_check"})
+        with patch.object(self.client.session(self.cfg), "get", side_effect=fake_get):
+            mb.mb_get("/artist", {"query": "lock_check"}, cfg=self.cfg)
         self.assertEqual(observed_locked, [False])
 
 
 class TestListenBrainz(unittest.TestCase):
     def setUp(self) -> None:
+        self.cfg = make_cfg()
         lb._client.limiter.reset()
 
     def test_invalid_json_shapes_and_partial_batch_do_not_poison_canon(self) -> None:
@@ -315,15 +317,15 @@ class TestListenBrainz(unittest.TestCase):
         )
         batch2_resp = _resp(500, text="server error")
 
-        with patch.object(lb._session(), "post", side_effect=[batch1_resp, batch2_resp]), \
+        with patch.object(lb._client.session(self.cfg), "post", side_effect=[batch1_resp, batch2_resp]), \
              patch("huntarr.http_client.time.sleep"):
-            scored, complete = lb.canon_scores_checked(rgs)
+            scored, complete = lb.canon_scores_checked(rgs, cfg=self.cfg)
         self.assertFalse(complete)
         self.assertEqual(len(scored), 1)
 
-        with patch.object(lb._session(), "post", side_effect=[batch1_resp, batch2_resp]), \
+        with patch.object(lb._client.session(self.cfg), "post", side_effect=[batch1_resp, batch2_resp]), \
              patch("huntarr.http_client.time.sleep"):
-            self.assertEqual(lb.canon_scores(rgs), [])
+            self.assertEqual(lb.canon_scores(rgs, cfg=self.cfg), [])
 
     def test_empty_mbids_filtered_and_complete_batch_succeeds(self) -> None:
         rgs = [
@@ -338,9 +340,9 @@ class TestListenBrainz(unittest.TestCase):
                 {"release_group_mbid": "rg-2", "total_listen_count": 100},
             ],
         )
-        with patch.object(lb._session(), "post", return_value=ok_resp) as mock_post, \
+        with patch.object(lb._client.session(self.cfg), "post", return_value=ok_resp) as mock_post, \
              patch("huntarr.http_client.time.sleep"):
-            out = lb.canon_scores(rgs)
+            out = lb.canon_scores(rgs, cfg=self.cfg)
         self.assertEqual(len(out), 2)
         self.assertEqual(out[0]["score"], 1.0)
         sent = mock_post.call_args.kwargs["json"]["release_group_mbids"]

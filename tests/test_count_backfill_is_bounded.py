@@ -10,10 +10,10 @@ import threading
 import time
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from unittest import mock
 
 from huntarr import count_backfill
+from tests.support.configs import make_cfg
 
 
 def _backfill_threads() -> list[threading.Thread]:
@@ -24,13 +24,13 @@ class CountBackfill(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.cfg = SimpleNamespace(state_db=Path(self.tmp.name) / "huntarr.db")
+        self.cfg = make_cfg(state_dir=Path(self.tmp.name))
         self.release = threading.Event()
         self.addCleanup(self.release.set)
         self.calls: list[str] = []
         self.calls_lock = threading.Lock()
 
-        def slow_count(rgid: str) -> int:
+        def slow_count(rgid: str, *, cfg) -> int:
             with self.calls_lock:
                 self.calls.append(rgid)
             self.release.wait(5)

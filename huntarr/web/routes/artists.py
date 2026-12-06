@@ -55,7 +55,7 @@ def follow_by_name(ctx: Ctx):
     if not name:
         return ctx.error(400, "name required")
     try:
-        hits = mb.search("artist", name)
+        hits = mb.search("artist", name, cfg=ctx.cfg)
     except mb.MBUnavailable:
         return ctx.json(503, {"error": "MusicBrainz is busy", "retry": True})
     except (requests.RequestException, ValueError) as exc:
@@ -135,7 +135,7 @@ def canon(ctx: Ctx):
     with common.state(cfg) as st:
         if not mbid:
             try:
-                hits = mb.search("artist", name)
+                hits = mb.search("artist", name, cfg=cfg)
                 mbid = hits[0]["id"] if hits else ""
             except (requests.RequestException, ValueError, mb.MBUnavailable):
                 pass
@@ -148,12 +148,12 @@ def canon(ctx: Ctx):
         if st.canon_age(mbid) > 604_800 or allow_refresh:
             if not name:
                 try:
-                    art = mb.mb_get(f"/artist/{mbid}", {})
+                    art = mb.mb_get(f"/artist/{mbid}", {}, cfg=cfg)
                     name = str(art.get("name") or "")
                 except (requests.RequestException, ValueError, mb.MBUnavailable):
                     pass
             try:
-                rgs = mb.artist_release_groups(mbid)
+                rgs = mb.artist_release_groups(mbid, cfg=cfg)
             except (requests.RequestException, ValueError, mb.MBUnavailable):
                 rgs = []
             rgs = [r for r in rgs if not r.get("secondary")]

@@ -12,8 +12,8 @@ import math
 from huntarr.config import HuntarrConfig
 from huntarr.http_client import (
     HttpError,
-    HttpSession,
     PoliteClient,
+    RateLimiter,
     parse_retry_after,
 )
 
@@ -22,19 +22,13 @@ log = logging.getLogger("huntarr.listenbrainz")
 LB = "https://api.listenbrainz.org/1"
 _TIMEOUT = 12
 _MIN_INTERVAL = 1.05
-_client = PoliteClient(timeout=_TIMEOUT, min_interval=_MIN_INTERVAL)
-
-
-def _session(cfg: HuntarrConfig | None = None) -> HttpSession:
-    """A per-thread HttpSession named after *cfg* (the process config's when
-    None)."""
-    return _client.session(cfg or HuntarrConfig.from_env())
+_client = PoliteClient(timeout=_TIMEOUT, limiter=RateLimiter(_MIN_INTERVAL))
 
 
 def release_group_listens_checked(
     rgids: list[str],
     *,
-    cfg: HuntarrConfig | None = None,
+    cfg: HuntarrConfig,
 ) -> tuple[dict[str, int], bool]:
     """Return ``({rgid: total_listen_count}, complete)`` for a batch of
     release-group MBIDs. ``complete`` is False if any batch failed or returned
@@ -43,7 +37,7 @@ def release_group_listens_checked(
     if not clean:
         return {}, True
 
-    http = _session(cfg)
+    http = _client.session(cfg)
     out: dict[str, int] = {}
     complete = True
     for i in range(0, len(clean), 50):        # LB caps the batch at 50
@@ -112,7 +106,7 @@ def release_group_listens_checked(
 def canon_scores_checked(
     rgs: list[dict],
     *,
-    cfg: HuntarrConfig | None = None,
+    cfg: HuntarrConfig,
 ) -> tuple[list[dict], bool]:
     """Return ``(scored, complete)`` normalized essentiality per release-group."""
     rgids = [r.get("rgid", "") for r in rgs if isinstance(r, dict)]
@@ -144,7 +138,7 @@ def canon_scores_checked(
     return scored, complete
 
 
-def canon_scores(rgs: list[dict], *, cfg: HuntarrConfig | None = None) -> list[dict]:
+def canon_scores(rgs: list[dict], *, cfg: HuntarrConfig) -> list[dict]:
     """Normalized essentiality per release-group given the artist's RGs.
     Returns [] if any ListenBrainz batch failed so partial batches do not
     poison the 7-day canon cache."""
