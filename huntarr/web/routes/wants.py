@@ -46,11 +46,10 @@ def want(ctx: Ctx):
     lib = common.library(ctx.cfg)
     owned = None
     if lib is not None:
-        rgid = domain.extract_rgid_from_key(row["spotify_album_id"])
         res = lib.lookup_owned(
             row["artist"],
             row["album"],
-            rgid=rgid,
+            rgid=row["ident_rgid"] or None,  # learned from any of its keys, as Want.rgid
             expected_tracks=row.get("track_count"),
             min_coverage=ctx.cfg.owned_coverage,
         )
