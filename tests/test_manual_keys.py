@@ -28,7 +28,7 @@ class ManualKeysTest(unittest.TestCase):
             self.cfg = config.HuntarrConfig.from_env()
         self.st = HuntarrState(self.cfg.state_db)
         for p in (
-            mock.patch.object(common, "spawn_pass"),
+            mock.patch.object(common, "request_pass"),
             mock.patch("huntarr.library.get_cached_library", return_value=None),
         ):
             p.start()

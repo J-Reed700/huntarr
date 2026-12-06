@@ -30,7 +30,7 @@ class UnfollowParksWantsTest(unittest.TestCase):
                 drop_window_hours=48,
             )
         self.st = HuntarrState(self.cfg.state_db)
-        spawn = mock.patch.object(common, "spawn_pass")
+        spawn = mock.patch.object(common, "request_pass")
         spawn.start()
         self.addCleanup(spawn.stop)
         self.st.follow_artist("mbid-band", "Band")

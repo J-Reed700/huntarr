@@ -281,7 +281,7 @@ class OnDemandGrabsTest(unittest.TestCase):
             ("drop", wants_routes.drop, "dropped via ui"),
             ("retry", wants_routes.retry, "retry forced via ui"),
         ):
-            with self.subTest(action), mock.patch.object(common, "spawn_pass"):
+            with self.subTest(action), mock.patch.object(common, "request_pass"):
                 wid = self._idle_dropped_want(f"rg:{action}")
 
                 def user_acts(*_args, handler=handler, wid=wid) -> None:

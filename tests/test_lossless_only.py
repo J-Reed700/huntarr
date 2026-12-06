@@ -80,7 +80,7 @@ class LosslessOnlyTest(unittest.TestCase):
 
     def _api(self, handler, method: str, query: dict, body: dict) -> dict:
         with (
-            mock.patch.object(common, "spawn_pass"),
+            mock.patch.object(common, "request_pass"),
             mock.patch("huntarr.library.get_cached_library", return_value=None),
         ):
             return json.loads(handler(Ctx(mock.Mock(), self.cfg, method, "/", query, body)).body)
