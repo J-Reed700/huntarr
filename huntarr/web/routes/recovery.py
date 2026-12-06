@@ -1,8 +1,6 @@
 """Recovery — library <-> disk reconciliation, and re-requesting what is gone."""
 from __future__ import annotations
 
-import sqlite3
-
 from huntarr import recovery, storage
 from huntarr.web import common
 from huntarr.web.router import get, post
@@ -112,14 +110,10 @@ def requeue(ctx: Ctx, ask_for_pass: common.PassAsker):
             },
         )
 
-    try:
-        with common.state(ctx.cfg) as st:
-            added, skipped = recovery.requeue_albums(ctx.cfg, st, still_gone)
-    except sqlite3.OperationalError as exc:
-        # only a lock passes; requeue_albums queues all or nothing
-        if getattr(exc, "sqlite_errorcode", 0) & 0xFF not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
-            raise
-        return ctx.error(503, "state DB busy — nothing was queued; retry")
+    # requeue_albums queues all or nothing, so a busy state DB (the router's
+    # 503) queued nothing and the client may retry.
+    with common.state(ctx.cfg) as st:
+        added, skipped = recovery.requeue_albums(ctx.cfg, st, still_gone)
     if added:
         ask_for_pass()
     return ctx.json(
