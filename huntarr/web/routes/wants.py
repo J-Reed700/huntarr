@@ -166,11 +166,9 @@ def add(ctx: Ctx, ask_for_pass: common.PassAsker):
     artist, album = ctx.b("artist"), ctx.b("album")
     if not artist or not album:
         return ctx.error(400, "artist and album required")
-    year = ctx.bi("year")
-    tracks = ctx.bi("tracks")
-    if year < 0 or tracks < 0:
-        return ctx.error(400, "year and tracks must be non-negative")
-    ask = AlbumAsk(domain.manual_key(artist, album), artist, album, year, tracks or None)
+    ask = AlbumAsk(
+        domain.manual_key(artist, album), artist, album, ctx.bi("year"), ctx.bi("tracks") or None
+    )
     with common.state(cfg) as st:
         res = album_requests.request_album(
             cfg, st, ask, source="manual", note="manual add via ui", force=ctx.bb("force")
@@ -288,15 +286,15 @@ def candidates(ctx: Ctx):
     from huntarr.slskd_client import candidate_to_dict
 
     with common.state(cfg) as st:
-        found = hunting.search_on_demand(cfg, st, want_id, ctx.b("text") or None)
-    if found is None:
+        history = hunting.hunt_history(st, want_id)
+    if history is None:
         return ctx.error(404, "unknown want")
-    search = found.search
+    search = hunting.search_on_demand(cfg, history, ctx.b("text") or None)
     if search.transport_error is not None:
         return ctx.error(502, f"slskd: {search.transport_error}")
     if not search.candidates and search.rejected is not None:
         return ctx.error(502, f"slskd: {search.rejected}")
-    out = [candidate_to_dict(c, max_files=80, tried=found.tried) for c in search.candidates[:30]]
+    out = [candidate_to_dict(c, max_files=80, tried=history.tried) for c in search.candidates[:30]]
     return ctx.json(200, {"candidates": out, "query": search.query})
 
 
