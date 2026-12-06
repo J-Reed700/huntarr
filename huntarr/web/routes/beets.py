@@ -94,11 +94,9 @@ def import_dir(ctx: Ctx):
 
 @post("/api/beets/smart_merge")
 def smart_merge(ctx: Ctx):
-    d = _docker(ctx)
-    src = beetsops.resolve_source_dir(ctx.cfg, d, ctx.b("source"), ctx.b("dir"))
-    if not src:
-        return ctx.error(404, "unknown source/dir")
-    res = beetsops.smart_merge(common.jobs(ctx.cfg), src[1], ctx.bb("apply"))
+    res = beetsops.smart_merge(
+        ctx.cfg, _docker(ctx), common.jobs(ctx.cfg), ctx.b("source"), ctx.b("dir"), ctx.bb("apply")
+    )
     return ctx.json(200 if res["ok"] else 409, res)
 
 

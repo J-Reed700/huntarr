@@ -160,8 +160,13 @@ class LibraryMutateLockTests(unittest.TestCase):
             beets_scripts.import_dir(self.cfg, mock.Mock(), self.jobs, "downloads", "Album")
         self.assertEqual(self._lock(), LOCK, "DATA-5: import not serialized with other library writes")
 
+    def _smart_merge(self, apply: bool) -> None:
+        src = ({"mode": "album_per_dir", "name": "downloads"}, "/downloads/Album")
+        with mock.patch.object(beets_scripts, "resolve_source_dir", return_value=src):
+            beets_scripts.smart_merge(self.cfg, mock.Mock(), self.jobs, "downloads", "Album", apply)
+
     def test_smart_merge_apply_takes_library_mutate(self) -> None:
-        beets_scripts.smart_merge(self.jobs, "/downloads/Album", True, self.cfg)
+        self._smart_merge(apply=True)
         self.assertEqual(self._lock(), LOCK, "DATA-5: smart-merge not serialized with other library writes")
 
     def test_apply_mode_library_script_takes_library_mutate(self) -> None:
@@ -182,7 +187,7 @@ class LibraryMutateLockTests(unittest.TestCase):
 
     def test_dry_runs_do_not_take_library_mutate(self) -> None:
         beets_scripts.start_script(self.jobs, "prune_orphan_rows", apply=False, cfg=self.cfg)
-        beets_scripts.smart_merge(self.jobs, "/downloads/Album", False, self.cfg)
+        self._smart_merge(apply=False)
         self.assertNotIn(LOCK, [s.get("exclusive") for s in self.jobs.started])
 
 

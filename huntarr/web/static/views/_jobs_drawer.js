@@ -51,42 +51,13 @@ export async function openJob(id) {
     if (follow) logEl.scrollTop = logEl.scrollHeight;
     if (job.status === "running") timer = setTimeout(tick, 2000);
   };
+  // A beet command goes back through the console, which confirms what it
+  // touches; the server runs every other job again from what it recorded.
   const rerun = async (j, apply) => {
-    if (j.kind === "script" && j.meta?.script) { const r = await startLibraryJob("/api/beets/scripts/run", { id: j.meta.script, apply, date: j.meta.date, limit: j.meta.limit }); if (r.ok) d.close().then(() => openJob(r.job.id)); else toast(r.error, "bad"); return; }
-    if (j.kind === "beet") {
-      const argv = stripBeetWrapper(j.argv, j.meta?.cmd).filter(a => a !== "-y");
-      const raw = argv.map(quoteArg).join(" ");
-      const r = await confirmBeetsRun({ raw, apply, confirm_count: -1 }, "Re-run");
-      if (r?.ok) d.close().then(() => openJob(r.job.id)); else if (r?.error) toast(r.error, "bad");
-      return;
-    }
-    if (j.kind === "huntarr") {
-      const rest = (j.argv || []).slice(4);
-      const flags = [], ints = {};
-      let verbose = false;
-      for (let i = 0; i < rest.length; i++) {
-        const a = rest[i];
-        if (a === "-v") { verbose = true; continue; }
-        if (a.startsWith("--")) {
-          const eq = a.indexOf("=");
-          if (eq > 0) {
-            const k = a.slice(0, eq), v = a.slice(eq + 1);
-            if (/^-?\d+$/.test(v)) ints[k] = Number(v);
-            else flags.push(a);
-          } else if (i + 1 < rest.length && !rest[i + 1].startsWith("-")) {
-            const v = rest[++i];
-            if (/^-?\d+$/.test(v)) ints[a] = Number(v);
-            else flags.push(a, v);
-          } else {
-            flags.push(a);
-          }
-        }
-      }
-      const r = await api("/api/huntarr/run", { command: j.argv[3], flags, ints, verbose });
-      if (r.ok) d.close().then(() => openJob(r.job.id)); else toast(r.error, "bad");
-      return;
-    }
-    toast("cannot re-run this job kind", "warn");
+    const r = j.kind === "beet"
+      ? await confirmBeetsRun({ raw: stripBeetWrapper(j.argv, j.meta?.cmd).filter(a => a !== "-y").map(quoteArg).join(" "), apply, confirm_count: -1 }, "Re-run")
+      : await startLibraryJob("/api/jobs/rerun", { id: j.id, apply });
+    if (r?.ok) d.close().then(() => openJob(r.job.id)); else if (r?.error) toast(r.error, "bad");
   };
   mount(d.body, head, logEl);
   d.setActions(h("a", { class: "btn sm ghost", href: "#/jobs" }, "All jobs"));
