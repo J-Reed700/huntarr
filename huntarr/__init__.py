@@ -15,7 +15,8 @@ Strict 6-layer DAG architecture (enforced by tests/test_architecture.py):
              ttl_cache.py, throttle.py, passwords.py
     Layer 2  repos/ (base, wants, sources, peers, artists, events, spotify, bundles), state.py,
              auth.py, audit.py, library.py, blocklist.py,
-             libquery_common.py, libquery_browse.py, libquery_hygiene.py,
+             libquery_common.py, libquery_albums.py, libquery_artists.py,
+             libquery_tracks.py, libquery_facets.py, libquery_hygiene.py,
              libquery_ops.py, libquery_stats.py, libquery.py,
              helpers/library_remove.py
     Layer 3  slskd_client.py, prowlarr.py, spotify.py, spgql.py, mb.py,
@@ -73,7 +74,10 @@ LAYER_MAP: dict[str, int] = {
     "huntarr.audit": 2,
     "huntarr.library": 2,
     "huntarr.libquery_common": 2,
-    "huntarr.libquery_browse": 2,
+    "huntarr.libquery_albums": 2,
+    "huntarr.libquery_artists": 2,
+    "huntarr.libquery_tracks": 2,
+    "huntarr.libquery_facets": 2,
     "huntarr.libquery_hygiene": 2,
     "huntarr.libquery_ops": 2,
     "huntarr.libquery_stats": 2,
