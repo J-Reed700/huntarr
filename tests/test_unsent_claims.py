@@ -158,6 +158,39 @@ class UnsentClaimsTest(unittest.TestCase):
         self.assertEqual(self._peer_outcomes(), [], "R1-E7: a stale claim never sent charged the peer")
         self.assertLessEqual(self.st.get_want(self.wid).next_attempt_ts, stale_ts, "R1-E7: a claim never sent was backed off")
 
+    def test_unreachable_slskd_holds_a_claim_until_stale_then_cancels(self) -> None:
+        """DATA-8 (R2-3): while slskd cannot be asked, a claim past the unsent bound may
+        still be downloading: it is released only once stale, and the release tries to
+        cancel whatever transfer it left."""
+        self.assertTrue(self.st.claim_grab(self.wid, "p1", "U2/War"))
+        self.slskd.download_states.side_effect = SlskdError("slskd restarting")
+        claimed_ts = self.st.get_want(self.wid).grabbed_ts
+        self.assertGreater(self.cfg.grab_stale_seconds, reconcile.unsent_claim_seconds(self.cfg) + 1)
+        reconcile.reconcile(self.cfg, self.st, self.lib, self.slskd, now=claimed_ts + reconcile.unsent_claim_seconds(self.cfg) + 1)
+        self.assertEqual(self.st.get_want(self.wid).status, "grabbed", "R2-3: released a claim slskd could not show")
+        reconcile.reconcile(self.cfg, self.st, self.lib, self.slskd, now=claimed_ts + self.cfg.grab_stale_seconds + 1)
+        self._assert_released("R2-3: a stale claim was kept while slskd is unreachable")
+        self.slskd.cancel_dir.assert_called_once_with("p1", "U2/War")
+
+    def test_reconcile_releases_an_unsent_external_claim(self) -> None:
+        """DATA-8 (R2-3): a Prowlarr or YouTube Music claim has no slskd transfer to show,
+        so past the unsent bound with nothing recorded it is released, uncharged."""
+        for username in ("prowlarr:idx", "ytmusic"):
+            self.assertTrue(self.st.claim_grab(self.wid, username, "guid-1"))
+            bound_ts = self.st.get_want(self.wid).grabbed_ts + reconcile.unsent_claim_seconds(self.cfg)
+            reconcile.reconcile(self.cfg, self.st, self.lib, self.slskd, now=bound_ts + 1)
+            self._assert_released(f"R2-3: an unsent {username} claim stranded the want")
+            self.assertEqual(self._peer_outcomes(), [], f"R2-3: an unsent {username} claim was charged")
+        self.slskd.cancel_dir.assert_not_called()
+
+    def test_release_of_an_older_claim_leaves_a_newer_one(self) -> None:
+        """DATA-8 (R2-3): releasing a claim taken at one time never ends a newer claim of
+        the same peer and folder, which a live sender may hold."""
+        self.assertTrue(self.st.claim_grab(self.wid, "p1", "U2/War"))
+        newer_ts = self.st.get_want(self.wid).grabbed_ts
+        self.assertFalse(self.st.release_unsent_claim(self.wid, "p1", "U2/War", newer_ts - 60))
+        self.assertEqual(self.st.get_want(self.wid).status, "grabbed", "R2-3: released a newer claim")
+
     def test_stale_claim_slskd_shows_was_sent(self) -> None:
         """DATA-8 (R1-E7): a stale claim whose transfer slskd shows was sent, recorded or
         not: it fails like any stale grab, charging the peer."""

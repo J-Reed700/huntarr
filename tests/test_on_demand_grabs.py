@@ -107,6 +107,26 @@ class OnDemandGrabsTest(unittest.TestCase):
         client.return_value.__enter__.return_value.enqueue.assert_not_called()
         self.assertEqual(self.st.want_by_key(key).grabbed_username, "p1")
 
+    def test_browse_download_holds_off_the_hunter_during_its_enqueue(self) -> None:
+        """DATA-8 (R2-3): a browse download claims its want before it enqueues, so the
+        hunter cannot grab the album meanwhile."""
+        key = "browse:p1:War"
+        self.st.upsert_want(key, "p1", "War", 0, 2, "browse")
+        wid = self.st.want_id_by_key(key)
+        hunter_claims: list[bool] = []
+
+        def enqueue(*_a, **_k):
+            with HuntarrState(self.cfg.state_db) as hunter:
+                hunter_claims.append(hunter.claim_hunted(wid, "p2", "Other/War"))
+
+        body = {"username": "p1", "dir": "U2/War", "label": "p1", "files": [{"filename": "U2/War/01.flac"}]}
+        with mock.patch("huntarr.slskd_client.SlskdClient") as client:
+            client.return_value.__enter__.return_value.enqueue.side_effect = enqueue
+            code, _ = self._post(discover_routes.slskd_download, body)
+        self.assertEqual(code, 200)
+        self.assertEqual(hunter_claims, [False], "R2-3: the hunter grabbed a want a browse download was sending")
+        self.assertEqual(self.st.get_want(wid).grabbed_username, "p1")
+
     def test_browse_download_failure_hands_the_want_back(self) -> None:
         """DATA-8 (R1-E8): a browse download slskd refuses releases its claim."""
         key = "browse:p1:War"

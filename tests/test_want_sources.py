@@ -122,6 +122,24 @@ class WantSourcesTest(unittest.TestCase):
         self._toggle_hunt("pl-1", True)
         self.assertTrue(self._hunted("alb-r"), "ACQ-3(c): hunt ON after rename resurrected nothing")
 
+    def test_renamed_playlist_relabels_its_wants(self) -> None:
+        """ACQ-3 (R2-3): a want's source label follows its playlist's new name."""
+        self._playlist("pl-1", "Old Name", ["alb-r"], hunt=True)
+        self.st.upsert_playlist("pl-1", "New Name", 1)
+        spsync.ingest_playlist_wants(self.cfg, self.st, "pl-1", "New Name")
+        row = self.st.want_row(self.st.want_id_by_key("alb-r"))
+        self.assertEqual(row["source"], "playlist:New Name", "R2-3: the label kept the old playlist name")
+
+    def test_a_request_is_hunted_before_a_program_want(self) -> None:
+        """ACQ-3 (R2-3): the hunt order ranks a want by its most urgent source: a request
+        before a gap-fill queued earlier at the same priority."""
+        self.st.upsert_want("gapfill:beets:1", "G", "G1", 2000, 10, "gapfill")
+        self.st.upsert_want("request:r1", "R", "R1", 2000, 10, "request")
+        for key in ("gapfill:beets:1", "request:r1"):
+            self.st.set_priority(key, 0)
+        due = [w.spotify_album_id for w in self.st.eligible_for_hunt(1)]
+        self.assertEqual(due, ["request:r1"], "R2-3: a gap-fill was hunted before a request")
+
     def test_forgotten_playlist_parks_only_its_own_wants(self) -> None:
         """ACQ-3: forgetting a playlist parks the albums no other active source wants."""
         self._playlist("pl-a", "Mix", ["alb-1", "alb-2"], hunt=True)

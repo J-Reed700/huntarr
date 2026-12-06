@@ -8,6 +8,7 @@ import json
 import os
 import sqlite3
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -135,12 +136,13 @@ class LegacySourceBackfillTest(unittest.TestCase):
     def _status(self, key: str) -> str:
         return self.st.want_by_key(key).status
 
-    def _hunted(self, key: str) -> bool:
+    def _hunted(self, key: str, st: HuntarrState | None = None) -> bool:
         """Whether the hunter would search for the album now, backoff aside."""
-        wid = self.st.want_id_by_key(key)
-        self.st._conn.execute("UPDATE wants SET next_attempt_ts=0 WHERE id=?", (wid,))
-        self.st._conn.commit()
-        return wid in {w.id for w in self.st.eligible_for_hunt(1000)}
+        st = st or self.st
+        wid = st.want_id_by_key(key)
+        st._conn.execute("UPDATE wants SET next_attempt_ts=0 WHERE id=?", (wid,))
+        st._conn.commit()
+        return wid in {w.id for w in st.eligible_for_hunt(1000)}
 
     def _open_legacy(self, rows: str) -> HuntarrState:
         """Another DB as the f3384de release left it, holding only ``rows``, upgraded."""
@@ -236,6 +238,35 @@ class LegacySourceBackfillTest(unittest.TestCase):
         self.assertTrue(self._hunted("alb-lost"), "R1-E3: a legacy want of a forgotten playlist stopped hunting")
         self.assertEqual(self.st.want_row(self.st.want_id_by_key("alb-pick"))["source"], "playlist:Off")
 
+    def test_park_on_a_renamed_idle_playlist_returns_with_it(self) -> None:
+        """ACQ-3 (R2-3): a label naming no current playlist links a parked want to the
+        playlist that holds its album, hunt on or off, so hunt on hunts it."""
+        st = self._open_legacy(
+            "INSERT INTO playlists (spotify_id, name, hunt, last_seen_ts) VALUES ('pl-cold', 'Cold New', 0, 1);"
+            "INSERT INTO sp_tracks (track_id, title, artist, album, album_id) VALUES ('t1', 'Song', 'C', 'Album C', 'alb-cold');"
+            "INSERT INTO sp_playlist_tracks (playlist_id, track_id) VALUES ('pl-cold', 't1');"
+            "INSERT INTO wants (spotify_album_id, artist, album, source, status, note, created_ts, updated_ts)"
+            " VALUES ('alb-cold', 'C', 'Album C', 'playlist:Cold Old', 'skipped', '', 1, 1);"
+        )
+        self.assertEqual(sum(st.playlist_want_counts().get("pl-cold", {}).values()), 1,
+                         "R2-3: the renamed playlist does not hold its parked want")
+        self.assertFalse(self._hunted("alb-cold", st))
+        st.set_playlist_flag("pl-cold", "hunt", True)
+        self.assertTrue(self._hunted("alb-cold", st), "R2-3: hunt on for the renamed playlist hunted nothing")
+
+    def test_skip_on_a_still_hunted_playlist_stays_skipped(self) -> None:
+        """ACQ-3 (R2-3): a skipped want of a playlist that was still hunting was not parked
+        by hunt off (a Clear or a drop), so the upgrade leaves it skipped."""
+        st = self._open_legacy(
+            "INSERT INTO playlists (spotify_id, name, hunt, last_seen_ts) VALUES ('pl-road', 'Road Trip', 1, 1);"
+            "INSERT INTO sp_tracks (track_id, title, artist, album, album_id) VALUES ('t1', 'Song', 'C', 'Album C', 'alb-clr');"
+            "INSERT INTO sp_playlist_tracks (playlist_id, track_id) VALUES ('pl-road', 't1');"
+            "INSERT INTO wants (spotify_album_id, artist, album, source, status, note, created_ts, updated_ts)"
+            " VALUES ('alb-clr', 'C', 'Album C', 'playlist:Road Trip', 'skipped', '', 1, 1);"
+        )
+        self.assertEqual(st.want_by_key("alb-clr").status, "skipped", "R2-3: the upgrade revived a cleared want")
+        self.assertFalse(self._hunted("alb-clr", st))
+
     def test_backfill_keeps_explicit_skips(self) -> None:
         """ACQ-3: a legacy user drop or blocklist skip does not return with its playlist."""
         self._toggle_hunt("pl-off", True)
@@ -316,6 +347,19 @@ class LegacySourceBackfillTest(unittest.TestCase):
         db.open_huntarr_db(other).close()
         self.assertNotIn("source", _columns(other))
         self.assertEqual(backup.read_bytes(), b"kept", "R1-E5: the upgrade overwrote a backup")
+
+    def test_pruning_backups_keeps_the_upgrade_backup(self) -> None:
+        """ACQ-3 (R2-3): pruning old daily and manual backups never deletes the backup the
+        upgrade took."""
+        backup = self.cfg.state_db.with_name("huntarr.db.pre-want-sources")
+        manual = self.cfg.state_db.with_name("huntarr.db.20260101_000000.manual")
+        manual.write_bytes(b"old")
+        old = time.time() - 365 * 86_400
+        for path in (backup, manual):
+            os.utime(path, (old, old))
+        db.prune_backups(self.state_dir, keep_days=0, keep_min=0)
+        self.assertFalse(manual.exists())
+        self.assertTrue(backup.exists(), "R2-3: pruning deleted the upgrade backup")
 
     def test_old_sqlite_stops_the_upgrade_before_any_change(self) -> None:
         """ACQ-3 (R1-E5): on SQLite older than 3.35 the upgrade refuses before touching the DB."""

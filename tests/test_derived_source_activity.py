@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import config, hunting, reconcile, seeding, spsync
+from huntarr import config, hunting, reconcile, seeding, spsync, ytmusic
 from huntarr.db import reset_schema_cache
 from huntarr.slskd_client import SlskdClient
 from huntarr.state import HuntarrState
@@ -231,6 +231,40 @@ class DerivedSourceActivityTest(unittest.TestCase):
         hunting.hunt(self.cfg, self.st, slskd, None, True, 1, time.time() + 60)
         self.assertFalse(slskd.enqueue.called, "R1-E4: the hunter grabbed an album no source wants any more")
         self.assertEqual(self._status("alb-x"), "wanted")
+
+    def test_hunt_off_during_a_fallback_search_stops_its_grab(self) -> None:
+        """ACQ-3 (R2-3): the Prowlarr and YouTube Music fallbacks claim a want only while
+        a source still wants it, as the Soulseek hunt does."""
+        self._playlist("pl-road", "Road Trip", ["alb-x"])
+
+        def turned_off(found):
+            def search(*_a, **_k):
+                self._toggle_hunt("pl-road", False)
+                return found
+            return search
+
+        rel = mock.Mock(key=("prowlarr:idx", "guid-1"), indexer="idx", protocol="torrent", size=1 << 30,
+                        lossless=True, title="Album alb-x")
+        prowlarr = mock.MagicMock()
+        prowlarr.search.side_effect = turned_off([rel])
+        want = self.st.want_by_key("alb-x")
+        with mock.patch.object(hunting, "rank_releases", return_value=[rel]):
+            out = hunting._prowlarr_fallback(self.cfg, prowlarr, self.st, want, True, set())
+        self.assertEqual(out, "changed")
+        prowlarr.grab.assert_not_called()
+        self.assertEqual(self._status("alb-x"), "wanted", "R2-3: Prowlarr grabbed an album no source wants any more")
+
+        self._toggle_hunt("pl-road", True)
+        want = self.st.want_by_key("alb-x")
+        cand = mock.Mock(playlist_id="OLAK-1", title="Album alb-x", track_count=10, score=1.0)
+        with (
+            mock.patch.object(ytmusic, "search_albums", side_effect=turned_off([cand])),
+            mock.patch.object(ytmusic, "download_album") as download,
+        ):
+            out = hunting._ytmusic_fallback(self.cfg, self.st, want, True, set())
+        self.assertEqual(out, "changed")
+        download.assert_not_called()
+        self.assertEqual(self._status("alb-x"), "wanted", "R2-3: YouTube Music grabbed an album no source wants any more")
 
     def test_library_request_is_hunted_while_its_program_is_paused(self) -> None:
         """ACQ-3 (R1-E4): completing or upgrading one library album is the user's own
