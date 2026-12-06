@@ -395,8 +395,9 @@ class AlbumIdentity:
     a bound key matches nothing.
 
     Two keys merge into one want only when they surely name one album: duplicates are
-    safe, wrong merges aren't. A title-track single and its album share artist, title and
-    year, so names match only at comparable sizes."""
+    safe, wrong merges aren't. A title-track single, EP or maxi-single and its album share
+    artist, title and year, so names match only at close sizes: the same album listed with
+    or without a few bonus tracks. An unknown size is no evidence either way."""
 
     rgid: str
     names: str
@@ -420,7 +421,8 @@ class AlbumIdentity:
 
     def matches(self, other: AlbumIdentity) -> bool:
         """The same album: the same release group when both know theirs, else the same
-        names in the same known year where neither size is under half the other."""
+        names in the same known year where neither size is under three quarters of the
+        other."""
         if self.rgid and other.rgid:
             return self.rgid == other.rgid
         small, large = sorted((self.tracks, other.tracks))
@@ -428,7 +430,7 @@ class AlbumIdentity:
             bool(self.names)
             and self.names == other.names
             and 0 != self.year == other.year
-            and not (small and 2 * small < large)
+            and not (small and 4 * small < 3 * large)
         )
 
 
