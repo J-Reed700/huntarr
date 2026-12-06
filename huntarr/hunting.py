@@ -4,18 +4,19 @@ Layer 4 — searches candidates, ranks them, and enqueues/downloads matches.
 """
 from __future__ import annotations
 
+import enum
 import logging
 import os
 import time
 from contextlib import nullcontext
 from dataclasses import dataclass
 
-from huntarr import domain, matching
+from huntarr import domain, matching, slskd_client
 from huntarr.config import HuntarrConfig
 from huntarr.ports import IndexerClient, TransferClient
 from huntarr.prowlarr import ProwlarrError, rank as rank_releases
 from huntarr.reconcile import _backoff
-from huntarr.slskd_client import Candidate, SlskdError, rank_candidates
+from huntarr.slskd_client import Candidate, SlskdError, lossless_folder, rank_candidates
 from huntarr.state import HuntarrState, Want
 
 log = logging.getLogger("huntarr.pipeline")
@@ -105,6 +106,84 @@ def find_candidates(
         if ranked:
             break
     return CandidateSearch(ranked, query, rejected=None if answered else rejected)
+
+
+@dataclass(frozen=True)
+class OnDemandSearch:
+    """The user's candidate search for one want, and what was tried for it already."""
+
+    search: CandidateSearch
+    tried: set[tuple[str, str]]
+
+
+def search_on_demand(
+    cfg: HuntarrConfig, state: HuntarrState, want_id: int, text: str | None = None
+) -> OnDemandSearch | None:
+    """Search slskd for a want's candidates as the hunter would (``find_candidates``),
+    for the user to pick from, on a shorter timeout; None for an unknown want."""
+    want = state.get_want(want_id)
+    if want is None:
+        return None
+    tried = state.tried_candidates(want_id)
+    with slskd_client.SlskdClient(cfg.slskd_url, cfg.slskd_api_key, cfg=cfg) as slskd:
+        search = find_candidates(
+            cfg,
+            slskd,
+            want,
+            tried=tried,
+            banned=state.banned_peers(),
+            reputation=state.peer_reputation(),
+            timeout=min(cfg.search_timeout, 30),
+            text=text,
+        )
+    return OnDemandSearch(search, tried)
+
+
+class GrabRefusal(enum.Enum):
+    UNKNOWN_WANT = "unknown_want"
+    NEEDS_LOSSLESS = "needs_lossless"     # a lossless-only want, offered a lossy folder
+    ALREADY_GRABBED = "already_grabbed"   # Retry releases the claim first
+    CHANGED = "changed"                   # the want changed since it was read
+
+
+class GrabRefused(Exception):
+    """An on-demand grab that was not sent, and why; ``want`` as it was read."""
+
+    def __init__(self, refusal: GrabRefusal, want: Want | None = None) -> None:
+        super().__init__(refusal.value)
+        self.refusal = refusal
+        self.want = want
+
+
+def grab_on_demand(
+    cfg: HuntarrConfig,
+    state: HuntarrState,
+    want_id: int,
+    username: str,
+    dir_: str,
+    files: list[dict],
+) -> None:
+    """The user's grab of ``files`` from ``username``/``dir_`` for a want in any status
+    but grabbed: claimed from the status it is in, sent, and recorded. A grab of a
+    dropped, exhausted or finished want re-requests it (``claim_held``). Raises
+    ``GrabRefused`` without sending, and ``SlskdError`` when the send fails, the
+    claim handed back."""
+    want = state.get_want(want_id)
+    if want is None:
+        raise GrabRefused(GrabRefusal.UNKNOWN_WANT)
+    if want.lossless_only and not lossless_folder(files):
+        raise GrabRefused(GrabRefusal.NEEDS_LOSSLESS, want)
+    if want.status == "grabbed":
+        raise GrabRefused(GrabRefusal.ALREADY_GRABBED, want)
+    if not state.claim_grab(want_id, username, dir_, from_statuses=(want.status,)):
+        raise GrabRefused(GrabRefusal.CHANGED, want)
+    with (
+        state.claim_held(want_id, username, dir_, to_status=want.status),
+        slskd_client.SlskdClient(cfg.slskd_url, cfg.slskd_api_key, cfg=cfg) as slskd,
+    ):
+        slskd.enqueue(username, files)
+    state.record_grab(want_id, username, dir_)
+    state.record_peer_grab(username)
 
 
 def _ytmusic_already_tried(tried: set[tuple[str, str]], playlist_id: str) -> bool:
@@ -643,10 +722,15 @@ def hunt(
 
 
 __all__ = [
+    "GrabRefusal",
+    "GrabRefused",
+    "OnDemandSearch",
     "_prowlarr_fallback",
     "_ytmusic_fallback",
     "_ytmusic_grab_dir",
+    "grab_on_demand",
     "hunt",
+    "search_on_demand",
     "search_texts_for_want",
     "ytmusic_grab_wants",
 ]

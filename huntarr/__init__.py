@@ -27,7 +27,8 @@ Strict 6-layer DAG architecture (enforced by tests/test_architecture.py):
     Layer 4  spsync.py, playlist_sync.py, seeding.py, reconcile.py, hunting.py,
              pipeline.py, beetcmd.py, beets_watcher.py, beets_quarantine.py,
              beets_scripts.py, beetsops.py, jobs.py, job_finalizers.py, removal_saga.py,
-             beet_actions.py, downloads.py, recovery.py, count_backfill.py
+             beet_actions.py, downloads.py, recovery.py, count_backfill.py,
+             album_requests.py, link_resolver.py
     Layer 5  __main__.py, cli.py, scheduler.py,
              web/ (context, router, cookies, common, server, framing,
              admission, identity, routes/*)
@@ -130,6 +131,8 @@ LAYER_MAP: dict[str, int] = {
     "huntarr.downloads": 4,
     "huntarr.recovery": 4,
     "huntarr.count_backfill": 4,
+    "huntarr.album_requests": 4,
+    "huntarr.link_resolver": 4,
     # Layer 5 — entrypoints & delivery (CLI, PID-1 scheduler, HTTP Web UI)
     "huntarr.__main__": 5,
     "huntarr.cli": 5,

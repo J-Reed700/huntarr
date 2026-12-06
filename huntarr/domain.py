@@ -63,6 +63,12 @@ PRIORITY_DEFAULT = 0
 PRIORITY_MIN = -1000
 PRIORITY_MAX = 100
 
+
+def clamp_priority(priority: int) -> int:
+    """A want priority the user set, held within ``PRIORITY_MIN``..``PRIORITY_MAX``."""
+    return max(PRIORITY_MIN, min(priority, PRIORITY_MAX))
+
+
 # Want lifecycle statuses. Open wants are still to be acquired — neither done nor
 # dismissed (skipped).
 WANT_STATUSES = ("wanted", "grabbed", "done", "exhausted", "skipped")
@@ -207,6 +213,17 @@ def manual_key(artist: str, album: str) -> str:
     album identity reads it (``identity_name``), so an edition (Taylor's Version, a
     Platinum Edition) is its own want."""
     return f"{MANUAL_KEY_PREFIX}{norm_artist(artist)}:{identity_name(album)}"
+
+
+def request_key(rgid: str) -> str:
+    """The want key of an album the user asked for by its MusicBrainz release group."""
+    return f"request:rg:{rgid}"
+
+
+def spotify_want_key(album_id: str, artist: str, album: str) -> str:
+    """The want key of an album in the Spotify cache: its Spotify id, or its name
+    (``manual_key``) when the cache has no id for it."""
+    return album_id or manual_key(artist, album)
 
 
 def blocklist_norm(text: str | None) -> str:
@@ -647,6 +664,7 @@ __all__ = [
     "bound_kind",
     "browse_key",
     "chunked",
+    "clamp_priority",
     "compile_playlist_exclude",
     "container_to_host_path",
     "counted_misses",
@@ -668,8 +686,10 @@ __all__ = [
     "normalize",
     "period_end",
     "read_json_dict",
+    "request_key",
     "resolve_under",
     "split_source_label",
+    "spotify_want_key",
     "strip_feat",
     "tail_file",
     "tokens_match_path",

@@ -6,7 +6,7 @@ import tempfile
 import threading
 from pathlib import Path
 
-from huntarr import blocklist, spotify as spotify_mod, spotify_creds
+from huntarr import album_requests, blocklist, spotify as spotify_mod, spotify_creds
 from huntarr.domain import OPEN_STATUSES, manual_key, norm_artist
 from huntarr.http_client import HttpError, HttpSession, default_user_agent
 from huntarr.web import common
@@ -339,7 +339,7 @@ def request(ctx: Ctx, ask_for_pass: common.PassAsker):
             except (TypeError, ValueError):
                 year = 0
             if not force:
-                have = common.already_have(cfg, artist, album, total=total)
+                have = album_requests.already_have(cfg, artist, album, total=total)
                 if have:
                     skipped_rows.append(
                         {

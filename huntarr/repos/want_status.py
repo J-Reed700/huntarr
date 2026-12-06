@@ -60,6 +60,11 @@ class WantStatusRepo:
             self._events.log_event(status, row["artist"], row["album"], note)
         return cur.rowcount > 0
 
+    def drop_want(self, want_id: int, note: str) -> bool:
+        """The user's Drop: an open want is skipped, under ``note``. False when the want
+        is not open (unknown, finished, or dropped already)."""
+        return self.set_status(want_id, "skipped", note, from_statuses=domain.OPEN_STATUSES)
+
     def retry_now(self, want_id: int) -> bool:
         """Search for the want now. One no source wants any more becomes the user's own
         (a manual link), so it is hunted. A want that isn't ``wanted`` starts its

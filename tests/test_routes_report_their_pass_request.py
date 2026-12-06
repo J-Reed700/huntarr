@@ -131,7 +131,7 @@ class RoutesReportTheirPassRequest(unittest.TestCase):
         """An album already owned, or a want or artist that does not exist, is
         not requested, so no pass is either."""
         owned = SimpleNamespace(item_count=10, expected=10, album_id=1)
-        with mock.patch("huntarr.web.common.already_have", return_value=owned):
+        with mock.patch("huntarr.album_requests.already_have", return_value=owned):
             for route, body, status in (
                 ("/api/add", {"artist": "Artist", "album": "Owned"}, 200),
                 ("/api/request", {"rgid": "dddddddd-0000-0000-0000-000000000001",

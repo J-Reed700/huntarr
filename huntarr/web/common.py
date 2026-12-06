@@ -32,26 +32,6 @@ def library(cfg: HuntarrConfig) -> BeetsLibrary | None:
     return library_mod.get_cached_library(cfg)
 
 
-def already_have(
-    cfg: HuntarrConfig,
-    artist: str,
-    album: str,
-    *,
-    rgid: str | None = None,
-    total: int | None = None,
-):
-    lib = library(cfg)
-    if lib is None:
-        return None                        # fail OPEN
-    return lib.already_have(
-        artist,
-        album,
-        rgid=rgid,
-        expected_tracks=total,
-        min_coverage=cfg.owned_coverage,
-    )
-
-
 def owned_payload(res) -> dict[str, Any]:
     return {
         "owned": True,
