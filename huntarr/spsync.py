@@ -7,9 +7,12 @@ stage completion.
 """
 from __future__ import annotations
 
+import enum
 import json
 import logging
+import threading
 import time
+from dataclasses import dataclass
 
 from huntarr import domain, library, spgql
 from huntarr.config import HuntarrConfig
@@ -722,6 +725,7 @@ def overview(state: HuntarrState, cfg: HuntarrConfig) -> dict:
         # Nobody holds sp_sync.lock: the run was interrupted (e.g. a restart
         # mid-sync). Show it as resumable rather than live.
         job["status"] = "partial"
+    pls = state.playlists()
     return {
         **cfg.spotify_readiness,
         "busy": busy,
@@ -729,7 +733,127 @@ def overview(state: HuntarrState, cfg: HuntarrConfig) -> dict:
         "stale": needs_sync(state),
         "counts": state.sp_counts(),
         "job": job,
+        "playlists": {
+            "total": len(pls),
+            "hunting": sum(1 for p in pls if p["hunt"]),
+            "mirroring": sum(1 for p in pls if p["mirror"]),
+        },
+        "wants_from_spotify": state.spotify_want_counts(),
     }
+
+
+# --- UI-started sync -----------------------------------------------------------
+
+# sp_sync.lock decides whether a sync is running. _UI_SYNC is held for a UI
+# worker's whole life so a second click cannot start another one before the
+# first has taken sp_sync.lock.
+_UI_SYNC = threading.Lock()
+
+
+class SyncStart(enum.Enum):
+    STARTED = "started"
+    RUNNING = "running"          # a sync is running already
+    COOLDOWN = "cooldown"        # Spotify's cooldown has not run out
+    RESET_REFUSED = "reset_refused"  # a reset asked for while a sync runs
+
+
+def start_ui_sync(
+    cfg: HuntarrConfig,
+    scope: str,
+    playlist_id: str | None,
+    *,
+    ignore_cooldown: bool = False,
+    reset: bool = False,
+) -> tuple[SyncStart, int]:
+    """Start a sync run in a background thread for the UI, unless one is running or
+    the cooldown (its seconds left returned alongside) holds it back. ``reset`` drops
+    the saved job first, so the run starts over; refused while a sync runs."""
+    if not _UI_SYNC.acquire(blocking=False):
+        return (SyncStart.RESET_REFUSED if reset else SyncStart.RUNNING), 0
+    started = False
+    try:
+        busy = is_sync_busy(cfg)
+        if reset and busy:
+            return SyncStart.RESET_REFUSED, 0
+        with HuntarrState(cfg.state_db) as st:
+            cool = cooldown_remaining(st)
+            if reset and get_job(st):
+                st.set_meta(JOB_META, "")
+        if cool > 0 and not ignore_cooldown:
+            return SyncStart.COOLDOWN, cool
+        if busy:
+            return SyncStart.RUNNING, 0
+
+        def _work() -> None:
+            try:
+                run_sync_job(
+                    cfg,
+                    scope,
+                    playlist_id,
+                    budget_s=840,
+                    max_requests=80,
+                    ignore_cooldown=ignore_cooldown,
+                )
+            except Exception as exc:                    # noqa: BLE001
+                log.warning("ui-triggered sync run failed: %s", exc)
+            finally:
+                _UI_SYNC.release()
+
+        threading.Thread(target=_work, daemon=True, name="sp-sync").start()
+        started = True
+    finally:
+        if not started:
+            _UI_SYNC.release()
+    return SyncStart.STARTED, 0
+
+
+# --- playlist roster -------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class PlaylistToggle:
+    name: str
+    moved: int   # wants linked to the playlist that the switch queued (or idled)
+    added: int   # albums hunt on then queued: new, or newly linked
+
+
+def toggle_playlist(
+    cfg: HuntarrConfig, state: HuntarrState, playlist_id: str, field: str, value: bool
+) -> PlaylistToggle | None:
+    """Turn a playlist's ``hunt`` or ``mirror`` switch; hunt on queues its albums from
+    the cache. None for an unknown playlist."""
+    with state.transaction():
+        before = state.queued_count("playlist", playlist_id)
+        name = state.set_playlist_flag(playlist_id, field, value)
+        moved = abs(state.queued_count("playlist", playlist_id) - before)
+    if name is None:
+        return None
+    added = 0
+    if field == "hunt" and value:
+        added = ingest_playlist_wants(cfg, state, playlist_id, name)
+        state.log_event(
+            "automation",
+            detail=(
+                f"hunt ON for playlist {name!r}: {added} new want(s),"
+                f" {moved} back in the queue"
+            ),
+        )
+    return PlaylistToggle(name, moved, added)
+
+
+def forget_playlist(state: HuntarrState, playlist_id: str) -> tuple[str, int] | None:
+    """Remove a pasted or foreign playlist from the roster: its name and how many
+    wants it alone hunted went idle, or None for an unknown playlist."""
+    meta = state.playlist_meta(playlist_id)
+    if not meta:
+        return None
+    name = meta["name"]
+    with state.transaction():
+        before = state.queued_count("playlist", playlist_id)
+        state.sp_delete_playlist(playlist_id)
+        n = before - state.queued_count("playlist", playlist_id)
+    state.log_event("automation", detail=f"playlist {name!r} forgotten via ui ({n} wants idle)")
+    return name, n
 
 
 # --- cache-backed Spotify for the mirror -------------------------------------

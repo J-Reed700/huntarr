@@ -16,6 +16,7 @@ import json
 import logging
 import os
 import struct
+import tempfile
 import time
 import urllib.parse
 from datetime import timezone
@@ -601,3 +602,19 @@ class SpotifyClient:
                 album=_album_from_json(t.get("album")),
             ))
         return tracks
+
+
+def probe_sp_dc(sp_dc: str, *, cfg: config.HuntarrConfig) -> str:
+    """Check an sp_dc cookie before it is saved: it must yield a web token. Returns the
+    account's display name, or a note when its profile is rate limited; raises
+    ``SpotifyError`` for a cookie that yields no token."""
+    with tempfile.TemporaryDirectory() as td:
+        probe_file = Path(td) / "probe_token.json"
+        spotify_creds.save_spotify_token(probe_file, {"sp_dc": sp_dc})
+        with SpotifyClient("", "", probe_file, cfg=cfg) as probe:
+            probe.get_access_token(force_refresh=True)
+            try:
+                me = probe.me()
+            except SpotifyError:
+                return "(profile rate-limited — cookie is valid)"
+            return me.get("display_name") or me.get("id") or "?"

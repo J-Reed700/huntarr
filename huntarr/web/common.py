@@ -80,34 +80,6 @@ def annotate_owned(
     return results
 
 
-def annotate_sp_owned(
-    cfg: HuntarrConfig,
-    rows: list[dict[str, Any]],
-    album_key: str = "album",
-) -> list[dict[str, Any]]:
-    """Ownership for Spotify-cache rows, memoized per ``(artist, album, expected)``."""
-    lib = library(cfg)
-    if lib is None:
-        return rows
-    cache: dict[tuple[str, str, int | None], Any] = {}
-    for r in rows:
-        expected = r.get("album_total") or r.get("total_tracks") or None
-        key = (r.get("artist") or "", r.get(album_key) or "", expected)
-        if key not in cache:
-            cache[key] = lib.lookup_owned(
-                key[0],
-                key[1],
-                expected_tracks=expected,
-                min_coverage=cfg.owned_coverage,
-            )
-        res = cache[key]
-        r["owned"] = res.owned
-        r["have"] = res.item_count
-        r["expected"] = res.expected
-        r["beets_album_id"] = res.album_id
-    return rows
-
-
 @contextmanager
 def state(cfg: HuntarrConfig):
     st = HuntarrState(cfg.state_db)
