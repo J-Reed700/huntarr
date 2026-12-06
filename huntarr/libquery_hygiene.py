@@ -9,10 +9,10 @@ from typing import Any
 from huntarr.config import HuntarrConfig
 from huntarr.domain import escape_like
 from huntarr.libquery_common import (
-    _LOSSLESS_EXPR,
-    _TRACK_FROM,
-    _chunked_in,
+    LOSSLESS_EXPR,
+    TRACK_FROM,
     album_total_subquery,
+    chunked_in,
     connect,
     text,
 )
@@ -59,7 +59,7 @@ def duplicates(
         f" SUM(i.length * COALESCE(i.bitrate,0) / 8)"
         f" - MAX(i.length * COALESCE(i.bitrate,0) / 8) AS waste,"
         f" COUNT(DISTINCT i.album_id) AS albums"
-        + _TRACK_FROM
+        + TRACK_FROM
         + wsql
         + f" GROUP BY k HAVING COUNT(*) > 1{hav}"
     )
@@ -76,7 +76,7 @@ def duplicates(
         by_key: dict[str, list[dict[str, Any]]] = {k: [] for k, _, _ in keys}
         if keys:
             key_list = [k for k, _, _ in keys]
-            k_clause, k_args = _chunked_in(_DUP_KEY, key_list, negate=False)
+            k_clause, k_args = chunked_in(_DUP_KEY, key_list, negate=False)
             extra_where = f" AND ({' AND '.join(where)})" if where else ""
             for r in conn.execute(
                 f"SELECT {_DUP_KEY} AS k, i.id, i.artist, i.albumartist,"
@@ -84,8 +84,8 @@ def duplicates(
                 f" i.format, i.bitrate/1000 AS kbps, i.bitdepth, i.samplerate,"
                 f" CAST(i.length AS INT) AS secs, i.track, i.disc, i.added,"
                 f" i.path, i.mb_trackid,"
-                f" CASE WHEN {_LOSSLESS_EXPR} THEN 1 ELSE 0 END AS lossless"
-                + _TRACK_FROM
+                f" CASE WHEN {LOSSLESS_EXPR} THEN 1 ELSE 0 END AS lossless"
+                + TRACK_FROM
                 + f" WHERE {k_clause}{extra_where}",
                 k_args + args,
             ):
@@ -137,7 +137,7 @@ def junk(cfg: HuntarrConfig) -> dict[str, Any]:
             f")"
             f" SELECT"
             f"  COALESCE(SUM(CASE WHEN i.length > 0 AND i.length < 45 THEN 1 ELSE 0 END), 0),"
-            f"  COALESCE(SUM(CASE WHEN NOT {_LOSSLESS_EXPR} AND i.bitrate > 0 AND i.bitrate < 128000 THEN 1 ELSE 0 END), 0),"
+            f"  COALESCE(SUM(CASE WHEN NOT {LOSSLESS_EXPR} AND i.bitrate > 0 AND i.bitrate < 128000 THEN 1 ELSE 0 END), 0),"
             f"  COALESCE(SUM(CASE WHEN i.title = '' OR i.artist = ''"
             f"    OR LOWER(i.title) IN ('unknown','untitled','track')"
             f"    OR LOWER(i.artist) IN ('unknown','unknown artist','various artists','va') THEN 1 ELSE 0 END), 0),"
@@ -194,7 +194,7 @@ def junk(cfg: HuntarrConfig) -> dict[str, Any]:
 
         dup_groups, dup_extra = conn.execute(
             f"SELECT COUNT(*), COALESCE(SUM(n-1),0) FROM"
-            f" (SELECT {_DUP_KEY} AS k, COUNT(*) AS n{_TRACK_FROM}"
+            f" (SELECT {_DUP_KEY} AS k, COUNT(*) AS n{TRACK_FROM}"
             f" GROUP BY k HAVING COUNT(*) > 1)"
         ).fetchone()
 

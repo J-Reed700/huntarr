@@ -18,10 +18,10 @@ from huntarr.domain import (
 )
 from huntarr.library import album_total_subquery, has_items_column
 
-_LOSSLESS_EXPR = f"UPPER(COALESCE(i.format,'')) IN {LOSSLESS_SQL}"
-_TRACK_FROM = " FROM items i LEFT JOIN albums a ON i.album_id=a.id"
+LOSSLESS_EXPR = f"UPPER(COALESCE(i.format,'')) IN {LOSSLESS_SQL}"
+TRACK_FROM = " FROM items i LEFT JOIN albums a ON i.album_id=a.id"
 
-_ADDED_WINDOWS = {
+ADDED_WINDOWS = {
     "1d": 86_400,
     "7d": 7 * 86_400,
     "30d": 30 * 86_400,
@@ -45,7 +45,7 @@ def text(raw: Any) -> str:
     return raw.decode("utf-8", "replace") if isinstance(raw, (bytes, bytearray)) else str(raw)
 
 
-def _chunked_in(col: str, values: list[str], negate: bool = False) -> tuple[str, list[str]]:
+def chunked_in(col: str, values: list[str], negate: bool = False) -> tuple[str, list[str]]:
     if not values:
         return ("1" if negate else "0"), []
     parts: list[str] = []
@@ -59,7 +59,7 @@ def _chunked_in(col: str, values: list[str], negate: bool = False) -> tuple[str,
     return "(" + joiner.join(parts) + ")", args
 
 
-def _split_filters(filt: str) -> list[str]:
+def split_filters(filt: str) -> list[str]:
     return [f.strip() for f in (filt or "").split(",") if f.strip()]
 
 
@@ -83,8 +83,8 @@ def album_select(has_disctotal: bool, extra_album_cols: str = "") -> str:
         f" COUNT(i.id) AS tracks,"
         f" COALESCE(MAX(_at.expected_tracks), 0) AS tracktotal,"
         f" {dt_expr} AS disctotal,"
-        f" SUM(CASE WHEN {_LOSSLESS_EXPR} THEN 1 ELSE 0 END) AS lossless,"
-        f" CAST(SUM(CASE WHEN {_LOSSLESS_EXPR} THEN 1 ELSE 0 END) AS REAL) / MAX(COUNT(i.id),1) AS lossless_share,"
+        f" SUM(CASE WHEN {LOSSLESS_EXPR} THEN 1 ELSE 0 END) AS lossless,"
+        f" CAST(SUM(CASE WHEN {LOSSLESS_EXPR} THEN 1 ELSE 0 END) AS REAL) / MAX(COUNT(i.id),1) AS lossless_share,"
         f" CASE WHEN COALESCE(MAX(_at.expected_tracks),0) > 0"
         f"      THEN CAST(COUNT(i.id) AS REAL) / MAX(_at.expected_tracks) ELSE 1.0 END AS coverage,"
         f" GROUP_CONCAT(DISTINCT UPPER(i.format)) AS formats,"
@@ -99,16 +99,16 @@ def album_select(has_disctotal: bool, extra_album_cols: str = "") -> str:
 
 
 __all__ = [
-    "_ADDED_WINDOWS",
-    "_LOSSLESS_EXPR",
-    "_TRACK_FROM",
-    "_chunked_in",
-    "_split_filters",
+    "ADDED_WINDOWS",
+    "LOSSLESS_EXPR",
+    "TRACK_FROM",
     "album_select",
     "album_total_subquery",
+    "chunked_in",
     "connect",
     "disctotal_expr",
     "has_items_column",
     "host_path",
+    "split_filters",
     "text",
 ]

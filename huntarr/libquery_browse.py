@@ -12,17 +12,17 @@ from typing import Any
 from huntarr.config import HuntarrConfig
 from huntarr.domain import LOSSLESS_FORMATS, escape_like
 from huntarr.libquery_common import (
-    _ADDED_WINDOWS,
-    _LOSSLESS_EXPR,
-    _TRACK_FROM,
-    _chunked_in,
-    _split_filters,
+    ADDED_WINDOWS,
+    LOSSLESS_EXPR,
+    TRACK_FROM,
     album_select,
     album_total_subquery,
+    chunked_in,
     connect,
     disctotal_expr,
     has_items_column,
     host_path,
+    split_filters,
     text,
 )
 
@@ -110,19 +110,19 @@ def _album_clauses(
         else:
             where.append("UPPER(SUBSTR(a.albumartist,1,1)) = ?")
             args.append(letter.upper()[:1])
-    if added in _ADDED_WINDOWS:
+    if added in ADDED_WINDOWS:
         where.append("a.added > ?")
-        args.append(time.time() - _ADDED_WINDOWS[added])
+        args.append(time.time() - ADDED_WINDOWS[added])
     if names_in is not None:
-        clause, cargs = _chunked_in("a.albumartist", list(names_in), negate=False)
+        clause, cargs = chunked_in("a.albumartist", list(names_in), negate=False)
         where.append(clause)
         args.extend(cargs)
     if names_not_in:
-        clause, cargs = _chunked_in("a.albumartist", list(names_not_in), negate=True)
+        clause, cargs = chunked_in("a.albumartist", list(names_not_in), negate=True)
         where.append(clause)
         args.extend(cargs)
 
-    for f in _split_filters(filt):
+    for f in split_filters(filt):
         if f == "incomplete":
             having.append("COUNT(i.id) < COALESCE(MAX(_at.expected_tracks),0)")
         elif f == "complete":
@@ -135,17 +135,17 @@ def _album_clauses(
             where.append("NOT (a.artpath IS NULL OR a.artpath = '' OR a.artpath = X'')")
         elif f == "lossy":
             having.append(
-                f"SUM(CASE WHEN {_LOSSLESS_EXPR} THEN 1 ELSE 0 END) = 0"
+                f"SUM(CASE WHEN {LOSSLESS_EXPR} THEN 1 ELSE 0 END) = 0"
                 f" AND COUNT(i.id) > 0"
             )
         elif f == "lossless":
             having.append(
-                f"SUM(CASE WHEN {_LOSSLESS_EXPR} THEN 1 ELSE 0 END) = COUNT(i.id)"
+                f"SUM(CASE WHEN {LOSSLESS_EXPR} THEN 1 ELSE 0 END) = COUNT(i.id)"
                 f" AND COUNT(i.id) > 0"
             )
         elif f == "mixed":
             having.append(
-                f"SUM(CASE WHEN {_LOSSLESS_EXPR} THEN 1 ELSE 0 END)"
+                f"SUM(CASE WHEN {LOSSLESS_EXPR} THEN 1 ELSE 0 END)"
                 f" BETWEEN 1 AND COUNT(i.id)-1"
             )
         elif f == "hires":
@@ -474,7 +474,7 @@ def album_art_path(cfg: HuntarrConfig, album_id: int) -> Path | None:
 _ARTIST_SELECT = f"""
 SELECT a.albumartist AS name, COUNT(DISTINCT a.id) AS albums,
        COUNT(i.id) AS tracks, MAX(i.added) AS last_added,
-       CAST(SUM(CASE WHEN {_LOSSLESS_EXPR} THEN 1 ELSE 0 END) AS REAL)/MAX(COUNT(i.id),1) AS lossless_share,
+       CAST(SUM(CASE WHEN {LOSSLESS_EXPR} THEN 1 ELSE 0 END) AS REAL)/MAX(COUNT(i.id),1) AS lossless_share,
        MIN(NULLIF(a.year,0)) AS first_year, MAX(a.year) AS last_year,
        COALESCE(MAX(NULLIF(a.mb_albumartistid, '')), '') AS mbid,
        MIN(tg.genre) AS genre,
@@ -541,32 +541,32 @@ def _artist_clauses(
     if decade:
         where.append("a.albumartist IN (SELECT albumartist FROM albums WHERE year >= ? AND year < ?)")
         args.extend([decade, decade + 10])
-    if added in _ADDED_WINDOWS:
+    if added in ADDED_WINDOWS:
         having.append("MAX(i.added) > ?")
-        hargs.append(time.time() - _ADDED_WINDOWS[added])
+        hargs.append(time.time() - ADDED_WINDOWS[added])
     if names_in is not None:
-        clause, cargs = _chunked_in("a.albumartist", list(names_in), negate=False)
+        clause, cargs = chunked_in("a.albumartist", list(names_in), negate=False)
         where.append(clause)
         args.extend(cargs)
     if names_not_in:
-        clause, cargs = _chunked_in("a.albumartist", list(names_not_in), negate=True)
+        clause, cargs = chunked_in("a.albumartist", list(names_not_in), negate=True)
         where.append(clause)
         args.extend(cargs)
 
-    for f in _split_filters(filt):
+    for f in split_filters(filt):
         if f == "lossy":
             having.append(
-                f"SUM(CASE WHEN {_LOSSLESS_EXPR} THEN 1 ELSE 0 END) = 0"
+                f"SUM(CASE WHEN {LOSSLESS_EXPR} THEN 1 ELSE 0 END) = 0"
                 f" AND COUNT(i.id) > 0"
             )
         elif f == "lossless":
             having.append(
-                f"SUM(CASE WHEN {_LOSSLESS_EXPR} THEN 1 ELSE 0 END) = COUNT(i.id)"
+                f"SUM(CASE WHEN {LOSSLESS_EXPR} THEN 1 ELSE 0 END) = COUNT(i.id)"
                 f" AND COUNT(i.id) > 0"
             )
         elif f == "mixed":
             having.append(
-                f"SUM(CASE WHEN {_LOSSLESS_EXPR} THEN 1 ELSE 0 END)"
+                f"SUM(CASE WHEN {LOSSLESS_EXPR} THEN 1 ELSE 0 END)"
                 f" BETWEEN 1 AND COUNT(i.id)-1"
             )
         elif f == "one_album":
@@ -836,14 +836,14 @@ def _track_clauses(
     if decade:
         where.append("a.year >= ? AND a.year < ?")
         args.extend([decade, decade + 10])
-    if added in _ADDED_WINDOWS:
+    if added in ADDED_WINDOWS:
         where.append("i.added > ?")
-        args.append(time.time() - _ADDED_WINDOWS[added])
+        args.append(time.time() - ADDED_WINDOWS[added])
     fmt = (fmt or "").upper()
     if fmt == "LOSSLESS":
-        where.append(_LOSSLESS_EXPR)
+        where.append(LOSSLESS_EXPR)
     elif fmt == "LOSSY":
-        where.append(f"NOT {_LOSSLESS_EXPR}")
+        where.append(f"NOT {LOSSLESS_EXPR}")
     elif fmt:
         where.append("UPPER(i.format) = ?")
         args.append(fmt)
@@ -853,13 +853,13 @@ def _track_clauses(
     if max_kbps is not None:
         where.append("i.bitrate <= ?")
         args.append(int(max_kbps) * 1000)
-    for f in _split_filters(filt):
+    for f in split_filters(filt):
         if f == "short":
             where.append("i.length > 0 AND i.length < 45")
         elif f == "long":
             where.append("i.length > 1200")
         elif f == "lowbit":
-            where.append(f"NOT {_LOSSLESS_EXPR} AND i.bitrate > 0 AND i.bitrate < 128000")
+            where.append(f"NOT {LOSSLESS_EXPR} AND i.bitrate > 0 AND i.bitrate < 128000")
         elif f == "nombid":
             where.append("(i.mb_trackid IS NULL OR i.mb_trackid = '')")
         elif f == "untitled":
@@ -921,7 +921,7 @@ def tracks(
     try:
         conn.execute("BEGIN")
         total = conn.execute(
-            "SELECT COUNT(*)" + _TRACK_FROM + wsql, args
+            "SELECT COUNT(*)" + TRACK_FROM + wsql, args
         ).fetchone()[0]
         rows = [
             dict(r)
@@ -931,8 +931,8 @@ def tracks(
                 " i.bitdepth, i.samplerate, CAST(i.length AS INT) AS secs,"
                 " i.bpm, i.track, i.disc, a.mb_releasegroupid AS rgid,"
                 " i.added, i.mb_trackid, a.comp,"
-                f" CASE WHEN {_LOSSLESS_EXPR} THEN 1 ELSE 0 END AS lossless"
-                + _TRACK_FROM
+                f" CASE WHEN {LOSSLESS_EXPR} THEN 1 ELSE 0 END AS lossless"
+                + TRACK_FROM
                 + wsql
                 + f" ORDER BY {_TRACK_SORTS.get(sort, _TRACK_SORTS['added'])}"
                 " LIMIT ? OFFSET ?",
@@ -949,10 +949,10 @@ def track_ids(cfg: HuntarrConfig, cap: int = 5000, **kw) -> dict[str, Any]:
     conn = connect(cfg)
     try:
         total = conn.execute(
-            "SELECT COUNT(*)" + _TRACK_FROM + wsql, args
+            "SELECT COUNT(*)" + TRACK_FROM + wsql, args
         ).fetchone()[0]
         rows = conn.execute(
-            "SELECT i.id, i.artist, i.title" + _TRACK_FROM + wsql + " LIMIT ?",
+            "SELECT i.id, i.artist, i.title" + TRACK_FROM + wsql + " LIMIT ?",
             args + [cap],
         ).fetchall()
     finally:
@@ -972,7 +972,7 @@ _TRACK_GROUP_KEYS = {
     "decade": "CASE WHEN a.year > 0 THEN (a.year/10)*10 ELSE 0 END",
     "year": "COALESCE(a.year, 0)",
     "kbps": (
-        "CASE WHEN " + _LOSSLESS_EXPR + " THEN 'lossless'"
+        "CASE WHEN " + LOSSLESS_EXPR + " THEN 'lossless'"
         " WHEN i.bitrate >= 320000 THEN '320k'"
         " WHEN i.bitrate >= 256000 THEN '256k'"
         " WHEN i.bitrate >= 192000 THEN '192k'"
@@ -996,8 +996,8 @@ def track_groups(
             f"SELECT {key} AS k, COUNT(*) AS tracks,"
             f" COUNT(DISTINCT i.album_id) AS albums,"
             f" COUNT(DISTINCT i.albumartist) AS artists, SUM(i.length) AS length,"
-            f" ROUND(AVG(CASE WHEN {_LOSSLESS_EXPR} THEN 1.0 ELSE 0.0 END),3)"
-            + _TRACK_FROM
+            f" ROUND(AVG(CASE WHEN {LOSSLESS_EXPR} THEN 1.0 ELSE 0.0 END),3)"
+            + TRACK_FROM
             + wsql
             + " GROUP BY k ORDER BY tracks DESC, k LIMIT ?",
             args + [limit],

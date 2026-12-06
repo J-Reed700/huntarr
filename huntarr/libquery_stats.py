@@ -9,7 +9,7 @@ from typing import Any
 
 from huntarr.config import HuntarrConfig
 from huntarr.libquery_common import (
-    _LOSSLESS_EXPR,
+    LOSSLESS_EXPR,
     album_total_subquery,
     connect,
 )
@@ -24,7 +24,7 @@ def overview(cfg: HuntarrConfig) -> dict[str, Any]:
 
         items, lossless, hours, est_bytes, a24, a7, a30 = conn.execute(
             f"SELECT COUNT(*),"
-            f" COALESCE(SUM(CASE WHEN {_LOSSLESS_EXPR} THEN 1 ELSE 0 END), 0),"
+            f" COALESCE(SUM(CASE WHEN {LOSSLESS_EXPR} THEN 1 ELSE 0 END), 0),"
             f" COALESCE(SUM(length), 0) / 3600.0,"
             f" COALESCE(SUM(length * bitrate / 8.0), 0),"
             f" COALESCE(SUM(CASE WHEN added > ? THEN 1 ELSE 0 END), 0),"
@@ -50,7 +50,7 @@ def overview(cfg: HuntarrConfig) -> dict[str, Any]:
             f"   SELECT a.id,"
             f"          COUNT(i.id) AS cnt,"
             f"          COALESCE(MAX(_at.expected_tracks), 0) AS expected_tracks,"
-            f"          SUM(CASE WHEN {_LOSSLESS_EXPR} THEN 1 ELSE 0 END) AS ll"
+            f"          SUM(CASE WHEN {LOSSLESS_EXPR} THEN 1 ELSE 0 END) AS ll"
             f"   FROM albums a"
             f"   JOIN items i ON i.album_id = a.id"
             f"   {subq}"
@@ -184,7 +184,7 @@ def lossy_rows(
             f"   AND a.album != ''"
             f" GROUP BY a.id"
             f" HAVING n >= ?"
-            f"    AND SUM(CASE WHEN {_LOSSLESS_EXPR} THEN 1 ELSE 0 END) = 0"
+            f"    AND SUM(CASE WHEN {LOSSLESS_EXPR} THEN 1 ELSE 0 END) = 0"
             f" ORDER BY n DESC, a.id",
             (min_tracks,),
         ).fetchall()
@@ -211,7 +211,7 @@ def pulse_counts(cfg: HuntarrConfig) -> dict[str, Any]:
         albums_n = conn.execute("SELECT COUNT(*) FROM albums").fetchone()[0]
         items_n, lossless_n, a24, a7 = conn.execute(
             f"SELECT COUNT(*),"
-            f"       COALESCE(SUM(CASE WHEN {_LOSSLESS_EXPR} THEN 1 ELSE 0 END), 0),"
+            f"       COALESCE(SUM(CASE WHEN {LOSSLESS_EXPR} THEN 1 ELSE 0 END), 0),"
             f"       COALESCE(SUM(CASE WHEN added > ? THEN 1 ELSE 0 END), 0),"
             f"       COALESCE(SUM(CASE WHEN added > ? THEN 1 ELSE 0 END), 0)"
             f" FROM items i",
