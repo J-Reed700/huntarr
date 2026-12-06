@@ -221,6 +221,51 @@ class OnDemandGrabsTest(unittest.TestCase):
         w = self.st.get_want(self.wid)
         self.assertEqual((w.attempts, w.search_misses, w.note), (2, 2, ""))
 
+    def _manual_grab(self, wid: int, *, refused: bool) -> int:
+        body = {"id": wid, "username": "p2", "dir": "U2/War", "files": [{"filename": "U2/War/01.flac"}]}
+        with mock.patch("huntarr.slskd_client.SlskdClient") as client:
+            if refused:
+                client.return_value.__enter__.return_value.enqueue.side_effect = SlskdError("refused")
+            return self._post(wants_routes.grab, body)[0]
+
+    def test_refused_on_demand_grab_leaves_the_want_as_it_was(self) -> None:
+        """DATA-8 (R2r-4): an on-demand grab slskd refuses asks for nothing: an exhausted
+        want keeps its reason and its spent hunt."""
+        self._spent(self.wid, "exhausted", "3 attempts, never landed")
+        self.assertEqual(self._manual_grab(self.wid, refused=True), 502)
+        w = self.st.get_want(self.wid)
+        self.assertEqual(
+            (w.status, w.note, w.attempts, w.search_misses, w.window_misses),
+            ("exhausted", "3 attempts, never landed", self.cfg.max_attempts, 7, 2),
+            "R2r-4: a refused grab re-requested the want",
+        )
+
+    def test_refused_on_demand_grab_leaves_a_removal_park_to_its_job(self) -> None:
+        """DATA-8 (R2r-4): a want a removal job parked, grabbed on demand and refused,
+        is still the job's to hand back when the removal fails."""
+        self.st.park_wants(["U2"], [], "removal job 7")
+        self.assertEqual(self._manual_grab(self.wid, refused=True), 502)
+        self.assertEqual(self.st.restore_parked("removal job 7"), 1, "R2r-4: the refused grab took the park from its job")
+        self.assertEqual(self.st.get_want(self.wid).status, "wanted")
+
+    def test_failed_on_demand_grab_of_an_idle_want_is_hunted(self) -> None:
+        """DATA-8 (R2r-4): a want no source wants, dropped and then grabbed on demand,
+        is the user's own like a Retry's: when the grab fails, it is hunted."""
+        self.st.upsert_want("rg:idle", "C", "Idle", 2000, 2, "release:C", source_ref="mbid-unfollowed")
+        wid = self.st.want_id_by_key("rg:idle")
+        self.st.set_status(wid, "skipped", "dropped via ui", from_statuses=("wanted",))
+        self.assertEqual(self._manual_grab(wid, refused=False), 200)
+        lib = mock.MagicMock()
+        lib.lookup_owned.return_value.owned = False
+        slskd = mock.MagicMock(spec=SlskdClient)
+        failed = {"total": 1, "succeeded": 0, "errored": 1, "active": 0, "state": "failed"}
+        slskd.download_states.return_value = {("p2", "U2/War"): failed}
+        reconcile.reconcile(self.cfg, self.st, lib, slskd, now=time.time() + 60)
+        self.st._conn.execute("UPDATE wants SET next_attempt_ts=0 WHERE id=?", (wid,))
+        self.st._conn.commit()
+        self.assertEqual(self.st.get_want(wid).status, "wanted")
+        self.assertIn(wid, {w.id for w in self.st.eligible_for_hunt(100)}, "R2r-4: the re-requested want is not hunted")
+
 
 if __name__ == "__main__":
     unittest.main()
