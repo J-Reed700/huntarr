@@ -3,8 +3,8 @@ from __future__ import annotations
 
 from huntarr import recovery, storage
 from huntarr.web import common
-from huntarr.web.router import get, post
 from huntarr.web.context import Ctx
+from huntarr.web.router import get, post
 
 _MAX_REQUEUE = 5000
 

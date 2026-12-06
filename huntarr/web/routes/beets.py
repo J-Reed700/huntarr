@@ -7,8 +7,8 @@ import shlex
 from huntarr import beetcmd, beetsops
 from huntarr.dockerctl import DockerClient
 from huntarr.web import common
-from huntarr.web.router import get, post
 from huntarr.web.context import Ctx
+from huntarr.web.router import get, post
 
 
 def _docker(ctx: Ctx) -> DockerClient:

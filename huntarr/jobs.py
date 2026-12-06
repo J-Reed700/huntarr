@@ -49,12 +49,12 @@ import sys
 import threading
 import time
 import uuid
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Callable
 
-from huntarr import db as huntarr_db, proc_identity, proc_registry
+from huntarr import db as huntarr_db
+from huntarr import proc_identity, proc_registry
 from huntarr.config import HuntarrConfig
 from huntarr.dockerctl import DockerClient, DockerError
 from huntarr.domain import tail_file
@@ -344,7 +344,7 @@ class Jobs:
                 log.info("finalizer for job %s (%s) was overtaken (attempt %d)",
                          job["id"], job["kind"], attempt)
                 return
-            except Exception as exc:                 # noqa: BLE001
+            except Exception as exc:
                 gave_up = attempt >= _FINALIZE_MAX_ATTEMPTS
                 log.exception("finalizer for job %s (%s) failed (attempt %d/%d%s)",
                               job["id"], job["kind"], attempt, _FINALIZE_MAX_ATTEMPTS,

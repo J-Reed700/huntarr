@@ -171,7 +171,7 @@ class SlskdClient:
             headers={"X-API-Key": api_key},
         )
 
-    def __enter__(self) -> "SlskdClient":
+    def __enter__(self) -> SlskdClient:
         return self
 
     def __exit__(self, *_exc: object) -> None:

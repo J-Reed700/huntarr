@@ -51,9 +51,8 @@ class InvalidEnvWarningTests(unittest.TestCase):
             HUNTARR_PREFER_LOSSLESS="off",
             HUNTARR_APPLY="yes",
             BEETS_CLI="beet -c /config/config.yaml",
-        ):
-            with self.assertNoLogs("huntarr.config", "WARNING"):
-                cfg = HuntarrConfig.from_env()
+        ), self.assertNoLogs("huntarr.config", "WARNING"):
+            cfg = HuntarrConfig.from_env()
         self.assertEqual(
             (cfg.interval, cfg.owned_coverage, cfg.backoff_seconds, cfg.prefer_lossless, cfg.apply),
             (600, 0.9, (60, 120), False, True),

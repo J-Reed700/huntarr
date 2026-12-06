@@ -2,8 +2,8 @@
 from __future__ import annotations
 
 from huntarr import downloads
-from huntarr.web.router import get, post
 from huntarr.web.context import Ctx
+from huntarr.web.router import get, post
 
 
 def _sel(ctx: Ctx) -> dict:

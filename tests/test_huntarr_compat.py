@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import blocklist, config, domain, http_client, storage
+from huntarr import blocklist, config, domain, http_client
 
 
 class HuntarrCompatTests(unittest.TestCase):

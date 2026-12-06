@@ -111,7 +111,7 @@ def _filesystem_root(path: Path) -> Path:
     return path
 
 
-@functools.lru_cache(maxsize=None)
+@functools.cache
 def _warn_no_flock(root: Path, reason: str) -> None:
     """Warn that the filesystem at *root* cannot flock. The cache is the
     process's record of filesystems already warned about, so each is warned

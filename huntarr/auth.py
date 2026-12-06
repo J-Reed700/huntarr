@@ -160,7 +160,7 @@ class Auth:
     def close(self) -> None:
         self._conn.close()
 
-    def __enter__(self) -> "Auth":
+    def __enter__(self) -> Auth:
         return self
 
     def __exit__(self, *_exc: object) -> None:
@@ -571,9 +571,9 @@ def token_principal() -> Principal:
 
 
 __all__ = [
+    "ROLES",
     "Auth",
     "Principal",
-    "ROLES",
     "SetupToken",
     "token_principal",
 ]

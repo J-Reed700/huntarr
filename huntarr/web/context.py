@@ -43,7 +43,7 @@ def refusal_status(kind: Refusal) -> int:
 
 
 class Response:
-    __slots__ = ("code", "body", "ctype", "headers", "stream", "length")
+    __slots__ = ("body", "code", "ctype", "headers", "length", "stream")
 
     def __init__(
         self,

@@ -18,7 +18,7 @@ import threading
 import time
 import weakref
 from collections.abc import Callable
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import SplitResult, quote, unquote, urlsplit
@@ -253,8 +253,8 @@ def parse_retry_after(
     if dt is None:
         return fallback
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    delay = (dt - datetime.now(timezone.utc)).total_seconds()
+        dt = dt.replace(tzinfo=UTC)
+    delay = (dt - datetime.now(UTC)).total_seconds()
     return min(max(0.0, delay), cap)
 
 
@@ -415,7 +415,7 @@ class HttpSession:
     def proxies(self):
         return self._session.proxies
 
-    def __enter__(self) -> "HttpSession":
+    def __enter__(self) -> HttpSession:
         return self
 
     def __exit__(self, *_exc: object) -> None:

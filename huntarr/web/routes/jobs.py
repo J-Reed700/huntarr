@@ -5,8 +5,8 @@ from huntarr import beetsops
 from huntarr.dockerctl import DockerClient
 from huntarr.jobs import PASS_EXCLUSIVE, huntarr_args, huntarr_argv
 from huntarr.web import common
-from huntarr.web.router import get, post
 from huntarr.web.context import Ctx
+from huntarr.web.router import get, post
 
 
 @get("/api/jobs", role="operator")

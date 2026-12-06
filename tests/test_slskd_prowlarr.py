@@ -10,7 +10,6 @@ from huntarr import __version__
 from huntarr.http_client import HttpError
 from huntarr.prowlarr import ProwlarrClient, ProwlarrError, Release, _parse, rank
 from huntarr.slskd_client import (
-    Candidate,
     SlskdClient,
     SlskdError,
     _avg_bitrate,

@@ -104,10 +104,9 @@ class StateTests(unittest.TestCase):
         self.assertTrue(self.st.wants.has_want("t1"))
         self.assertTrue(self.st.wants.has_want("t2"))
 
-        with self.assertRaises(RuntimeError):
-            with self.st.transaction():
-                self.st.wants.upsert_want("t3", "E", "F", 2022, 5, "manual", cfg=self.cfg)
-                raise RuntimeError("abort")
+        with self.assertRaises(RuntimeError), self.st.transaction():
+            self.st.wants.upsert_want("t3", "E", "F", 2022, 5, "manual", cfg=self.cfg)
+            raise RuntimeError("abort")
         self.assertFalse(self.st.wants.has_want("t3"))
 
     def test_record_pass_keeps_valid_json_and_peer_guards_prowlarr(self):

@@ -14,7 +14,8 @@ from collections.abc import Callable
 from contextlib import contextmanager
 from typing import Any
 
-from huntarr import domain, http_client, library as library_mod, pass_trigger
+from huntarr import domain, http_client, pass_trigger
+from huntarr import library as library_mod
 from huntarr.config import HuntarrConfig
 from huntarr.jobs import Jobs
 from huntarr.library import BeetsLibrary

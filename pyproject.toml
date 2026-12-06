@@ -28,3 +28,24 @@ include = ["huntarr*"]
 
 [tool.setuptools.package-data]
 huntarr = ["web/static/*", "web/static/core/*", "web/static/views/*"]
+
+[project.optional-dependencies]
+# The lint gate's pins. CI installs exactly these, so a new ruff or mypy
+# release cannot turn the gate red on its own.
+dev = [
+    "ruff==0.17.6",
+    "mypy==2.4.1",
+]
+
+[tool.ruff]
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "SIM", "UP", "RUF", "BLE"]
+ignore = ["E501"]
+# Typography in user-facing text and in the patterns that parse it: an en dash
+# in ranges ("2–32 characters") and a multiplication sign in "A × B".
+allowed-confusables = ["–", "×"]
+
+[tool.mypy]
+python_version = "3.11"

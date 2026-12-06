@@ -21,7 +21,7 @@ from huntarr import (
     ytmusic_search,
 )
 from huntarr.config import HuntarrConfig
-from huntarr.state import HuntarrState, Want
+from huntarr.state import HuntarrState
 
 
 def _make_cfg(tmp: Path, *, fallback: bool = True, drop_dir: Path | None = None) -> HuntarrConfig:

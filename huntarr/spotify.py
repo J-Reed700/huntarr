@@ -18,10 +18,11 @@ import struct
 import tempfile
 import time
 import urllib.parse
-from datetime import timezone
+from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from huntarr import config, spotify_creds
 from huntarr.domain import extract_year
@@ -301,7 +302,7 @@ class SpotifyClient:
         self._last_call = 0.0
         self._pace = self._RL_PACE
 
-    def __enter__(self) -> "SpotifyClient":
+    def __enter__(self) -> SpotifyClient:
         return self
 
     def __exit__(self, *_exc: object) -> None:
@@ -346,7 +347,7 @@ class SpotifyClient:
             )
             dt = email.utils.parsedate_to_datetime(resp.headers["Date"])
             if dt.tzinfo is None:
-                dt = dt.replace(tzinfo=timezone.utc)
+                dt = dt.replace(tzinfo=UTC)
             return dt.timestamp()
         except (HttpError, KeyError, TypeError, ValueError, OSError) as exc:
             log.debug("spotify server_time fallback to local clock: %s", exc)
