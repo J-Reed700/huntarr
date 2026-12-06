@@ -121,7 +121,7 @@ class ShortTokenWarningTests(unittest.TestCase):
             env = {"HUNTARR_STATE_DIR": tmp.name, "HUNTARR_UI_TOKEN": token}
             with mock.patch.dict(os.environ, env, clear=True):
                 clear_config_cache()
-                srv = start_ui(HuntarrConfig.from_env(), host="127.0.0.1", port=0)
+                srv = start_ui(HuntarrConfig.from_env, host="127.0.0.1", port=0)
                 assert srv is not None
                 srv.shutdown()
                 srv.server_close()

@@ -90,7 +90,7 @@ class _LiveServer(unittest.TestCase):
             throttle._fails.clear()
 
     def _start(self) -> int:
-        self.server = start_ui(self.cfg, host="127.0.0.1", port=0)
+        self.server = start_ui(HuntarrConfig.from_env, host="127.0.0.1", port=0)
         assert self.server is not None
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)

@@ -160,7 +160,7 @@ class _Handler(BaseHTTPRequestHandler):
         except ValueError:  # e.g. "http://[/x": the client's error, not ours
             self.close_connection = True
             return self._send(Ctx.error(400, "invalid request target"))
-        cfg = HuntarrConfig.from_env()
+        cfg = self.server.config()
         who = RequestIdentity.resolve(
             self.headers,
             self.client_address[0] if self.client_address else "",
@@ -555,7 +555,14 @@ class _Server(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
 
-    def __init__(self, server_address: tuple[str, int], RequestHandlerClass, state_db: Path):
+    def __init__(
+        self,
+        server_address: tuple[str, int],
+        RequestHandlerClass,
+        config: Callable[[], HuntarrConfig],
+        state_db: Path,
+    ):
+        self.config = config  # every request's configuration, read afresh
         self._state_db = state_db  # for the refusal tally left at shutdown
         self.connections = Admission(_MAX_CONNECTIONS, _MAX_CONNECTIONS_PER_IP)
         self.requests = Admission(None, _MAX_REQUESTS_PER_CLIENT)
@@ -585,7 +592,7 @@ class _Server(ThreadingHTTPServer):
 
     def process_request(self, request, client_address) -> None:
         peer = client_address[0]
-        proxy = peer_is_trusted(peer, HuntarrConfig.from_env())
+        proxy = peer_is_trusted(peer, self.config())
         if not self.connections.admit(netaddr.client_key(peer), exempt=proxy):
             try:
                 request.sendall(
@@ -680,15 +687,20 @@ def _arm_setup_token(cfg: HuntarrConfig, n_users: int, port: int) -> None:
 
 
 def start_ui(
-    cfg: HuntarrConfig, *, host: str = "0.0.0.0", port: int | None = None
+    config: Callable[[], HuntarrConfig], *, host: str = "0.0.0.0", port: int | None = None
 ) -> ThreadingHTTPServer | None:
-    """Launch the UI server on a daemon thread and return its handle."""
+    """Launch the UI server on a daemon thread and return its handle.
+
+    *config* is the server's only source of configuration: it binds with
+    what it returns now, and asks again on every request, so settings saved
+    from the UI apply without a restart."""
+    cfg = config()
     bind_port = cfg.ui_port if port is None else port
     if bind_port is None or (port is None and not cfg.ui_port):
         return None
     from huntarr.web import routes  # noqa: F401
     try:
-        server = _Server((host, bind_port), _Handler, cfg.state_db)
+        server = _Server((host, bind_port), _Handler, config, cfg.state_db)
     except OSError as exc:
         log.error("webui failed to bind :%d — %s (UI disabled)", bind_port, exc)
         return None

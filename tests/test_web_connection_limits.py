@@ -40,7 +40,7 @@ class ConnectionLimitTests(unittest.TestCase):
     def _start(self, **limits: float) -> None:
         for name, value in limits.items():
             self.stack.enter_context(mock.patch.object(server_mod, name, value))
-        server = start_ui(self.cfg, host="127.0.0.1", port=0)
+        server = start_ui(HuntarrConfig.from_env, host="127.0.0.1", port=0)
         assert server is not None
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)

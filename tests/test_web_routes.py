@@ -108,7 +108,7 @@ class WebRoutesTest(unittest.TestCase):
         self._spawn_patch = mock.patch.object(common, "request_pass")
         self._spawn_patch.start()
 
-        self.server = start_ui(self.cfg, host="127.0.0.1", port=0)
+        self.server = start_ui(config.HuntarrConfig.from_env, host="127.0.0.1", port=0)
         assert self.server is not None
         self.port = self.server.server_address[1]
 
