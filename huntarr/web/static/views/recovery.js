@@ -3,7 +3,9 @@
    handful, or take everything that matches the filter. A re-request is
    album-shaped because that is what Soulseek serves, but selection stays
    per-track so you can see exactly what was lost. */
-import { api, h, mount, fmt, toast, action, confirm, busy, sel, setQuery, qs, can, passToast } from "../app.js";
+import { api, h, mount, fmt, action, confirm, busy, sel, setQuery, qs, can } from "../app.js";
+import { toast } from "../core/toast.js";
+import { passToast } from "../core/pass.js";
 import { openAlbum, openTrack, debouncedInput } from "./_shared.js";
 
 const SORTS = [["artist", "Artist · album · track"], ["album", "Album"], ["title", "Title"],

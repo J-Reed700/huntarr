@@ -79,6 +79,8 @@ def _reap_zombies() -> None:
                 return
             seen.add(pid)
             proc = tracked.get(pid)
+            if proc is not None and proc.returncode is not None:
+                proc = None     # its child was collected: the PID is an orphan's now
             try:
                 if proc is None:
                     os.waitpid(pid, os.WNOHANG)
@@ -193,7 +195,8 @@ def _should_alert(streak: int, threshold: int) -> bool:
 def _terminate_proc(
     proc: subprocess.Popen[bytes], grace_s: float, *, force_rc: int | None = None
 ) -> int:
-    """Send SIGTERM, wait up to *grace_s*, then escalate to SIGKILL."""
+    """Send SIGTERM, wait up to *grace_s*, then escalate to SIGKILL. A shutdown
+    requested meanwhile cuts the wait to STOP_GRACE, which fits docker stop."""
     try:
         proc.terminate()
     except OSError:
@@ -203,6 +206,8 @@ def _terminate_proc(
         rc = proc.poll()
         if rc is not None:
             return rc
+        if _stop_event.is_set():
+            grace_end = min(grace_end, time.monotonic() + STOP_GRACE)
         time.sleep(TERMINATE_POLL_S)
     try:
         proc.kill()
@@ -301,7 +306,7 @@ def run_forever() -> int:
             "starting_until": int(boot + _pass_budget_s(cfg)),
         },
     )
-    http_server = start_ui(cfg)
+    http_server = start_ui(HuntarrConfig.from_env)
 
     def housekeep() -> None:
         _housekeep(cfg)

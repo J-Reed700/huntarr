@@ -37,7 +37,7 @@ test("R2-6: hunting an album whose pass request failed says so instead of claimi
   const toasts = () => b.$$("#toasts .toast"), n = toasts().length;
   hunt.click();
   const t = await until(() => toasts().length > n && toasts().at(-1), { what: "the hunt toast" });
-  assert.equal(t.textContent, "Saved, but no pass could be queued — see the logs", "R2-6: the want was saved but no pass is coming");
+  assert.equal(t.textContent, "Hunting the album. No pass could be queued — see the logs", "R2-6: the want was saved but no pass is coming");
   assert.ok(t.classList.contains("warn"));
 });
 
@@ -89,12 +89,19 @@ test("X4: a track whose album the server counts as open is not offered to hunt a
 
 test("X4: before status names the open statuses, no track is offered to hunt", async () => {
   const unknown = { ...STATUS, open_statuses: undefined };
-  b.app.store.status = unknown;
+  b.status.store.status = unknown;
   b.route("/api/status", () => unknown);
   try {
     assert.ok(!b.button("Hunt album", await trackRow(null, "unknown")), "X4: whether the album is wanted already is unknown, so Hunt is left out");
   } finally {
-    b.app.store.status = STATUS;
+    b.status.store.status = STATUS;
     b.route("/api/status", () => STATUS);
   }
+});
+
+test("R3-3: a playlist's track whose want nothing hunts says it is idle", async () => {
+  const idle = /idle — no hunting source/;
+  assert.match((await trackRow({ id: 9, status: "wanted", active: false }, "idle")).textContent, idle, "R3-3: an idle want looked hunted");
+  assert.doesNotMatch((await trackRow({ id: 9, status: "wanted", active: true }, "hunted")).textContent, idle);
+  assert.doesNotMatch((await trackRow({ id: 9, status: "wanted" }, "unsent")).textContent, idle, "R3-6: a want whose activity is unknown is not called idle");
 });

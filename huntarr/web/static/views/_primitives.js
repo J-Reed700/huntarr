@@ -1,5 +1,7 @@
 /* Shared UI primitives, badges, tabs, inputs, and job-waiter helper. */
-import { api, h, clear, mount, fmt, toast, confirm, artUrl, libArtUrl, sel, setQuery, loadError, sessionScope, isOpen } from "../app.js";
+import { api, h, clear, mount, fmt, confirm, artUrl, libArtUrl, sel, setQuery, loadError, sessionScope } from "../app.js";
+import { isOpen } from "../core/status.js";
+import { toast } from "../core/toast.js";
 import { invalidateFacetCache } from "./_filters.js";
 
 export const quoteArg = (a) => (a === "" || /[\s"'\\]/.test(a)) ? JSON.stringify(a) : a;
@@ -84,13 +86,17 @@ export function createTabs(scope, defs, initialTab, onSwitch) {
 // open. Resolves like waitForJob, for as long as the session lasts.
 export const libraryJobDone = (id) => waitForJob(sessionScope(), id).then((res) => { if (res) invalidateFacetCache(); return res; });
 
+// The server says whether a run it started applies (job.mode), whatever the
+// request asked; one that does refreshes the facets once it is done.
+function followLibraryJob(res) {
+  if (res?.ok && res.job?.mode === "apply") libraryJobDone(res.job.id);
+  return res;
+}
+
 // Starts a job that can change the library: a beets action, an import,
-// maintenance, a script, an undo. The server says whether this run applies
-// (job.mode); one that does refreshes the facets once it is done.
+// maintenance, a script, an undo.
 export async function startLibraryJob(route, body) {
-  const r = await api(route, body);
-  if (r.ok && r.job.mode === "apply") libraryJobDone(r.job.id);
-  return r;
+  return followLibraryJob(await api(route, body));
 }
 
 // Every raw beets run the UI starts goes through here.
@@ -105,8 +111,7 @@ export async function confirmBeetsRun(body, label = "Run") {
       res = await api("/api/beets/run", { ...body, confirm_count: n });
     } else throw e;
   }
-  if (body.apply && res?.ok && res.job) libraryJobDone(res.job.id);
-  return res;
+  return followLibraryJob(res);
 }
 
 export async function queueDownload({ title, item_ids = [], album_ids = [], artists = [] }) {

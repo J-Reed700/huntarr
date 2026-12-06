@@ -110,3 +110,27 @@ test("R2-5: applying a beets script refreshes the facets once it is done, and it
   assert.equal(real.after, real.during + 1, "R2-5: rows an applied script removes must leave the genre/type facets once it is done");
   assert.equal(dry.after, dry.during, "R2-5: a dry-run changes nothing, so the facets must stay cached");
 });
+
+test("a huntarr command leaves out an optional number left blank", async () => {
+  const SEED = { name: "seed-gaps", title: "huntarr seed-gaps", blurb: "", flags: ["--dry-run"], ints: { "--seed-limit": [0, 5000], "--min-missing": [1, 50] } };
+  b.route("/api/beets/scripts", () => ({ scripts: [] }));
+  b.route("/api/huntarr/commands", () => ({ commands: [SEED] }));
+  b.route("/api/jobs/tail", jobTail);
+  b.route("/api/huntarr/run", () => ({ ok: true, job: { id: "h1", mode: "run" } }));
+  await b.navigate("#/beets?tab=scripts&cli=1", () => /huntarr seed-gaps/.test(b.$("#view").textContent));
+  const field = (name) => b.$$("#view input").find((el) => (el.getAttribute("placeholder") || "").startsWith(name));
+  b.input(field("seed-limit"), "10");
+  b.button("Run", b.$("#view")).click();
+  await until(() => b.calls("/api/huntarr/run").length, { what: "the huntarr run" });
+  b.overlay.closeAllOverlays();
+  assert.deepEqual(b.calls("/api/huntarr/run")[0].body.ints, { "--seed-limit": 10 }, "a blank --min-missing went out as 0, which the server refuses");
+});
+
+test("R3-8: a beets run refreshes the facets when the server says it applies, not when it was asked to", async () => {
+  const { confirmBeetsRun } = await b.import("_primitives.js");
+  for (const [mode, refreshed] of [["run", false], ["apply", true]]) {
+    b.route("/api/beets/run", () => ({ ok: true, job: { id: `r8-${mode}`, mode } }));
+    const n = await facetFetchesAround(b, () => confirmBeetsRun({ raw: "ls", apply: true }));
+    assert.equal(n.after, n.during + (refreshed ? 1 : 0), `R3-8: a ${mode} job ${refreshed ? "must" : "must not"} refresh the facets`);
+  }
+});

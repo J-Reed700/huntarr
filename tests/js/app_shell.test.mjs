@@ -1,7 +1,7 @@
 /* App core (huntarr/web/static/app.js) booted in the fake browser. */
 import { test, before, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { bootApp, until, sameNode, reply } from "./support/browser.mjs";
+import { bootApp, until, tick, sameNode, reply } from "./support/browser.mjs";
 
 // what an older version left in this browser's storage
 const LEGACY = { huntarr_token: "stale-token", beet_hist: JSON.stringify([{ cmd: "beet ls", ts: 1 }]), lib_view: "list" };
@@ -131,4 +131,37 @@ test("R2-6: Run pass words the pass as pass_request says, and a 503 is an error,
   t = await press();
   assert.equal(t.textContent, "pass request could not be recorded", "R2-6: nothing was saved, so the failure is the server's error");
   assert.ok(t.classList.contains("bad"));
+});
+
+test("R3-9: a pass that could not be queued keeps the action's own outcome, and claims no save", async () => {
+  const { passToast } = await b.import("../core/pass.js");
+  const toasts = () => b.$$("#toasts .toast");
+  const said = (done, r) => { passToast(done, r); return toasts().at(-1).textContent; };
+  assert.equal(said("0 retried", { pass_request: "failed" }), "0 retried. No pass could be queued — see the logs",
+    "R3-9: the toast said Saved for an action that saved nothing");
+  assert.equal(said("", { pass_request: "failed" }), "No pass could be queued — see the logs");
+  assert.ok(toasts().at(-1).classList.contains("warn"));
+});
+
+test("R3-1: new open statuses wait for an open drawer to close before the view redraws", async () => {
+  const host = b.$("#view .view-host");
+  const d = b.app.drawer({ title: "Sheet", body: b.app.h("div", {}, "hello") });
+  await tick(5);
+  const status = b.status.store.status;
+  b.status.store.status = { ...status, open_statuses: ["wanted", "grabbed"] };
+  b.status.store.emit();
+  await tick(10);
+  assert.equal(b.$$("#drawer-host .drawer").length, 1, "R3-1: a status change closed the open drawer");
+  assert.equal(b.$("#view .view-host"), host, "R3-1: the view redrew under the open drawer");
+  d.close();
+  await until(() => b.$("#view .view-host") !== host, { what: "the redraw after the drawer closed" });
+  b.status.store.status = status;
+  b.status.store.emit();
+  await tick(10);
+});
+
+test("a toast with no message shows no text, not \"undefined\"", async () => {
+  const { toast } = await b.import("../core/toast.js");
+  toast(undefined, "bad");
+  assert.equal(b.$$("#toasts .toast").at(-1).textContent, "", "an answer without an error field was toasted as \"undefined\"");
 });

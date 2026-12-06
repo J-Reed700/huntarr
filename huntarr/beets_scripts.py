@@ -226,21 +226,43 @@ def import_dir(
     return jobs.start_beets(
         kind="script", title=f"Import {dirname}", argv=argv,
         mode="apply", exclusive=beetcmd.LIBRARY_MUTATE,
-        meta={"script": "resilient_import", "dir": c_path},
+        meta={"script": "resilient_import", "dir": c_path, "source": source_name, "dirname": dirname},
     )
 
 
 def smart_merge(
-    jobs: Jobs, c_path: str, apply: bool, cfg: HuntarrConfig | None = None
+    cfg: HuntarrConfig, docker: DockerClient, jobs: Jobs,
+    source_name: str, dirname: str, apply: bool,
 ) -> dict:
+    res = resolve_source_dir(cfg, docker, source_name, dirname)
+    if not res:
+        return {"ok": False, "error": "unknown source/dir"}
+    _, c_path = res
     spec = SCRIPTS["smart_merge"]
-    argv = _exec_argv(spec["script"], _cfg_from_jobs(jobs, cfg)) + [c_path] + (["--apply"] if apply else [])
+    argv = _exec_argv(spec["script"], cfg) + [c_path] + ([spec["apply_flag"]] if apply else [])
     return jobs.start_beets(
-        kind="script", title=f"Smart-merge {Path(c_path).name}",
+        kind="script", title=f"Smart-merge {dirname}",
         argv=argv, mode="apply" if apply else "dry-run",
         exclusive=beetcmd.LIBRARY_MUTATE if apply else f"merge:{c_path}",
-        meta={"script": "smart_merge", "dir": c_path},
+        meta={"script": "smart_merge", "dir": c_path, "source": source_name, "dirname": dirname},
     )
+
+
+def rerun_script(
+    cfg: HuntarrConfig, docker: DockerClient, jobs: Jobs, meta: dict, *, apply: bool,
+) -> dict:
+    """Start a script job again from what its meta recorded. ``apply`` turns
+    a dry run into the real one; a script without a dry run ignores it. The
+    internal scripts re-resolve their source dir, which may be gone since."""
+    sid = meta.get("script", "")
+    if sid in ("smart_merge", "resilient_import"):
+        source, dirname = meta.get("source"), meta.get("dirname")
+        if not (source and dirname):
+            return {"ok": False, "error": "this job predates re-runs; start it again from Beets → Sources"}
+        if sid == "smart_merge":
+            return smart_merge(cfg, docker, jobs, source, dirname, apply)
+        return import_dir(cfg, docker, jobs, source, dirname)
+    return start_script(jobs, sid, apply=apply, date=meta.get("date"), limit=meta.get("limit"), cfg=cfg)
 
 
 def trigger_rescan(
@@ -383,6 +405,7 @@ __all__ = [
     "guard_mutation",
     "import_dir",
     "load_schedule",
+    "rerun_script",
     "script_catalogue",
     "smart_merge",
     "start_script",

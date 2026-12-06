@@ -55,7 +55,7 @@ class LiveServer:
             a.create_first_admin("harness-admin", "harness-pass-12345")
         finally:
             a.close()
-        self.server = start_ui(self.cfg, host="127.0.0.1", port=0)
+        self.server = start_ui(config.HuntarrConfig.from_env, host="127.0.0.1", port=0)
         assert self.server is not None
         self.port = self.server.server_address[1]
         return self

@@ -1,7 +1,12 @@
-/* huntarr — app core: API client, DOM builder, hash router, view lifecycle,
-   polling, overlays (drawer / modal / toast / palette), selection bar. */
+/* huntarr — app shell: API client, DOM builder, hash router, view lifecycle,
+   status polling, sheets (drawer / modal / palette), selection bar. What the
+   shell shares with views without owning (the sheet stack, the status store
+   and what it says about wants, toasts, pass wording) lives in core/. */
 import { createScope } from "./core/scope.js";
-import { overlayOpen, overlayClose, topOverlay, closeAllOverlays, focusables, trapFocus } from "./core/overlay.js";
+import { overlayOpen, overlayClose, topOverlay, closeAllOverlays, leaveSheets, focusables, trapFocus } from "./core/overlay.js";
+import { store, openStatuses, openCount } from "./core/status.js";
+import { toast, errToast } from "./core/toast.js";
+import { passToast } from "./core/pass.js";
 
 // ---------- API + session ----------
 // Who am I. Filled by boot() from /api/auth/me; every 401 re-opens the gate.
@@ -163,28 +168,6 @@ export const fmt = {
   date(ts) { if (!ts) return "—"; return new Date(ts * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" }); },
   datetime(ts) { if (!ts) return "—"; return new Date(ts * 1000).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }); },
 };
-
-// ---------- toast ----------
-export function toast(msg, kind = "", ms = 3200) {
-  const el = h("div", { class: "toast " + kind }, msg);
-  $("#toasts").appendChild(el);
-  setTimeout(() => { el.style.opacity = "0"; el.style.transition = "opacity .25s"; setTimeout(() => el.remove(), 260); }, ms);
-}
-export function errToast(e) { toast(e?.message || String(e), "bad", 5000); }
-
-// Every route that can ask the hunt loop for a pass answers pass_request:
-// "queued", "failed" (the request could not be recorded), "not_needed", or
-// "started" (the route ran the pass itself as the job it returns, whose drawer
-// is the feedback, so the toast adds nothing about passes).
-// `done` says what the action did ("" when the pass is all it asked for) and
-// shows in `kind`; `r` is the response, or the responses of a batch sent one
-// request at a time, whose worst answer stands for the batch.
-export function passToast(done, r, kind = "ok") {
-  const pass = [r].flat().map((x) => x?.pass_request);
-  if (pass.includes("failed")) toast("Saved, but no pass could be queued — see the logs", "warn", 6000);
-  else if (pass.includes("queued")) toast([done, "A pass is queued"].filter(Boolean).join(". "), kind);
-  else if (done) toast(done, kind);
-}
 
 // busy button helper
 export async function busy(btn, promise) {
@@ -361,7 +344,7 @@ const VIEWS = {
 };
 const MOBILE_TABS = ["dashboard", "discover", "queue", "library"];   // + "More" → full menu sheet
 // the view shown, and the open statuses it was drawn with
-let current = { name: "", mod: null, open: "" };
+let current = { name: "", mod: null, open: "", renders: 0 };
 // each render() gets a fresh scope for the view it shows and disposes the last one
 let viewScope = createScope();
 // Work the user started that must outlive the view or sheet it came from (a
@@ -369,25 +352,6 @@ let viewScope = createScope();
 // gate disposes it and starts a fresh one.
 let sessionWork = createScope();
 export const sessionScope = () => sessionWork;
-let _readyResolve;
-export const store = {
-  status: null, listeners: new Set(),
-  // resolves after the first /api/status answer (or 1.5 s) so views never read status before it exists
-  ready: null,
-  resetReady() { this.ready = new Promise((res) => { _readyResolve = res; setTimeout(res, 1500); }); },
-  on(fn) { this.listeners.add(fn); return () => this.listeners.delete(fn); },
-  emit() { this.listeners.forEach(f => { try { f(this.status); } catch {} }); },
-};
-store.resetReady();
-
-// Which want statuses are open (still wanted) is the server's call, sent as
-// status.open_statuses. Until a status answer names them nobody knows, and
-// these answer null: callers leave out whatever depends on the answer (so
-// "not open" is `isOpen(s) === false`), never a guessed list.
-export const openStatuses = () => store.status?.open_statuses || null;
-export const isOpen = (status) => openStatuses()?.includes(status) ?? null;
-export const openCount = (counts) => openStatuses()?.reduce((n, s) => n + (counts?.[s] || 0), 0) ?? null;
-
 const safeDecode = (s) => { try { return decodeURIComponent(s); } catch { return s; } };
 export function route() {
   const hash = location.hash.replace(/^#\/?/, "");
@@ -397,7 +361,8 @@ export function route() {
   const q = Object.fromEntries(new URLSearchParams(queryPart || ""));
   return { name, path: segs.slice(1).map(safeDecode), q };
 }
-export function navigate(hash) { if (location.hash === hash) render(); else location.hash = hash; }
+// From inside a sheet, the new view's entry takes the sheets' place (see leaveSheets).
+export function navigate(hash) { leaveSheets(() => { if (location.hash === hash) render(); else location.hash = hash; }); }
 export function link(name, params, ...path) { return "#/" + [name, ...path.map(encodeURIComponent)].join("/") + qs(params); }
 export function setQuery(params, replace = true) {
   const r = route(); const merged = { ...r.q, ...params };
@@ -407,7 +372,20 @@ export function setQuery(params, replace = true) {
 export function setCrumbs(parts) { mount($("#crumbs"), parts.flatMap((p, i) => [i ? h("span", { class: "sep" }, "›") : null, typeof p === "string" ? h("span", { class: i === parts.length - 1 ? "cur" : "muted" }, p) : p])); }
 export function setTopActions(...els) { mount($("#top-actions"), els); }
 
+// A view drawn before a status answer named the open statuses (or named
+// others) left out or guessed what depends on them: draw it again. Not under
+// an open sheet, which the redraw would close: once the sheet is gone, unless
+// a render since has drawn the view afresh.
+function redrawIfStale() {
+  if (!current.name || String(openStatuses()) === current.open) return;
+  const top = topOverlay();
+  if (!top) return void render();
+  const at = current.renders;
+  top.closed.then(() => { if (current.renders === at) redrawIfStale(); });
+}
+
 async function render() {
+  current.renders++;
   const r = route();
   const def = VIEWS[r.name] || VIEWS.dashboard;
   const name = VIEWS[r.name] ? r.name : "dashboard";
@@ -456,7 +434,6 @@ export function loadError(err, retry, lead = "") {
 }
 
 // ---------- nav ----------
-let navBound = false;
 function buildNav() {
   const nav = $("#nav"); clear(nav);
   let group = "";
@@ -472,19 +449,9 @@ function buildNav() {
     tabs.appendChild(h("a", { href: "#/" + name, dataset: { view: name } }, h("span", { class: "ico" }, d.ico), d.title));
   }
   tabs.appendChild(h("button", { class: "more", type: "button", "aria-label": "More pages", onClick: openMenu }, h("span", { class: "ico" }, "☰"), "More"));
-  if (!navBound) {
-    navBound = true;
-    // with the phone menu open, pop its history entry before following the link
-    nav.addEventListener("click", (e) => {
-      const a = e.target.closest(".nav-item");
-      if (!a || !menuCtl) return;
-      e.preventDefault();
-      const href = a.getAttribute("href");
-      overlayClose(menuCtl).then(() => { if (location.hash !== href) location.hash = href; });   // the page shown already stays as it is
-    });
-  }
 }
-// the sidebar as a sheet on small screens — Back / scrim / picking a page all close it
+// the sidebar as a sheet on small screens — Back / scrim / picking a page all
+// close it (picking a page as any link in a sheet does: see core/overlay.js)
 let menuCtl = null;
 function openMenu() {
   if (menuCtl) return;
@@ -541,9 +508,9 @@ document.addEventListener("keydown", (e) => {
 // ---------- status pill + heartbeat ----------
 let statusTimer = null;
 async function refreshStatus() {
-  if (gateEl || session.me?.must_change_pw) { _readyResolve(); return; }
-  try { store.status = await api("/api/status"); } catch (e) { if (e.status !== 401 && e.status !== 403) console.warn(e); _readyResolve(); return; }
-  _readyResolve();
+  if (gateEl || session.me?.must_change_pw) { store.markReady(); return; }
+  try { store.status = await api("/api/status"); } catch (e) { if (e.status !== 401 && e.status !== 403) console.warn(e); store.markReady(); return; }
+  store.markReady();
   const s = store.status;
   const c = s.counts || {};
   const open = openCount(c);
@@ -613,9 +580,9 @@ function openPalette() {
     }
     if (palCtl) renderOpts();
   };
-  // the palette's history entry goes before the jump, and only the first pick counts
+  // only the first pick counts; navigate() takes the palette's entry off first
   let picked = false;
-  const opt = (ico, t, s, go) => h("div", { class: "opt", onClick: () => { if (picked) return; picked = true; overlayClose(palCtl).then(go); } }, h("span", { class: "ico" }, ico), h("span", { class: "t" }, t), h("span", { class: "s" }, s));
+  const opt = (ico, t, s, go) => h("div", { class: "opt", onClick: () => { if (picked) return; picked = true; go(); } }, h("span", { class: "ico" }, ico), h("span", { class: "t" }, t), h("span", { class: "s" }, s));
   inp.addEventListener("input", () => { clearTimeout(palTimer); palTimer = setTimeout(run, 220); });
   inp.addEventListener("keydown", (e) => {
     const opts = [...res.querySelectorAll(".opt")];
@@ -658,9 +625,7 @@ async function boot(afterGate = false) {
     setInterval(() => { if (!document.hidden && !gateEl && !session.me?.must_change_pw) refreshStatus(); }, 20000);
     document.addEventListener("visibilitychange", () => { if (!document.hidden && !gateEl && !session.me?.must_change_pw) refreshStatus(); });
     window.addEventListener("hashchange", render);
-    // a view drawn before a status answer named the open statuses (or named
-    // others) left out or guessed what depends on them: draw it again
-    store.on(() => { if (current.name && String(openStatuses()) !== current.open) render(); });
+    store.on(redrawIfStale);
   }
   if (afterGate || !store.status) store.resetReady();
   refreshStatus();

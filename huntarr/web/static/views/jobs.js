@@ -1,9 +1,12 @@
-import { api, h, mount, fmt, toast, action, setQuery, setTopActions, loadError } from "../app.js";
+import { api, h, mount, fmt, action, setQuery, setTopActions, loadError } from "../app.js";
+import { toast } from "../core/toast.js";
 import { openJob, statusBadge, modeBadge } from "./_shared.js";
 
 export default {
   async render(root, r, scope) {
-    if (r.q.id) { openJob(r.q.id); setQuery({ id: "" }); }
+    // drop the id from this entry before the drawer pushes its own, so
+    // closing it lands on #/jobs instead of re-running the link
+    if (r.q.id) { setQuery({ id: "" }); openJob(r.q.id); }
     let kind = r.q.kind || "", status = r.q.status || "", loadGen = 0;
     const list = h("div", {});
     const chips = (items, cur, set) => h("div", { class: "chips" }, ...items.map(([k, l]) => h("span", { class: "chip" + (cur === k ? " active" : ""), onClick: () => set(k) }, l)));

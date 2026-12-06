@@ -1,13 +1,17 @@
 /* Want detail drawer, want editor, request actions, and MusicBrainz artist drawer. */
-import { api, h, mount, fmt, toast, busy, action, drawer, modal, confirm, cover, artUrl, navigate, link, qs, refreshStatusSoon, can, passToast, isOpen } from "../app.js";
+import { api, h, mount, fmt, busy, action, drawer, modal, confirm, cover, artUrl, navigate, link, qs, refreshStatusSoon, can } from "../app.js";
+import { isOpen, requestable } from "../core/status.js";
+import { toast } from "../core/toast.js";
+import { passToast } from "../core/pass.js";
 import { statusBadge, idleBadge, ownedBadge, field } from "./_primitives.js";
 import { pickCandidates, pickYtMusic } from "./_pickers.js";
 import { openAlbum } from "./_library_drawers.js";
 
+// A want's status, and whether nothing hunts it: h() children, as h() flattens.
 export function wantBadge(w) {
   if (!w) return null;
   const s = w.status;
-  return h("a", { class: "badge " + s, href: "#/queue?q=", title: `want #${w.id}`, onClick: (e) => { e.preventDefault(); e.stopPropagation(); openWant(w.id); } }, s === "wanted" ? "wanted" : s === "grabbed" ? "downloading" : s);
+  return [h("a", { class: "badge " + s, href: "#/queue?q=", title: `want #${w.id}`, onClick: (e) => { e.preventDefault(); e.stopPropagation(); openWant(w.id); } }, s === "wanted" ? "wanted" : s === "grabbed" ? "downloading" : s), idleBadge(w)];
 }
 
 export function ownedOrWant(x) {
@@ -27,9 +31,8 @@ const OPEN_WANT_LABEL = { wanted: "Queued", grabbed: "Downloading", exhausted: "
 export function requestBtn(x, { cls = "btn sm primary" } = {}) {
   if (!can("operator")) return null;
   if (x.owned && !x.want) return h("button", { class: "btn sm ghost", title: "owned — tap to force a re-grab", onClick: action(null, (e) => requestAlbum(e.currentTarget, x, true)) }, "Owned");
-  const open = x.want ? isOpen(x.want.status) : false;
-  if (open === null) return null;
-  if (open) return h("button", { class: "btn sm ghost", onClick: (e) => { e.stopPropagation(); openWant(x.want.id); } }, OPEN_WANT_LABEL[x.want.status] || x.want.status);
+  if (x.want && isOpen(x.want.status)) return h("button", { class: "btn sm ghost", onClick: (e) => { e.stopPropagation(); openWant(x.want.id); } }, OPEN_WANT_LABEL[x.want.status] || x.want.status);
+  if (!requestable(x.want)) return null;   // open statuses not known yet
   const b = h("button", { class: cls }, x.have ? "Complete" : "Request");
   b.onclick = action(b, () => requestAlbum(b, x));
   return b;
@@ -54,7 +57,7 @@ export async function openWant(id) {
       h("div", { class: "row mb" },
         op ? h("button", { class: "btn sm primary", onClick: action(null, async () => { passToast("Retrying", await api("/api/retry", { id })); refreshStatusSoon(); load(); }) }, "Retry now") : null,
         op ? h("button", { class: "btn sm", onClick: () => pickCandidates(id, { title: `${w.artist} — ${w.album}`, tracks: w.track_count, onChange: load }) }, "Pick source…") : null,
-        op && !w.lossless_only ? h("button", { class: "btn sm", onClick: () => pickYtMusic(id, { title: `${w.artist} — ${w.album}`, artist: w.artist, album: w.album }) }, "YouTube Music…") : null,
+        op && w.lossless_only === false ? h("button", { class: "btn sm", onClick: () => pickYtMusic(id, { title: `${w.artist} — ${w.album}`, artist: w.artist, album: w.album }) }, "YouTube Music…") : null,
         op ? h("button", { class: "btn sm", onClick: () => editWant(w, load) }, "Edit") : null,
         h("button", { class: "btn sm ghost", onClick: () => navigate(link("discover", { q: `${w.artist} ${w.album}` })) }, "Search MB"),
         h("span", { class: "ml-auto" }),

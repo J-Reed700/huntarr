@@ -174,7 +174,7 @@ test("R1-F4: Edit tags → Dry-run closes the modal, then shows the job over the
   assert.equal(b.history.index - start, 2, "R1-F4: one history entry per open sheet");
 });
 
-const DRY_RUN = { id: "dry1", title: "beet modify", status: "done", mode: "dry-run", kind: "beet", runner: "docker", argv: ["beet", "modify", "genre=Ambient", "album_id:3"],
+const DRY_RUN = { id: "dry1", title: "beet modify", status: "done", mode: "dry-run", kind: "beet", rerun: true, runner: "docker", argv: ["beet", "modify", "genre=Ambient", "album_id:3"],
   meta: { cmd: "modify" }, started_ts: 0, duration: 1, exit_code: 0, command: "beet modify genre=Ambient album_id:3" };
 
 test("R2-5: Run for real from a dry-run beet job refreshes the facet cache once the real run is done", async () => {
@@ -184,7 +184,7 @@ test("R2-5: Run for real from a dry-run beet job refreshes the facet cache once 
     const id = url.searchParams.get("id");
     return { job: id === DRY_RUN.id ? DRY_RUN : { id, title: "job", status: "running", argv: [] }, text: "", progress: {} };
   });
-  b.route("/api/beets/run", () => ({ ok: true, job: { id: "real1" } }));
+  b.route("/api/beets/run", (url, body) => ({ ok: true, job: { id: "real1", mode: body.apply ? "apply" : "dry-run" } }));
   const facets = await b.import("_filters.js");
   await facets.genreOptions();
   const fetched = b.calls("/api/library/genres").length;
@@ -199,7 +199,7 @@ test("R2-5: Run for real from a dry-run beet job refreshes the facet cache once 
   assert.equal(b.calls("/api/library/genres").length, fetched + 1, "R2-5: an applied beet run must invalidate the genre/type facet cache once it is done");
 });
 
-const SCRIPT_DRY_RUN = { id: "sdry1", title: "Prune orphan rows", status: "done", mode: "dry-run", kind: "script", runner: "docker", argv: ["sh", "prune_orphan_rows.sh"],
+const SCRIPT_DRY_RUN = { id: "sdry1", title: "Prune orphan rows", status: "done", mode: "dry-run", kind: "script", rerun: true, runner: "docker", argv: ["sh", "prune_orphan_rows.sh"],
   meta: { script: "prune_orphan_rows", date: null, limit: null }, started_ts: 0, duration: 1, exit_code: 0, command: "prune_orphan_rows.sh" };
 
 test("R2-5: Run for real from a script's dry-run refreshes the facets once the real run is done", async () => {
@@ -207,14 +207,14 @@ test("R2-5: Run for real from a script's dry-run refreshes the facets once the r
     const id = url.searchParams.get("id");
     return { job: id === SCRIPT_DRY_RUN.id ? SCRIPT_DRY_RUN : { id, title: "job", status: "running", argv: [] }, text: "", progress: {} };
   });
-  b.route("/api/beets/scripts/run", () => ({ ok: true, job: { id: "sreal1", mode: "apply" } }));
+  b.route("/api/jobs/rerun", () => ({ ok: true, job: { id: "sreal1", mode: "apply" } }));
   const { openJob } = await b.import("_jobs_drawer.js");
   const n = await facetFetchesAround(b, async () => {
     openJob(SCRIPT_DRY_RUN.id);
     (await until(() => b.button("Run for real", b.$("#drawer-host")), { what: "the dry-run job drawer" })).click();
     await until(() => b.calls("/api/jobs/tail").some((c) => c.url.searchParams.get("id") === "sreal1"), { what: "the real run's job drawer" });
   });
-  assert.equal(b.calls("/api/beets/scripts/run").at(-1).body.apply, true);
+  assert.deepEqual(b.calls("/api/jobs/rerun").at(-1).body, { id: SCRIPT_DRY_RUN.id, apply: true });
   assert.equal(n.after, n.during + 1, "R2-5: rows a script removes must leave the genre/type facets once it is done");
 });
 
@@ -240,4 +240,15 @@ test("R2-5: a beets action from the track drawer refreshes the facet cache once 
     await until(() => b.calls("/api/library/beet", since).length, { what: "the beets action" });
   });
   assert.equal(n.after, n.during + 1, "R2-5: a beets action from the track drawer must refresh the genre/type facets once its job is done");
+});
+
+test("an album whose wants are closed offers Complete and Upgrade again", async () => {
+  b.route("/api/library/album", () => ({ ...ALBUM, tracks: 1, tracktotal: 3, lossless_share: 0.5,
+    wants: { gapfill: { id: 1, status: "done" }, upgrade: { id: 2, status: "skipped" } } }));
+  drawers.openAlbum(3);
+  await until(() => /Music Has the Right/.test(open()[0]?.textContent || ""), { what: "album drawer" });
+  const host = b.$("#drawer-host");
+  assert.ok(b.button("Complete album (2 missing)", host), "a done gap-fill want hid Complete");
+  assert.ok(b.button("Upgrade to lossless", host), "a skipped upgrade want hid Upgrade");
+  b.route("/api/library/album", () => ALBUM);
 });

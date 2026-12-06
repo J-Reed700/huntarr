@@ -74,6 +74,29 @@ export function overlayClose(ctl) {
   return ctl.closed;
 }
 
+// Navigating from inside sheets: leave them all the way Back would, then run
+// `go`, so the new view's entry takes the sheets' place in history instead of
+// sitting above entries a Back press would land on with nothing to close.
+export function leaveSheets(go) {
+  settled(() => {
+    const n = overlays.filter((o) => o.pushed).length;
+    if (!n) return void go();
+    afterTraverse.push(go);
+    traversing = true;
+    history.go(-n);                             // popstate → overlayDestroy for each
+  });
+}
+
+// An in-app link followed from inside a sheet (the phone menu's included)
+// leaves the sheets the same way; a link to the page shown only closes them,
+// as following it would change nothing.
+document.addEventListener("click", (e) => {
+  const href = e.target.closest?.("a")?.getAttribute("href") || "";
+  if (!href.startsWith("#/") || e.defaultPrevented || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || !topOverlay()) return;
+  e.preventDefault();
+  leaveSheets(() => { if (location.hash !== href) location.hash = href; });
+});
+
 // the sheet the user sees on top, not one already on its way out
 export const topOverlay = () => overlays.findLast((o) => !o.retired && !o.closing) || null;
 

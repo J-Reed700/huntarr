@@ -1,4 +1,7 @@
-import { api, h, mount, fmt, toast, action, busy, sel, setQuery, setCrumbs, navigate, link, cover, artUrl, qs, confirm, refreshStatusSoon, setTopActions, promptText, ls, can, store, route, passToast } from "../app.js";
+import { api, h, mount, fmt, action, busy, sel, setQuery, setCrumbs, navigate, link, cover, artUrl, qs, confirm, refreshStatusSoon, setTopActions, promptText, ls, can, route } from "../app.js";
+import { store, requestable } from "../core/status.js";
+import { toast } from "../core/toast.js";
+import { passToast } from "../core/pass.js";
 import { openAlbum, openTrack, qualityBadge, covBar, wantBadge, modifyDialog, openJob, openMbArtist, removeDialog, blockButton, openRemoval, confirmUndoRemoval, undoRemoval, queueDownload, createTabs, scopedLoader, statCard, debouncedInput, confirmBeetsRun, startLibraryJob, coverArtUrl } from "./_shared.js";
 import { libraryArtists, followedRoster } from "./artists.js";
 import { facetBar, facetParams, groupView, applyGroupPick, selectAllButton, FACET_KEYS } from "./_filters.js";
@@ -339,13 +342,13 @@ function artistShelf(scope, root, name) {
       h("div", { class: "spread" },
         h("div", { class: "table-wrap" }, h("table", { class: "table" }, h("thead", {}, h("tr", {}, h("th", {}), h("th", {}, "Album"), h("th", { class: "num" }, "Year"), h("th", {}, "Tracks"), h("th", {}, "Quality"), h("th", {}, "Type"), h("th", {}))),
           h("tbody", {}, ...a.albums.map(x => h("tr", { class: "click", onClick: () => openAlbum(x.id) }, h("td", {}, cover(coverArtUrl(x), {})), h("td", { class: "b" }, x.album), h("td", { class: "num" }, x.year || ""), h("td", {}, covBar(x.tracks, x.tracktotal), x.wants?.gapfill ? wantBadge(x.wants.gapfill) : null), h("td", {}, qualityBadge(x), x.wants?.upgrade ? wantBadge(x.wants.upgrade) : null), h("td", { class: "muted small" }, x.albumtype || ""),
-            h("td", {}, h("div", { class: "actions" }, op && x.tracktotal && x.tracks < x.tracktotal && !x.wants?.gapfill ? h("button", { class: "btn xs primary", onClick: action(null, async (e) => { e.stopPropagation(); const r = await api("/api/library/want", { album_id: x.id, kind: "gapfill" }); passToast(r.added ? "Hunting missing tracks" : "queued already", r); refreshStatusSoon(); reload(); }) }, "Complete") : null))))))),
+            h("td", {}, h("div", { class: "actions" }, op && x.tracktotal && x.tracks < x.tracktotal && requestable(x.wants?.gapfill) ? h("button", { class: "btn xs primary", onClick: action(null, async (e) => { e.stopPropagation(); const r = await api("/api/library/want", { album_id: x.id, kind: "gapfill" }); passToast(r.added ? "Hunting missing tracks" : "queued already", r); refreshStatusSoon(); reload(); }) }, "Complete") : null))))))),
         canonBox));
     try {
       const c = await api(`/api/canon?name=${encodeURIComponent(name)}${a.mbid ? "&mbid=" + encodeURIComponent(a.mbid) : ""}`);
       if (!shelf.alive()) return;
       mount(canonBox, h("h3", {}, "Essential albums", h("span", { class: "right" }, c.total ? `${c.owned}/${c.total} owned` : c.note || "")),
-        c.canon.length ? h("div", { class: "list" }, ...c.canon.slice(0, 25).map(x => h("div", { class: "item click", onClick: () => x.album_id ? openAlbum(x.album_id) : null }, cover(artUrl(x.rgid), {}), h("div", { class: "main" }, h("div", { class: "t small" }, x.album), h("div", { class: "s" }, x.year || "", " · score ", (x.score * 100).toFixed(0))), h("div", { class: "end" }, x.owned ? h("span", { class: "badge ok" }, "owned") : x.want ? wantBadge(x.want) : (op ? h("button", { class: "btn xs primary", onClick: action(null, async (e) => { e.stopPropagation(); const r = await api("/api/request", { rgid: x.rgid, artist: name, album: x.album, year: x.year }); passToast(r.added ? "Requested" : "owned / queued", r, r.added ? "ok" : "warn"); refreshStatusSoon(); reload(); }) }, "Request") : null))))) : h("div", { class: "empty small" }, "no data"));
+        c.canon.length ? h("div", { class: "list" }, ...c.canon.slice(0, 25).map(x => h("div", { class: "item click", onClick: () => x.album_id ? openAlbum(x.album_id) : null }, cover(artUrl(x.rgid), {}), h("div", { class: "main" }, h("div", { class: "t small" }, x.album), h("div", { class: "s" }, x.year || "", " · score ", (x.score * 100).toFixed(0))), h("div", { class: "end" }, x.owned ? h("span", { class: "badge ok" }, "owned") : op && requestable(x.want) ? h("button", { class: "btn xs primary", onClick: action(null, async (e) => { e.stopPropagation(); const r = await api("/api/request", { rgid: x.rgid, artist: name, album: x.album, year: x.year }); passToast(r.added ? "Requested" : "owned / queued", r, r.added ? "ok" : "warn"); refreshStatusSoon(); reload(); }) }, "Request") : x.want ? wantBadge(x.want) : null)))) : h("div", { class: "empty small" }, "no data"));
     } catch (e) { if (shelf.alive()) mount(canonBox, h("h3", {}, "Essential albums"), h("div", { class: "hint" }, e.message)); }
   });
   return reload();

@@ -364,8 +364,7 @@ class Jobs:
             # process recorded at spawn must still be alive (PIDs recycle).
             if footer is not None:
                 return True, footer, self._status_for(footer)
-            recorded = r["pid_identity"]
-            if r["pid"] and recorded and self._pid_identity(r["pid"]) == recorded:
+            if self._recorded_process_lives(r):
                 return False, None, "running"
             return True, None, "lost"
         # beets runner: inspect docker exec FIRST so stdout lines cannot fake completion
@@ -666,6 +665,11 @@ class Jobs:
 
     # ---- cancel ------------------------------------------------------------
 
+    def _recorded_process_lives(self, r: sqlite3.Row | dict) -> bool:
+        """The very process recorded at spawn still runs: a bare PID may be recycled."""
+        recorded = r["pid_identity"]
+        return bool(r["pid"] and recorded and self._pid_identity(int(r["pid"])) == recorded)
+
     def cancel(self, job_id: str, force: bool = False) -> dict:
         job = self.get(job_id)
         if not job:
@@ -676,9 +680,12 @@ class Jobs:
         sig_num = signal.SIGKILL if force else signal.SIGTERM
         if job["runner"] == "local":
             proc = proc_registry.get(_proc_tag(job_id))
-            pid = proc.pid if proc is not None else job.get("pid")
-            if not pid:
-                return {"ok": False, "error": "no pid recorded for local job"}
+            if proc is not None:
+                pid = proc.pid
+            elif self._recorded_process_lives(job):
+                pid = job["pid"]
+            else:
+                return {"ok": False, "error": "the job's process is gone"}
             try:
                 os.killpg(int(pid), sig_num)
             except ProcessLookupError:
@@ -745,3 +752,8 @@ class Jobs:
 def huntarr_argv(*args: str) -> list[str]:
     """argv for running huntarr's own CLI as a local job."""
     return [sys.executable, "-m", "huntarr.cli", *args]
+
+
+def huntarr_args(argv: list[str]) -> list[str]:
+    """The CLI arguments in an argv ``huntarr_argv`` built."""
+    return argv[3:]
