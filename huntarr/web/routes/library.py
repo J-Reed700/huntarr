@@ -20,6 +20,7 @@ from huntarr.web.router import get, post
 
 log = common.log
 
+
 def _is_operator(ctx: Ctx) -> bool:
     return bool(ctx.user and ctx.user.can("operator"))
 
@@ -282,7 +283,7 @@ def want(ctx: Ctx, ask_for_pass: common.PassAsker):
 
 @post("/api/library/beet")
 def beet_action(ctx: Ctx):
-    return ctx.json(*beet_actions.start_action(
+    res = beet_actions.start_action(
         ctx.cfg,
         common.jobs(ctx.cfg),
         ctx.b("action"),
@@ -292,7 +293,8 @@ def beet_action(ctx: Ctx):
         force=ctx.bb("force"),
         allow_all=ctx.bb("allow_all"),
         confirm_count=ctx.bi("confirm_count", -1),
-    ))
+    )
+    return ctx.json(200 if res["ok"] else 409, res)
 
 
 def _item_ids(ctx: Ctx) -> list[int] | None:
@@ -306,7 +308,7 @@ def _item_ids(ctx: Ctx) -> list[int] | None:
 @post("/api/library/modify")
 def modify(ctx: Ctx):
     """Guarded `beet modify`: enforces blast-radius count + confirm_count on apply."""
-    return ctx.json(*beet_actions.start_modify(
+    res = beet_actions.start_modify(
         ctx.cfg,
         common.jobs(ctx.cfg),
         album_id=ctx.bi("album_id"),
@@ -319,7 +321,8 @@ def modify(ctx: Ctx):
         apply=ctx.bb("apply"),
         allow_all=ctx.bb("allow_all"),
         confirm_count=ctx.bi("confirm_count", -1),
-    ))
+    )
+    return ctx.json(200 if res["ok"] else 409, res)
 
 
 # ---- removal (journaled, undoable) --------------------------------------------

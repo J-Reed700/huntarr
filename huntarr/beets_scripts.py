@@ -6,13 +6,13 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any
 
 from huntarr import beetcmd, config as huntarr_config
 from huntarr.beets_watcher import resolve_source_dir
 from huntarr.config import HuntarrConfig
 from huntarr.dockerctl import DockerClient, DockerError
 from huntarr.jobs import Jobs
+from huntarr.refusal import Refusal, Refused
 
 
 def _cfg_from_jobs(jobs: Jobs, cfg: HuntarrConfig | None = None) -> HuntarrConfig:
@@ -331,38 +331,36 @@ def guard_mutation(
     *,
     allow_all: bool = False,
     confirm_count: int = -1,
-) -> tuple[int, dict[str, Any]] | None:
-    """Enforce blast-radius cap and confirm_count for mutating beet commands."""
+) -> None:
+    """Enforce blast-radius cap and confirm_count for mutating beet commands:
+    raise ``Refused`` for one that may not run as asked."""
     cmd, qtoks, album = beetcmd.query_of(argv)
     if cmd is None:
-        return 400, {"error": "unknown command"}
+        raise Refused(Refusal.INVALID, "unknown command")
     if cmd.cls != "mutate" or cmd.query == "none":
-        return None
+        return
     try:
         count, sample, rc = count_matches(cfg, docker, qtoks, album)
     except DockerError as exc:
-        return 502, {"error": f"beet preview count failed: {exc}"}
+        raise Refused(Refusal.UPSTREAM_FAILED, f"beet preview count failed: {exc}") from exc
     if rc not in (0, None):
-        return 502, {"error": f"beet preview count failed (exit {rc})"}
+        raise Refused(Refusal.UPSTREAM_FAILED, f"beet preview count failed (exit {rc})")
     if count == 0:
-        return 400, {"error": "query matches nothing — refusing to run"}
+        raise Refused(Refusal.INVALID, "query matches nothing — refusing to run")
     if count > beetcmd.HARD_MAX and not allow_all:
-        return (
-            400,
-            {"error": f"query matches {count} rows (> {beetcmd.HARD_MAX}); use a narrower query"},
+        raise Refused(
+            Refusal.INVALID,
+            f"query matches {count} rows (> {beetcmd.HARD_MAX}); use a narrower query",
         )
     if beetcmd.needs_confirm(cmd, qtoks, count, argv) and confirm_count != count:
-        return (
-            409,
-            {
-                "error": "confirm_count required",
-                "needs_confirm": True,
-                "count": count,
-                "album": album,
-                "sample": sample[:20],
-            },
+        raise Refused(
+            Refusal.CONFLICT,
+            "confirm_count required",
+            needs_confirm=True,
+            count=count,
+            album=album,
+            sample=sample[:20],
         )
-    return None
 
 
 def load_schedule(cfg: HuntarrConfig) -> list[dict]:
