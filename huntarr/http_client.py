@@ -26,6 +26,12 @@ _URL_IN_TEXT_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9+.-]*://[^\s'\"<>]+")
 _SCHEME_RE = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*)://")
 _HOST_LABEL_RE = re.compile(r"[a-z0-9_](?:[a-z0-9_-]*[a-z0-9_])?")  # hostname: lowercased
 _URLLIB3_TARGET_RE = re.compile(r"(\burl: )\S+")
+# Failures whose text is about the proxy rather than the target: a proxy URL
+# urllib3 cannot parse (InvalidURL, which a target URL that fails to parse
+# raises too) and a proxy it cannot use (ProxyError, which wraps urllib3's).
+# A password holding an unencoded "/" cuts a proxy URL short, so the host and
+# port named there are the user name and the password.
+_PROXY_FAILURES = (requests.exceptions.InvalidURL, requests.exceptions.ProxyError)
 
 
 def redact_url(url: str) -> str:
@@ -322,12 +328,12 @@ class HttpSession:
                 # requests echoes a scheme-less URL (MissingSchema), whitespace
                 # trimmed, out of the URL pattern's reach, and an invalid header's
                 # value (an API key?); urllib3 names the host and port it split
-                # from a URL, which for a withheld authority may be userinfo.
-                # The raw exception is not chained.
+                # from the target URL or a proxy's, which for a malformed one
+                # may be userinfo. The raw exception is not chained.
                 echoed = url.strip()
                 if isinstance(exc, requests.exceptions.InvalidHeader):
                     detail = "invalid header value"
-                elif shown.endswith("://…"):
+                elif shown.endswith("://…") or isinstance(exc, _PROXY_FAILURES):
                     detail = type(exc).__name__
                 elif echoed:
                     detail = str(exc).replace(echoed, redact_url(echoed))
