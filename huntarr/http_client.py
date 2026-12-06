@@ -23,8 +23,9 @@ from urllib3.exceptions import LocationValueError
 
 from huntarr import __version__
 
-# Absolute URLs inside free text, and urllib3's "... with url: /path?query".
-_URL_IN_TEXT_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9+.-]*://[^\s'\"<>]+")
+# Absolute URLs inside free text, ending before a colon that follows them (as
+# in "GET <url>: detail"), and urllib3's "... with url: /path?query".
+_URL_IN_TEXT_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9+.-]*://[^\s'\"<>]*[^\s'\"<>:]")
 _SCHEME_RE = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*)://")
 _HOST_LABEL_RE = re.compile(r"[a-z0-9_](?:[a-z0-9_-]*[a-z0-9_])?")  # hostname: lowercased
 _URLLIB3_TARGET_RE = re.compile(r"(\burl: )\S+")
