@@ -9,7 +9,9 @@ from pathlib import Path
 from unittest import mock
 
 from huntarr import beetcmd
+from huntarr.audit import RefusalTally
 from huntarr.auth import Principal
+from huntarr.throttle import Throttle
 from huntarr.web.context import Ctx
 from huntarr.web.routes import beets as beets_routes
 from huntarr.web.routes import library as library_routes
@@ -63,7 +65,7 @@ class ModifyRoutesRejectProtectedFieldsTests(unittest.TestCase):
 
     def _ctx(self, path: str, body: dict) -> Ctx:
         user = Principal(id=1, username="op", display="op", role="admin")
-        return Ctx(handler=None, cfg=self.cfg, method="POST", path=path, query={}, body=body, user=user)
+        return Ctx(handler=None, cfg=self.cfg, method="POST", path=path, query={}, body=body, user=user, throttle=Throttle(), refusals=RefusalTally())
 
     def test_library_modify_route_returns_400(self) -> None:
         for field in ("path", "id", "album_id", "artpath", "lyricspath"):

@@ -14,8 +14,10 @@ from pathlib import Path
 from unittest import mock
 
 from huntarr import config, db, domain, spsync
+from huntarr.audit import RefusalTally
 from huntarr.db import reset_schema_cache
 from huntarr.state import HuntarrState
+from huntarr.throttle import Throttle
 from huntarr.web import common
 from huntarr.web.context import Ctx
 from huntarr.web.routes import artists as artists_routes
@@ -129,7 +131,7 @@ class LegacySourceBackfillTest(unittest.TestCase):
         self._tmp.cleanup()
 
     def _post(self, handler, body: dict, cfg: config.HuntarrConfig | None = None) -> dict:
-        return json.loads(handler(Ctx(mock.Mock(), cfg or self.cfg, "POST", "/", {}, body)).body)
+        return json.loads(handler(Ctx(mock.Mock(), cfg or self.cfg, "POST", "/", {}, body, throttle=Throttle(), refusals=RefusalTally())).body)
 
     def _toggle_hunt(self, pid: str, value: bool) -> None:
         self._post(spotify_routes.playlist_toggle, {"id": pid, "field": "hunt", "value": value})
@@ -226,7 +228,7 @@ class LegacySourceBackfillTest(unittest.TestCase):
         self.assertFalse(self._hunted("gapfill:beets:3"), "R1-E4: a reseed of the paused program hunts")
         self.assertTrue(self._hunted("gapfill:beets:4"), "R1-E4: a library request the old code hunted stopped")
         self.assertTrue(self._hunted("gapfill:beets:5"), "R1-E4: a Retry the old code hunted stopped")
-        resp = automation_routes.automation(Ctx(mock.Mock(), self.cfg, "GET", "/", {}, {}))
+        resp = automation_routes.automation(Ctx(mock.Mock(), self.cfg, "GET", "/", {}, {}, throttle=Throttle(), refusals=RefusalTally()))
         self.assertIs(json.loads(resp.body)["programs"].get("gapfill_paused"), True, "R1-E4: pause not migrated")
         self._post(automation_routes.program, {"program": "gapfill", "action": "resume"})
         self.assertTrue(self._hunted("gapfill:beets:2"), "R1-E4: resume did not hunt the paused want")
@@ -410,7 +412,7 @@ class LegacySourceBackfillTest(unittest.TestCase):
         self.assertEqual(len(set(keys.values())), 2)
         dup = self._titled(st, "Rock & Roll")
         cfg = dataclasses.replace(self.cfg, state_db=self.state_dir / "shared.db")
-        listed = json.loads(wants_routes.wants(Ctx(mock.Mock(), cfg, "GET", "/", {}, {})).body)["wants"]
+        listed = json.loads(wants_routes.wants(Ctx(mock.Mock(), cfg, "GET", "/", {}, {}, throttle=Throttle(), refusals=RefusalTally())).body)["wants"]
         self.assertIn(dup, [w["id"] for w in listed], "R4-1: the duplicate is not listed")
         self.assertEqual(self._post(wants_routes.drop, {"id": dup}, cfg), {"dropped": 1})
         self.assertEqual(self._ask(st, "Band R", "Rock & Roll"), (False, "Rock and Roll"))

@@ -8,6 +8,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from huntarr import mb
+from huntarr.audit import RefusalTally
+from huntarr.throttle import Throttle
 from huntarr.web import common
 from huntarr.web.context import Ctx
 from huntarr.web.routes import discover
@@ -46,7 +48,7 @@ class DiscoverSearchPagingTest(unittest.TestCase):
 
     def _search(self, kind: str, offset: int = 0) -> dict:
         query = {"kind": [kind], "q": ["air"], "offset": [str(offset)]}
-        resp = discover.search(Ctx(None, None, "GET", "/api/search", query, {}))
+        resp = discover.search(Ctx(None, None, "GET", "/api/search", query, {}, throttle=Throttle(), refusals=RefusalTally()))
         self.assertEqual(resp.code, 200, resp.body)
         return json.loads(resp.body)
 

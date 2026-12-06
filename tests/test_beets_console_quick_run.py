@@ -7,7 +7,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from huntarr.audit import RefusalTally
 from huntarr.auth import Principal
+from huntarr.throttle import Throttle
 from huntarr.web.context import Ctx
 from huntarr.web.routes import beets as beets_routes
 from tests.library_fixture import BeetsLibrary
@@ -30,7 +32,7 @@ class ConsoleQuickRunTests(unittest.TestCase):
         docker.exec_run.return_value = {"exit_code": 0, "output": "Band - Rec - One\n"}
         user = Principal(id=1, username="op", display="op", role="admin")
         ctx = Ctx(handler=None, cfg=self.cfg, method="POST", path="/api/beets/run", query={},
-                  body={"command": "list", "query": "artist:Band", "quick": True}, user=user)
+                  body={"command": "list", "query": "artist:Band", "quick": True}, user=user, throttle=Throttle(), refusals=RefusalTally())
 
         with mock.patch.object(beets_routes, "DockerClient", return_value=docker):
             try:

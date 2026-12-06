@@ -11,9 +11,11 @@ from pathlib import Path
 from unittest import mock
 
 from huntarr import spsync
+from huntarr.audit import RefusalTally
 from huntarr.config import HuntarrConfig
 from huntarr.spotify import SpAlbum
 from huntarr.state import HuntarrState
+from huntarr.throttle import Throttle
 from huntarr.web.context import Ctx
 from huntarr.web.routes import core as core_routes
 from huntarr.web.routes import wants as wants_routes
@@ -56,7 +58,7 @@ class SpotifyOAuthOnlyContractTests(unittest.TestCase):
         self._token(sp_dc="cookie")
         with HuntarrState(self.cfg.state_db) as st:
             overview = spsync.overview(st, self.cfg)
-        resp = core_routes.settings(Ctx(None, self.cfg, "GET", "/api/settings", {}, {}))
+        resp = core_routes.settings(Ctx(None, self.cfg, "GET", "/api/settings", {}, {}, throttle=Throttle(), refusals=RefusalTally()))
         settings = json.loads(resp.body)
         for name, answer in (("overview", overview), ("settings.spotify", settings["spotify"])):
             with self.subTest(answer=name):
@@ -86,7 +88,7 @@ class SpotifyOAuthOnlyContractTests(unittest.TestCase):
              mock.patch.object(wants_routes.mb, "search", return_value=[]), \
              mock.patch.object(wants_routes.common, "already_have", return_value=None), \
              mock.patch.object(wants_routes.common, "request_pass"):
-            resp = wants_routes.resolve_url(Ctx(None, self.cfg, "POST", "/api/resolve_url", {}, body))
+            resp = wants_routes.resolve_url(Ctx(None, self.cfg, "POST", "/api/resolve_url", {}, body, throttle=Throttle(), refusals=RefusalTally()))
         self.assertEqual(resp.code, 200, resp.body)
         client.album.assert_called_once_with("alb1")
 

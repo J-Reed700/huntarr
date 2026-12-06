@@ -11,8 +11,10 @@ from pathlib import Path
 from unittest import mock
 
 from huntarr import config, domain, reconcile
+from huntarr.audit import RefusalTally
 from huntarr.db import reset_schema_cache
 from huntarr.state import HuntarrState
+from huntarr.throttle import Throttle
 from huntarr.web.context import Ctx
 from huntarr.web.routes import core as core_routes
 from huntarr.web.routes import spotify as spotify_routes
@@ -87,7 +89,7 @@ class OpenWantsDefinitionTest(unittest.TestCase):
                 ("pl-1", f"t-{status}", pos),
             )
         self.st._conn.commit()
-        ctx = Ctx(mock.Mock(), self._cfg(), "GET", "/api/spotify/playlist_tracks", {"id": ["pl-1"]}, {})
+        ctx = Ctx(mock.Mock(), self._cfg(), "GET", "/api/spotify/playlist_tracks", {"id": ["pl-1"]}, {}, throttle=Throttle(), refusals=RefusalTally())
         with mock.patch("huntarr.library.get_cached_library", return_value=None):
             summary = json.loads(spotify_routes.playlist_tracks(ctx).body)["summary"]
         open_count = len(domain.OPEN_STATUSES)
@@ -103,7 +105,7 @@ class OpenWantsDefinitionTest(unittest.TestCase):
 
     def test_status_api_publishes_the_open_statuses(self) -> None:
         """WANT-OPEN (R1-E9): the frontend reads what open means from /api/status."""
-        ctx = Ctx(mock.Mock(), self._cfg(), "GET", "/api/status", {}, {})
+        ctx = Ctx(mock.Mock(), self._cfg(), "GET", "/api/status", {}, {}, throttle=Throttle(), refusals=RefusalTally())
         ctx.user = None
         body = json.loads(core_routes.status(ctx).body)
         self.assertEqual(body.get("open_statuses"), list(domain.OPEN_STATUSES), "R1-E9: /api/status lacks open_statuses")

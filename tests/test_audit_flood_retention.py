@@ -89,6 +89,14 @@ class RefusalTallyTests(_WithUsers):
         failures = self._rows("action='auth.login' AND ok=0")
         self.assertEqual(len(failures), throttle.LOCKOUT_AFTER, "A-04: sign-in failures must stay rows")
 
+    def test_refusals_in_an_open_window_open_no_store(self) -> None:
+        """A refusal is counted in memory; the store is opened only to write a
+        window that has run its course, so a flood costs no database work."""
+        evil = "http://evil.example"
+        with mock.patch.object(audit, "open_huntarr_db", wraps=audit.open_huntarr_db) as store:
+            self.assertEqual({self._login(evil, "x") for _ in range(10)}, {403})
+        self.assertEqual(store.call_count, 0, "each refusal opened the state DB")
+
     def test_server_shutdown_writes_the_window_still_open(self) -> None:
         """A-04: refusals counted in a window still open when the server stops
         get their summary row then, not lost with the process."""

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from huntarr import auth as authmod
-from huntarr.audit import summarize_body
+from huntarr.audit import note_refusal, summarize_body
 from huntarr.passwords import AuthError
 from huntarr.web import common, cookies
 from huntarr.web.router import get, post
@@ -105,7 +105,7 @@ def login(ctx: Ctx):
             if exc.code == 401:  # a password checked under the throttle: a row each
                 trail.record(None, "auth.login", username[:64], str(exc), ctx.ip, ok=False)
             else:  # malformed, throttled or busy, free to repeat: counted
-                trail.note_refusal(f"auth.login {exc.code}")
+                note_refusal(ctx.cfg.state_db, ctx.refusals, f"auth.login {exc.code}")
             return _fail(ctx, exc)
         trail.record(
             p,

@@ -12,9 +12,11 @@ from pathlib import Path
 from unittest import mock
 
 from huntarr import config, hunting, reconcile
+from huntarr.audit import RefusalTally
 from huntarr.db import reset_schema_cache
 from huntarr.slskd_client import SlskdClient, SlskdError
 from huntarr.state import HuntarrState
+from huntarr.throttle import Throttle
 from huntarr.web.context import Ctx
 from huntarr.web.routes import wants as wants_routes
 
@@ -202,7 +204,7 @@ class WantStatusCasTest(unittest.TestCase):
             "files": [{"filename": "Ui/Dir/01.flac", "size": 1}],
         }
         with mock.patch("huntarr.slskd_client.SlskdClient", client):
-            wants_routes.grab(Ctx(mock.Mock(), self.cfg, "POST", "/api/grab", {}, body))
+            wants_routes.grab(Ctx(mock.Mock(), self.cfg, "POST", "/api/grab", {}, body, throttle=Throttle(), refusals=RefusalTally()))
         w = self.st.get_want(self.wid)
         self.assertEqual(w.attempts, 1, "DATA-8: one want grabbed twice")
         self.assertEqual(len(self.st.attempt_history(self.wid)), 1, "DATA-8: two grabs recorded")

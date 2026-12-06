@@ -22,9 +22,11 @@ from pathlib import Path
 from unittest import mock
 
 from huntarr import config, spsync
+from huntarr.audit import RefusalTally
 from huntarr.config import HuntarrConfig, clear_config_cache
 from huntarr.spotify import SpotifyClient
 from huntarr.state import HuntarrState
+from huntarr.throttle import Throttle
 from huntarr.web.context import Ctx
 from huntarr.web.routes import core as core_routes
 from huntarr.web.routes import spotify as spotify_routes
@@ -53,7 +55,7 @@ class _SpotifyRouteCase(unittest.TestCase):
 
     @staticmethod
     def _call(handler, cfg: HuntarrConfig, method: str, path: str, body: dict | None = None) -> tuple[int, dict]:
-        resp = handler(Ctx(None, cfg, method, path, {}, body or {}))
+        resp = handler(Ctx(None, cfg, method, path, {}, body or {}, throttle=Throttle(), refusals=RefusalTally()))
         return resp.code, json.loads(resp.body)
 
     def _post(self, handler, path: str, body: dict | None = None, **env: str) -> tuple[int, dict]:

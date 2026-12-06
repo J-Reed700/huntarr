@@ -13,9 +13,11 @@ from pathlib import Path
 from unittest import mock
 
 from huntarr import config, hunting, reconcile, seeding, spsync, ytmusic
+from huntarr.audit import RefusalTally
 from huntarr.db import reset_schema_cache
 from huntarr.slskd_client import SlskdClient
 from huntarr.state import HuntarrState
+from huntarr.throttle import Throttle
 from huntarr.web import common
 from huntarr.web.context import Ctx
 from huntarr.web.routes import artists as artists_routes
@@ -56,7 +58,7 @@ class DerivedSourceActivityTest(unittest.TestCase):
         self._tmp.cleanup()
 
     def _post(self, handler, body: dict) -> dict:
-        resp = handler(Ctx(mock.Mock(), self.cfg, "POST", "/", {}, body))
+        resp = handler(Ctx(mock.Mock(), self.cfg, "POST", "/", {}, body, throttle=Throttle(), refusals=RefusalTally()))
         return json.loads(resp.body)
 
     def _playlist(self, pid: str, name: str, album_ids: list[str]) -> None:
@@ -201,7 +203,7 @@ class DerivedSourceActivityTest(unittest.TestCase):
         self._playlist("pl-road", "Road Trip", ["alb-x"])
         self._playlist("pl-gym", "Gym", ["alb-y"])
         self._toggle_hunt("pl-road", False)
-        resp = wants_routes.wants(Ctx(mock.Mock(), self.cfg, "GET", "/api/wants", {}, {}))
+        resp = wants_routes.wants(Ctx(mock.Mock(), self.cfg, "GET", "/api/wants", {}, {}, throttle=Throttle(), refusals=RefusalTally()))
         rows = {r["spotify_album_id"]: r for r in json.loads(resp.body)["wants"]}
         self.assertIs(rows["alb-x"].get("active"), False, "R1-E4: wants rows lack active=false")
         self.assertIs(rows["alb-y"].get("active"), True, "R1-E4: wants rows lack active=true")

@@ -16,8 +16,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 from huntarr import pipeline
+from huntarr.audit import RefusalTally
 from huntarr.auth import Principal
 from huntarr.state import HuntarrState
+from huntarr.throttle import Throttle
 from huntarr.web.context import Ctx
 from huntarr.web.routes import core as core_routes
 from tests.test_pipeline import _make_cfg
@@ -35,7 +37,7 @@ class CrashTextTest(unittest.TestCase):
 
     def _ctx(self, role: str) -> Ctx:
         user = Principal(id=1, username="u", display="u", role=role)
-        return Ctx(handler=None, cfg=self.cfg, method="GET", path="/", query={}, body={}, user=user)
+        return Ctx(handler=None, cfg=self.cfg, method="GET", path="/", query={}, body={}, user=user, throttle=Throttle(), refusals=RefusalTally())
 
     def test_the_recorded_crash_is_redacted(self) -> None:
         heartbeat = (self.cfg.state_dir / "heartbeat.json").read_text(encoding="utf-8")

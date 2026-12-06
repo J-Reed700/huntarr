@@ -67,9 +67,9 @@ class RefusalTally:
 
     A row each would let a flood push the real trail out of the audit table,
     so they are counted here and written as one summary row per user per
-    window (``AuditLog.note_refusal``), and what is left at shutdown the same
+    window (``note_refusal``), and what is left at shutdown the same
     way (``write_refusal_tally``). The UI server owns one and hands it to
-    every AuditLog it opens.
+    ``note_refusal`` and every AuditLog it opens.
     """
 
     def __init__(self) -> None:
@@ -140,13 +140,6 @@ class AuditLog:
         self._flush_refusals(time.monotonic())
         username, role = (user.username, user.role) if user else ("anonymous", "")
         self._append(int(time.time()), username, role, action, target, detail, ip, ok)
-
-    def note_refusal(self, reason: str, user: Actor | None = None) -> None:
-        """Count a refusal that gets no row of its own (see ``RefusalTally``),
-        under *user* if signed in."""
-        now = time.monotonic()
-        self._flush_refusals(now)
-        self._refusals.add(reason, now, user)
 
     def write_refusals(self, since: int, rows: list[tuple[str, str, str]]) -> None:
         """A refusal window's ``audit.refusals`` rows, one per user and one by
@@ -272,14 +265,38 @@ def write_refusal_tally(db_path: Path, refusals: RefusalTally) -> None:
     one is waited on for _SHUTDOWN_WAIT_S only, so the stop is not killed
     mid-write; a failure is logged with the counts."""
     pending = refusals.take_closed(math.inf)  # by then every window has closed
-    if pending is None:
-        return
+    if pending is not None:
+        _write_window(db_path, refusals, pending, timeout=_SHUTDOWN_WAIT_S)
+
+
+def note_refusal(
+    db_path: Path, refusals: RefusalTally, reason: str, user: Actor | None = None
+) -> None:
+    """Count a refusal that gets no row of its own (see ``RefusalTally``), under
+    *user* if signed in. It is counted in memory: the store is opened only to
+    write a window that has run its course, so a flood costs no database work."""
+    now = time.monotonic()
+    closed = refusals.take_closed(now)
+    refusals.add(reason, now, user)
+    if closed is not None:
+        _write_window(db_path, refusals, closed)
+
+
+def _write_window(
+    db_path: Path,
+    refusals: RefusalTally,
+    window: tuple[int, list[tuple[str, str, str]]],
+    *,
+    timeout: float = 15.0,
+) -> None:
+    """Write a closed refusal window's summary rows; a store that will not open
+    is logged with the counts, never raised, like any audit row."""
     try:
-        with open_audit_log(db_path, refusals, timeout=_SHUTDOWN_WAIT_S) as trail:
-            trail.write_refusals(*pending)
+        with open_audit_log(db_path, refusals, timeout=timeout) as trail:
+            trail.write_refusals(*window)
     except (sqlite3.Error, OSError):
         log.exception(
-            "refusal summary not written: %s", "; ".join(f"{u} {s}" for u, _r, s in pending[1])
+            "refusal summary not written: %s", "; ".join(f"{u} {s}" for u, _r, s in window[1])
         )
 
 
@@ -346,6 +363,7 @@ __all__ = [
     "Actor",
     "AuditLog",
     "RefusalTally",
+    "note_refusal",
     "open_audit_log",
     "summarize_body",
     "target_of",

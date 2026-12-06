@@ -10,9 +10,11 @@ from pathlib import Path
 from unittest import mock
 
 from huntarr import config, domain, hunting, mb, pipeline, reconcile, spsync
+from huntarr.audit import RefusalTally
 from huntarr.db import reset_schema_cache
 from huntarr.slskd_client import SlskdClient
 from huntarr.state import HuntarrState
+from huntarr.throttle import Throttle
 from huntarr.web import common
 from huntarr.web.context import Ctx
 from huntarr.web.routes import spotify as spotify_routes
@@ -75,7 +77,7 @@ class WantSourcesTest(unittest.TestCase):
 
     def _toggle_hunt(self, pid: str, value: bool) -> None:
         body = {"id": pid, "field": "hunt", "value": value}
-        spotify_routes.playlist_toggle(Ctx(mock.Mock(), self.cfg, "POST", "/api/playlist_toggle", {}, body))
+        spotify_routes.playlist_toggle(Ctx(mock.Mock(), self.cfg, "POST", "/api/playlist_toggle", {}, body, throttle=Throttle(), refusals=RefusalTally()))
 
     def _status(self, key: str) -> str:
         return self.st.want_by_key(key).status
@@ -146,7 +148,7 @@ class WantSourcesTest(unittest.TestCase):
         self._playlist("pl-b", "Mix", ["alb-2"], hunt=True)
         body = {"id": "pl-a"}
         spotify_routes.playlist_forget(
-            Ctx(mock.Mock(), self.cfg, "POST", "/api/spotify/playlist_forget", {}, body)
+            Ctx(mock.Mock(), self.cfg, "POST", "/api/spotify/playlist_forget", {}, body, throttle=Throttle(), refusals=RefusalTally())
         )
         self.assertFalse(self._hunted("alb-1"))
         self.assertTrue(self._hunted("alb-2"), "ACQ-3: forget parked an album 'pl-b' still wants")
@@ -163,7 +165,7 @@ class WantSourcesTest(unittest.TestCase):
         """ACQ-3: hunt ON returns what hunt OFF parked, not an album the user dropped."""
         self._playlist("pl-road", "Road Trip", ["alb-x", "alb-y"], hunt=True)
         drop = {"id": self.st.want_id_by_key("alb-y")}
-        wants_routes.drop(Ctx(mock.Mock(), self.cfg, "POST", "/api/drop", {}, drop))
+        wants_routes.drop(Ctx(mock.Mock(), self.cfg, "POST", "/api/drop", {}, drop, throttle=Throttle(), refusals=RefusalTally()))
         self._toggle_hunt("pl-road", False)
         self._toggle_hunt("pl-road", True)
         self.assertTrue(self._hunted("alb-x"))
@@ -174,7 +176,7 @@ class WantSourcesTest(unittest.TestCase):
         when an active source (saved albums) asks for it; a dropped one stays dropped."""
         self._playlist("pl-road", "Road Trip", ["alb-x", "alb-y"], hunt=True)
         drop = {"id": self.st.want_id_by_key("alb-y")}
-        wants_routes.drop(Ctx(mock.Mock(), self.cfg, "POST", "/api/drop", {}, drop))
+        wants_routes.drop(Ctx(mock.Mock(), self.cfg, "POST", "/api/drop", {}, drop, throttle=Throttle(), refusals=RefusalTally()))
         self._toggle_hunt("pl-road", False)
         self.st.upsert_want("alb-x", "Artist alb-x", "Album alb-x", 2024, 10, "saved_albums", cfg=self.cfg)
         self.st.upsert_want("alb-y", "Artist alb-y", "Album alb-y", 2024, 10, "saved_albums", cfg=self.cfg)
