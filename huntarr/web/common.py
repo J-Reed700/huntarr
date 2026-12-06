@@ -150,7 +150,11 @@ def request_pass(cfg: HuntarrConfig) -> bool:
 
 
 class PassRequest(enum.StrEnum):
-    """What a route did about a pass: its responses' ``pass_request``."""
+    """What a route did about a pass: its responses' ``pass_request``.
+
+    The field is absent from a response the route did not make: one the
+    server sends when the route never ran (an auth or CSRF rejection, a bad
+    body), or its 500 when the route crashed."""
 
     QUEUED = "queued"          # it asked for one, and the request is recorded
     FAILED = "failed"          # it asked for one, and the request could not be recorded
@@ -178,16 +182,32 @@ class PassAsker:
 
 def reports_pass_request(route: Callable[[Ctx, PassAsker], Response]) -> Callable[[Ctx], Response]:
     """Decorate a route that may ask for a pass. The route is handed a
-    ``PassAsker``, and every JSON response it returns, errors and early
-    returns included, gets a ``pass_request`` field with the asker's outcome.
-    The field is added to the response the route built, so no return in the
-    route can leave it out."""
+    ``PassAsker``, and every response it returns, errors and early returns
+    included, gets a ``pass_request`` field with the asker's outcome. The
+    field is added to the response the route built, so no return in the
+    route can leave it out; each must be a JSON object, or it is refused."""
 
     @functools.wraps(route)
     def handler(ctx: Ctx) -> Response:
         ask_for_pass = PassAsker(ctx.cfg)
         resp = route(ctx, ask_for_pass)
-        payload = {**json.loads(resp.body), "pass_request": ask_for_pass.outcome}
+        payload = _json_object(resp)
+        if payload is None:
+            raise TypeError(
+                f"{route.__qualname__}: reports_pass_request needs a JSON object response")
+        payload["pass_request"] = ask_for_pass.outcome
         return Ctx.json(resp.code, payload, resp.headers)
 
     return handler
+
+
+def _json_object(resp: object) -> dict[str, Any] | None:
+    """The body of a whole (not streamed) JSON response, if it is an object."""
+    if (not isinstance(resp, Response) or resp.stream is not None
+            or resp.ctype.partition(";")[0].strip() != "application/json"):
+        return None
+    try:
+        payload = json.loads(resp.body)
+    except ValueError:
+        return None
+    return payload if isinstance(payload, dict) else None
