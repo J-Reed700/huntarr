@@ -116,20 +116,27 @@ class RemovalResultContractTests(unittest.TestCase):
     def test_a_run_whose_manifest_is_not_shaped_as_written_lists_as_broken(self) -> None:
         """R4-n2: a manifest whose targets, plan or result was not an object
         crashed the removals listing, and the job finalizer that searches it.
-        Every helper wrote targets and plan whole before any change, and a
-        result, if any, as an object; a run whose manifest is otherwise is
-        listed as broken, and the rest of the listing stands."""
+        Every helper wrote targets and plan whole before any change, artists
+        and ids as lists and bytes as a number, and a result, if any, as an
+        object; a run whose manifest is otherwise is listed as broken, and
+        the rest of the listing stands: a null artists in targets crashed the
+        finalizer once from_record read records whole."""
         album_id = self.lib.add_album("B", "Blb")
         self.lib.add_item(album_id, "B", "Blb", "01")
         _, legacy = self.lib.run("--artist=A", "--apply")
         _, kept = self.lib.run("--artist=B", "--apply", "--job-id", "library_2")
         path, kept_id = Path(legacy["manifest"]), Path(kept["run_dir"]).name
         written = json.loads(path.read_text())
-        not_whole = {"targets": (None, {}, {"artists": ["A"], "album_ids": []}),
-                     "plan": (None, {}, {"artists": ["A"]})}
+        not_as_written = {
+            "targets": (None, {}, {"artists": ["A"], "album_ids": []},
+                        {"artists": None, "album_ids": [], "item_ids": []},
+                        {"artists": ["A"], "album_ids": [], "item_ids": 5}),
+            "plan": (None, {}, {"artists": ["A"]}, {"artists": None, "bytes": 5}, {"artists": ["A"], "bytes": "x"},
+                     {"artists": ["A"], "bytes": None}),
+        }
 
         for key in ("targets", "plan", "result"):
-            for value in ([], ["x"], "x", 5, *not_whole.get(key, ())):
+            for value in ([], ["x"], "x", 5, *not_as_written.get(key, ())):
                 with self.subTest(key=key, value=value):
                     path.write_text(json.dumps({**written, key: value}))
 

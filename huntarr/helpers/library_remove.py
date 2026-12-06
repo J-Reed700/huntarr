@@ -172,12 +172,18 @@ class Request(NamedTuple):
         """The request *record* holds, whole: as every writer of one wrote it."""
         return cls._make(record[f] for f in cls._fields)
 
+    @classmethod
+    def is_record(cls, record: object) -> bool:
+        """Whether *record* is a request's record as every writer wrote one:
+        an object holding each part as a list."""
+        return isinstance(record, dict) and all(isinstance(record.get(f), list) for f in cls._fields)
+
 
 class RunPlan(NamedTuple):
     """What a run expected as it started: whose music it removes, and the
     bytes of its files. A run's manifest keeps its record under Manifest.PLAN."""
     artists: list[str]
-    bytes: int | None
+    bytes: int
 
     def to_record(self) -> dict:
         return self._asdict()
@@ -186,6 +192,13 @@ class RunPlan(NamedTuple):
     def from_record(cls, record: dict) -> RunPlan:
         """The plan *record* holds, whole: as every writer of one wrote it."""
         return cls._make(record[f] for f in cls._fields)
+
+    @classmethod
+    def is_record(cls, record: object) -> bool:
+        """Whether *record* is a plan's record as every writer wrote one: an
+        object holding its artists as a list and its bytes as a number."""
+        return (isinstance(record, dict) and isinstance(record.get("artists"), list)
+                and isinstance(record.get("bytes"), int))
 
 
 def _chunks(values: list) -> Iterator[tuple[list, str]]:
@@ -406,13 +419,12 @@ def load_run(manifest_path: Path) -> dict | None:
 
 def _well_formed(manifest: object) -> bool:
     """Whether *manifest* is an object holding its run's request and plan as
-    whole records, which every helper wrote before any change, and its
-    result, which a run killed before its end lacks, as an object."""
+    the records every helper wrote before any change, and its result, which
+    a run killed before its end lacks, as an object."""
     if not isinstance(manifest, dict):
         return False
     result = manifest.get(Manifest.RESULT)
-    return (all(isinstance(manifest.get(key), dict) and manifest[key].keys() >= set(kind._fields)
-                for key, kind in ((Manifest.TARGETS, Request), (Manifest.PLAN, RunPlan)))
+    return (Request.is_record(manifest.get(Manifest.TARGETS)) and RunPlan.is_record(manifest.get(Manifest.PLAN))
             and (result is None or isinstance(result, dict)))
 
 
