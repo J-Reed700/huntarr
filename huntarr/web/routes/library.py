@@ -351,6 +351,8 @@ def want(ctx: Ctx, ask_for_pass: common.PassAsker):
         return ctx.json(
             200, {"added": False, "detail": "album is already complete"}
         )
+    if kind == "upgrade" and (a.get("lossless_share") or 0) >= 1:
+        return ctx.json(200, {"added": False, "detail": "album is already lossless"})
     key = f"{kind}:beets:{album_id}"
     album = (key, a["artist"], a["album"], a.get("year") or 0, total)
     with common.state(cfg) as st, st.transaction():
