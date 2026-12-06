@@ -864,6 +864,7 @@ def reset_schema_cache(path: Path | None = None) -> None:
 __all__ = [
     "SchemaUpgradeError",
     "backup_sqlite",
+    "is_busy",
     "open_huntarr_db",
     "open_readonly_db",
     "prune_backups",
