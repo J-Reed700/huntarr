@@ -153,6 +153,28 @@ test("R2-2: Ctrl+K while a drawer's Back is pending opens the palette, and the d
   assert.equal(b.history.index, start);
 });
 
+test("R2-2: a sheet opened while another's Back is pending keeps focus once that Back lands", async () => {
+  await freshView("focus-pending");
+  const btn = opener();
+  b.app.drawer({ title: "Album", body: b.app.h("button", {}, "x") });
+  press("Escape");                               // its Back is pending...
+  b.key(b.document.activeElement, "k", { ctrlKey: true });   // ...when the palette opens
+  await tick(20);
+  sameNode(b.document.activeElement, b.$("#palette input"), "R2-2: the drawer's late teardown took focus from the palette opened after it");
+  press("Escape");
+  await until(() => b.$("#palette").hidden, { what: "the palette to close" });
+  btn.focus();
+  b.app.drawer({ title: "Album", body: b.app.h("button", {}, "x") });
+  press("Escape");
+  const answer = b.app.promptText({ title: "Playlist name", value: "Picks" });
+  const input = b.$("#modal-host .modal input");
+  await tick(20);
+  sameNode(b.document.activeElement, input, "R2-2: the drawer's late teardown took focus from the prompt opened after it");
+  b.key(input, "Enter");
+  await answer;
+  btn.remove();
+});
+
 test("R2-1: a sheet opened once the sheet over a retired one has closed stays open", async () => {
   const { hash, start } = await freshView("retired-next");
   const lower = b.app.drawer({ title: "Lower", body: b.app.h("button", {}, "x") });
