@@ -201,12 +201,15 @@ def reconcile(
         except SlskdError as exc:
             log.debug("orphan cancel failed: %s", exc)
 
+    def claim_age(want: Want) -> float:
+        """Seconds since the want was claimed (0 when it is not)."""
+        return now_ts - want.grabbed_ts if want.grabbed_ts else 0.0
+
     def fail_grab(want: Want, *, fast: bool, q_reason: str | None = None) -> None:
         user = want.grabbed_username
         if (
             user
-            and want.grabbed_ts
-            and now_ts - want.grabbed_ts > unsent_after
+            and claim_age(want) > unsent_after
             and state.record_sent_claim(want.id, user, want.grabbed_dir, want.grabbed_ts)
         ):
             # Sent, past any live sender, with no grab recorded: its process died between
@@ -272,16 +275,17 @@ def reconcile(
         ):
             dl = dl_states.get((want.grabbed_username or "", norm_dir(want.grabbed_dir or "")))
             if _is_fast_fail(dl, want.track_count, cfg.owned_coverage):
-                fail_grab(want, fast=True)
+                # Failed while its sender may still record the grab: wait for that record,
+                # or for the bound past any sender, so the failure is counted once.
+                if claim_age(want) > unsent_after or state.grab_recorded(
+                    want.id, want.grabbed_username, want.grabbed_dir, want.grabbed_ts
+                ):
+                    fail_grab(want, fast=True)
                 return
         if (
             want.status == "grabbed"
-            and want.grabbed_ts
-            and now_ts - want.grabbed_ts > unsent_after
-            and (
-                no_transfer(want)
-                or (dl_states is None and now_ts - want.grabbed_ts > stale_after)
-            )
+            and claim_age(want) > unsent_after
+            and (no_transfer(want) or (dl_states is None and claim_age(want) > stale_after))
             and state.release_unsent_claim(
                 want.id, want.grabbed_username, want.grabbed_dir, want.grabbed_ts
             )
@@ -293,11 +297,7 @@ def reconcile(
             stats["unsent"] += 1
             log.info("released a claim with no grab recorded: %s — %s", want.artist, want.album)
             return
-        if (
-            want.status == "grabbed"
-            and want.grabbed_ts
-            and now_ts - want.grabbed_ts > stale_after
-        ):
+        if want.status == "grabbed" and claim_age(want) > stale_after:
             leaf = domain.dir_leaf(want.grabbed_dir or "")
             q_reason = get_qindex().get(leaf) if leaf else None
             fail_grab(want, fast=False, q_reason=q_reason)

@@ -31,6 +31,8 @@ _API_COLUMNS = f"{ORIGIN_LABEL_SQL} AS source, {ACTIVE_WANT_SQL} AS active"
 # A claim still held by the bound username/dir, and the fields that end one.
 _CLAIMED_BY = "status='grabbed' AND grabbed_username IS ? AND grabbed_dir IS ?"
 _UNCLAIM = "grabbed_ts=NULL, grabbed_username=NULL, grabbed_dir=NULL"
+# The want, still under one claim (bind id, username, dir, claimed_ts).
+_THAT_CLAIM = f"id=? AND {_CLAIMED_BY} AND grabbed_ts=?"
 # A grab recorded under the want's claim (``record_grab`` since it was claimed).
 _GRAB_RECORDED = (
     "EXISTS (SELECT 1 FROM attempts a WHERE a.want_id = wants.id"
@@ -539,11 +541,23 @@ class WantsRepo:
         grab recorded under it. Unlike a failed grab, no peer is charged (DATA-8)."""
         cur = self._db.execute(
             f"UPDATE wants SET status='wanted', updated_ts=?, {_UNCLAIM}"
-            f" WHERE id=? AND {_CLAIMED_BY} AND grabbed_ts=? AND NOT {_GRAB_RECORDED}",
+            f" WHERE {_THAT_CLAIM} AND NOT {_GRAB_RECORDED}",
             (int(time.time()), want_id, username, dir_, claimed_ts),
         )
         self._db.commit()
         return cur.rowcount > 0
+
+    def grab_recorded(
+        self, want_id: int, username: str | None, dir_: str | None, claimed_ts: int | None
+    ) -> bool:
+        """Whether a grab is recorded under the want's claim (``record_grab`` since it)."""
+        return (
+            self._db.execute(
+                f"SELECT 1 FROM wants WHERE {_THAT_CLAIM} AND {_GRAB_RECORDED}",
+                (want_id, username, dir_, claimed_ts),
+            ).fetchone()
+            is not None
+        )
 
     def record_sent_claim(
         self, want_id: int, username: str | None, dir_: str | None, claimed_ts: int
@@ -554,7 +568,7 @@ class WantsRepo:
         with self._db.transaction():
             claim = self._db.execute(
                 "SELECT grabbed_username, grabbed_dir FROM wants"
-                f" WHERE id=? AND {_CLAIMED_BY} AND grabbed_ts=? AND NOT {_GRAB_RECORDED}",
+                f" WHERE {_THAT_CLAIM} AND NOT {_GRAB_RECORDED}",
                 (want_id, username, dir_, claimed_ts),
             ).fetchone()
             if claim:

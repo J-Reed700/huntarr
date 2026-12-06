@@ -207,14 +207,16 @@ class UnsentClaimsTest(unittest.TestCase):
         return row[0] if row else 0
 
     def test_sent_claim_left_unrecorded_fails_like_any_grab(self) -> None:
-        """DATA-8 (R2 NIT): a claim slskd shows was sent, whose process died before it
-        recorded the grab, fails like any failed attempt, fast or at stale: one attempt
-        spent, the peer's grab and failure counted, and its folder not sent again."""
+        """DATA-8 (R2 NIT, R2r-3): a claim slskd shows was sent, whose process died before
+        it recorded the grab, fails like any failed attempt, fast or at stale: one attempt
+        spent, the peer's grab and failure counted, and its folder not sent again. A fast
+        failure seen minutes after the send, while a live sender could still record it,
+        keeps the claim until then."""
         unsent_after = reconcile.unsent_claim_seconds(self.cfg)
         stale_after = max(self.cfg.grab_stale_seconds, unsent_after)
-        for name, transfer, age in (
-            ("fast", {"active": 0, "errored": 2, "succeeded": 0, "total": 2}, unsent_after + 1),
-            ("stale", {"active": 2, "errored": 0, "succeeded": 0, "total": 2}, stale_after + 1),
+        for name, transfer, ages in (
+            ("fast", {"active": 0, "errored": 2, "succeeded": 0, "total": 2}, (300, unsent_after + 1)),
+            ("stale", {"active": 2, "errored": 0, "succeeded": 0, "total": 2}, (stale_after + 1,)),
         ):
             with self.subTest(name):
                 self.st._conn.execute("DELETE FROM attempts")
@@ -224,8 +226,12 @@ class UnsentClaimsTest(unittest.TestCase):
                 self.slskd.enqueue.reset_mock()
                 self.assertTrue(self.st.claim_grab(self.wid, "p1", "U2/War"))
                 self.slskd.download_states.return_value = {("p1", norm_dir("U2/War")): transfer}
-                now = self.st.get_want(self.wid).grabbed_ts + age
-                reconcile.reconcile(self.cfg, self.st, self.lib, self.slskd, now=now)
+                claimed = self.st.get_want(self.wid).grabbed_ts
+                for age in ages:
+                    reconcile.reconcile(self.cfg, self.st, self.lib, self.slskd, now=claimed + age)
+                    if age != ages[-1]:
+                        self.assertEqual(self.st.get_want(self.wid).status, "grabbed",
+                                         "R2r-3: a dead sender's fast failure was handed back uncounted")
                 w = self.st.get_want(self.wid)
                 self.assertEqual((w.status, w.attempts), ("wanted", 1), "R2: the failed send cost no attempt")
                 self.assertEqual(self._peer_grabs(), 1, "R2: the peer's grab went uncounted")
@@ -237,15 +243,19 @@ class UnsentClaimsTest(unittest.TestCase):
                 self.slskd.enqueue.assert_not_called()
 
     def test_young_sent_claim_is_left_to_its_sender(self) -> None:
-        """DATA-8 (R2 NIT): a claim that fails fast while its sender may still record the
-        grab is not counted by reconcile too: the sender's record is the one count."""
+        """DATA-8 (R2 NIT, R2r-3): a claim that fails fast while its sender may still
+        record the grab waits for that record, then fails like any grab, counted once."""
         self.assertTrue(self.st.claim_grab(self.wid, "p1", "U2/War"))
         self.slskd.download_states.return_value = {
             ("p1", norm_dir("U2/War")): {"active": 0, "errored": 2, "succeeded": 0, "total": 2}
         }
         reconcile.reconcile(self.cfg, self.st, self.lib, self.slskd, now=time.time())
+        self.assertEqual(self.st.get_want(self.wid).status, "grabbed", "R2r-3: failed before its sender recorded it")
         self.st.record_grab(self.wid, "p1", "U2/War")
-        self.assertEqual(self.st.get_want(self.wid).attempts, 1, "R2: one send counted twice")
+        reconcile.reconcile(self.cfg, self.st, self.lib, self.slskd, now=time.time())
+        w = self.st.get_want(self.wid)
+        self.assertEqual((w.status, w.attempts), ("wanted", 1), "R2: one send counted twice")
+        self.assertIn(("p1", "U2/War"), self.st.tried_candidates(self.wid))
 
     def test_recorded_grab_is_counted_once(self) -> None:
         """DATA-8 (R2 NIT): reconcile counts only a grab nobody recorded; one recorded
