@@ -51,7 +51,9 @@ class _PrivateFileHandler(logging.FileHandler):
         try:
             os.fchmod(fd, 0o600)
         except OSError as exc:
-            if os.fstat(fd).st_mode & 0o077:
+            # sys.stderr is None in a process started without one; print()
+            # would then write the warning to stdout.
+            if os.fstat(fd).st_mode & 0o077 and sys.stderr is not None:
                 try:
                     print(
                         f"warning: log file {self.baseFilename} stays open to other users: {exc}",
