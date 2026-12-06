@@ -1,6 +1,7 @@
 """Every "open wants" count agrees on what open means."""
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import tempfile
@@ -15,6 +16,7 @@ from huntarr.state import HuntarrState
 from huntarr.web.context import Ctx
 from huntarr.web.routes import core as core_routes
 from huntarr.web.routes import spotify as spotify_routes
+from tests.support.mountinfo import ROOT_ONLY_MOUNTINFO
 
 
 class OpenWantsDefinitionTest(unittest.TestCase):
@@ -94,7 +96,7 @@ class OpenWantsDefinitionTest(unittest.TestCase):
             config.clear_config_cache()
             cfg = config.HuntarrConfig.from_env()
         self.addCleanup(config.clear_config_cache)
-        return cfg
+        return dataclasses.replace(cfg, mountinfo=ROOT_ONLY_MOUNTINFO)
 
     def test_status_api_publishes_the_open_statuses(self) -> None:
         """WANT-OPEN (R1-E9): the frontend reads what open means from /api/status."""
