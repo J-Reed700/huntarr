@@ -400,14 +400,20 @@ class AlbumIdentity:
     year: int
     tracks: int
 
-    @classmethod
-    def of(cls, key: str, artist: str, album: str, year: int, tracks: int | None) -> AlbumIdentity:
+    @staticmethod
+    def stored(key: str, artist: str, album: str) -> tuple[str, str]:
+        """The ``(rgid, names)`` a want stores (``ident_rgid``, ``ident_names``); its year
+        and size are its own columns."""
         if key.startswith(_BOUND_KEY_PREFIXES):
-            return cls("", "", 0, 0)
+            return "", ""
         a = identity_name(_FEAT_RE.sub("", artist or ""))
         b = identity_name(album)
         named = a and b and a not in _COMPILATION_ARTISTS
-        return cls(extract_rgid_from_key(key) or "", f"{a}|{b}" if named else "", year or 0, tracks or 0)
+        return extract_rgid_from_key(key) or "", f"{a}|{b}" if named else ""
+
+    @classmethod
+    def of(cls, key: str, artist: str, album: str, year: int, tracks: int | None) -> AlbumIdentity:
+        return cls(*cls.stored(key, artist, album), year or 0, tracks or 0)
 
     def matches(self, other: AlbumIdentity) -> bool:
         """The same album: the same release group when both know theirs, else the same

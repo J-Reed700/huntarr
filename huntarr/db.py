@@ -469,8 +469,8 @@ def _migrate_want_sources(conn: sqlite3.Connection) -> None:
         [(kind, int(time.time())) for kind in sorted(legacy.paused_programs)],
     )
     wants = conn.execute(
-        "SELECT id, spotify_album_id, artist, album, year, track_count, source, status,"
-        " note, parked_prev_status, priority FROM wants ORDER BY id"
+        "SELECT id, spotify_album_id, artist, album, source, status, note,"
+        " parked_prev_status, priority FROM wants ORDER BY id"
     ).fetchall()
     revive: list[int] = []
     keep_hunting: list[int] = []
@@ -482,13 +482,9 @@ def _migrate_want_sources(conn: sqlite3.Connection) -> None:
             "INSERT OR IGNORE INTO want_sources (want_id, kind, ref, name) VALUES (?,?,?,?)",
             [(want["id"], *link) for link in links],
         )
-        ident = domain.AlbumIdentity.of(
-            want["spotify_album_id"], want["artist"], want["album"], want["year"],
-            want["track_count"],
-        )
+        rgid, names = domain.AlbumIdentity.stored(want["spotify_album_id"], want["artist"], want["album"])
         conn.execute(
-            "UPDATE wants SET ident_rgid = ?, ident_names = ? WHERE id = ?",
-            (ident.rgid, ident.names, want["id"]),
+            "UPDATE wants SET ident_rgid = ?, ident_names = ? WHERE id = ?", (rgid, names, want["id"])
         )
         if kind in domain.PROGRAM_KINDS:
             revivable = kind in legacy.paused_programs
