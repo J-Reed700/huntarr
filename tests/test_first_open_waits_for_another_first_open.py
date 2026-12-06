@@ -66,9 +66,9 @@ class FirstOpenRace(unittest.TestCase):
         self.assertGreaterEqual(time.monotonic() - started, 0.3, "gave up before its timeout")
 
 
-class OnlyALockedSwitchIsRetried(unittest.TestCase):
-    """R4-5: a switch refused for any reason but a lock is a fault, and fails
-    at once rather than at the timeout."""
+class _AFaultyFirstOpen(unittest.TestCase):
+    """A first open of a file it cannot use, which must fail well within the
+    open's 5 s timeout."""
 
     def setUp(self) -> None:
         tmp = self.enterContext(tempfile.TemporaryDirectory())
@@ -76,12 +76,16 @@ class OnlyALockedSwitchIsRetried(unittest.TestCase):
         db.reset_schema_cache()
         self.addCleanup(db.reset_schema_cache)
 
-    def _fails_at_once(self, error: type[sqlite3.Error], message: str) -> None:
+    def _fails_at_once(self, error: type[sqlite3.Error], message: str, why: str) -> None:
         started = time.monotonic()
         with self.assertRaisesRegex(error, message):
             db.open_huntarr_db(self.path, timeout=5)
-        self.assertLess(time.monotonic() - started, 1,
-                        "R4-5: a switch refused for a reason other than a lock was retried")
+        self.assertLess(time.monotonic() - started, 1, why)
+
+
+class OnlyALockedSwitchIsRetried(_AFaultyFirstOpen):
+    """R4-5: a switch refused for any reason but a lock is a fault, and fails
+    at once rather than at the timeout."""
 
     @unittest.skipIf(os.geteuid() == 0, "root can write a read-only file")
     def test_a_read_only_database_fails_at_once(self) -> None:
@@ -91,13 +95,17 @@ class OnlyALockedSwitchIsRetried(unittest.TestCase):
         made.close()
         self.path.chmod(0o444)
         self.addCleanup(self.path.chmod, 0o644)
-        self._fails_at_once(sqlite3.OperationalError, "readonly")
+        self._fails_at_once(sqlite3.OperationalError, "readonly",
+                            "R4-5: a switch refused for a reason other than a lock was retried")
 
-    def test_a_file_that_is_not_a_database_fails_at_once(self) -> None:
-        """Its DatabaseError is not an OperationalError, so the retry never
-        sees it; the read-only case above is the one a looser retry fails."""
+
+class AFileThatIsNotADatabase(_AFaultyFirstOpen):
+    def test_it_fails_at_once(self) -> None:
+        """A file that is not a database fails in ``_connect_rw``, before the
+        WAL switch, and at once."""
         self.path.write_bytes(b"this is not a database\n" * 200)
-        self._fails_at_once(sqlite3.DatabaseError, "not a database")
+        self._fails_at_once(sqlite3.DatabaseError, "not a database",
+                            "opening a file that is not a database hung")
 
 
 if __name__ == "__main__":
