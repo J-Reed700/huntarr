@@ -26,8 +26,9 @@ _client = PoliteClient(timeout=_TIMEOUT, min_interval=_MIN_INTERVAL)
 
 
 def _session(cfg: HuntarrConfig | None = None) -> HttpSession:
-    """Return a per-thread HttpSession with dynamically computed User-Agent."""
-    return _client.session(cfg)
+    """A per-thread HttpSession named after *cfg* (the process config's when
+    None)."""
+    return _client.session(cfg or HuntarrConfig.from_env())
 
 
 def release_group_listens_checked(

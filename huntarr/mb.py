@@ -49,12 +49,13 @@ _LUCENE_BOOL_RE = re.compile(r"\b(AND|OR|NOT)\b")
 
 
 def _user_agent(cfg: HuntarrConfig | None = None) -> str:
-    return _client.user_agent(cfg)
+    return _client.user_agent(cfg or HuntarrConfig.from_env())
 
 
 def _session(cfg: HuntarrConfig | None = None) -> HttpSession:
-    """Return a per-thread HttpSession with dynamically computed User-Agent."""
-    return _client.session(cfg)
+    """A per-thread HttpSession named after *cfg* (the process config's when
+    None, as for ``_limiter``)."""
+    return _client.session(cfg or HuntarrConfig.from_env())
 
 
 def _limiter(cfg: HuntarrConfig | None = None) -> SharedRateLimiter:

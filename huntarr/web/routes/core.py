@@ -164,7 +164,7 @@ def transfers(ctx: Ctx):
         from huntarr.slskd_client import SlskdClient, SlskdError, norm_dir
 
         try:
-            with SlskdClient(cfg.slskd_url, cfg.slskd_api_key) as client:
+            with SlskdClient(cfg.slskd_url, cfg.slskd_api_key, cfg=cfg) as client:
                 dl = client.download_states()
                 slskd_ok = True
                 queue_active = sum(s["active"] for s in dl.values())

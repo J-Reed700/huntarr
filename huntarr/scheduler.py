@@ -34,6 +34,7 @@ from typing import Any
 
 from huntarr import __version__, domain, pass_trigger, proc_registry
 from huntarr.config import HuntarrConfig
+from huntarr.http_client import RedactingLogFilter, default_user_agent
 from huntarr.notify import Notifier
 from huntarr.pipeline import FAILURE_ALERT_AFTER, is_pass_busy
 
@@ -276,8 +277,10 @@ def _ui_pass_job_running(cfg: HuntarrConfig) -> bool:
 
 
 def run_forever() -> int:
+    stdout = logging.StreamHandler(sys.stdout)
+    stdout.addFilter(RedactingLogFilter())
     logging.basicConfig(
-        stream=sys.stdout,
+        handlers=[stdout],
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
@@ -286,7 +289,8 @@ def run_forever() -> int:
     signal.signal(signal.SIGINT, _handle_signal)
 
     cfg = HuntarrConfig.from_env()
-    notifier = Notifier(cfg.webhook_url, cfg.notify_min_interval, cfg.state_dir)
+    notifier = Notifier(cfg.webhook_url, cfg.notify_min_interval, cfg.state_dir,
+                        user_agent=default_user_agent(cfg))
 
     try:
         from huntarr import downloads
