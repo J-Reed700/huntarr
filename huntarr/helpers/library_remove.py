@@ -40,6 +40,7 @@ import re
 import secrets
 import shutil
 import sqlite3
+import stat
 import sys
 import tempfile
 import time
@@ -583,13 +584,17 @@ def _place(src: Path, dst: Path) -> bool:
 
 def _link_new(src: Path, dst: Path) -> None:
     """Give the file *src* the second name *dst*, atomically and never over an
-    existing file. A link that names anything else is undone and fails as
-    one this filesystem cannot make: with link-exdev, mergerfs answers a link
-    with a symlink, and with path-hash inodes gives it an inode of its own."""
+    existing file. A link that names anything else is undone and fails: with
+    path-hash inodes mergerfs gives a link an inode of its own (EPERM, as on a
+    filesystem without hard links); with link-exdev it answers a link across
+    its branches with a symlink (EXDEV, as across filesystems, so the move
+    copies: a rename there, with rename-exdev, leaves a symlink too)."""
     os.link(src, dst, follow_symlinks=False)
-    if not os.path.samestat(os.lstat(src), os.lstat(dst)):
+    made = os.lstat(dst)
+    if not os.path.samestat(os.lstat(src), made):
         os.unlink(dst)
-        raise OSError(errno.EPERM, "the link made no second name for the file", str(dst))
+        code = errno.EXDEV if stat.S_ISLNK(made.st_mode) else errno.EPERM
+        raise OSError(code, "the link made no second name for the file", str(dst))
 
 
 def _renamed(src: Path, dst: Path) -> bool:

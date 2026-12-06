@@ -578,6 +578,51 @@ class DurableRunTests(unittest.TestCase):
 
         self._assert_all_back(res, "an undo killed inside a symlink answer")
 
+    def _across_mergerfs_branches(self):
+        """os.link and os.rename as mergerfs answers them between music and
+        quarantine on different branches, with link-exdev=abs-symlink and
+        rename-exdev=abs-symlink: a link is a symlink to the source; a rename
+        moves the source into a hidden folder of its branch and leaves a
+        symlink to it under the name asked for."""
+        music, hidden = str(self.lib.music), self.lib.root / ".mergerfs_rename_exdev"
+        real_link, real_rename = os.link, os.rename
+
+        def across(a, b) -> bool:
+            return str(a).startswith(music) != str(b).startswith(music)
+
+        def link(a, b, *args, **kw):
+            if not across(a, b):
+                return real_link(a, b, *args, **kw)
+            os.symlink(os.path.abspath(a), b)
+
+        def rename(a, b, *args, **kw):
+            if not across(a, b):
+                return real_rename(a, b, *args, **kw)
+            hidden.mkdir(exist_ok=True)
+            moved = hidden / f"{Path(a).name}.{len(list(hidden.iterdir()))}"
+            real_rename(a, moved)
+            os.symlink(moved, b)
+
+        return mock.patch("os.link", link), mock.patch("os.rename", rename)
+
+    def test_across_mergerfs_branches_the_files_move_not_symlinks(self) -> None:
+        """R4-M1: across mergerfs branches, a move must neither take a symlink
+        answer to its link nor rename into rename-exdev's symlink: either
+        would quarantine a symlink to a file the removal never moved, and an
+        undo would restore a symlink into mergerfs' hidden folder. It copies."""
+        link, rename = self._across_mergerfs_branches()
+        with link, rename:
+            _, removed = self.lib.run("--artist=A", "--apply")
+            in_quarantine = sorted((p.name, p.is_symlink()) for p in self.lib.quarantine.rglob("*.flac"))
+            _, undone = self.lib.undo()
+
+        self.assertEqual((removed["ok"], removed["moved"]), (True, 2), f"R4-M1: {removed}")
+        self.assertEqual(in_quarantine, [("01.flac", False), ("02.flac", False)],
+                         "R4-M1: the quarantine holds symlinks, not the files")
+        self.assertTrue(undone["ok"], f"R4-M1: {undone}")
+        self.assertEqual(self._symlinks(), [], "R4-M1: the undo restored symlinks, not the files")
+        self.assertEqual([p.read_bytes() for _, p in self.tracks], [b"audio", b"audio"])
+
 
 if __name__ == "__main__":
     unittest.main()
