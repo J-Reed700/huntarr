@@ -2,11 +2,12 @@
 Soulseek browse."""
 from __future__ import annotations
 
+import sqlite3
 import time
 
 import requests
 
-from huntarr import domain, mb
+from huntarr import db, domain, mb
 from huntarr.web import common
 from huntarr.web.router import get, post
 from huntarr.web.context import Ctx
@@ -194,6 +195,13 @@ def slskd_download(ctx: Ctx):
             return ctx.error(502, f"slskd: {exc}")
         if w is not None:
             st.record_grab(w.id, username, dir_)
-        st.record_peer_grab(username)
+        try:
+            st.record_peer_grab(username)
+        except sqlite3.OperationalError as exc:
+            # Sent already: a busy DB loses only the count. The retryable 503 it would
+            # answer re-sends a blocked artist's download, which no claim tracks.
+            if not db.is_busy(exc):
+                raise
+            log.warning("browse download from %s sent; peer grab not counted: %s", username, exc)
     log.info("browse download: %s from %s (%d files)", leaf, username, len(files))
     return ctx.json(200, {"queued": len(files)})
