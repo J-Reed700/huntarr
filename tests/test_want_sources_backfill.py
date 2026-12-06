@@ -254,6 +254,24 @@ class LegacySourceBackfillTest(unittest.TestCase):
         st.set_playlist_flag("pl-cold", "hunt", True)
         self.assertTrue(self._hunted("alb-cold", st), "R2-3: hunt on for the renamed playlist hunted nothing")
 
+    def test_park_beside_a_hunted_namesake_returns_with_its_playlist(self) -> None:
+        """ACQ-3 (R2-2): a want parked by hunt off on one of two playlists named 'Mix'
+        returns, idle, though the other 'Mix' still hunts; hunt on for its own playlist
+        hunts it."""
+        st = self._open_legacy(
+            "INSERT INTO playlists (spotify_id, name, hunt, last_seen_ts) VALUES"
+            " ('pl-mix-1', 'Mix', 1, 1), ('pl-mix-2', 'Mix', 0, 1);"
+            "INSERT INTO sp_tracks (track_id, title, artist, album, album_id) VALUES ('t1', 'Song', 'M', 'Album M', 'alb-mix2');"
+            "INSERT INTO sp_playlist_tracks (playlist_id, track_id) VALUES ('pl-mix-2', 't1');"
+            "INSERT INTO wants (spotify_album_id, artist, album, source, status, note, created_ts, updated_ts)"
+            " VALUES ('alb-mix2', 'M', 'Album M', 'playlist:Mix', 'skipped', '', 1, 1);"
+        )
+        self.assertEqual(st.want_by_key("alb-mix2").status, "wanted",
+                         "R2-2: a hunt-off park stayed skipped because a namesake hunts")
+        self.assertFalse(self._hunted("alb-mix2", st))
+        st.set_playlist_flag("pl-mix-2", "hunt", True)
+        self.assertTrue(self._hunted("alb-mix2", st), "R2-2: hunt on for its own playlist hunted nothing")
+
     def test_skip_on_a_still_hunted_playlist_stays_skipped(self) -> None:
         """ACQ-3 (R2-3): a skipped want of a playlist that was still hunting was not parked
         by hunt off (a Clear or a drop), so the upgrade leaves it skipped."""
