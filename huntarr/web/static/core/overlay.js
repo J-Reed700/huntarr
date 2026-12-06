@@ -2,9 +2,9 @@
    Every sheet pushes a history entry so the phone's Back gesture closes the
    top sheet instead of leaving the view. UI closes go through history.back()
    and let popstate do the teardown; programmatic teardown (route change)
-   skips history entirely. overlayClose resolves once the sheet is really
-   gone, so a caller can open the next sheet without racing the
-   history.back() it triggered.
+   skips history entirely. overlayClose resolves once the sheet is gone and
+   history has settled (below), so a caller can open the next sheet without
+   racing the history.back() it triggered.
 
    A sheet closed while another sits above it cannot pop its own entry
    without taking the upper sheet's with it, so it is retired: torn down at
@@ -88,7 +88,7 @@ window.addEventListener("popstate", () => {
   // sheet's, was popped first), so it can be closed again
   for (const ctl of overlays) ctl.closing = false;
   const top = overlays.at(-1);
-  if (top?.retired && top.id === cur) return void history.back();   // step over the retired sheet's entry
+  if (top?.retired && top.id === cur) return void traverseBack();   // step over the retired sheet's entry
   traversing = false;
   while (!traversing && afterTraverse.length) afterTraverse.shift()();
 });
