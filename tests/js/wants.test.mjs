@@ -165,6 +165,28 @@ test("X5: a row whose drop dropped nothing stays, reloaded, instead of vanishing
   assert.ok(rowOf(9), "X5: the server dropped nothing, so the row must not be removed");
 });
 
+test("R3-5: an open want that doesn't say whether it is hunted is not called idle", async () => {
+  await showQueue([want(4, "wanted", { active: undefined })], "r35i");
+  assert.ok(!rowOf(4).textContent.includes(IDLE), "R3-5: a queue row without active was called idle");
+  rowOf(4).click();
+  const drawer = await until(() => b.$("#drawer-host .drawer")?.textContent.includes("Retry now") && b.$("#drawer-host .drawer"), { what: "the want drawer" });
+  assert.ok(!drawer.textContent.includes(IDLE), "R3-5: a want drawer without active was called idle");
+});
+
+test("R3-5: the want drawer's Drop closes it only when the want was dropped", async () => {
+  await showQueue([want(10, "wanted")], "r35d");
+  rowOf(10).click();
+  const drawer = await until(() => b.$("#drawer-host .drawer")?.textContent.includes("Retry now") && b.$("#drawer-host .drawer"), { what: "the want drawer" });
+  b.route("/api/drop", () => ({ dropped: 0 }));
+  const loads = b.calls("/api/want").length;
+  b.button("Drop", drawer).click();
+  await until(() => b.calls("/api/want").length > loads && b.button("Drop", drawer), { what: "the drawer to reload" });
+  assert.ok(drawer.isConnected, "R3-5: the server dropped nothing, so the drawer must stay open");
+  b.route("/api/drop", () => ({ dropped: 1 }));
+  b.button("Drop", drawer).click();
+  await until(() => !drawer.isConnected, { what: "the drawer to close once the want is dropped" });
+});
+
 test("X9: YouTube Music is offered by the server's lossless_only, not by the source label", async () => {
   await showQueue([want(12, "wanted", { source: "upgrade" }), want(13, "wanted", { source: "request", lossless_only: true }), want(14, "wanted", { lossless_only: undefined })], "x9");
   assert.ok(buttonTitled(rowOf(12), "search YouTube Music"), "X9: an upgrade-labelled want the server lets take lossy audio offers YouTube Music");
