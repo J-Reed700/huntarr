@@ -24,6 +24,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, ClassVar
+from urllib.parse import urlsplit
 
 from huntarr import lock, storage
 from huntarr.domain import atomic_write_json, atomic_write_text, env_get
@@ -61,6 +62,20 @@ def _parse_networks(name: str, cidrs: tuple[str, ...]) -> tuple[IpNetwork, ...]:
         except ValueError:
             log.warning("%s: ignoring invalid CIDR %r", name, cidr)
     return tuple(nets)
+
+
+def _parse_allowed_hosts(name: str, entries: tuple[str, ...]) -> tuple[tuple[str, str], ...]:
+    """Allowlist entries as ``split_host`` pairs; a URL gives its host and any
+    explicit port. An entry that is still no host is logged, and kept: it
+    matches nothing, so a typo never empties the allowlist and opens it."""
+    hosts = []
+    for entry in entries:
+        netloc = urlsplit(entry).netloc if "://" in entry else entry.partition("/")[0]
+        host = split_host(netloc.rpartition("@")[2])
+        if not host[0]:
+            log.warning("%s: %r is not host[:port] and matches no request", name, entry)
+        hosts.append(host)
+    return tuple(hosts)
 
 
 _DEFAULT_BACKOFF = (86_400, 259_200, 604_800)
@@ -821,7 +836,9 @@ class HuntarrConfig:
                 )
                 or _DEFAULT_TRUSTED_PROXIES
             ),
-            allowed_hosts=tuple(map(split_host, _env_csv("HUNTARR_ALLOWED_HOSTS", ()))),
+            allowed_hosts=_parse_allowed_hosts(
+                "HUNTARR_ALLOWED_HOSTS", _env_csv("HUNTARR_ALLOWED_HOSTS", ())
+            ),
             session_lifetime=86_400 * _env_int(
                 "HUNTARR_SESSION_LIFETIME_DAYS", _DEFAULT_SESSION_LIFETIME_DAYS, 1, 365
             ),

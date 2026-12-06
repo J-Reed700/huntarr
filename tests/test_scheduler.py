@@ -113,7 +113,7 @@ class TestScheduler(unittest.TestCase):
         from types import SimpleNamespace
         from huntarr import proc_registry
 
-        child = MagicMock(spec=subprocess.Popen, pid=4242)
+        child = MagicMock(spec=subprocess.Popen, pid=4242, returncode=None)
         child.wait.return_value = 0
         with patch("huntarr.proc_registry.subprocess.Popen", return_value=child):
             proc_registry.spawn(["job"], tag=("local_job", "j1"))

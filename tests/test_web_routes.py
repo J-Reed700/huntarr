@@ -6,6 +6,7 @@ import datetime
 import http.client
 import json
 import os
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -108,7 +109,7 @@ class WebRoutesTest(unittest.TestCase):
         self._spawn_patch = mock.patch.object(common, "request_pass")
         self._spawn_patch.start()
 
-        self.server = start_ui(self.cfg, host="127.0.0.1", port=0)
+        self.server = start_ui(config.HuntarrConfig.from_env, host="127.0.0.1", port=0)
         assert self.server is not None
         self.port = self.server.server_address[1]
 
@@ -296,6 +297,30 @@ class WebRoutesTest(unittest.TestCase):
             self.assertIsNotNone(row)
             assert row is not None
             self.assertEqual(row["priority"], domain.PRIORITY_OPERATOR)
+        finally:
+            st.close()
+
+    def test_library_upgrade_of_an_all_lossless_album_wants_nothing(self) -> None:
+        # a bulk Upgrade can include an album that is lossless already; an
+        # explicit request reopens a done want, so the route must refuse here
+        conn = sqlite3.connect(self.beets_db)
+        try:
+            conn.execute("UPDATE items SET format='FLAC' WHERE album_id=1")
+            conn.commit()
+        finally:
+            conn.close()
+        st_code, _, raw = _http_req(
+            self.port,
+            "POST",
+            "/api/library/want",
+            body={"album_id": 1, "kind": "upgrade"},
+            headers=self._op_headers(post=True),
+        )
+        self.assertEqual(st_code, 200)
+        self.assertFalse(json.loads(raw)["added"])
+        st = state.HuntarrState(self.cfg.state_db)
+        try:
+            self.assertIsNone(st.want_id_by_key("upgrade:beets:1"))
         finally:
             st.close()
 

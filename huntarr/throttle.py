@@ -12,7 +12,8 @@ together, so rotating addresses buys no extra guesses at a short token.
 
 The buckets are process-wide: each request opens its own Auth and the CLI
 checks passwords too, so no single owner could hold them. The table is a
-bounded LRU that evicts expired and oldest entries, never clears them all.
+bounded LRU that evicts open entries, oldest first, and never a live lockout:
+a table holding only lockouts refuses a new key until one of them expires.
 """
 from __future__ import annotations
 
@@ -42,26 +43,26 @@ def _throttle_key(ip: str, subject: str) -> str:
     return f"{client_key(ip)}|{subject.lower()[:_MAX_SUBJECT_KEY]}"
 
 
-def _evict_if_full(now: float) -> None:
-    if len(_fails) < _MAX_THROTTLE_ENTRIES:
-        return
-    # Reclaim headroom in batches (10%) to avoid O(N) thrashing on every request.
-    target_size = max(1, int(_MAX_THROTTLE_ENTRIES * 0.9))
-    stale = [k for k, (_n, last, _until) in _fails.items() if now - last >= LOCKOUT_SECONDS]
-    for k in stale:
-        _fails.pop(k, None)
-    if len(_fails) <= target_size:
-        return
-    non_locked = [
-        k for k, (_n, _last, until) in _fails.items() if until <= now and k not in _NEVER_EVICTED
-    ]
-    for k in non_locked:
-        _fails.pop(k, None)
-        if len(_fails) <= target_size:
-            return
-    oldest = [k for k in _fails if k not in _NEVER_EVICTED]
-    for k in oldest[: len(_fails) - target_size]:
-        del _fails[k]
+def _room_for(keys: set[str], now: float) -> int:
+    """0 when *keys* fit in the table, else the seconds until one may.
+
+    Evicts open entries, oldest first, down to 90% so a full table is not
+    rescanned on every request; a pinned one goes only once its count has
+    aged out. A live lockout is never evicted: forgetting it would buy its
+    client fresh guesses. Caller holds ``_fails_lock``."""
+    needed = len(keys - _fails.keys())
+    if len(_fails) + needed <= _MAX_THROTTLE_ENTRIES:
+        return 0
+    target = min(int(_MAX_THROTTLE_ENTRIES * 0.9), _MAX_THROTTLE_ENTRIES - needed)
+    for k, (_n, last, until) in list(_fails.items()):
+        if len(_fails) <= target:
+            break
+        if until <= now and (k not in _NEVER_EVICTED or now - last >= LOCKOUT_SECONDS):
+            del _fails[k]
+    if len(_fails) + needed <= _MAX_THROTTLE_ENTRIES:
+        return 0
+    soonest = min((until for _n, _last, until in _fails.values() if until > now), default=now)
+    return max(1, int(soonest - now))
 
 
 def _locked_remaining(key: str, now: float) -> int:
@@ -74,10 +75,9 @@ def _locked_remaining(key: str, now: float) -> int:
 
 
 def _charge(key: str, limit: int, now: float) -> None:
-    """Count one failure; the *limit*-th locks the bucket. Caller holds the lock."""
+    """Count one failure; the *limit*-th locks the bucket. The caller holds
+    the lock and has made room (``_room_for``)."""
     rec = _fails.get(key)
-    if rec is None:
-        _evict_if_full(now)
     n = 1 if rec is None or now - rec[1] >= LOCKOUT_SECONDS else rec[0] + 1
     _fails[key] = (n, now, now + LOCKOUT_SECONDS if n >= limit else 0.0)
     _fails.move_to_end(key)
@@ -99,13 +99,15 @@ def reserve_attempt(ip: str, subject: str) -> int:
     """Charge a failure to both buckets *before* the password is verified.
 
     Check and charge are one atomic step, so N concurrent wrong guesses can
-    never exceed the threshold. While a bucket is locked nothing is charged,
-    and the seconds left on its lock are returned; 0 means charged.
+    never exceed the threshold. While a bucket is locked, or the table has
+    no room to count the attempt, nothing is charged and the seconds to wait
+    are returned; 0 means charged.
     """
     key, client = _throttle_key(ip, subject), client_key(ip)
     now = time.monotonic()
     with _fails_lock:
         rem = max(_locked_remaining(key, now), _locked_remaining(client, now))
+        rem = rem or _room_for({key, client}, now)
         if not rem:
             _charge(key, LOCKOUT_AFTER, now)
             _charge(client, IP_LOCKOUT_AFTER, now)
@@ -131,7 +133,7 @@ def verify_ui_token(ip: str, supplied: str, expected: str) -> tuple[bool, bool]:
     locked)``. Lock check, comparison and charge are one atomic step, so
     concurrent guesses cannot overshoot a threshold and concurrent correct
     tokens are never refused. While a bucket it charges is locked, nothing
-    is compared.
+    is compared, nor while the table has no room to count a failure.
 
     The client's own bucket always applies. A token shorter than
     UI_TOKEN_MIN_LENGTH could be guessed by spreading attempts over many
@@ -144,6 +146,8 @@ def verify_ui_token(ip: str, supplied: str, expected: str) -> tuple[bool, bool]:
     now = time.monotonic()
     with _fails_lock:
         if any(_locked_remaining(key, now) for key, _limit in buckets):
+            return False, True
+        if _room_for({key for key, _limit in buckets}, now):
             return False, True
         if expected and hmac.compare_digest(supplied.encode("utf-8"), expected.encode("utf-8")):
             _fails.pop(buckets[0][0], None)
