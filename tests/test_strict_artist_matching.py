@@ -7,7 +7,6 @@ import os
 import tempfile
 import time
 import unittest
-from pathlib import Path
 from unittest import mock
 
 from huntarr import hunting, ytmusic_search

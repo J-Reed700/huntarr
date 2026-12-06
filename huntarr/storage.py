@@ -42,9 +42,9 @@ def enclosing_mount(path: str, mountinfo: str = MOUNTINFO) -> tuple[str, str] | 
         if len(fields) < 5 or not tail:
             continue
         mp = _unescape(fields[4])
-        if path == mp or path.startswith(mp.rstrip("/") + "/"):
-            if best is None or len(mp) >= len(best[0]):
-                best = (mp, tail[0])
+        under = path == mp or path.startswith(mp.rstrip("/") + "/")
+        if under and (best is None or len(mp) >= len(best[0])):
+            best = (mp, tail[0])
     return best
 
 
@@ -86,8 +86,9 @@ class MountProbe:
 
 
 def _fmt_errno(exc: OSError) -> tuple[int | None, str]:
-    name = _errno.errorcode.get(exc.errno, exc.errno)
-    return exc.errno, f"{name}: {exc.strerror}"
+    code = exc.errno
+    name = code if code is None else _errno.errorcode.get(code, code)
+    return code, f"{name}: {exc.strerror}"
 
 
 def probe(path: str | os.PathLike, *, mountinfo: str = MOUNTINFO) -> MountProbe:
@@ -115,7 +116,7 @@ def probe(path: str | os.PathLike, *, mountinfo: str = MOUNTINFO) -> MountProbe:
 
     mount = enclosing_mount(resolved, mountinfo)
     exists = live = False
-    err_no: int | None = None
+    err_no = None
     error = ""
     free: int | None = None
     probe_at = resolved

@@ -3,6 +3,7 @@ backoff, honours the pass deadline, kills yt-dlp's whole process group and
 leaves no staging folders behind."""
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import os
 import signal
@@ -74,10 +75,8 @@ def _read_pids(path: Path, within: float = 10.0) -> tuple[int, int]:
 
 
 def _kill_quietly(pid: int) -> None:
-    try:
+    with contextlib.suppress(ProcessLookupError, PermissionError):
         os.kill(pid, signal.SIGKILL)
-    except (ProcessLookupError, PermissionError):
-        pass
 
 
 class YtMusicTimeoutBackoffTests(unittest.TestCase):
@@ -187,14 +186,18 @@ class YtMusicTimeoutBackoffTests(unittest.TestCase):
         about the candidate: YtMusicUnavailable, never a plain YtMusicError."""
         empty_bin = self.tmp / "empty-bin"
         empty_bin.mkdir()
-        with mock.patch.dict(os.environ, {"PATH": str(empty_bin)}):
-            with self.assertRaises(ytmusic_errors.YtMusicUnavailable, msg="D-7: missing yt-dlp"):
-                ytmusic_download.download_album(self.cfg, _candidate())
+        with (
+            mock.patch.dict(os.environ, {"PATH": str(empty_bin)}),
+            self.assertRaises(ytmusic_errors.YtMusicUnavailable, msg="D-7: missing yt-dlp"),
+        ):
+            ytmusic_download.download_album(self.cfg, _candidate())
         self.drop.rmdir()
         try:
-            with mock.patch.dict(os.environ, install_fake_ytdlp(self.bin, WRITE_ONE_TRACK)):
-                with self.assertRaises(ytmusic_errors.YtMusicUnavailable, msg="D-7: missing drop folder"):
-                    ytmusic_download.download_album(self.cfg, _candidate())
+            with (
+                mock.patch.dict(os.environ, install_fake_ytdlp(self.bin, WRITE_ONE_TRACK)),
+                self.assertRaises(ytmusic_errors.YtMusicUnavailable, msg="D-7: missing drop folder"),
+            ):
+                ytmusic_download.download_album(self.cfg, _candidate())
         finally:
             self.drop.mkdir()
 

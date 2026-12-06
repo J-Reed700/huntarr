@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 from huntarr import blocklist as _blocklist
 from huntarr import domain
+from huntarr.db import inserted_id
 from huntarr.repos.base import StateDB
 from huntarr.repos.events import EventsRepo
 from huntarr.repos.sources import SourcesRepo
@@ -89,7 +90,7 @@ class WantsRepo:
                     (spotify_album_id, artist, album, year, track_count,
                      ident.rgid, ident.names, now, now),
                 )
-                self._sources.link_source(cur.lastrowid, kind, source_ref, name)
+                self._sources.link_source(inserted_id(cur), kind, source_ref, name)
                 return True
             was_hunted = self._sources.hunted(want_id)
             self._sources.link_source(want_id, kind, source_ref, name)

@@ -8,7 +8,6 @@ import threading
 import time
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from typing import ClassVar
 from unittest.mock import MagicMock, patch
 
@@ -18,7 +17,6 @@ from huntarr import library as lib_mod
 from huntarr import spgql, spotify_creds, spsync
 from huntarr.config import HuntarrConfig, clear_config_cache
 from huntarr.db import reset_schema_cache
-from huntarr.http_client import HttpError
 from huntarr.spotify import (
     SpotifyClient,
     SpotifyError,
@@ -178,23 +176,30 @@ class TestSpotifyClient(unittest.TestCase):
                 sp._RL_ATTEMPTS = 3
                 sp._access_token = "tok0"
                 sp._expires_at = time.monotonic() + 3600
-                with patch.object(
-                    sp._http,
-                    "get",
-                    return_value=_resp(429, headers={"Retry-After": "4"}),
-                ), patch("huntarr.spotify.time.sleep") as mock_sleep:
-                    with self.assertRaises(SpotifyRateLimitError) as ctx:
-                        sp.me()
+                with (
+                    patch.object(
+                        sp._http,
+                        "get",
+                        return_value=_resp(429, headers={"Retry-After": "4"}),
+                    ),
+                    patch("huntarr.spotify.time.sleep") as mock_sleep,
+                    self.assertRaises(SpotifyRateLimitError) as ctx,
+                ):
+                    sp.me()
                 self.assertEqual(ctx.exception.retry_after, 4.0)
                 # 3 attempts -> sleeps only before attempts 2 and 3 (never after final attempt)
                 self.assertEqual(mock_sleep.call_count, 2)
 
                 # Final attempt ending in 401 after 429 must raise SpotifyError, NOT SpotifyRateLimitError
-                with patch.object(
-                    sp._http,
-                    "get",
-                    side_effect=[_resp(429), _resp(429), _resp(401)],
-                ), patch.object(sp, "_refresh"), patch("huntarr.spotify.time.sleep"):
+                with (
+                    patch.object(
+                        sp._http,
+                        "get",
+                        side_effect=[_resp(429), _resp(429), _resp(401)],
+                    ),
+                    patch.object(sp, "_refresh"),
+                    patch("huntarr.spotify.time.sleep"),
+                ):
                     with self.assertRaises(SpotifyError) as err_ctx:
                         sp.me()
                     self.assertNotIsInstance(err_ctx.exception, SpotifyRateLimitError)
@@ -209,21 +214,23 @@ class TestSpotifyClient(unittest.TestCase):
             )
             clear_config_cache()
             with SpotifyClient("cid", "csec", tok_file, cfg=client_cfg()) as sp:
-                with patch.object(
-                    sp._http,
-                    "post",
-                    return_value=_resp(
-                        200,
-                        {
-                            "access_token": "acc_new",
-                            "expires_in": 3600,
-                            "refresh_token": "rt_new",
-                        },
+                # Force OAuth path by clearing sp_dc in memory return, while file still has sp_dc
+                with (
+                    patch.object(
+                        sp._http,
+                        "post",
+                        return_value=_resp(
+                            200,
+                            {
+                                "access_token": "acc_new",
+                                "expires_in": 3600,
+                                "refresh_token": "rt_new",
+                            },
+                        ),
                     ),
+                    patch.object(sp, "_state", return_value={"refresh_token": "rt_old"}),
                 ):
-                    # Force OAuth path by clearing sp_dc in memory return, while file still has sp_dc
-                    with patch.object(sp, "_state", return_value={"refresh_token": "rt_old"}):
-                        sp._refresh()
+                    sp._refresh()
                 saved = json.loads(tok_file.read_text(encoding="utf-8"))
                 self.assertEqual(saved["sp_dc"], "keep_me")
                 self.assertEqual(saved["refresh_token"], "rt_new")

@@ -29,10 +29,6 @@ def album_item_paths(cfg: HuntarrConfig, album_id: int) -> list[Any]:
         conn.close()
 
 
-# What removal_targets reads of each album to give it rgid and has_art.
-_RELEASE_GROUP_AND_ART = ("mb_releasegroupid", "artpath")
-
-
 def removal_targets(
     cfg: HuntarrConfig,
     artists_list: list[str],
@@ -43,20 +39,14 @@ def removal_targets(
     album_columns: Sequence[str],
 ) -> Targets:
     """Resolve a removal request with the removal helper's own resolver, so
-    the plan fingerprints exactly what the job will remove. Rows come back as
-    dicts that hold *item_columns* and *album_columns*; albums gain ``rgid``
-    (release group) and ``has_art``."""
+    the plan fingerprints exactly what the job will remove. Its rows hold
+    *item_columns* and *album_columns* besides what the resolver reads."""
     conn = connect(cfg)
     try:
-        t = resolve_targets(conn, artists_list, album_ids_list, item_ids_list, item_columns=item_columns,
-                            album_columns=(*album_columns, *_RELEASE_GROUP_AND_ART))
+        return resolve_targets(conn, artists_list, album_ids_list, item_ids_list,
+                               item_columns=item_columns, album_columns=album_columns)
     finally:
         conn.close()
-    return t._replace(
-        items={iid: dict(r) for iid, r in t.items.items()},
-        albums={aid: {**dict(r), "rgid": r["mb_releasegroupid"], "has_art": bool(r["artpath"])}
-                for aid, r in t.albums.items()},
-    )
 
 
 def iter_recovery_items(
@@ -122,9 +112,9 @@ def recovery_items_by_ids(
 def download_selection_rows(
     cfg: HuntarrConfig,
     *,
-    item_ids: list[int] = (),
-    album_ids: list[int] = (),
-    artists_list: list[str] = (),
+    item_ids: Sequence[int] = (),
+    album_ids: Sequence[int] = (),
+    artists_list: Sequence[str] = (),
     max_files: int = 20_000,
 ) -> list[dict[str, Any]]:
     """Fetch deduplicated beets rows for building a download bundle."""
@@ -156,13 +146,13 @@ def download_selection_rows(
                 ).fetchall()
             )
         artist_names_clean = [a for a in dict.fromkeys(artists_list) if a][:500]
-        for part in chunked(artist_names_clean, 400):
+        for names in chunked(artist_names_clean, 400):
             if len(chunks) > max_files + 1:
                 break
             chunks.extend(
                 dict(r)
                 for r in conn.execute(
-                    sql % f"i.albumartist IN ({','.join('?' * len(part))})", part
+                    sql % f"i.albumartist IN ({','.join('?' * len(names))})", names
                 ).fetchall()
             )
         return chunks

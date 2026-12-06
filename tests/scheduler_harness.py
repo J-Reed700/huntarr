@@ -3,8 +3,8 @@ subprocess, UI server, signal handlers or zombie reaping. Shared by the
 scheduler-level regression tests."""
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable
 from unittest import mock
 
 from huntarr import config, scheduler

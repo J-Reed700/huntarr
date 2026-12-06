@@ -16,7 +16,7 @@ from unittest.mock import MagicMock, patch
 from huntarr import audit, cli
 from huntarr.audit import RefusalTally, open_audit_log
 from huntarr.auth import Auth
-from huntarr.config import HuntarrConfig, clear_config_cache
+from huntarr.config import clear_config_cache
 from huntarr.db import reset_schema_cache
 from huntarr.state import HuntarrState
 from tests.support.mountinfo import hermetic_from_env

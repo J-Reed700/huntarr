@@ -5,8 +5,8 @@ from huntarr import auth as authmod
 from huntarr.audit import note_refusal, open_audit_log, summarize_body
 from huntarr.refusal import Refusal, Refused
 from huntarr.web import common, cookies
-from huntarr.web.router import get, post
 from huntarr.web.context import Ctx, refusal_status
+from huntarr.web.router import get, post
 
 log = common.log
 

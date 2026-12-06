@@ -4,9 +4,11 @@ Layer 4 — shares ``beets_watcher.cache`` for TTL invalidation parity.
 """
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 from pathlib import Path
+from typing import Any
 
 from huntarr import domain
 from huntarr.beets_watcher import cache
@@ -104,7 +106,7 @@ def quarantine_entries(
     d = domain.resolve_under(qroot, qroot / bucket / reason)
     if d is None or not d.is_dir():
         return None
-    rows = []
+    rows: list[dict[str, Any]] = []
     try:
         with os.scandir(d) as it:
             for e in it:
@@ -165,10 +167,8 @@ def quarantine_entry(
         files = domain.walk_confined(p)
         rt = p / "_reason.txt"
         if rt.is_file() and domain.resolve_under(p, rt) is not None:
-            try:
+            with contextlib.suppress(OSError):
                 reason_txt = rt.read_text(errors="replace")[:4000]
-            except OSError:
-                pass
     else:
         try:
             sz = p.stat().st_size

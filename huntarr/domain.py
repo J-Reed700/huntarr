@@ -618,19 +618,13 @@ def atomic_write_bytes(path: Path, data: bytes, mode: int | None = None) -> None
         os.replace(tmp, path)
     except Exception:
         if f is not None:
-            try:
+            with contextlib.suppress(OSError):
                 f.close()
-            except OSError:
-                pass
         elif fd >= 0:
-            try:
+            with contextlib.suppress(OSError):
                 os.close(fd)
-            except OSError:
-                pass
-        try:
+        with contextlib.suppress(OSError):
             os.unlink(tmp)
-        except OSError:
-            pass
         raise
     # Make the rename itself durable. Best effort: some filesystems cannot
     # open or fsync a directory, and the new contents are already in place.

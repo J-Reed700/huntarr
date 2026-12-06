@@ -7,7 +7,8 @@ from __future__ import annotations
 import json
 import re
 
-from huntarr import beetcmd, config as huntarr_config
+from huntarr import beetcmd
+from huntarr import config as huntarr_config
 from huntarr.beets_watcher import resolve_source_dir
 from huntarr.config import HuntarrConfig
 from huntarr.dockerctl import DockerClient, DockerError
@@ -209,7 +210,7 @@ def import_dir(
         return {"ok": False, "error": "unknown source/dir"}
     src, c_path = res
     spec = SCRIPTS["resilient_import"]
-    argv = _exec_argv(spec["script"], cfg) + [c_path, "--mode", src["mode"], "--name", src["name"]]
+    argv = [*_exec_argv(spec["script"], cfg), c_path, "--mode", src["mode"], "--name", src["name"]]
     return jobs.start_beets(
         kind="script", title=f"Import {dirname}", argv=argv,
         mode="apply", exclusive=beetcmd.LIBRARY_MUTATE,

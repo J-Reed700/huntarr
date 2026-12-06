@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import getpass
 import json
 import logging
@@ -57,13 +58,11 @@ class _PrivateFileHandler(logging.FileHandler):
             # sys.stderr is None in a process started without one; print()
             # would then write the warning to stdout.
             if os.fstat(fd).st_mode & 0o077 and sys.stderr is not None:
-                try:
+                with contextlib.suppress(ValueError, OSError):  # stderr closed, or a broken pipe
                     print(
                         f"warning: log file {self.baseFilename} stays open to other users: {exc}",
                         file=sys.stderr,
                     )
-                except (ValueError, OSError):  # stderr closed, or a broken pipe
-                    pass
 
 
 def _setup_logging(cfg: HuntarrConfig, verbose: bool) -> None:
@@ -85,7 +84,7 @@ def _setup_logging(cfg: HuntarrConfig, verbose: bool) -> None:
         h.setFormatter(fmt)
         h.addFilter(RedactingLogFilter())
         root.addHandler(h)
-    setattr(root, "_huntarr_configured", True)
+    setattr(root, "_huntarr_configured", True)  # noqa: B010 - logging.Logger declares no such attribute
 
     cutoff = time.time() - cfg.log_keep_days * 86_400
     for pattern in ("huntarr_*.log", "hunter_*.log"):
@@ -329,31 +328,31 @@ def cmd_user(cfg: HuntarrConfig, args: argparse.Namespace) -> int:
                 row = ("cli.user.add", u["username"], f"role={u['role']}")
                 print(f"created {u['username']} ({u['role']})")
             else:
-                u = a.user_by_name(name)
-                if not u:
+                target = a.user_by_name(name)
+                if not target:
                     print(f"no such user {name!r}", file=sys.stderr)
                     return 1
                 if sub == "passwd":
-                    a.set_password(u["id"], read_pw())
+                    a.set_password(target["id"], read_pw())
                     print(f"password set for {name}; all sessions revoked")
                 elif sub == "role":
                     role = args.role_flag or args.role_pos
                     if role not in ROLES:
                         print(f"role must be one of {', '.join(ROLES)}", file=sys.stderr)
                         return 2
-                    a.update_user(u["id"], role=role)
+                    a.update_user(target["id"], role=role)
                     print(f"{name} is now {role}")
                 elif sub == "enable":
-                    a.update_user(u["id"], disabled=False)
+                    a.update_user(target["id"], disabled=False)
                     print(f"{name} enabled")
                 elif sub == "disable":
-                    a.update_user(u["id"], disabled=True)
+                    a.update_user(target["id"], disabled=True)
                     print(f"{name} disabled; sessions revoked")
                 elif sub == "delete":
-                    a.delete_user(u["id"])
+                    a.delete_user(target["id"])
                     print(f"{name} deleted")
                 elif sub == "revoke":
-                    n = a.revoke_all(u["id"])
+                    n = a.revoke_all(target["id"])
                     print(f"{n} session(s) revoked for {name}")
                 row = (f"cli.user.{sub}", name, "via huntarr CLI")
         except Refused as exc:

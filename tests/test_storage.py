@@ -48,8 +48,10 @@ class ProbeTests(unittest.TestCase):
 
     def test_symlink_is_followed(self):
         with tempfile.TemporaryDirectory() as d:
-            real = os.path.join(d, "real"); os.mkdir(real)
-            link = os.path.join(d, "link"); os.symlink(real, link)
+            real = os.path.join(d, "real")
+            os.mkdir(real)
+            link = os.path.join(d, "link")
+            os.symlink(real, link)
             p = probe(link, mountinfo=ROOT_ONLY_MOUNTINFO)
             self.assertEqual(p.resolved, os.path.realpath(real))
             self.assertTrue(p.exists and p.live)

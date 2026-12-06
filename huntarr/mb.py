@@ -37,7 +37,7 @@ _STALE_TTL = 86_400        # older hits still beat a hard failure (served + logg
 _clients: dict[Path, PoliteClient] = {}
 _clients_lock = threading.Lock()
 _cache_lock = threading.Lock()
-_cache: OrderedDict[str, tuple[float, object]] = OrderedDict()
+_cache: OrderedDict[str, tuple[float, dict]] = OrderedDict()
 
 # Release-group primary types MusicBrainz filters on ("live" is a secondary type).
 _PRIMARY_TYPES = ("album", "single", "ep", "broadcast", "other")
@@ -78,7 +78,7 @@ def mb_get(path: str, params: dict, *, cfg: HuntarrConfig) -> dict:
         hit = _cache.get(key)
         if hit and now - hit[0] < _FRESH_TTL:
             _cache.move_to_end(key)
-            return copy.deepcopy(hit[1])                 # type: ignore[return-value]
+            return copy.deepcopy(hit[1])
 
     last_err = ""
     client = _client(cfg)
@@ -130,7 +130,7 @@ def mb_get(path: str, params: dict, *, cfg: HuntarrConfig) -> dict:
     # Exhausted. Fall back to a stale-but-usable cached copy before failing.
     if hit and (time.monotonic() - hit[0]) < _STALE_TTL:
         log.warning("MB %s failed (%s) — serving stale cache", path, last_err)
-        return copy.deepcopy(hit[1])                     # type: ignore[return-value]
+        return copy.deepcopy(hit[1])
     raise MBUnavailable(f"MusicBrainz unavailable ({last_err})")
 
 

@@ -18,7 +18,7 @@ import threading
 import time
 import weakref
 from collections.abc import Callable
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import SplitResult, quote, unquote, urlsplit
@@ -177,7 +177,7 @@ class RedactingLogFilter(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
         try:
             message = record.getMessage()
-        except Exception:
+        except Exception:  # noqa: BLE001 - a log filter must never raise
             return True  # a bad format: the handler reports it as it emits
         redacted = redact_text(message)
         if record.name.partition(".")[0] == "urllib3":
@@ -253,8 +253,8 @@ def parse_retry_after(
     if dt is None:
         return fallback
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    delay = (dt - datetime.now(timezone.utc)).total_seconds()
+        dt = dt.replace(tzinfo=UTC)
+    delay = (dt - datetime.now(UTC)).total_seconds()
     return min(max(0.0, delay), cap)
 
 
@@ -415,7 +415,7 @@ class HttpSession:
     def proxies(self):
         return self._session.proxies
 
-    def __enter__(self) -> "HttpSession":
+    def __enter__(self) -> HttpSession:
         return self
 
     def __exit__(self, *_exc: object) -> None:
@@ -508,7 +508,7 @@ class HttpSession:
                 continue
 
             if raise_for_status and resp.status_code >= 400:
-                ra = (
+                retry_after = (
                     parse_retry_after(
                         resp.headers.get("Retry-After"), default=0.0, cap=retry_cap
                     )
@@ -520,7 +520,7 @@ class HttpSession:
                 raise HttpError(
                     f"HTTP {status} on {shown}",
                     status=status,
-                    retry_after=ra,
+                    retry_after=retry_after,
                 )
             return resp
 
@@ -559,7 +559,7 @@ class _TimeoutRequestsSession(requests.Session):
         super().__init__()
         self._default_timeout = float(default_timeout)
 
-    def request(self, method: str | bytes, url: str | bytes, *args: Any, **kwargs: Any) -> requests.Response:
+    def request(self, method: str, url: str | bytes, *args: Any, **kwargs: Any) -> requests.Response:
         if kwargs.get("timeout") is None:
             kwargs["timeout"] = self._default_timeout
         return super().request(method, url, *args, **kwargs)

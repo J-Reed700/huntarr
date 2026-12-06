@@ -3,6 +3,7 @@ UI server, and the answers that survive refusals (R1 A-01, A-07, A-12, A-13,
 A-20, A-21)."""
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import logging
@@ -23,10 +24,8 @@ from tests.test_web_request_gating import _WithUsers
 def _exchange(port: int, raw: bytes, *, wait: float = 2.0) -> tuple[bytes, bool]:
     """Send *raw*; return what came back and whether the server closed."""
     with socket.create_connection(("127.0.0.1", port), timeout=wait) as s:
-        try:
+        with contextlib.suppress(BrokenPipeError, ConnectionResetError):
             s.sendall(raw)
-        except (BrokenPipeError, ConnectionResetError):
-            pass
         got = b""
         try:
             while chunk := s.recv(65536):

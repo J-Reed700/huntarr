@@ -17,7 +17,7 @@ import re
 import sys
 import time
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import TextIO
 
@@ -111,7 +111,7 @@ def _filesystem_root(path: Path) -> Path:
     return path
 
 
-@functools.lru_cache(maxsize=None)
+@functools.cache
 def _warn_no_flock(root: Path, reason: str) -> None:
     """Warn that the filesystem at *root* cannot flock. The cache is the
     process's record of filesystems already warned about, so each is warned
@@ -185,10 +185,8 @@ def is_locked(lock_file: Path) -> bool:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return True
-        try:
+        with suppress(OSError):
             fcntl.flock(fd, fcntl.LOCK_UN)
-        except OSError:
-            pass
         return False
     finally:
         os.close(fd)

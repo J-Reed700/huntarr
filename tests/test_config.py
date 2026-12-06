@@ -10,7 +10,6 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import config as cfg_mod
 from huntarr.config import HuntarrConfig, clear_config_cache, parse_tunable
 from huntarr.spotify_creds import save_spotify_app, save_spotify_token
 from huntarr.ui_settings import save_apply_override, save_tunables

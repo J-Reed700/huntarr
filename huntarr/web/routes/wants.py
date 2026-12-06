@@ -4,8 +4,8 @@ from __future__ import annotations
 from huntarr import album_requests, blocklist, domain, hunting, link_resolver
 from huntarr.album_requests import AlbumAsk, Outcome
 from huntarr.web import common
-from huntarr.web.router import get, post
 from huntarr.web.context import Ctx
+from huntarr.web.router import get, post
 
 log = common.log
 _MAX_ENQUEUE_FILES = 500

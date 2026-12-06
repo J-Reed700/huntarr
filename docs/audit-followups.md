@@ -14,7 +14,7 @@ These carry over from the audit work.
   - `python -m unittest discover -s tests -t .` (the CI form)
   - `python -m unittest discover -s tests` (plain form)
   - `node --test tests/js/`
-- **Lint:** ruff and mypy must show nothing new on files you touch. There is no ruff config yet; until item 17 lands, use `ruff check --select E,F,W,I,B,SIM,RUF,UP --ignore E501`.
+- **Lint:** ruff and mypy must pass clean: `ruff check huntarr tests` and `mypy huntarr`, with the versions pinned in the `dev` extra (`pip install -e ".[dev]"`). CI's lint job runs both.
 - **Spend:** keep it proportional. The app is about 28.6k lines. Do at most about 2 review rounds per area, then one final review.
 
 ## Side branches
@@ -151,18 +151,27 @@ Each of these has its own commit and a test that failed first.
     - `PolicyError`, a `ValueError` caught as input validation.
   - `run_group` killing the group after `communicate()` reaped the child is correct, so it stays. The group outlives the child while any member lives, and that member keeps the PGID reserved. Skipping the signal would leave yt-dlp's ffmpeg running after a Ctrl-C, and a test now pins this.
 
-## Still open
+## Done on `chore/lint-gate`
 
-6. **Linux verification.**
-   - On `fix/config-sweep` (`d180e2c`), a review ran the suite on Linux. The three Linux-only tests passed: the reaper race (`tests/test_pid1_reaper.py`), the PDEATHSIG thread count, and the mountinfo and Btrfs paths. The only failures were the four `tests/test_ytdlp_cookie_jar_isolation.py` tests, because that host lacked the declared `yt-dlp`.
-   - Still to do:
-     - Build the Docker image (`python:3.12-alpine`). Run it as `PUID`/`PGID` and check the HEALTHCHECK.
-     - Run the full suite inside the container, with yt-dlp installed. Confirm the declared-dependencies test passes there (`urllib3>=2.0`).
+- **Item 17, lint gate.**
+  - `pyproject.toml` configures ruff (py311; E, F, W, I, B, SIM, UP, RUF and BLE; E501 ignored) and mypy (python 3.11, unused ignores warned). The `dev` extra pins both.
+  - BLE is on, so each deliberate catch-all carries `noqa: BLE001`. Before, those markers were dead.
+  - All 178 ruff findings and all 65 mypy errors are fixed. None of the mypy errors was a live None bug. The only `type: ignore` left is the beets import in `helpers/library_remove.py`, since beets is installed only in its own container.
+  - CI has a `lint` job, and the image job needs it. `pull_request` runs for every base branch, so stacked PRs get CI.
 
-17. **Lint gate.**
-    - Add `[tool.ruff]` to `pyproject.toml` (E, F, W, I, B, SIM, UP, RUF; ignore E501) and fix every finding.
-    - Add a CI lint job with ruff pinned.
-    - mypy must show nothing new; 65 errors are pre-existing.
+## Item 6, Linux verification: done by CI
+
+CI on `main` after #4–#14 merged (`3419127`) passed:
+- **Tests:** the suite on Linux, Python 3.11–3.14, with every declared dependency installed (yt-dlp, `urllib3>=2.0`). That covers the Linux-only reaper, PDEATHSIG and mountinfo tests.
+- **Image:** the image build, and its smoke test:
+  - the app runs as `PUID`/`PGID`;
+  - the docker socket's group and an added group survive the privilege drop;
+  - `huntarr health` runs as the HEALTHCHECK runs it;
+  - nothing under the state dir ends up owned by root.
+
+The suite has not run inside the Alpine image itself.
+
+No items are left open.
 
 ## P3: front end (WP-F round-3 review): done on `fix/ui-bugs`
 

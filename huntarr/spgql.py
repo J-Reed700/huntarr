@@ -98,7 +98,7 @@ class SpotifyGQL:
         self._pace = 0.8
         self._rl_attempts = 6
 
-    def __enter__(self) -> "SpotifyGQL":
+    def __enter__(self) -> SpotifyGQL:
         return self
 
     def __exit__(self, *_exc: object) -> None:
@@ -138,7 +138,7 @@ class SpotifyGQL:
             if isinstance(final_url, str) and final_url and not _is_allowed_bundle_url(final_url):
                 log.warning("skipping redirected untrusted bundle URL: %s", final_url)
                 return None
-            cl = (resp.headers or {}).get("Content-Length")
+            cl = resp.headers.get("Content-Length")
             if cl:
                 try:
                     if int(cl) > _MAX_BUNDLE_BYTES:
