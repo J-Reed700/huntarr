@@ -6,10 +6,9 @@ import tempfile
 import threading
 from pathlib import Path
 
-import requests
-
 from huntarr import blocklist, config as config_mod, spotify as spotify_mod
 from huntarr.domain import OPEN_STATUSES, manual_key, norm_artist
+from huntarr.http_client import HttpError, HttpSession, default_user_agent
 from huntarr.web import common
 from huntarr.web.router import get, post
 from huntarr.web.context import Ctx
@@ -595,19 +594,15 @@ def radio(ctx: Ctx):
     if not cfg.navidrome_user:
         return ctx.error(400, "Navidrome creds not set")
     try:
-        resp = requests.get(
-            f"{cfg.audiomuse_url}/api/similar_tracks",
-            params={"title": title, "artist": artist, "n": 40},
-            headers={"Authorization": f"Bearer {cfg.audiomuse_token}"},
-            timeout=25,
-        )
-        if resp.status_code != 200:
-            return ctx.error(
-                502,
-                f"AudioMuse: {resp.status_code} — track may not be analyzed yet",
+        with HttpSession(timeout=25, user_agent=default_user_agent(cfg)) as http:
+            similar = http.get_json(
+                f"{cfg.audiomuse_url}/api/similar_tracks",
+                params={"title": title, "artist": artist, "n": 40},
+                headers={"Authorization": f"Bearer {cfg.audiomuse_token}"},
             )
-        similar = resp.json()
-    except (requests.RequestException, ValueError) as exc:
+    except HttpError as exc:
+        if exc.status and exc.status >= 400:
+            return ctx.error(502, f"AudioMuse: {exc.status} — track may not be analyzed yet")
         return ctx.error(502, f"AudioMuse: {exc}")
     ids = [
         str(s["item_id"])
