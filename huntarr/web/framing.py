@@ -117,10 +117,12 @@ def declared_length(headers: Message, reader: RequestReader, method: str, max_bo
     # without a colon) may frame differently in a proxy in front: refuse it.
     if reader.bare_cr or reader.folded or headers.defects:
         raise BodyError(400, "malformed request headers", close=True)
+    # Any Transfer-Encoding line, even an empty one: a proxy in front may give
+    # it precedence over Content-Length and frame the request differently.
+    if headers.get_all("Transfer-Encoding"):
+        raise BodyError(411, "Transfer-Encoding not supported", close=True)
     # Only spaces and tabs pad a value (RFC 9110 OWS); str.strip() would also
     # take a no-break space or a vertical tab, which a proxy may not.
-    if any(v.strip(" \t") for v in headers.get_all("Transfer-Encoding", [])):
-        raise BodyError(411, "Transfer-Encoding not supported", close=True)
     cl_vals = [v.strip(" \t") for v in headers.get_all("Content-Length", [])]
     if len(cl_vals) > 1:
         raise BodyError(400, "multiple Content-Length headers", close=True)

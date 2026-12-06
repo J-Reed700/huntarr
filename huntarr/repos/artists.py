@@ -37,7 +37,6 @@ class ArtistsRepo:
             " album=excluded.album, year=excluded.year, updated_ts=excluded.updated_ts",
             (rgid, artist_mbid, artist, album, year, score, rtype, int(time.time())),
         )
-        self._db.commit()
 
     def canon_for_artist(self, artist_mbid: str) -> list[sqlite3.Row]:
         return self._db.execute(
@@ -61,12 +60,10 @@ class ArtistsRepo:
             " ON CONFLICT(mbid) DO NOTHING",
             (mbid, name, int(time.time())),
         )
-        self._db.commit()
         return cur.rowcount > 0
 
     def unfollow_artist(self, mbid: str) -> bool:
         cur = self._db.execute("DELETE FROM artists WHERE mbid=?", (mbid,))
-        self._db.commit()
         return cur.rowcount > 0
 
     def followed_artists(self) -> list[sqlite3.Row]:
@@ -88,7 +85,6 @@ class ArtistsRepo:
         cur = self._db.execute(
             "UPDATE artists SET last_check_ts=0 WHERE mbid=?", (mbid,)
         )
-        self._db.commit()
         return cur.rowcount > 0
 
     def set_artist_option(
@@ -111,7 +107,6 @@ class ArtistsRepo:
         cur = self._db.execute(
             f"UPDATE artists SET {', '.join(sets)} WHERE mbid=?", args
         )
-        self._db.commit()
         return cur.rowcount > 0
 
     def artists_due_check(
@@ -129,7 +124,6 @@ class ArtistsRepo:
             "UPDATE artists SET last_check_ts=? WHERE mbid=?",
             (int(time.time()), mbid),
         )
-        self._db.commit()
 
     # --- release calendar ---------------------------------------------------
 
@@ -150,7 +144,6 @@ class ArtistsRepo:
             " updated_ts=excluded.updated_ts",
             (rgid, artist_mbid, artist, album, date, rtype, int(time.time())),
         )
-        self._db.commit()
 
     def calendar_rows(self, since: str, until: str) -> list[sqlite3.Row]:
         """Releases whose date period overlaps *since*..*until*: a year- or
