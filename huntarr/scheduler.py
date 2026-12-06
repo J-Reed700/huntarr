@@ -306,7 +306,7 @@ def run_forever() -> int:
             "starting_until": int(boot + _pass_budget_s(cfg)),
         },
     )
-    http_server = start_ui(cfg)
+    http_server = start_ui(HuntarrConfig.from_env)
 
     def housekeep() -> None:
         _housekeep(cfg)

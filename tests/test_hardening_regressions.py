@@ -548,7 +548,7 @@ class WebSecurityAndRoutesRegressions(unittest.TestCase):
         self._spawn_patch = mock.patch.object(common, "request_pass")
         self._spawn_patch.start()
 
-        self.httpd = start_ui(self.cfg, host="127.0.0.1", port=0)
+        self.httpd = start_ui(config.HuntarrConfig.from_env, host="127.0.0.1", port=0)
         assert self.httpd is not None
         self.port = self.httpd.server_address[1]
         self.origin = f"http://127.0.0.1:{self.port}"
