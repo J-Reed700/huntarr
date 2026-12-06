@@ -243,8 +243,9 @@ export const ls = {
 // Browser state private to the signed-in account (console history, …);
 // logout() drops every key under the account's prefix.
 export const userKey = (k) => `user:${session.me?.username || ""}:${k}`;
-// Settles only once its modal is gone, so whatever the caller opens next
-// cannot race the history.back() that closes it.
+// Settles once its modal is torn down. Whatever the caller opens next gets
+// its history entry only after the Back that closed the modal has landed
+// (core/overlay.js holds new entries until history settles).
 export function confirm({ title = "Are you sure?", body = "", ok = "Confirm", danger = false, typed = "" }) {
   return new Promise((resolve) => {
     let confirmed = false;
