@@ -10,7 +10,7 @@ These carry over from the audit work.
 - **Bug fixes:** write a test that fails on the current code first. Then fix, one commit per item.
 - **Quality bar:** orthogonal, SOLID, no split brain (one mechanism per concern), no god objects, no smells. When you replace something, delete the old one.
 - **Layers:** keep `tests/test_architecture.py` green. It enforces the 6-layer `LAYER_MAP` in `huntarr/__init__.py`. Don't move a module across layers without saying why.
-- **Tests:** run all of the following, which must pass with 0 failures. At hand-off there were 975 Python tests (1 skipped) and 120 JS tests.
+- **Tests:** run all of the following, which must pass with 0 failures. At the last hand-off (`fix/review-defects`) there were 1013 Python tests (1 skipped) and 120 JS tests.
   - `python -m unittest discover -s tests -t .` (the CI form)
   - `python -m unittest discover -s tests` (plain form)
   - `node --test tests/js/`
@@ -26,6 +26,63 @@ None of these are merged. Each has a red test or a partial change from a paused 
 | `wip/migration-runner` | A red test for one migration runner; `db.py` partly changed | 2 |
 | `wip/proc-registry` | Red tests for process groups, plus a `tests/support/processes.py` helper | 3 |
 | `wip/g5-log-redaction` | A red test for redacting urllib3 log records. It is based on the pre-merge WP-A branch, so cherry-pick the test only. | 7 |
+
+## From the second review of PR #4
+
+Another agent reviewed PR #4. Its claims were checked against the code.
+
+**Fixed on `fix/review-defects`** (one commit each, with a test that failed first):
+- `lock.is_locked()` missed held locks on Btrfs, where `/proc/locks` names a device that isn't `st_dev`.
+- A same-script parenthetical counted as an artist alias ("Genesis (band)" matched "The Band").
+- The removal manifest write crashed on undecodable path bytes, after the files had moved.
+- State writes used Python's implicit transactions, so a failed write was committed by the next `transaction()`. The connection is now autocommit, and `StateDB.commit()` is gone.
+- The removal sweep quarantined leftovers in folders outside the music root.
+- The removal preflight passed when a required fstype couldn't be read.
+- `X-Forwarded-Proto`/`-Host` were read from the client-written left end.
+- An empty `Transfer-Encoding` header passed as absent.
+- Item 10 below (`beetcmd` default roots).
+- "(Taylor's Version)" was stripped like an edition, so owning the original owned the re-recording.
+- A removal killed between a file move and its row drop left the file in quarantine; the finalizer now starts an undo.
+
+**False, don't chase:** "a 501 loops `handle_one_request()` on a half-closed socket". The stdlib's `send_error` sends `Connection: close`, which sets `close_connection`.
+
+**Reported, not yet checked.** Verify each with a failing test before fixing; drop any that don't reproduce.
+- Pass: when `BeetsLibrary` fails to open, `run_pass` skips reconcile but still runs `hunt()` and Spotify sync.
+- YouTube Music:
+  - `download_album` ignores a non-zero yt-dlp exit when a partial file exists.
+  - It accepts 60% of tracks, while reconcile needs 80% to mark the album owned.
+  - `YtMusicDeferred` and `ytmusic_max_per_pass` count as search misses, so a queued want can end `exhausted` untried.
+- Wants:
+  - Retry on a `grabbed`/`skipped` want with `search_misses >= 8` flips straight back to `exhausted`.
+  - `bump_backoff` has no compare-and-set, so it can overwrite a concurrent retry or drop.
+  - A Soulseek `browse:` folder download leaves an active zombie want.
+- Prowlarr rejects `[ALAC M4A]` releases as lossy.
+- Spotify:
+  - Unsaving an album or removing a playlist track never unlinks `want_sources` (the policy is the owner's call: see below).
+  - A parked playlist sync can push a mixed-generation playlist to Navidrome.
+  - The OAuth refresh runs outside `_token_file_lock`.
+- Processes:
+  - `Jobs.cancel()` doesn't check `pid_identity` (recycled PIDs).
+  - Reaped `Popen`s kept in `proc_registry` can starve the PID-1 reaper.
+  - Shutdown can take longer than Docker's 10 s stop timeout.
+- `throttle.py`:
+  - It evicts active lockouts at 10k entries.
+  - It runs scrypt on unbounded input.
+- `HUNTARR_ALLOWED_HOSTS="https://…"` silently refuses all traffic.
+- UI:
+  - `#/jobs?id=<id>` opens a drawer that can't be closed.
+  - "Run for real"/"Re-run" fails for `smart_merge` (`--apply` unreachable), `resilient_import` and `yt-grab`.
+  - A blank optional int in Beets → Scripts → huntarr CLI sends `0` (HTTP 400).
+  - `skipped`/`done` wants hide Complete/Upgrade/Request in Library views.
+- Secrets:
+  - `/api/radio` uses raw `requests.get`.
+  - Crash strings in `heartbeat.json` are unredacted and visible to viewers.
+- Config: `start_ui(cfg)` drops its `cfg`; the server reloads config from the environment per request.
+- Downloads: `downloads/index.json` is rewritten every second with no cross-process lock.
+
+**Owner decisions:**
+- **Downloads registry:** move it into SQLite (recommended).
+- **Spotify unsave:** drop the source link and keep downloaded files (recommended).
 
 ## P1: correctness and robustness
 
@@ -43,6 +100,10 @@ None of these are merged. Each has a red test or a partial change from a paused 
      - A hook that raises leaves the row pending with no partial effects.
      - Two concurrent reconcilers produce one effect.
    - Check the real column and state names in `jobs.py` and `db.py` first.
+   - **Reported traps (check first):**
+     - The hook must write on the same connection Jobs holds the transaction on. A second `HuntarrState` connection would wait on the write lock until "database is locked".
+     - State writes are autocommit now, so they join the transaction only inside `transaction()`.
+     - Backfill `jobs.finalize_state='done'` for finalized jobs before deleting the `library_job_finalized:%` rows. Otherwise those finalizers run again.
 
 2. **One migration runner.**
    - **Now:** `db.py` has WP-C's `_migrate_columns` / `_COLUMN_BACKFILLS` (a double-checked `BEGIN IMMEDIATE`) and WP-E's `_migrate_want_sources`. The want-sources migration takes a backup to `<db>.pre-want-sources`, backfills legacy links, runs `_rekey_by_title` and `DROP COLUMN source`, and guards on SQLite ≥ 3.35. The merge glued the two into one transaction as a stopgap.
@@ -91,6 +152,10 @@ None of these are merged. Each has a red test or a partial change from a paused 
      - `urllib3.connectionpool` "Retrying … "
      - `urllib3.poolmanager` "Redirecting … "
    - Test with real records that have Subsonic `t`/`s` params and userinfo in the URL.
+   - **Reported traps (check first):**
+     - The container's PID 1 (the scheduler, which also hosts the web UI) may never call `_setup_logging`, so attach the filter where PID 1 sets up logging too.
+     - urllib3 logs relative URLs (`/rest/search3?u=…&t=…`), which `http_client._redact_text` may not match.
+     - Some HTTP clients may not pass `cfg` yet, so removing the env read could drop a custom User-Agent.
 
 8. **One `&` / `and` / `+` fold.**
    - `matching._key` (used by `artist_matches` / `credit_match`) and `domain.identity_name` / `norm_artist` / `norm_album` each fold these their own way.
@@ -102,6 +167,10 @@ None of these are merged. Each has a red test or a partial change from a paused 
      - "AC/DC", "Guns N' Roses", "Beyoncé", "Sigur Rós"
      - names with a real "and" in them: "Band of Horses", "Andrew Bird", "Sandra"
    - Matcher regression tests must not get worse.
+   - **Traps:**
+     - `norm_artist` feeds `manual_key`, so its output is a stored key too. Changing it needs a rekey migration.
+     - `matching` reads the haystack through `domain.normalize`, which drops `&`. If a name folds `&` to the word "and", "Hall & Oates" stops matching a "Hall & Oates - Album" folder. Fold the name and the haystack the same way.
+     - Ownership (`BeetsLibrary`, keyed by `norm_artist`) still tells "Florence + the Machine" from "Florence and the Machine", and "R.E.M." from "REM".
 
 9. **Config-access sweep.**
    - There are 24 `getattr(cfg, "<field>", default)` reads of real `HuntarrConfig` fields, for example `huntarr/libops.py:73` (`storage_fstype`) and `:486` (`beets_container`). Each default duplicates the dataclass default. Replace them with plain attribute reads.
@@ -113,9 +182,7 @@ None of these are merged. Each has a red test or a partial change from a paused 
    - **G-12:** in `huntarr/blocklist.py`, every public function takes `cfg: Any = None`. Make `cfg` required, delete `_settings`, and resolve the path once in `snapshot()`. Do the same for `repos/wants.upsert_want`.
    - Add one `make_cfg(**overrides)` test factory to replace the `SimpleNamespace` fakes.
 
-10. **`beetcmd._DEFAULT_ALLOWED_ROOTS`** (`huntarr/beetcmd.py:257`).
-    - Its `/merged` fallback is unreachable. Delete it and make `allowed_roots` required.
-    - Test that a missing value raises `TypeError`.
+10. **Done on `fix/review-defects`.** The default roots are gone. A path option with no roots is refused, and the roots come from `beetcmd.allowed_roots(cfg)`. The library routes build no path options. Making `allowed_roots` required, as first planned, would have broken those routes' calls.
 
 11. **`huntarr/recovery.py:75`** calls `storage.probe(cfg.music_root)` without `mountinfo=cfg.mountinfo`.
     - Pass it, or prove the branch is dead and delete it.
@@ -183,7 +250,7 @@ The UI lives in `huntarr/web/static/`. JS tests live in `tests/js/`.
   Also, the paused-program test fixture should be `{ wanted: 4 }` (a paused program keeps its open wants).
 - **R3-6:** missing fields should fail closed.
   - `idleBadge` only when `w.active === false`.
-  - YouTube Music only when `w.lossless_only === false`, at both sites.
+  - YouTube Music only when `w.lossless_only === false`, at both sites. **Trap:** `wants_status_map` doesn't send `lossless_only` (R3-3 adds only `active`). Add it to both SELECTs first, or the artist and playlist drawers lose their YouTube Music buttons.
   - The queue shouldn't fetch while `openStatuses()` is null: show "waiting for status…".
 - **R3-7:** use one `requestable(w)` predicate, `!w || isOpen(w.status) === false`, at the 7 request/Hunt sites (`_want_drawer.js`, `spotify.js`).
 - **R3-8:** use one "this job applies" check, `res.job.mode === "apply"`, shared by `startLibraryJob` and `confirmBeetsRun`.
