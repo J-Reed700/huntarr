@@ -228,6 +228,26 @@ class DoneMarksTests(unittest.TestCase):
         self.assertEqual(libops._summary(library_remove.load_run(manifest))["moved_count"], 0)
         self.assertEqual(len(self.lib.sql("SELECT id FROM items")), 2)
 
+    def test_a_killed_run_counts_as_its_tracks_those_whose_rows_it_removed(self) -> None:
+        """R3-n3: the Removed list shows a run's tracks, and its undo says it
+        restores that many; a run killed between its two tracks removed one,
+        though it journaled both."""
+        real_move, moved = library_remove._move_exact, []
+
+        def killed_on_the_second(src: Path, dst: Path) -> None:
+            moved.append(src)
+            if len(moved) == 2:
+                raise KeyboardInterrupt("simulated SIGKILL")
+            real_move(src, dst)
+
+        with mock.patch.object(library_remove, "_move_exact", killed_on_the_second), \
+                self.assertRaises(KeyboardInterrupt):
+            self.lib.run("--artist=A", "--apply")
+
+        summary = libops._summary(library_remove.load_run(self.lib.manifest()))
+        self.assertEqual((summary["complete"], summary["moved_count"]), (False, 1), summary)
+        self.assertEqual(summary["tracks"], 1, "R3-n3: a killed run counts the tracks it only journaled")
+
 
 if __name__ == "__main__":
     unittest.main()
