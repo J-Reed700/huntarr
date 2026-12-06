@@ -189,7 +189,9 @@ class WantsRepo:
         An album already open under another key gains this key as an alias, and each
         source wanting it gains a link, instead of a second want (ACQ-3). Returns True
         when the album enters the queue: a new want, or one this call makes hunted (a
-        source wanting it now, or resurrect=True of a dropped or exhausted want)."""
+        source wanting it now, or resurrect=True of a done, dropped or exhausted want).
+        Only an explicit request resurrects: an automatic source leaves a closed want
+        closed."""
         if _blocklist.is_blocked(artist, cfg):
             has_want_fn = getattr(self._owner, "has_want", self.has_want)
             if not has_want_fn(spotify_album_id):
@@ -231,7 +233,7 @@ class WantsRepo:
                 self._db.execute(
                     f"UPDATE wants SET status='wanted', {_hunt_afresh()}, next_attempt_ts=0,"
                     f" {_UNCLAIM}, drop_window_until=0, note='re-requested', updated_ts=?"
-                    " WHERE id=? AND status IN ('skipped','exhausted')",
+                    " WHERE id=? AND status IN ('done','skipped','exhausted')",
                     (now, want_id),
                 )
             return not was_hunted and self._sources.hunted(want_id)
