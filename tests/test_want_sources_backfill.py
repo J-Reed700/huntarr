@@ -267,6 +267,21 @@ class LegacySourceBackfillTest(unittest.TestCase):
         self.assertEqual(st.want_by_key("alb-clr").status, "skipped", "R2-3: the upgrade revived a cleared want")
         self.assertFalse(self._hunted("alb-clr", st))
 
+    def test_a_legacy_single_does_not_stand_in_for_its_album(self) -> None:
+        """ACQ-3 (R2-1): a title-track single and its album wanted by the old release stay
+        two wants after the upgrade, and the single's grab does not hold the album back."""
+        st = self._open_legacy(
+            "INSERT INTO wants (spotify_album_id, artist, album, year, track_count, source, status,"
+            " grabbed_ts, grabbed_username, grabbed_dir, created_ts, updated_ts) VALUES"
+            " ('sp-single', 'Taylor Swift', 'Lover', 2019, 1, 'manual', 'grabbed', 1, 'p1', 'TS/Lover', 1, 1),"
+            " ('sp-album', 'Taylor Swift', 'Lover', 2019, 18, 'manual', 'wanted', NULL, NULL, NULL, 1, 1);"
+        )
+        self.assertNotEqual(st.want_id_by_key("sp-single"), st.want_id_by_key("sp-album"))
+        self.assertTrue(self._hunted("sp-album", st), "R2-1: the legacy single held back its album")
+        st.upsert_want("manual:taylor swift:lover", "Taylor Swift", "Lover", 2019, 18, "manual")
+        self.assertEqual(st.want_id_by_key("manual:taylor swift:lover"), st.want_id_by_key("sp-album"),
+                         "R2-1: the album's own listing did not join it")
+
     def test_backfill_keeps_explicit_skips(self) -> None:
         """ACQ-3: a legacy user drop or blocklist skip does not return with its playlist."""
         self._toggle_hunt("pl-off", True)

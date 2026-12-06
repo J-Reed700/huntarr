@@ -111,7 +111,9 @@ def _row_to_want(row: sqlite3.Row) -> Want:
 
 
 def _row_identity(row: sqlite3.Row) -> domain.AlbumIdentity:
-    return domain.AlbumIdentity(row["ident_rgid"], row["ident_names"], row["year"])
+    return domain.AlbumIdentity(
+        row["ident_rgid"], row["ident_names"], row["year"], row["track_count"] or 0
+    )
 
 
 def _api_row(row: sqlite3.Row) -> dict[str, Any]:
@@ -170,7 +172,7 @@ class WantsRepo:
 
         now = int(time.time())
         kind, name = domain.split_source_label(source)
-        ident = domain.AlbumIdentity.of(spotify_album_id, artist, album, year)
+        ident = domain.AlbumIdentity.of(spotify_album_id, artist, album, year, track_count)
         with self._db.transaction():
             want_id = self.want_id_by_key(spotify_album_id)
             if want_id is None:
@@ -212,7 +214,7 @@ class WantsRepo:
         if not known:
             return None
         rows = self._db.execute(
-            "SELECT id, ident_rgid, ident_names, year FROM wants"
+            "SELECT id, ident_rgid, ident_names, year, track_count FROM wants"
             f" WHERE status IN ({_OPEN}) AND ({' OR '.join(f'{col}=?' for col in known)})"
             " ORDER BY ident_rgid=? DESC, id",
             (*known.values(), ident.rgid),
@@ -281,11 +283,13 @@ class WantsRepo:
             args.append(year)
         if artist or album:
             row = self._db.execute(
-                "SELECT spotify_album_id, artist, album, year FROM wants WHERE id=?",
+                "SELECT spotify_album_id, artist, album, year, track_count FROM wants WHERE id=?",
                 (want_id,),
             ).fetchone()
             if row:
-                ident = domain.AlbumIdentity.of(row[0], artist or row[1], album or row[2], row[3])
+                ident = domain.AlbumIdentity.of(
+                    row[0], artist or row[1], album or row[2], row[3], row[4]
+                )
                 sets.append("ident_names=?")
                 args.append(ident.names)
         if not sets:
@@ -312,7 +316,8 @@ class WantsRepo:
         taken = [
             _row_identity(r)
             for r in self._db.execute(
-                "SELECT ident_rgid, ident_names, year FROM wants WHERE status='grabbed'"
+                "SELECT ident_rgid, ident_names, year, track_count FROM wants"
+                " WHERE status='grabbed'"
             )
         ]
         due: list[Want] = []

@@ -1,6 +1,6 @@
 """Two want keys are merged into one want only when they surely name the same album: the
 same MusicBrainz release group, or the same artist and title, edition included, in the
-same known year (ACQ-3)."""
+same known year, at comparable sizes (ACQ-3)."""
 from __future__ import annotations
 
 import tempfile
@@ -109,6 +109,38 @@ class AlbumIdentityMergeTest(unittest.TestCase):
         for a, b in (("sp-gnr-1", "sp-gnr-2"), ("sp-tv-1", "sp-tv-2")):
             self.assertEqual(self.st.want_by_key(a).id, self.st.want_by_key(b).id,
                              f"R2-3: {a} and {b} differ only by an apostrophe")
+
+    def test_a_title_track_single_and_its_album_stay_apart(self) -> None:
+        """ACQ-3 (R2-1): 'Lover' the single (1 track) and 'Lover' the album (18), in the
+        same year, are two albums, whichever is wanted first; so are an EP and an album."""
+        cases = {"single first": (1, 18), "album first": (18, 1), "EP and album": (6, 14)}
+        for n, (name, sizes) in enumerate(cases.items()):
+            with self.subTest(name):
+                keys = [f"sp-{n}-{tracks}" for tracks in sizes]
+                for key, tracks in zip(keys, sizes):
+                    self.st.upsert_want(key, f"Artist {n}", "Lover", 2019, tracks, "playlist:Mix")
+                self._apart(*keys, f"R2-1: {name}: {sizes[0]} and {sizes[1]} tracks merged")
+
+    def test_a_grabbed_single_does_not_hold_back_its_album(self) -> None:
+        """ACQ-3 (R2-1): the hold-back uses the same rule: a grabbed title-track single does
+        not hold back the album."""
+        self.st.upsert_want("sp-single", "Taylor Swift", "Lover", 2019, 1, "saved_albums")
+        single = self.st.want_id_by_key("sp-single")
+        self.st.set_status(single, "done", "", from_statuses=("wanted",))
+        self.st.upsert_want("sp-album", "Taylor Swift", "Lover", 2019, 18, "saved_albums")
+        self.st._conn.execute("UPDATE wants SET status='grabbed' WHERE id=?", (single,))
+        self.st._conn.commit()
+        due = [w.spotify_album_id for w in self.st.eligible_for_hunt(50)]
+        self.assertIn("sp-album", due, "R2-1: the album was held back by its single's grab")
+
+    def test_comparable_or_unknown_sizes_still_merge(self) -> None:
+        """ACQ-3 (R2-1): one album listed with 12 tracks in one place and 13 in another, or
+        with its size unknown, is one want."""
+        self.st.upsert_want("sp-12", "Artist Z", "New Record", 2026, 12, "saved_albums")
+        self.st.upsert_want("sp-13", "Artist Z", "New Record", 2026, 13, "saved_albums")
+        self.st.upsert_want("sp-unknown", "Artist Z", "New Record", 2026, None, "saved_albums")
+        ids = {self.st.want_by_key(k).id for k in ("sp-12", "sp-13", "sp-unknown")}
+        self.assertEqual(len(ids), 1, "R2-1: one album's listings were kept apart")
 
     def test_same_album_same_year_still_merges(self) -> None:
         """ACQ-3: the same artist, title and year under two keys is one want."""
