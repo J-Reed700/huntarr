@@ -91,6 +91,12 @@ def counted_misses(search_misses: int, window_misses: int) -> int:
     return search_misses - window_misses
 
 
+def backoff_delay(schedule: tuple[int, ...], attempts: int) -> int:
+    """The wait before a want's next try after *attempts*: the matching entry of
+    *schedule* (``cfg.backoff_seconds``), whose last entry repeats."""
+    return schedule[min(max(attempts - 1, 0), len(schedule) - 1)]
+
+
 def misses_exhausted(
     search_misses: int, window_misses: int, *, in_drop_window: bool, cap: int
 ) -> bool:
@@ -323,6 +329,34 @@ def resolve_under(base: Path, candidate: Path) -> Path | None:
         return resolved_cand
     except (OSError, ValueError):
         return None
+
+
+def is_safe_segment(s: str) -> bool:
+    """Whether *s* is one path segment: not empty, ``.`` or ``..``, and free of
+    ``/`` and NUL."""
+    return bool(s) and "/" not in s and s not in (".", "..") and "\x00" not in s
+
+
+def walk_confined(root: Path, *, max_files: int = 400) -> list[dict[str, Any]]:
+    """The files under *root*, up to *max_files*, skipping any symlink escaping *root*."""
+    files: list[dict[str, Any]] = []
+    for r, _d, fs in os.walk(root):
+        for f in sorted(fs):
+            fp = Path(r) / f
+            if resolve_under(root, fp) is None:
+                continue
+            try:
+                size = fp.stat().st_size
+            except OSError:
+                size = 0
+            files.append({
+                "name": str(fp.relative_to(root)),
+                "size": size,
+                "audio": fp.suffix.lower() in AUDIO_EXTENSIONS,
+            })
+            if len(files) >= max_files:
+                return files
+    return files
 
 
 def _match_prefix(s: str, prefix: str) -> str | None:
@@ -660,6 +694,7 @@ __all__ = [
     "atomic_write_bytes",
     "atomic_write_json",
     "atomic_write_text",
+    "backoff_delay",
     "blocklist_norm",
     "bound_kind",
     "browse_key",
@@ -678,6 +713,7 @@ __all__ = [
     "grab_provider",
     "identity_name",
     "is_external_grab",
+    "is_safe_segment",
     "lossless_only",
     "manual_key",
     "misses_exhausted",
@@ -693,4 +729,5 @@ __all__ = [
     "strip_feat",
     "tail_file",
     "tokens_match_path",
+    "walk_confined",
 ]

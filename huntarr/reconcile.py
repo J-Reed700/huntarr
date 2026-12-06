@@ -24,11 +24,6 @@ from huntarr.ytmusic_download import MAX_DOWNLOAD_SECONDS
 log = logging.getLogger("huntarr.pipeline")
 
 
-def _backoff(cfg: HuntarrConfig, attempts: int) -> int:
-    idx = min(max(attempts - 1, 0), len(cfg.backoff_seconds) - 1)
-    return cfg.backoff_seconds[idx]
-
-
 def unsent_claim_seconds(cfg: HuntarrConfig) -> int:
     """How old a claim must be before reconcile may treat it as never sent (DATA-8).
 
@@ -257,7 +252,7 @@ def reconcile(
                 want.id,
                 want.grabbed_username,
                 want.grabbed_dir,
-                retry_in=0 if fast else _backoff(cfg, want.attempts),
+                retry_in=0 if fast else domain.backoff_delay(cfg.backoff_seconds, want.attempts),
             )
         if moved:
             stats[outcome] += 1
@@ -489,10 +484,6 @@ def reconcile(
 
 
 __all__ = [
-    "_backoff",
-    "_is_fast_fail",
-    "_quarantine_index",
-    "_recovery_files_present",
     "reconcile",
     "unsent_claim_seconds",
 ]

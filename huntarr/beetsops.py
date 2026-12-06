@@ -12,7 +12,6 @@ from huntarr.beets_quarantine import (
 )
 from huntarr.beets_scripts import (
     SCRIPTS,
-    _exec_argv,
     count_matches,
     guard_mutation,
     import_dir,
@@ -40,12 +39,9 @@ from huntarr.beets_watcher import (
     watcher_log,
     watcher_status,
 )
-from huntarr.ttl_cache import TTLCache as _Cache
 
 __all__ = [
     "SCRIPTS",
-    "_Cache",
-    "_exec_argv",
     "cache",
     "count_matches",
     "guard_mutation",

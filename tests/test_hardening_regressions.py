@@ -28,6 +28,7 @@ from huntarr import (
     library,
     notify,
     pipeline,
+    reconcile,
     recovery,
     removal_helper,
     removal_runs,
@@ -330,10 +331,10 @@ class PipelineAndRecoveryRegressions(unittest.TestCase):
             finally:
                 conn.close()
 
-            self.assertFalse(pipeline._recovery_files_present(cfg, 1, 10))
+            self.assertFalse(reconcile._recovery_files_present(cfg, 1, 10))
             for i in (9, 10):
                 (music / f"A/B/{i:02d}.flac").write_bytes(b"fLaC")
-            self.assertTrue(pipeline._recovery_files_present(cfg, 1, 10))
+            self.assertTrue(reconcile._recovery_files_present(cfg, 1, 10))
 
     def test_recovery_scan_ignores_unmapped_container_path(self) -> None:
         with tempfile.TemporaryDirectory() as td:
