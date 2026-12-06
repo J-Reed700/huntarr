@@ -79,6 +79,8 @@ def _reap_zombies() -> None:
                 return
             seen.add(pid)
             proc = tracked.get(pid)
+            if proc is not None and proc.returncode is not None:
+                proc = None     # its child was collected: the PID is an orphan's now
             try:
                 if proc is None:
                     os.waitpid(pid, os.WNOHANG)
