@@ -1,7 +1,9 @@
-"""An upgrade want is satisfied only by a lossless copy."""
+"""An upgrade want is satisfied only by a lossless copy: the hunter, the fallbacks and
+the API read one rule, ``Want.lossless_only``."""
 from __future__ import annotations
 
 import dataclasses
+import json
 import os
 import tempfile
 import time
@@ -13,6 +15,10 @@ from huntarr import config, hunting
 from huntarr.db import reset_schema_cache
 from huntarr.slskd_client import SlskdClient
 from huntarr.state import HuntarrState
+from huntarr.web import common
+from huntarr.web.context import Ctx
+from huntarr.web.routes import automation as automation_routes
+from huntarr.web.routes import wants as wants_routes
 
 
 class LosslessOnlyTest(unittest.TestCase):
@@ -55,6 +61,29 @@ class LosslessOnlyTest(unittest.TestCase):
         self._hunt()
         self.assertEqual(self.slskd.enqueue.call_count, 1, "the lossy copy is not a viable candidate at all")
         self.assertEqual(self.st.want_by_key("sp-record").status, "grabbed")
+
+    def _api(self, handler, method: str, query: dict, body: dict) -> dict:
+        with (
+            mock.patch.object(common, "spawn_pass"),
+            mock.patch("huntarr.library.get_cached_library", return_value=None),
+        ):
+            return json.loads(handler(Ctx(mock.Mock(), self.cfg, method, "/", query, body)).body)
+
+    def test_api_reports_the_lossless_rule_after_clear_and_retry(self) -> None:
+        """R2-lossless: /api/wants and /api/want say which wants only a lossless copy
+        satisfies, by the rule the server enforces: an upgrade want cleared with its
+        program and retried is still lossless-only, and an ordinary want is not."""
+        self.st.upsert_want("upgrade:beets:9", "Band", "Record", 2000, 10, "upgrade")
+        self.st.upsert_want("sp-other", "Band", "Other", 2000, 10, "saved_albums")
+        upgrade = self.st.want_id_by_key("upgrade:beets:9")
+        self._api(automation_routes.program, "POST", {}, {"program": "upgrade", "action": "clear"})
+        self._api(wants_routes.retry, "POST", {}, {"id": upgrade})
+        self.assertEqual(self.st.get_want(upgrade).status, "wanted")
+        rows = self._api(wants_routes.wants, "GET", {}, {})["wants"]
+        listed = {w["spotify_album_id"]: w.get("lossless_only") for w in rows}
+        self.assertEqual(listed, {"upgrade:beets:9": True, "sp-other": False}, "R2-lossless: /api/wants")
+        one = self._api(wants_routes.want, "GET", {"id": [str(upgrade)]}, {})
+        self.assertIs(one["want"].get("lossless_only"), True, "R2-lossless: /api/want")
 
 
 if __name__ == "__main__":

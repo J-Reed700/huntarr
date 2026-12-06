@@ -370,6 +370,12 @@ def bound_kind(key: str) -> str:
     return ""
 
 
+def lossless_only(key: str) -> bool:
+    """Whether only a lossless copy satisfies the want: an upgrade want, by its key, so
+    clearing its program and retrying it never makes it a lossy hunt."""
+    return bound_kind(key) == "upgrade"
+
+
 def split_source_label(label: str) -> tuple[str, str]:
     """A want source label is ``kind`` or ``kind:name``: ``'playlist:Road Trip'`` →
     ``('playlist', 'Road Trip')``, ``'drop'`` → ``('drop', '')``."""
@@ -584,6 +590,7 @@ __all__ = [
     "grab_provider",
     "identity_name",
     "is_external_grab",
+    "lossless_only",
     "manual_key",
     "misses_exhausted",
     "norm_album",

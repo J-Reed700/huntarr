@@ -97,6 +97,11 @@ class Want:
         """What a bound want is for (``'upgrade'`` …), or ``''``: see ``domain.bound_kind``."""
         return domain.bound_kind(self.spotify_album_id)
 
+    @property
+    def lossless_only(self) -> bool:
+        """Only a lossless copy satisfies the want: see ``domain.lossless_only``."""
+        return domain.lossless_only(self.spotify_album_id)
+
 
 def _row_to_want(row: sqlite3.Row) -> Want:
     return Want(
@@ -130,7 +135,11 @@ def _row_identity(row: sqlite3.Row) -> domain.AlbumIdentity:
 
 
 def _api_row(row: sqlite3.Row) -> dict[str, Any]:
-    return {**dict(row), "active": bool(row["active"])}
+    return {
+        **dict(row),
+        "active": bool(row["active"]),
+        "lossless_only": domain.lossless_only(row["spotify_album_id"]),
+    }
 
 
 class WantsRepo:
