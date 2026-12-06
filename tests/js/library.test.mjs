@@ -153,7 +153,7 @@ async function facetFetchesAroundUndo(undo) {
   const result = deferred();
   b.route("/api/library/job_result", () => result.promise);
   b.route("/api/jobs/tail", (url) => ({ job: { id: url.searchParams.get("id"), title: "undo", status: "running", argv: [] }, text: "", progress: {} }));
-  b.route("/api/library/removal/undo", () => ({ ok: true, job: { id: "u1" } }));
+  b.route("/api/library/removal/undo", () => ({ ok: true, job: { id: "u1", mode: "apply" } }));
   const facets = await b.import("_filters.js");
   await facets.genreOptions();
   const fetches = () => b.calls("/api/library/genres").length, since = b.requests.length;

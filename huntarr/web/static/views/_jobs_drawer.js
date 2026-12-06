@@ -1,6 +1,6 @@
 /* Job log viewer drawer with live tail polling and re-run support. */
 import { api, h, mount, fmt, toast, action, drawer, confirm } from "../app.js";
-import { statusBadge, modeBadge, setLog, quoteArg, confirmBeetsRun } from "./_primitives.js";
+import { statusBadge, modeBadge, setLog, quoteArg, confirmBeetsRun, startLibraryJob } from "./_primitives.js";
 
 function stripBeetWrapper(argv, cmdName) {
   const list = argv || [];
@@ -52,7 +52,7 @@ export async function openJob(id) {
     if (job.status === "running") timer = setTimeout(tick, 2000);
   };
   const rerun = async (j, apply) => {
-    if (j.kind === "script" && j.meta?.script) { const r = await api("/api/beets/scripts/run", { id: j.meta.script, apply, date: j.meta.date, limit: j.meta.limit }); if (r.ok) d.close().then(() => openJob(r.job.id)); else toast(r.error, "bad"); return; }
+    if (j.kind === "script" && j.meta?.script) { const r = await startLibraryJob("/api/beets/scripts/run", { id: j.meta.script, apply, date: j.meta.date, limit: j.meta.limit }); if (r.ok) d.close().then(() => openJob(r.job.id)); else toast(r.error, "bad"); return; }
     if (j.kind === "beet") {
       const argv = stripBeetWrapper(j.argv, j.meta?.cmd).filter(a => a !== "-y");
       const raw = argv.map(quoteArg).join(" ");

@@ -31,10 +31,10 @@ test("R2-6: one helper words what came of a pass request, and every route that c
   assert.deepEqual(unreported, [], "R2-6: these files call a pass-requesting route more often than they report its pass_request with passToast");
 });
 
-test("R2-5: each route that starts a library-changing job is called from one place, so none skips the facet refresh", () => {
-  const callers = (route) => sources(STATIC).flatMap((f) => readFileSync(f, "utf8").split("\n")
+test("R2-5: every route that can start a library-changing job is started through startLibraryJob, so none skips the facet refresh", () => {
+  const direct = (route) => sources(STATIC).flatMap((f) => readFileSync(f, "utf8").split("\n")
     .flatMap((line, i) => (line.includes(`api("${route}"`) ? [`${f.slice(STATIC.length)}:${i + 1}`] : [])));
-  for (const route of ["/api/library/beet", "/api/library/removal/undo"]) {
-    assert.equal(callers(route).length, 1, `R2-5: ${route} must be started by one helper, found at ${callers(route)}`);
+  for (const route of ["/api/library/beet", "/api/library/removal/undo", "/api/beets/import", "/api/beets/smart_merge", "/api/beets/maintenance", "/api/beets/scripts/run"]) {
+    assert.deepEqual(direct(route), [], `R2-5: ${route} must be started through startLibraryJob`);
   }
 });

@@ -7,7 +7,7 @@ export {
   createTabs,
   scopedLoader,
   confirmBeetsRun,
-  runBeetAction,
+  startLibraryJob,
   queueDownload,
   statusBadge,
   modeBadge,

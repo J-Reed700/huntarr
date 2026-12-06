@@ -44,6 +44,24 @@ export async function until(cond, { ms = 1500, what = "condition" } = {}) {
   }
 }
 
+/** Starts a job with `start`, lets it finish, and counts the genre/type facet
+    fetches while it runs and after it is done. */
+export async function facetFetchesAround(b, start) {
+  const result = deferred();
+  b.route("/api/library/job_result", () => result.promise);
+  b.route("/api/library/genres", () => ({ genres: [], types: [] }));   // a failed fetch is never cached
+  const facets = await b.import("_filters.js");
+  await facets.genreOptions();
+  const fetches = () => b.calls("/api/library/genres").length;
+  await start();
+  await facets.genreOptions();                   // a view drawn while the job runs
+  const during = fetches();
+  result.resolve({ job: { status: "done", exit_code: 0 }, result: null });
+  await tick(20);
+  await facets.genreOptions();
+  return { during, after: fetches() };
+}
+
 class FakeStorage {
   constructor(init = {}) { this.map = new Map(Object.entries(init)); }
   get length() { return this.map.size; }

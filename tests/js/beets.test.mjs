@@ -1,7 +1,7 @@
 /* Beets view (views/beets.js): tab load errors and the log viewer. */
 import { test, before } from "node:test";
 import assert from "node:assert/strict";
-import { bootApp, until, tick, deferred, reply } from "./support/browser.mjs";
+import { bootApp, until, tick, deferred, reply, facetFetchesAround } from "./support/browser.mjs";
 import { COMMANDS } from "./support/fixtures.mjs";
 
 let b, commandsFail = true;
@@ -55,4 +55,58 @@ test("R1-F7: the quarantine \u21bb rescans once, through the tab's own reload", 
   b.button("Quarantine", tabs).click();
   await until(() => scans().length === 3, { what: "the next visit" });
   assert.deepEqual(scans(), ["0", "1", "0"], "R1-F7: \u21bb must rescan once; the next load must not");
+});
+
+const PIPELINE = { watcher: null, maintenance: {}, quarantine: {}, reports: [], schedule: [], jobs: [],
+  sources: [{ name: "slskd", mode: "album", ok: true, total: 1, path: "/downloads", dirs: [{ name: "Moon Safari", mtime: 0 }] }] };
+const SCRIPT = { id: "prune_orphan_rows", title: "Prune orphan rows", tier: "maint", blurb: "", dry_run: true, accepts_date: false, accepts_limit: false, last: null };
+const jobTail = (url) => ({ job: { id: url.searchParams.get("id"), title: "job", status: "done", mode: "apply", kind: "script", argv: [] }, text: "", progress: {} });
+const confirmed = async (label) => b.button(label, await until(() => b.$("#modal-host .modal"), { what: "the confirm" })).click();
+
+test("R2-5: importing a download dir refreshes the facets once the import is done", async () => {
+  b.route("/api/beets/pipeline", () => PIPELINE);
+  b.route("/api/jobs/tail", jobTail);
+  b.route("/api/beets/import", () => ({ ok: true, job: { id: "imp1", mode: "apply" } }));
+  await b.navigate("#/beets?tab=pipeline&r25=import", () => b.button("Import", b.$("#view")));
+  const n = await facetFetchesAround(b, async () => {
+    b.button("Import", b.$("#view")).click();
+    await until(() => b.calls("/api/beets/import").length, { what: "the import" });
+  });
+  b.overlay.closeAllOverlays();
+  assert.equal(n.after, n.during + 1, "R2-5: albums an import adds must count in the genre/type facets once it is done");
+});
+
+test("R2-5: running maintenance refreshes the facets once it is done", async () => {
+  b.route("/api/beets/pipeline", () => PIPELINE);
+  b.route("/api/jobs/tail", jobTail);
+  b.route("/api/beets/maintenance", () => ({ ok: true, job: { id: "mt1", mode: "apply" } }));
+  await b.navigate("#/beets?tab=pipeline&r25=maintenance", () => b.button("Run now", b.$("#view")));
+  const n = await facetFetchesAround(b, async () => {
+    b.button("Run now", b.$("#view")).click();
+    await confirmed("Run");
+    await until(() => b.calls("/api/beets/maintenance").length, { what: "the maintenance run" });
+  });
+  b.overlay.closeAllOverlays();
+  assert.equal(n.after, n.during + 1, "R2-5: albums maintenance prunes must leave the genre/type facets once it is done");
+});
+
+test("R2-5: applying a beets script refreshes the facets once it is done, and its dry-run does not", async () => {
+  b.route("/api/beets/scripts", () => ({ scripts: [SCRIPT] }));
+  b.route("/api/huntarr/commands", () => ({ commands: [] }));
+  b.route("/api/jobs/tail", jobTail);
+  b.route("/api/beets/scripts/run", (url, body) => ({ ok: true, job: { id: body.apply ? "real1" : "dry1", mode: body.apply ? "apply" : "dry-run" } }));
+  await b.navigate("#/beets?tab=scripts&r25=script", () => b.button("Apply", b.$("#view")));
+  const real = await facetFetchesAround(b, async () => {
+    b.button("Apply", b.$("#view")).click();
+    await confirmed("Run");
+    await until(() => b.calls("/api/beets/scripts/run").length === 1, { what: "the applied run" });
+  });
+  b.overlay.closeAllOverlays();
+  const dry = await facetFetchesAround(b, async () => {
+    b.button("Dry-run", b.$("#view")).click();
+    await until(() => b.calls("/api/beets/scripts/run").length === 2, { what: "the dry-run" });
+  });
+  b.overlay.closeAllOverlays();
+  assert.equal(real.after, real.during + 1, "R2-5: rows an applied script removes must leave the genre/type facets once it is done");
+  assert.equal(dry.after, dry.during, "R2-5: a dry-run changes nothing, so the facets must stay cached");
 });
