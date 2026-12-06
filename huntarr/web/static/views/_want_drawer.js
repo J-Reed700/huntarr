@@ -53,7 +53,7 @@ export async function openWant(id) {
             data.owned.album_id ? h("a", { class: "btn xs ghost", href: "#", onClick: (e) => { e.preventDefault(); d.close().then(() => openAlbum(data.owned.album_id)); } }, "Open in library") : null) : null)),
       h("div", { class: "row mb" },
         op ? h("button", { class: "btn sm primary", onClick: action(null, async () => { passToast("Retrying", await api("/api/retry", { id })); refreshStatusSoon(); load(); }) }, "Retry now") : null,
-        op ? h("button", { class: "btn sm", onClick: () => pickCandidates(id, { title: `${w.artist} — ${w.album}`, tracks: w.track_count }) }, "Pick source…") : null,
+        op ? h("button", { class: "btn sm", onClick: () => pickCandidates(id, { title: `${w.artist} — ${w.album}`, tracks: w.track_count, onChange: load }) }, "Pick source…") : null,
         op && w.source !== "upgrade" ? h("button", { class: "btn sm", onClick: () => pickYtMusic(id, { title: `${w.artist} — ${w.album}`, artist: w.artist, album: w.album }) }, "YouTube Music…") : null,
         op ? h("button", { class: "btn sm", onClick: () => editWant(w, load) }, "Edit") : null,
         h("button", { class: "btn sm ghost", onClick: () => navigate(link("discover", { q: `${w.artist} ${w.album}` })) }, "Search MB"),
