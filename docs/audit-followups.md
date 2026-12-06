@@ -46,21 +46,24 @@ Another agent reviewed PR #4. Its claims were checked against the code.
 
 **False, don't chase:** "a 501 loops `handle_one_request()` on a half-closed socket". The stdlib's `send_error` sends `Connection: close`, which sets `close_connection`.
 
-**Reported, not yet checked.** Verify each with a failing test before fixing; drop any that don't reproduce.
-- Pass: when `BeetsLibrary` fails to open, `run_pass` skips reconcile but still runs `hunt()` and Spotify sync.
+**Fixed on `fix/acquisition-bugs`** (one commit each, with a test that failed first):
+- Pass: when `BeetsLibrary` failed to open, `run_pass` skipped reconcile but still hunted. The hunt is now skipped too.
 - YouTube Music:
-  - `download_album` ignores a non-zero yt-dlp exit when a partial file exists.
-  - It accepts 60% of tracks, while reconcile needs 80% to mark the album owned.
-  - `YtMusicDeferred` and `ytmusic_max_per_pass` count as search misses, so a queued want can end `exhausted` untried.
+  - A download was kept at 60% of the tracks, while reconcile needs `owned_coverage` (80%). It now uses reconcile's rule. That also settles "a non-zero yt-dlp exit with a partial file": a non-zero exit with enough tracks means some were unavailable, and `.part` files aren't audio files.
+  - A want deferred, or past `ytmusic_max_per_pass`, counted a miss and could end `exhausted` untried. It now backs off without a miss.
 - Wants:
-  - Retry on a `grabbed`/`skipped` want with `search_misses >= 8` flips straight back to `exhausted`.
-  - `bump_backoff` has no compare-and-set, so it can overwrite a concurrent retry or drop.
-  - A Soulseek `browse:` folder download leaves an active zombie want.
-- Prowlarr rejects `[ALAC M4A]` releases as lossy.
-- Spotify:
-  - Unsaving an album or removing a playlist track never unlinks `want_sources` (the policy is the owner's call: see below).
-  - A parked playlist sync can push a mixed-generation playlist to Navidrome.
-  - The OAuth refresh runs outside `_token_file_lock`.
+  - Retry on any want that isn't `wanted` starts its hunt afresh.
+  - `bump_backoff` is compare-and-set on the want the hunt read.
+  - A Discover (`browse:`) download is done when its transfer finishes, closed when it fails, and never hunted.
+- Prowlarr ranks `[ALAC M4A]` as lossless.
+
+**Fixed on `fix/spotify-and-downloads`** (one commit each, with a test that failed first):
+- A parked playlist sync could mirror a mixed-generation playlist to Navidrome. Only the last complete crawl is mirrored now (`playlists.tracks_gen`).
+- The Spotify OAuth refresh holds the token-file lock from read to write-back, so two processes never spend the same rotating refresh token.
+- Unsaving an album, or dropping it from a playlist, unlinks that source after the next complete crawl. The want and its files stay; re-saving links it again.
+- The downloads registry is the `download_bundles` table, edited in write transactions. A legacy `downloads/index.json` is imported once at startup and removed.
+
+**Reported, not yet checked.** Verify each with a failing test before fixing; drop any that don't reproduce.
 - Processes:
   - `Jobs.cancel()` doesn't check `pid_identity` (recycled PIDs).
   - Reaped `Popen`s kept in `proc_registry` can starve the PID-1 reaper.
@@ -78,11 +81,10 @@ Another agent reviewed PR #4. Its claims were checked against the code.
   - `/api/radio` uses raw `requests.get`.
   - Crash strings in `heartbeat.json` are unredacted and visible to viewers.
 - Config: `start_ui(cfg)` drops its `cfg`; the server reloads config from the environment per request.
-- Downloads: `downloads/index.json` is rewritten every second with no cross-process lock.
 
-**Owner decisions:**
-- **Downloads registry:** move it into SQLite (recommended).
-- **Spotify unsave:** drop the source link and keep downloaded files (recommended).
+**Owner decisions** (both taken as recommended):
+- **Downloads registry:** move it into SQLite.
+- **Spotify unsave:** drop the source link and keep downloaded files.
 
 ## P1: correctness and robustness
 
