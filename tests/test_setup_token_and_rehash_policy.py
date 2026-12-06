@@ -14,6 +14,7 @@ from unittest import mock
 from huntarr import auth as authmod
 from huntarr.auth import Auth
 from huntarr.db import reset_schema_cache
+from huntarr.throttle import Throttle
 from tests.test_web_request_gating import _http_req, _LiveServer
 
 
@@ -113,7 +114,7 @@ class RehashPolicyTests(unittest.TestCase):
             )
             a._conn.execute("UPDATE users SET pw=? WHERE username='alice'", (stronger,))
             a._conn.commit()
-            a.authenticate("alice", "correct-horse-99")
+            a.authenticate("alice", "correct-horse-99", throttle=Throttle())
             stored = a._conn.execute("SELECT pw FROM users WHERE username='alice'").fetchone()[0]
         self.assertEqual(stored, stronger, "A-24: a stronger hash was replaced on sign-in")
 

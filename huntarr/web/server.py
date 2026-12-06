@@ -38,6 +38,7 @@ from typing import Any
 from urllib.parse import ParseResult, parse_qs, urlparse
 
 from huntarr import auth as authmod, db, domain, netaddr, throttle
+from huntarr.throttle import Throttle
 from huntarr.audit import RefusalTally, open_audit_log, summarize_body, target_of, write_refusal_tally
 from huntarr.auth import Auth, Perm, Principal
 from huntarr.config import HuntarrConfig
@@ -235,7 +236,7 @@ class _Handler(BaseHTTPRequestHandler):
         cookie's token ("" if none)."""
         tok = self._token_supplied(method, path, query)
         if tok:
-            matched, locked = throttle.verify_ui_token(ip, tok, cfg.ui_token)
+            matched, locked = self.server.throttle.verify_ui_token(ip, tok, cfg.ui_token)
             return (authmod.token_principal() if matched else None), locked
         if session:
             return auth.principal_for_token(session, ip=ip), False
@@ -575,6 +576,7 @@ class _Server(ThreadingHTTPServer):
         self.config = config  # every request's configuration, read afresh
         self._state_db = state_db  # for the refusal tally left at shutdown
         self.refusals = RefusalTally()  # refusals counted, not written a row each
+        self.throttle = Throttle()  # failed sign-ins and UI tokens, per client
         self.connections = Admission(_MAX_CONNECTIONS, _MAX_CONNECTIONS_PER_IP)
         self.requests = Admission(None, _MAX_REQUESTS_PER_CLIENT)
         self.inflight = Admission(_MAX_INFLIGHT, None)

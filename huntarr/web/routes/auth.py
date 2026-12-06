@@ -67,6 +67,7 @@ def setup(ctx: Ctx):
             p, token, max_age = a.authenticate(
                 u["username"],
                 pw,
+                throttle=ctx.throttle,
                 ip=ctx.ip,
                 ua=ctx.header.get("User-Agent", ""),
                 remember=True,
@@ -95,6 +96,7 @@ def login(ctx: Ctx):
             p, token, max_age = a.authenticate(
                 username,
                 pw,
+                throttle=ctx.throttle,
                 ip=ctx.ip,
                 ua=ctx.header.get("User-Agent", ""),
                 remember=ctx.bb("remember"),
@@ -155,6 +157,7 @@ def password(ctx: Ctx):
                 cur_pw,
                 new_pw,
                 keep_session=ctx.user.session_id,
+                throttle=ctx.throttle,
                 ip=ctx.ip,
             )
         except AuthError as exc:

@@ -21,7 +21,6 @@ from huntarr import (
     domain,
     library,
     state,
-    throttle,
 )
 from huntarr.web import common, start_ui
 from huntarr.web.routes import recovery as recovery_routes
@@ -131,8 +130,6 @@ class WebRoutesTest(unittest.TestCase):
         library.invalidate_library_cache()
         blocklist.invalidate()
         beetsops.cache.drop("watcher_config")
-        with throttle._fails_lock:
-            throttle._fails.clear()
 
     def _login(self, username: str, password: str) -> str:
         status, headers, _ = _http_req(
