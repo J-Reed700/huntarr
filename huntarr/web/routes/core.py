@@ -42,13 +42,10 @@ def status(ctx: Ctx):
             raw = {}
     sync = raw.get("sync") if isinstance(raw.get("sync"), dict) else {}
     sync_err = sync.get("error", "") or ""
-    low = sync_err.lower()
     spotify = {
         **cfg.spotify_readiness,
-        "configured": cfg.spotify_configured,
         "ok": bool(cfg.spotify_configured) and not sync_err,
         "error": sync_err if is_op else ("sync error" if sync_err else ""),
-        "needs_spdc": ("premium" in low or "403" in low or "subscription" in low),
     }
     jobs = common.jobs(cfg)
     running = jobs.running()
