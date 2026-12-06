@@ -3,8 +3,10 @@ CPython plus Node for the frontend tests, and the version has one source of trut
 from __future__ import annotations
 
 import re
+import subprocess
 import tomllib
 import unittest
+from pathlib import Path
 
 import huntarr
 from tests.support.repo_files import REPO_ROOT, read, top_level_block, workflow_jobs, workflow_texts
@@ -14,6 +16,32 @@ _SUPPORTED_PYTHONS = ("3.11", "3.12", "3.13", "3.14")
 
 def _steps(job_block: str) -> list[str]:
     return re.split(r"(?m)^      - ", job_block)[1:]
+
+
+_SHELL_SHEBANG = re.compile(rb"#!.*\b(sh|ash|dash|bash)\b")
+
+
+def _tracked_files() -> list[str]:
+    """The repository's tracked files (repo-relative); skips the test outside a git checkout,
+    since a filesystem walk would take in local worktrees and virtualenvs."""
+    try:
+        top = subprocess.run(
+            ["git", "-C", str(REPO_ROOT), "rev-parse", "--show-toplevel"], capture_output=True, text=True,
+        )
+    except FileNotFoundError:
+        raise unittest.SkipTest("git is not installed, so the tracked files are unknown") from None
+    if top.returncode != 0 or Path(top.stdout.strip()).resolve() != REPO_ROOT:
+        raise unittest.SkipTest(f"{REPO_ROOT} is not a git checkout, so the tracked files are unknown")
+    out = subprocess.run(["git", "-C", str(REPO_ROOT), "ls-files", "-z"], capture_output=True, check=True).stdout
+    return [rel for rel in out.decode("utf-8", "surrogateescape").split("\0") if rel]
+
+
+def _first_line(path: Path) -> bytes:
+    """The first line of a regular file; empty for a link or a file missing from the work tree."""
+    if path.is_symlink() or not path.is_file():
+        return b""
+    with path.open("rb") as fh:
+        return fh.readline(4096)
 
 
 def _test_jobs() -> list[tuple[str, str, str]]:
@@ -72,17 +100,25 @@ class TestMatrixTests(unittest.TestCase):
                 )
 
     def test_every_shell_script_is_shellchecked(self) -> None:
-        """R4-4: shellcheck gates the test job, over every script the image ships, as POSIX sh."""
-        scripts = sorted(p.relative_to(REPO_ROOT).as_posix() for p in (REPO_ROOT / "docker").glob("*.sh"))
-        self.assertTrue(scripts)
+        """R4-4, R5-1: each test job has one shellcheck step, made of a name and the run line
+        `shellcheck -s sh <files>` and nothing else (no if:, env:, continue-on-error or added
+        options or commands), whose files are exactly the tracked files with a sh, ash, dash or
+        bash shebang. Neither SHELLCHECK_OPTS nor a tracked .shellcheckrc may relax the check."""
+        tracked = _tracked_files()
+        scripts = sorted(rel for rel in tracked if _SHELL_SHEBANG.match(_first_line(REPO_ROOT / rel)))
+        self.assertIn("docker/entrypoint.sh", scripts)
+        self.assertFalse(
+            [rel for rel in tracked if rel.rsplit("/", 1)[-1] == ".shellcheckrc"],
+            "R5-1: a tracked .shellcheckrc would change what the CI step checks",
+        )
         for name, jid, body in _test_jobs():
             with self.subTest(workflow=name, job=jid):
-                lint = [s for s in _steps(body) if re.search(r"(?m)^        run: shellcheck ", s)]
-                self.assertEqual(len(lint), 1, "R4-4: the test job must run shellcheck")
-                self.assertNotRegex(lint[0], r"(?m)\|\||continue-on-error|^(?:        )?if:", "R4-4: a lint failure must fail the job")
-                self.assertRegex(lint[0], r"run: shellcheck -s sh ", "R4-4: check as POSIX sh, the image's /bin/sh")
-                for script in scripts:
-                    self.assertIn(f" {script}", lint[0], f"R4-4: {script} is not shellchecked")
+                self.assertNotIn("SHELLCHECK_OPTS", workflow_texts()[name], "R5-1: options must not hide in the env")
+                lint = [s for s in _steps(body) if "shellcheck" in s]
+                self.assertEqual(len(lint), 1, "R4-4: the test job must run shellcheck, once")
+                m = re.fullmatch(r"name: [^\n]+\n        run: shellcheck -s sh ((?:\S+ )*\S+)\n*", lint[0])
+                self.assertIsNotNone(m, f"R5-1: the step must be a name and `run: shellcheck -s sh <files>`:\n{lint[0]}")
+                self.assertEqual(sorted(m.group(1).split(" ")), scripts, "R5-1: lint exactly the tracked shell scripts")
 
     def test_node_is_installed_and_required_by_the_suite(self) -> None:
         for name, jid, body in _test_jobs():
