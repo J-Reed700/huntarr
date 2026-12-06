@@ -21,6 +21,8 @@ _REFUSAL_STATUS = {
     Refusal.INVALID: 400,
     Refusal.NOT_FOUND: 404,
     Refusal.CONFLICT: 409,
+    Refusal.UPSTREAM_FAILED: 502,
+    Refusal.UNAVAILABLE: 503,
 }
 
 

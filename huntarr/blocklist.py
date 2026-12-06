@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from huntarr import domain, lock
+from huntarr.refusal import Refusal, Refused
 
 if TYPE_CHECKING:
     from huntarr.config import HuntarrConfig
@@ -127,6 +128,11 @@ def is_blocked(name: str | None, cfg: HuntarrConfig) -> bool:
         return False
     k = domain.blocklist_norm(name)
     return bool(k) and k in snapshot(cfg).keys
+
+
+def refusal(artist: str) -> Refused:
+    """The refusal of a request for *artist*, which is on the blocklist."""
+    return Refused(Refusal.CONFLICT, f"artist {artist!r} is on the import blocklist")
 
 
 def blocked_set(names: Iterable[str | None], cfg: HuntarrConfig) -> set[str]:
@@ -241,6 +247,7 @@ __all__ = [
     "is_blocked",
     "norm",
     "path",
+    "refusal",
     "remove_entries",
     "size",
     "snapshot",

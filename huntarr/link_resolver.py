@@ -12,22 +12,15 @@ from typing import Any
 
 import requests
 
-from huntarr import album_requests, domain, mb, spotify
-from huntarr.album_requests import AlbumAsk, LookupFailed, Outcome
+from huntarr import album_requests, blocklist, domain, mb, spotify
+from huntarr.album_requests import AlbumAsk, Outcome
 from huntarr.config import HuntarrConfig
+from huntarr.refusal import Refusal, Refused
 from huntarr.state import HuntarrState
 
 _MB_RELEASE_GROUP = re.compile(r"musicbrainz\.org/release-group/([0-9a-f-]{36})")
 _MB_ARTIST = re.compile(r"musicbrainz\.org/artist/([0-9a-f-]{36})")
 _SPOTIFY = re.compile(r"open\.spotify\.com(?:/[a-z-]+)?/(album|track|playlist)/([A-Za-z0-9]+)")
-
-
-class Unrecognized(Exception):
-    """Not a MusicBrainz release-group/artist or a Spotify album/track/playlist link."""
-
-
-class SpotifyNotConnected(Exception):
-    """A Spotify album or track link needs the Spotify Web API."""
 
 
 @dataclass(frozen=True)
@@ -44,9 +37,11 @@ class Resolution:
 
 
 def resolve(cfg: HuntarrConfig, url: str) -> Resolution:
-    """Resolve ``url``. Raises ``Unrecognized``, ``SpotifyNotConnected``,
-    ``album_requests.ArtistBlocked`` for an album queued by name whose artist is on the
-    blocklist, and ``LookupFailed`` when MusicBrainz or Spotify fails."""
+    """Resolve ``url``. Raises ``Refused``: ``INVALID`` for a link it does not know
+    and for a Spotify album or track link without the Spotify Web API,
+    ``blocklist.refusal`` for an album queued by name whose artist is on the
+    blocklist, and ``album_requests.musicbrainz``'s refusals when MusicBrainz or
+    Spotify fails."""
     m = _MB_RELEASE_GROUP.search(url)
     if m:
         rgid = m.group(1)
@@ -71,9 +66,13 @@ def resolve(cfg: HuntarrConfig, url: str) -> Resolution:
         if sp_kind == "playlist":
             return _register_playlist(cfg, sp_id)
         if not cfg.spotify_api_ready:
-            raise SpotifyNotConnected
+            raise Refused(Refusal.INVALID, "connect Spotify to resolve Spotify links")
         return _resolve_spotify_album(cfg, sp_kind, sp_id)
-    raise Unrecognized
+    raise Refused(
+        Refusal.INVALID,
+        "unrecognized URL — MusicBrainz release-group/artist and"
+        " Spotify album/track/playlist links are supported",
+    )
 
 
 def _spotify_client(cfg: HuntarrConfig) -> spotify.SpotifyClient:
@@ -82,10 +81,10 @@ def _spotify_client(cfg: HuntarrConfig) -> spotify.SpotifyClient:
     )
 
 
-def _spotify_failed(exc: spotify.SpotifyError) -> LookupFailed:
+def _spotify_failed(exc: spotify.SpotifyError) -> Refused:
     if isinstance(exc, spotify.SpotifyRateLimitError):
-        return LookupFailed(f"spotify rate limited: {exc}", busy=True)
-    return LookupFailed(f"spotify: {exc}")
+        return album_requests.lookup_busy(f"spotify rate limited: {exc}")
+    return Refused(Refusal.UPSTREAM_FAILED, f"spotify: {exc}")
 
 
 def _register_playlist(cfg: HuntarrConfig, playlist_id: str) -> Resolution:
@@ -146,7 +145,7 @@ def _resolve_spotify_album(cfg: HuntarrConfig, sp_kind: str, sp_id: str) -> Reso
         # answers owned.
         res = album_requests.request_album(cfg, st, ask, source="manual", note="", force=True)
         if res.outcome is Outcome.BLOCKED:
-            raise album_requests.ArtistBlocked(sp_album.artist)
+            raise blocklist.refusal(sp_album.artist)
         # Logged whether the album was added or wanted already.
         st.log_event(
             "request", sp_album.artist, sp_album.name, "spotify url, no MB match — free-text want"
@@ -157,4 +156,4 @@ def _resolve_spotify_album(cfg: HuntarrConfig, sp_kind: str, sp_id: str) -> Reso
     ))
 
 
-__all__ = ["Resolution", "SpotifyNotConnected", "Unrecognized", "resolve"]
+__all__ = ["Resolution", "resolve"]

@@ -13,9 +13,11 @@ from typing import Any
 
 class Refusal(enum.Enum):
     """Why a request was turned down."""
-    INVALID = "invalid"        # it asks for something the rules do not allow
-    NOT_FOUND = "not_found"    # what it names does not exist
-    CONFLICT = "conflict"      # the current state forbids it
+    INVALID = "invalid"                  # it asks for something the rules do not allow
+    NOT_FOUND = "not_found"              # what it names does not exist
+    CONFLICT = "conflict"                # the current state forbids it
+    UNAVAILABLE = "unavailable"          # something it needs is busy or missing now
+    UPSTREAM_FAILED = "upstream_failed"  # a service it relies on failed
 
 
 class Refused(Exception):
