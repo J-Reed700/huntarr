@@ -64,7 +64,7 @@ class WebSecurityTests(unittest.TestCase):
         )
         self.env_patch.start()
         self.cfg = HuntarrConfig.from_env()
-        self.server = start_ui(self.cfg, host="127.0.0.1", port=0)
+        self.server = start_ui(HuntarrConfig.from_env, host="127.0.0.1", port=0)
         assert self.server is not None
         self.port = self.server.server_address[1]
 
