@@ -313,7 +313,9 @@ def delete_spotify_app(cfg: "HuntarrConfig") -> None:
     applies. When a saved pair was in use, a stored OAuth refresh token
     recorded for another app than the env one is dropped."""
     with _token_file_lock(cfg.token_file):
-        if cfg.spotify_creds_saved:
+        # The file, not cfg's snapshot, says whether a pair is saved: decided
+        # under the lock save_spotify_app also takes.
+        if _read_spotify_app(cfg.state_dir)[0]:
             _hand_grant_to(cfg.token_file, _env_spotify_app()[0])
         try:
             (cfg.state_dir / "spotify_app.json").unlink()
@@ -416,6 +418,7 @@ class HuntarrConfig:
     # --- Spotify -----------------------------------------------------------
     spotify_client_id: str
     spotify_client_secret: str
+    spotify_creds_saved: bool            # the active pair is the one saved in the UI
     token_file: Path
     want_sources: tuple[str, ...]        # subset of {"saved_albums", "playlists"}
     playlist_exclude: str                # regex on playlist name; "" = none
@@ -599,16 +602,15 @@ class HuntarrConfig:
         # Pair-consistent Spotify app credentials: the pair saved from the UI
         # (spotify_app.json) wins, else the env pair; never mixed across the
         # two sources.
-        sp_id, sp_secret = _read_spotify_app(state_dir)
+        ui_id, ui_secret = _read_spotify_app(state_dir)
         env_id, env_secret = _env_spotify_app()
-        if sp_id and env_id:
+        if ui_id and env_id:
             log.info(
                 "Spotify app credentials: using the pair saved in the UI (%s), "
                 "not SPOTIFY_CLIENT_ID/SPOTIFY_CLIENT_SECRET",
                 state_dir / "spotify_app.json",
             )
-        elif not sp_id:
-            sp_id, sp_secret = env_id, env_secret
+        sp_id, sp_secret = (ui_id, ui_secret) if ui_id else (env_id, env_secret)
 
         raw_sources = [
             s.strip()
@@ -686,6 +688,7 @@ class HuntarrConfig:
         return cls(
             spotify_client_id=sp_id,
             spotify_client_secret=sp_secret,
+            spotify_creds_saved=bool(ui_id),
             token_file=state_dir / "spotify_token.json",
             want_sources=sources,
             playlist_exclude=_env_str("HUNTARR_PLAYLIST_EXCLUDE", ""),
@@ -827,12 +830,6 @@ class HuntarrConfig:
         Classic OAuth tokens cannot query the web-player GraphQL that sync
         uses; they only reach the Web API (see ``spotify_api_ready``)."""
         return bool(_read_json_dict(self.token_file).get("sp_dc"))
-
-    @property
-    def spotify_creds_saved(self) -> bool:
-        """True when an app pair saved in the UI (``spotify_app.json``) is in
-        use: it beats the env pair until it is cleared."""
-        return bool(_read_spotify_app(self.state_dir)[0])
 
     @property
     def spotify_api_ready(self) -> bool:

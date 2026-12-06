@@ -31,6 +31,7 @@ def _make_cfg(tmp: Path, *, want_sources=("saved_albums", "playlists")) -> Hunta
     return HuntarrConfig(
         spotify_client_id="cid",
         spotify_client_secret="csec",
+        spotify_creds_saved=False,
         token_file=tmp / "spotify_token.json",
         want_sources=tuple(want_sources),
         playlist_exclude="",

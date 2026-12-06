@@ -156,6 +156,45 @@ class SavedAppCredentialTests(_SpotifyRouteCase):
         self._clear_pair(**ENV_PAIR)
         self.assertIs(self._creds_saved(**ENV_PAIR), False)
 
+    def test_one_config_answers_for_the_saved_pair_however_the_file_changes(self) -> None:
+        """Review D-35: a request's config is one snapshot, so the active
+        pair, creds_set, creds_saved and readiness agree even when another
+        request saves or clears the pair after the config was built."""
+        self._write_token(refresh_token="rt", client_id="ui-id")
+        self._save_pair("ui-id")
+        cfg = self._cfg(**ENV_PAIR)
+        (self.state_dir / "spotify_app.json").unlink()  # a concurrent clear
+        _, settings = self._call(core_routes.settings, cfg, "GET", "/api/settings")
+        self.assertEqual(
+            (cfg.spotify_client_id, {k: settings["spotify"][k] for k in ("creds_set", "creds_saved", "api_ready")}),
+            ("ui-id", {"creds_set": True, "creds_saved": True, "api_ready": True}),
+            "D-35: the saved pair was in use but reported as not saved",
+        )
+        cfg = self._cfg(**ENV_PAIR)
+        self._save_pair("ui-id")  # a concurrent save
+        _, settings = self._call(core_routes.settings, cfg, "GET", "/api/settings")
+        self.assertEqual(
+            (cfg.spotify_client_id, {k: settings["spotify"][k] for k in ("creds_set", "creds_saved", "api_ready")}),
+            ("env-id", {"creds_set": True, "creds_saved": False, "api_ready": False}),
+            "D-35: the env pair was in use but a saved pair was reported",
+        )
+
+    def test_an_incomplete_saved_pair_is_not_reported_as_saved(self) -> None:
+        """D-35: creds_saved is true exactly when the saved pair is the one in use."""
+        (self.state_dir / "spotify_app.json").write_text(json.dumps({"client_id": "ui-id"}), encoding="utf-8")
+        cfg = self._cfg(**ENV_PAIR)
+        self.assertEqual((cfg.spotify_client_id, self._creds_saved(**ENV_PAIR)), ("env-id", False))
+
+    def test_a_clear_asks_the_file_whether_a_pair_is_saved(self) -> None:
+        """D-35 guard: the clear decides under the token file lock, from the
+        file, not from a config built before another request saved a pair."""
+        stale = self._cfg(**ENV_PAIR)
+        self._save_pair("ui-id")
+        self._write_token(refresh_token="rt", client_id="ui-id")
+        with mock.patch.dict(os.environ, {"HUNTARR_STATE_DIR": str(self.state_dir), **ENV_PAIR}, clear=True):
+            self._call(spotify_routes.clear_creds, stale, "POST", "/api/spotify/creds/clear")
+        self.assertEqual(self._token(), {}, "the saved app's token outlived its pair")
+
     def test_clearing_without_a_saved_pair_changes_nothing(self) -> None:
         """With no saved pair the active pair is already the env pair, so a
         clear leaves the token file alone."""
