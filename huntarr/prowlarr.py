@@ -14,6 +14,7 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
+from huntarr.config import HuntarrConfig
 from huntarr.domain import (
     extract_match_tokens,
     norm_album,
@@ -74,12 +75,12 @@ class Release:
 
 
 class ProwlarrClient:
-    def __init__(self, url: str, api_key: str, timeout: int = 30):
+    def __init__(self, url: str, api_key: str, timeout: int = 30, *, cfg: HuntarrConfig):
         self._url = url.rstrip("/")
         self._timeout = int(timeout)
         self._http = HttpSession(
             timeout=self._timeout,
-            user_agent=default_user_agent(component="prowlarr"),
+            user_agent=default_user_agent(cfg, component="prowlarr"),
             headers={"X-Api-Key": api_key},
         )
 

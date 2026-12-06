@@ -3,7 +3,8 @@
 Layer 4. The scheduler — the only reconciler — hands ``REGISTRY`` to
 ``Jobs(cfg, finalizers=...)``; ``Jobs.refresh()`` runs a settled job's hook
 from its durable outbox, retrying with backoff on failure. Delivery is
-at-least-once: every hook must be idempotent.
+at-least-once: a hook writes its effects through ``Jobs.complete(job)``, which
+commits them with the job's done mark, or is idempotent.
 """
 from __future__ import annotations
 

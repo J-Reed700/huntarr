@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import email.utils
-import os
 import tempfile
 import time
 import unittest
@@ -22,6 +21,8 @@ from huntarr.http_client import (
 )
 from huntarr.notify import Notifier
 
+_UA = "huntarr-tests"
+
 
 class RetryAfterAndUaTests(unittest.TestCase):
     def test_parse_retry_after_handles_numbers_dates_negative_and_cap(self):
@@ -38,19 +39,15 @@ class RetryAfterAndUaTests(unittest.TestCase):
         self.assertEqual(parse_retry_after(past), 0.0)
 
     def test_default_user_agent_uses_version_and_optional_contact(self):
-        with mock.patch.dict(os.environ, {}, clear=True):
-            ua = default_user_agent(None, "mb")
-            self.assertEqual(ua, f"Huntarr-mb/{huntarr.__version__}")
-            cfg = SimpleNamespace(user_agent_contact="admin@example.org")
-            self.assertEqual(
-                default_user_agent(cfg, "huntarr"),
-                f"Huntarr-huntarr/{huntarr.__version__} (admin@example.org)",
-            )
-        with mock.patch.dict(os.environ, {"HUNTARR_APP_NAME": "CustomApp"}):
-            self.assertEqual(
-                default_user_agent(None, "mb"),
-                f"CustomApp-mb/{huntarr.__version__}",
-            )
+        blank = SimpleNamespace(app_name="", user_agent_contact="")
+        self.assertEqual(default_user_agent(blank, "mb"), f"Huntarr-mb/{huntarr.__version__}")
+        cfg = SimpleNamespace(app_name="Huntarr", user_agent_contact="admin@example.org")
+        self.assertEqual(
+            default_user_agent(cfg, "huntarr"),
+            f"Huntarr-huntarr/{huntarr.__version__} (admin@example.org)",
+        )
+        custom = SimpleNamespace(app_name="CustomApp", user_agent_contact="")
+        self.assertEqual(default_user_agent(custom, "mb"), f"CustomApp-mb/{huntarr.__version__}")
 
 
 class HttpSessionTests(unittest.TestCase):
@@ -61,7 +58,7 @@ class HttpSessionTests(unittest.TestCase):
         resp_bad_json.json.side_effect = ValueError("bad json")
         resp_429 = mock.Mock(status_code=429, headers={"Retry-After": "3"})
 
-        with HttpSession(timeout=5.0, proxy="http://proxy:8888") as s:
+        with HttpSession(timeout=5.0, user_agent=_UA, proxy="http://proxy:8888") as s:
             self.assertEqual(s.proxies["https"], "http://proxy:8888")
             with mock.patch.object(s._session, "request", return_value=resp_ok):
                 self.assertEqual(s.get_json("http://example.test/api"), {"ok": True})
@@ -81,7 +78,7 @@ class HttpSessionTests(unittest.TestCase):
         resp_200.json.return_value = {"done": 1}
 
         sleeps: list[float] = []
-        with HttpSession(min_interval=1.0, max_retries=1) as s:
+        with HttpSession(user_agent=_UA, min_interval=1.0, max_retries=1) as s:
             with (
                 mock.patch.object(s._session, "request", side_effect=[resp_429, resp_200]),
                 mock.patch("huntarr.http_client.time.sleep", side_effect=sleeps.append),
@@ -98,7 +95,7 @@ class NotifierTests(unittest.TestCase):
             with mock.patch("requests.Session.request") as req:
                 req.return_value = mock.Mock(status_code=200, headers={})
 
-                n_ntfy = Notifier("http://ntfy.local/topic", 3600, sd)
+                n_ntfy = Notifier("http://ntfy.local/topic", 3600, sd, user_agent=_UA)
                 self.assertTrue(n_ntfy.send("routine 1", bucket="routine"))
                 self.assertFalse(n_ntfy.send("routine 2", bucket="routine"))
                 # Alert bucket is independent of routine bucket!
@@ -107,11 +104,11 @@ class NotifierTests(unittest.TestCase):
                 self.assertTrue(n_ntfy.send("forced!", force=True, bucket="routine"))
                 self.assertEqual(req.call_count, 3)
 
-                n_discord = Notifier("https://discord.com/api/webhooks/123/abc", 0, sd)
+                n_discord = Notifier("https://discord.com/api/webhooks/123/abc", 0, sd, user_agent=_UA)
                 self.assertTrue(n_discord.send("hello discord", force=True))
                 self.assertEqual(req.call_args.kwargs["json"], {"content": "hello discord"})
 
-                n_gotify = Notifier("https://gotify.local/message?token=xyz", 0, sd)
+                n_gotify = Notifier("https://gotify.local/message?token=xyz", 0, sd, user_agent=_UA)
                 self.assertTrue(n_gotify.send("hello gotify", force=True, title="t", priority=8))
                 self.assertEqual(
                     req.call_args.kwargs["json"],
@@ -121,7 +118,7 @@ class NotifierTests(unittest.TestCase):
     def test_failed_post_does_not_burn_rate_limit(self):
         with tempfile.TemporaryDirectory() as d:
             sd = Path(d)
-            n = Notifier("http://ntfy.local/topic", 3600, sd)
+            n = Notifier("http://ntfy.local/topic", 3600, sd, user_agent=_UA)
             with mock.patch("requests.Session.request", side_effect=requests.ConnectionError("down")):
                 self.assertFalse(n.send("err"))
             with mock.patch("requests.Session.request") as req:

@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from huntarr import config
-from huntarr.domain import env_get, extract_year
+from huntarr.domain import extract_year
 from huntarr.http_client import (
     HttpError,
     HttpSession,
@@ -88,17 +88,17 @@ def oauth_exchange_code(
     client_secret: str,
     code_or_url: str,
     *,
-    cfg: Any = None,
-    proxy: str = "",
+    cfg: config.HuntarrConfig,
 ) -> dict[str, Any]:
-    """Exchange a Spotify OAuth authorization code for tokens (shared by CLI & Web UI)."""
+    """Exchange a Spotify OAuth authorization code for tokens (shared by CLI
+    & Web UI), through ``cfg``'s Spotify proxy."""
     code = extract_oauth_code(code_or_url)
     if not code:
         raise SpotifyError("no authorization code provided")
     with HttpSession(
         timeout=HTTP_TIMEOUT,
         user_agent=default_user_agent(cfg, component="spotify"),
-        proxy=proxy or None,
+        proxy=cfg.spotify_proxy or None,
     ) as http:
         try:
             resp = http.post(
@@ -283,20 +283,18 @@ class SpotifyClient:
         client_id: str,
         client_secret: str,
         token_file: Path,
-        proxy: str | None = None,
+        *,
+        cfg: config.HuntarrConfig,
     ):
+        """Reaches Spotify through ``cfg``'s Spotify proxy, if any."""
         self.client_id = client_id
         self.client_secret = client_secret
         self.token_file = Path(token_file)
-        if proxy is None:
-            proxy_str = (env_get("SPOTIFY_PROXY") or "").strip()
-        else:
-            proxy_str = proxy.strip()
-        self._proxy = proxy_str
+        self._proxy = cfg.spotify_proxy
         self._http = HttpSession(
             timeout=HTTP_TIMEOUT,
-            user_agent=default_user_agent(component="spotify"),
-            proxy=proxy_str or None,
+            user_agent=default_user_agent(cfg, component="spotify"),
+            proxy=self._proxy or None,
         )
         self._access_token = ""
         self._expires_at = 0.0

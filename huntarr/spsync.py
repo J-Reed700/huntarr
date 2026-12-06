@@ -678,7 +678,7 @@ def run_sync_job(
                     cfg.spotify_client_id,
                     cfg.spotify_client_secret,
                     cfg.token_file,
-                    proxy=cfg.spotify_proxy,
+                    cfg=cfg,
                 ) as spotify:
                     job = ensure_job(state, scope, playlist_id)
                     return continue_sync(
@@ -724,7 +724,6 @@ def overview(state: HuntarrState, cfg: HuntarrConfig) -> dict:
         job["status"] = "partial"
     return {
         **cfg.spotify_readiness,
-        "connected": cfg.spotify_configured,  # = sync_ready, read by spotify.js
         "busy": busy,
         "cooldown_s": cooldown_remaining(state),
         "stale": needs_sync(state),

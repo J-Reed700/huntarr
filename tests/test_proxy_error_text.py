@@ -87,7 +87,7 @@ class ProxyFailureReasonTests(unittest.TestCase):
 
     def _error(self, proxy: str, target: str = _TARGETS[1]) -> str:
         """The HttpError text of a GET *target* through *proxy* ("" if none)."""
-        with HttpSession(proxy=proxy) as http:
+        with HttpSession(user_agent="huntarr-tests", proxy=proxy) as http:
             try:
                 http.request("GET", target, retries=0, timeout=2)
             except HttpError as exc:
@@ -168,7 +168,7 @@ class ProxyErrorTextTests(unittest.TestCase):
         with (
             mock.patch.dict(os.environ, env),
             mock.patch("socket.getaddrinfo", side_effect=_no_dns),
-            HttpSession(proxy=None if from_env else proxy) as http,
+            HttpSession(user_agent="huntarr-tests", proxy=None if from_env else proxy) as http,
         ):
             try:
                 http.request("GET", target, retries=0, timeout=2)
@@ -241,7 +241,7 @@ class ProxyErrorTextTests(unittest.TestCase):
         mistake (a zero timeout) stays a ValueError with its message, not a
         transport error to retry."""
         raised: Exception | None = None
-        with mock.patch("socket.getaddrinfo", side_effect=_no_dns), HttpSession() as http:
+        with mock.patch("socket.getaddrinfo", side_effect=_no_dns), HttpSession(user_agent="huntarr-tests") as http:
             try:
                 http.request("GET", _TARGETS[0], retries=0, timeout=0)
             except Exception as exc:  # noqa: BLE001 - what escapes is under test

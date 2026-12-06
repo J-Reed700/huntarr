@@ -465,7 +465,7 @@ def spdc(ctx: Ctx, ask_for_pass: common.PassAsker):
         probe_file = Path(td) / "probe_token.json"
         config_mod.save_spotify_token(probe_file, {"sp_dc": sp_dc})
         try:
-            with SpotifyClient("", "", probe_file, proxy=cfg.spotify_proxy) as probe:
+            with SpotifyClient("", "", probe_file, cfg=cfg) as probe:
                 probe.get_access_token(force_refresh=True)
                 try:
                     me = probe.me()
@@ -527,7 +527,6 @@ def exchange(ctx: Ctx, ask_for_pass: common.PassAsker):
             cfg.spotify_client_secret,
             code,
             cfg=cfg,
-            proxy=cfg.spotify_proxy,
         )
     except spotify_mod.SpotifyError as exc:
         return ctx.error(502, f"spotify: {exc}")

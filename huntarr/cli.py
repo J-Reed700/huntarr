@@ -24,6 +24,7 @@ from datetime import datetime
 from huntarr import blocklist, config, domain, pipeline, spotify, storage
 from huntarr.auth import ROLES, Auth, AuthError
 from huntarr.config import HuntarrConfig
+from huntarr.http_client import RedactingLogFilter
 from huntarr.library import BeetsLibrary
 from huntarr.state import HuntarrState
 
@@ -80,6 +81,7 @@ def _setup_logging(cfg: HuntarrConfig, verbose: bool) -> None:
         _PrivateFileHandler(cfg.log_dir / f"huntarr_{datetime.now():%Y%m%d}.log"),
     ):
         h.setFormatter(fmt)
+        h.addFilter(RedactingLogFilter())
         root.addHandler(h)
     setattr(root, "_huntarr_configured", True)
 
@@ -266,7 +268,6 @@ def cmd_auth(cfg: HuntarrConfig, _args: argparse.Namespace) -> int:
             cfg.spotify_client_secret,
             code,
             cfg=cfg,
-            proxy=cfg.spotify_proxy,
         )
     except spotify.SpotifyError as exc:
         print(f"token exchange failed: {exc}")

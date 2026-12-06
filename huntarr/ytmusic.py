@@ -18,20 +18,16 @@ Design invariants:
 """
 from __future__ import annotations
 
-import ctypes
 import json
 import logging
 import os
 import re
 import secrets
 import shutil
-import signal
 import subprocess
-import sys
 import threading
 import time
-import urllib.parse
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -95,10 +91,6 @@ _ORPHAN_AGE_S = 3600.0
 # processes cannot see. An inherited bypass list would let traffic skip it.
 _PROXY_ENV_VARS = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy")
 _NO_PROXY_ENV_VARS = ("NO_PROXY", "no_proxy")
-_PR_SET_PDEATHSIG = 1  # <linux/prctl.h>
-# A proxy password shorter than this is hidden in yt-dlp output only where it
-# sits in a URL, since on its own it matches too much other text.
-_MIN_BARE_PASSWORD_LEN = 6
 
 # yt-dlp says this for every music.youtube.com playlist. The URL stays on
 # music.youtube.com regardless: that host picks the music clients, which are
@@ -430,31 +422,6 @@ def _private_cookie_jar(cookies_path: Path | None) -> Iterator[Path | None]:
         yield copy
 
 
-def _redact_proxy(cfg: HuntarrConfig, text: str) -> str:
-    """Hide the proxy URL (it may embed credentials) in yt-dlp output, and
-    its password, plain or %-encoded, wherever it sits in a URL
-    (":<password>@"). A password of ``_MIN_BARE_PASSWORD_LEN`` or more
-    characters is hidden on its own too; a shorter one would hide every word
-    that happens to contain it."""
-    proxy = cfg.ytmusic_proxy
-    if not proxy:
-        return text
-    hidden = {proxy: "<proxy>"}
-    try:
-        password = urllib.parse.urlsplit(proxy).password
-    except ValueError:
-        password = None
-    if password:
-        plain = urllib.parse.unquote(password)
-        for form in (password, plain, urllib.parse.quote(plain), urllib.parse.quote(plain, safe="")):
-            hidden.setdefault(f":{form}@", ":<redacted>@")
-            if len(plain) >= _MIN_BARE_PASSWORD_LEN:
-                hidden.setdefault(form, "<redacted>")
-    for secret in sorted(hidden, key=len, reverse=True):
-        text = text.replace(secret, hidden[secret])
-    return text
-
-
 def _log_ytdlp_warnings(stderr: str) -> None:
     """Log each distinct yt-dlp warning once (e.g. a missing JS runtime),
     except the ones every grab prints and nobody needs to act on."""
@@ -463,93 +430,34 @@ def _log_ytdlp_warnings(stderr: str) -> None:
             log.warning("yt-dlp %s", line)
 
 
-def _die_with_parent_hook() -> Callable[[], None] | None:
-    """A pre-exec hook (Linux only) that has the kernel SIGKILL yt-dlp when
-    the thread that started it dies; ``_run_ytdlp`` blocks that thread until
-    yt-dlp exits, so in effect when this process dies. yt-dlp runs in its own
-    session, so a force cancel (SIGKILL to the job's process group) or any
-    exit that skips cleanup would otherwise leave it running. yt-dlp's own
-    children (ffmpeg, the JS runtime) are not covered; they end within
-    seconds once yt-dlp is gone.
-
-    Best effort: a failed ``prctl`` (e.g. under a seccomp filter) is ignored
-    rather than blocking downloads. The hook only calls ``prctl`` and
-    ``getppid`` and takes no lock another thread could hold at fork time, so
-    the stdlib's warning about ``preexec_fn`` with threads does not bite."""
-    if not sys.platform.startswith("linux"):
-        return None
-    prctl = ctypes.CDLL(None).prctl
-    option, sig = ctypes.c_int(_PR_SET_PDEATHSIG), ctypes.c_ulong(signal.SIGKILL)
-    parent = os.getpid()
-
-    def _hook() -> None:
-        prctl(option, sig)
-        if os.getppid() != parent:  # the parent died before prctl took effect
-            os._exit(1)
-
-    return _hook
-
-
-@contextmanager
-def _sigterm_raises_exit() -> Iterator[None]:
-    """While yt-dlp runs in its own session, turn SIGTERM (job cancel,
-    scheduler deadline kill) into ``SystemExit`` so callers' cleanup kills
-    yt-dlp and removes staging. Handlers can only be set on the main thread."""
-    if threading.current_thread() is not threading.main_thread():
-        yield
-        return
-
-    def _exit(signum: int, _frame: object) -> None:
-        raise SystemExit(128 + signum)
-
-    previous = signal.signal(signal.SIGTERM, _exit)
-    try:
-        yield
-    finally:
-        signal.signal(signal.SIGTERM, signal.SIG_DFL if previous is None else previous)
-
-
 def _run_ytdlp(
     cfg: HuntarrConfig, args: list[str], *, timeout: float, die_with_parent: bool
 ) -> subprocess.CompletedProcess[str]:
-    """Run yt-dlp in its own session, tracked in ``proc_registry`` from spawn
-    until its exit status is collected, so the PID-1 reaper never takes it. On
-    timeout or interruption the whole process group (ffmpeg, JS runtime) is
-    killed before the exception propagates. With *die_with_parent* (Linux)
-    yt-dlp also dies with this process: for a pass or job subprocess. PID 1
-    (the web UI) passes False: its death ends the container anyway, and its
-    threaded server should not run a pre-exec hook. The proxy is passed
-    through the environment, never argv, and redacted from the output;
-    cookies go through a private copy of the jar."""
+    """Run yt-dlp through ``proc_registry.run_group``: tracked from spawn until
+    collected, its whole process group (ffmpeg, JS runtime) killed on timeout
+    or interruption. With *die_with_parent* yt-dlp also dies with this
+    process: for a pass or job subprocess. PID 1 (the web UI) passes False:
+    its death ends the container anyway. The proxy is passed through the
+    environment, never argv, and redacted from the output; cookies go
+    through a private copy of the jar."""
     env = dict(os.environ)
     if cfg.ytmusic_proxy:
         env.update(dict.fromkeys(_PROXY_ENV_VARS, cfg.ytmusic_proxy))
         for var in _NO_PROXY_ENV_VARS:
             env.pop(var, None)
-    with _sigterm_raises_exit(), _private_cookie_jar(cfg.ytmusic_cookies_file) as jar:
+    with _private_cookie_jar(cfg.ytmusic_cookies_file) as jar:
         cmd = _base_ytdlp_cmd() + (["--cookies", str(jar)] if jar else []) + args
-        proc = proc_registry.spawn(
+        proc = proc_registry.run_group(
             cmd,
+            timeout=timeout,
+            die_with_parent=die_with_parent,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
             env=env,
-            start_new_session=True,
-            preexec_fn=_die_with_parent_hook() if die_with_parent else None,
         )
-        try:
-            with proc:
-                try:
-                    out, err = proc.communicate(timeout=timeout)
-                except BaseException:
-                    try:
-                        os.killpg(proc.pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
-                    raise
-        finally:
-            proc_registry.unregister(proc)
-    out, err = _redact_proxy(cfg, out), _redact_proxy(cfg, err)
+    out = http_client.redact_known_url(proc.stdout, cfg.ytmusic_proxy)
+    err = http_client.redact_known_url(proc.stderr, cfg.ytmusic_proxy)
     _log_ytdlp_warnings(err)
     return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
 

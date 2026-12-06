@@ -131,7 +131,7 @@ def slskd_search(ctx: Ctx):
         banned = st.banned_peers()
         rep = st.peer_reputation()
     try:
-        with SlskdClient(cfg.slskd_url, cfg.slskd_api_key) as slskd:
+        with SlskdClient(cfg.slskd_url, cfg.slskd_api_key, cfg=cfg) as slskd:
             responses = slskd.search(q, min(cfg.search_timeout, 30))
     except SlskdError as exc:
         return ctx.error(502, f"slskd: {exc}")
@@ -169,7 +169,7 @@ def slskd_download(ctx: Ctx):
     from huntarr.slskd_client import SlskdClient, SlskdError
 
     def enqueue() -> None:
-        with SlskdClient(cfg.slskd_url, cfg.slskd_api_key) as slskd:
+        with SlskdClient(cfg.slskd_url, cfg.slskd_api_key, cfg=cfg) as slskd:
             slskd.enqueue(username, files)
 
     leaf = domain.dir_leaf(dir_) or "download"

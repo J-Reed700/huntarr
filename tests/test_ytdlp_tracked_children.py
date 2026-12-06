@@ -4,7 +4,6 @@ own session, and a timeout kills its whole process group. The account probe runs
 PID 1 (the web UI) and gets no pre-exec hook (D-5, OPS-10)."""
 from __future__ import annotations
 
-import os
 import subprocess
 import sys
 import tempfile
@@ -16,6 +15,7 @@ from unittest import mock
 
 from huntarr import proc_registry, ytmusic
 from tests.scheduler_harness import make_cfg
+from tests.support.processes import gone
 
 # Starts a grandchild (as yt-dlp does with ffmpeg), records its pid, then hangs.
 _HANG_WITH_GRANDCHILD = textwrap.dedent("""
@@ -28,28 +28,6 @@ _HANG_WITH_GRANDCHILD = textwrap.dedent("""
 
 def _die_with_parent() -> None:
     """Stands in for the Linux PDEATHSIG hook on every platform."""
-
-
-def _is_zombie(pid: int) -> bool:
-    try:
-        stat = Path(f"/proc/{pid}/stat").read_text()
-    except OSError:
-        return False
-    return stat.rsplit(")", 1)[1].split()[0] == "Z"
-
-
-def _gone(pid: int, within: float = 5.0) -> bool:
-    """True once *pid* has exited; a zombie still awaiting its reaper counts."""
-    end = time.monotonic() + within
-    while time.monotonic() < end:
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return True
-        if _is_zombie(pid):
-            return True
-        time.sleep(0.02)
-    return False
 
 
 class YtDlpTrackedChildren(unittest.TestCase):
@@ -68,7 +46,7 @@ class YtDlpTrackedChildren(unittest.TestCase):
 
         for patcher in (
             mock.patch("subprocess.Popen", side_effect=spy),
-            mock.patch.object(ytmusic, "_die_with_parent_hook", return_value=_die_with_parent),
+            mock.patch.object(proc_registry, "_die_with_parent_hook", return_value=_die_with_parent),
             mock.patch.object(ytmusic, "ytdlp_available", return_value=True),
         ):
             patcher.start()
@@ -110,7 +88,7 @@ class YtDlpTrackedChildren(unittest.TestCase):
         self.assertLess(time.monotonic() - started, 10, "the timeout did not stop yt-dlp")
         self._assert_one_tracked_spawn(hook=_die_with_parent)
         self.assertTrue(pid_file.exists(), "fake yt-dlp never started its child")
-        self.assertTrue(_gone(int(pid_file.read_text())), "D-5: yt-dlp's child survived the timeout")
+        self.assertTrue(gone(int(pid_file.read_text())), "D-5: yt-dlp's child survived the timeout")
 
 
 if __name__ == "__main__":

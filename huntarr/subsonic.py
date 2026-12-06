@@ -10,6 +10,7 @@ import hashlib
 import secrets
 from typing import Any
 
+from huntarr.config import HuntarrConfig
 from huntarr.http_client import HttpError, HttpSession, default_user_agent
 
 HTTP_TIMEOUT = 30
@@ -25,13 +26,15 @@ class SubsonicError(RuntimeError):
 
 
 class SubsonicClient:
-    def __init__(self, url: str, user: str, password: str, *, timeout: float = HTTP_TIMEOUT):
+    def __init__(
+        self, url: str, user: str, password: str, *, cfg: HuntarrConfig, timeout: float = HTTP_TIMEOUT
+    ):
         self.url = url.rstrip("/")
         self.user = user
         self.password = password
         self._http = HttpSession(
             timeout=timeout,
-            user_agent=default_user_agent(component="subsonic"),
+            user_agent=default_user_agent(cfg, component="subsonic"),
         )
 
     def __enter__(self) -> "SubsonicClient":
