@@ -179,7 +179,7 @@ test("R2-2: an entry left by an earlier load of the page closes none of this loa
   const { hash, start } = await freshView("reloaded");
   // a reload keeps the history but numbers sheets from 1 again: this entry
   // still names a sheet the earlier load had open
-  b.history.replaceState({ ovl: 1e6 }, "", b.location.href);
+  b.history.replaceState({ ovl: 1e6, ovlPage: 0.5 }, "", b.location.href);
   b.app.drawer({ title: "Album", body: b.app.h("button", {}, "x") });
   press("Escape");
   await tick(20);
@@ -282,6 +282,61 @@ function spyFocus(el) {
   el.focus = function (opts) { seen.push(opts); return focus.call(this, opts); };
   return { seen, restore: () => { el.focus = focus; } };
 }
+
+// Retires Lower under Upper (closing them in `order`), navigates while the
+// Backs are still on their way, and returns how many entries the trip added.
+async function navigateOverRetired(tag, order) {
+  const { hash, start } = await freshView(tag);
+  const sheets = { lower: b.app.drawer({ title: "Lower", body: b.app.h("button", {}, "x") }), upper: b.app.drawer({ title: "Upper", body: b.app.h("button", {}, "y") }) };
+  await until(() => b.history.index === start + 2, { what: "both sheets' entries" });
+  for (const s of order) sheets[s].close();
+  const to = `#/jobs?r34=${tag}`;
+  b.app.navigate(to);
+  await until(() => b.location.hash === to && !titles().length, { what: `the trip to ${to}` });
+  await tick(10);
+  const added = b.history.index - start;
+  b.history.back();
+  await until(() => b.location.hash === hash, { what: "Back to the view the sheets were on" });
+  return added;
+}
+
+test("R3-4: navigating while a retired sheet's entry is being stepped over lands once, over the view", async () => {
+  assert.equal(await navigateOverRetired("stepover", ["lower", "upper"]), 1, "R3-4: the step-over and the navigation fought over history");
+});
+
+test("R3-4: navigating after a sheet is retired under a pending Back lands once, over the view", async () => {
+  assert.equal(await navigateOverRetired("pending", ["upper", "lower"]), 1, "R3-4: the pending Back and the navigation fought over history");
+});
+
+test("R3-4: a retired sheet gets no focus back, and its last teardown moves none", async () => {
+  const btn = opener();
+  const lower = b.app.drawer({ title: "Lower", body: b.app.h("button", {}, "x") });
+  const lowerBox = b.$("#drawer-host .drawer");
+  b.$("#search-btn").focus();                    // the upper sheet is opened from outside the lower one
+  const upper = b.app.drawer({ title: "Upper", body: b.app.h("button", {}, "y") });
+  lower.close();                                 // retired: torn down now, its entry stepped over later
+  const box = spyFocus(lowerBox), back = spyFocus(btn);
+  await upper.close();                           // resolves once the step-over has landed
+  box.restore(); back.restore();
+  assert.deepEqual(box.seen, [], "R3-4: closing the upper sheet handed focus to the retired one below it");
+  assert.deepEqual(back.seen, [], "R3-4: stepping over the retired sheet tore it down again and handed focus to its opener");
+  sameNode(b.document.activeElement, b.$("#search-btn"), "R3-4: focus must go back to the upper sheet's opener");
+  btn.remove();
+});
+
+test("R3-4: a second pick in the command palette is ignored", async () => {
+  const { start } = await freshView("double-pick");
+  b.$("#search-btn").click();
+  const pick = (t) => b.$$("#palette .opt").find((o) => o.querySelector(".t")?.textContent === t);
+  await until(() => pick("Jobs") && pick("Queue"), { what: "the palette's page list" });
+  const [jobs, queue] = [pick("Jobs"), pick("Queue")];
+  jobs.click();
+  queue.click();                                 // before the first pick has left the palette
+  await until(() => b.location.hash === "#/jobs" && b.$("#palette").hidden, { what: "the jump to Jobs" });
+  await tick(10);
+  assert.equal(b.location.hash, "#/jobs", "R3-4: the second pick navigated too");
+  assert.equal(b.history.index, start + 1, "R3-4: the second pick left an extra entry");
+});
 
 test("R2-9: handing focus back to the view or the sheet below does not scroll", async () => {
   const btn = opener();
