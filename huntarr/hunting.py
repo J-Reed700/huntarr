@@ -495,7 +495,6 @@ def hunt(
         if (
             not ranked
             and yt_ready
-            and not want.lossless_only
             and want.search_misses + 1 >= cfg.ytmusic_after_misses
             and yt_used < cfg.ytmusic_max_per_pass
         ):
