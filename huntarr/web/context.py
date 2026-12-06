@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import mimetypes
+from collections.abc import Callable
 from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import Any
@@ -12,7 +13,20 @@ from huntarr.audit import AuditLog, RefusalTally, open_audit_log
 from huntarr.auth import Auth, Principal
 from huntarr.config import HuntarrConfig
 from huntarr.envparse import FALSE_WORDS, TRUE_WORDS
+from huntarr.refusal import Refusal, Refused
 from huntarr.throttle import Throttle
+
+# The one place a service refusal's kind becomes an HTTP status.
+_REFUSAL_STATUS = {
+    Refusal.INVALID: 400,
+    Refusal.NOT_FOUND: 404,
+    Refusal.CONFLICT: 409,
+}
+
+
+def refusal_status(kind: Refusal) -> int:
+    """The HTTP status that answers a refusal of *kind*."""
+    return _REFUSAL_STATUS[kind]
 
 
 class Response:
@@ -182,7 +196,6 @@ class Ctx:
     @staticmethod
     def error(code: int, msg: str, **extra: Any) -> Response:
         return Ctx.json(code, {"error": msg, **extra})
-
     @staticmethod
     def stream_file(
         path: Path,
@@ -279,3 +292,13 @@ class Ctx:
             return Ctx.error(404, "not found")
         ctype = ctype or mimetypes.guess_type(str(path))[0] or "application/octet-stream"
         return Response(200, body, ctype, {"Cache-Control": cache})
+
+
+def answer(route: Callable[[Ctx], Response], ctx: Ctx) -> Response:
+    """What *route* answers *ctx*. A service refusal it lets escape (routes
+    leave them to this) is answered with its kind's status, its message as
+    the error and its detail beside it."""
+    try:
+        return route(ctx)
+    except Refused as exc:
+        return Ctx.error(refusal_status(exc.kind), str(exc), **exc.detail)
