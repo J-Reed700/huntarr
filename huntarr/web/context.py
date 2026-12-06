@@ -21,8 +21,11 @@ _REFUSAL_STATUS = {
     Refusal.INVALID: 400,
     Refusal.NOT_FOUND: 404,
     Refusal.CONFLICT: 409,
+    Refusal.TOO_LARGE: 413,
+    Refusal.OVER_QUOTA: 429,
     Refusal.UPSTREAM_FAILED: 502,
     Refusal.UNAVAILABLE: 503,
+    Refusal.NO_SPACE: 507,
 }
 
 
@@ -303,4 +306,4 @@ def answer(route: Callable[[Ctx], Response], ctx: Ctx) -> Response:
     try:
         return route(ctx)
     except Refused as exc:
-        return Ctx.error(refusal_status(exc.kind), str(exc), **exc.detail)
+        return Ctx.json(refusal_status(exc.kind), {"error": str(exc), **exc.detail})

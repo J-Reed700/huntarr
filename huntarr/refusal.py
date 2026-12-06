@@ -16,6 +16,9 @@ class Refusal(enum.Enum):
     INVALID = "invalid"                  # it asks for something the rules do not allow
     NOT_FOUND = "not_found"              # what it names does not exist
     CONFLICT = "conflict"                # the current state forbids it
+    OVER_QUOTA = "over_quota"            # the asker has used up an allowance; wait
+    TOO_LARGE = "too_large"              # it asks for more than one request may hold
+    NO_SPACE = "no_space"                # there is no room to store what it makes
     UNAVAILABLE = "unavailable"          # something it needs is busy or missing now
     UPSTREAM_FAILED = "upstream_failed"  # a service it relies on failed
 

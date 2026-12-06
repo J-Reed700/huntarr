@@ -12,6 +12,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from huntarr import downloads
+from huntarr.refusal import Refused
 from tests.support.bundles import seed_bundles
 from tests.support.configs import make_cfg
 
@@ -80,9 +81,9 @@ class DownloadsTests(unittest.TestCase):
         # Free space guard (< 2GB headroom)
         low_stv = SimpleNamespace(f_bavail=100, f_frsize=4096)
         with mock.patch("huntarr.downloads.os.statvfs", return_value=low_stv), \
-             self.assertRaises(downloads.DownloadError) as low:
+             self.assertRaises(Refused) as low:
             downloads.create(self.cfg, title="t", requested_by="u1", item_ids=[1])
-        self.assertIs(low.exception.code, downloads.DownloadErrorCode.INSUFFICIENT_SPACE)
+        self.assertEqual(low.exception.detail["code"], downloads.DownloadErrorCode.INSUFFICIENT_SPACE.value)
         self.assertIn("free space", str(low.exception))
 
         ok_stv = SimpleNamespace(f_bavail=10_000_000, f_frsize=4096)
@@ -92,9 +93,9 @@ class DownloadsTests(unittest.TestCase):
             b2 = downloads.create(self.cfg, title="t2", requested_by="u1", item_ids=[2])
             self.assertEqual(b1["status"], "queued")
             self.assertEqual(b2["status"], "queued")
-            with self.assertRaises(downloads.DownloadError) as r3:
+            with self.assertRaises(Refused) as r3:
                 downloads.create(self.cfg, title="t3", requested_by="u1", item_ids=[1])
-            self.assertIs(r3.exception.code, downloads.DownloadErrorCode.TOO_MANY_ACTIVE)
+            self.assertEqual(r3.exception.detail["code"], downloads.DownloadErrorCode.TOO_MANY_ACTIVE.value)
             self.assertIn("active bundles", str(r3.exception))
 
         # Viewer 10GB pending quota
@@ -109,9 +110,9 @@ class DownloadsTests(unittest.TestCase):
                 dl_max_bundle_bytes=20 * (1 << 30),
                 dl_keep_bytes=30 * (1 << 30),
             )
-            with self.assertRaises(downloads.DownloadError) as rv:
+            with self.assertRaises(Refused) as rv:
                 downloads.create(big_cfg, title="big", requested_by="viewer1", item_ids=[1], role="viewer")
-            self.assertIs(rv.exception.code, downloads.DownloadErrorCode.VIEWER_PENDING_QUOTA)
+            self.assertEqual(rv.exception.detail["code"], downloads.DownloadErrorCode.VIEWER_PENDING_QUOTA.value)
             self.assertIn("viewer", str(rv.exception))
 
         # Pending bytes of queued/building bundles subtract from free-space headroom
@@ -122,9 +123,9 @@ class DownloadsTests(unittest.TestCase):
         ten_gb_stv = SimpleNamespace(f_bavail=(10 * (1 << 30)) // 4096, f_frsize=4096)
         with mock.patch("huntarr.downloads.os.statvfs", return_value=ten_gb_stv), \
              mock.patch("huntarr.downloads._ensure_worker"):
-            with self.assertRaises(downloads.DownloadError) as r_pending:
+            with self.assertRaises(Refused) as r_pending:
                 downloads.create(self.cfg, title="t_low", requested_by="u2", item_ids=[1])
-            self.assertIs(r_pending.exception.code, downloads.DownloadErrorCode.INSUFFICIENT_SPACE)
+            self.assertEqual(r_pending.exception.detail["code"], downloads.DownloadErrorCode.INSUFFICIENT_SPACE.value)
             self.assertIn("free space", str(r_pending.exception))
 
         # Viewer total disk cap (20 GB) counts existing ready bundles
@@ -143,9 +144,9 @@ class DownloadsTests(unittest.TestCase):
                 dl_max_bundle_bytes=20 * (1 << 30),
                 dl_keep_bytes=30 * (1 << 30),
             )
-            with self.assertRaises(downloads.DownloadError) as rv2:
+            with self.assertRaises(Refused) as rv2:
                 downloads.create(big_cfg, title="v_over", requested_by="viewer2", item_ids=[1], role="viewer")
-            self.assertIs(rv2.exception.code, downloads.DownloadErrorCode.VIEWER_TOTAL_QUOTA)
+            self.assertEqual(rv2.exception.detail["code"], downloads.DownloadErrorCode.VIEWER_TOTAL_QUOTA.value)
             self.assertIn("20 GB", str(rv2.exception))
 
     def test_recover_on_startup_marks_building_failed_and_cleans_orphans(self) -> None:
