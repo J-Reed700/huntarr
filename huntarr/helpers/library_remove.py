@@ -44,7 +44,7 @@ import sys
 import tempfile
 import time
 from collections import Counter
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from pathlib import Path
 from typing import NamedTuple
 
@@ -195,21 +195,33 @@ def _chunks(values: list) -> Iterator[tuple[list, str]]:
         yield chunk, ",".join("?" * len(chunk))
 
 
-def _rows_in(conn: sqlite3.Connection, table: str, column: str, values: Iterable) -> Iterator[sqlite3.Row]:
+# What resolving a removal reads of its rows: enough to find them, to
+# fingerprint them and to move their files. The job reads a row whole only as
+# it journals it, so a request for thousands of tracks holds no more of each.
+_ITEM_COLUMNS = ("id", "album_id", "albumartist", "path")
+_ALBUM_COLUMNS = ("id", "albumartist", "added")
+
+
+def _rows_in(conn: sqlite3.Connection, table: str, columns: Sequence[str], key: str,
+             values: Iterable) -> Iterator[sqlite3.Row]:
+    selected = ", ".join(columns)
     for chunk, marks in _chunks(list(values)):
-        yield from conn.execute(f"SELECT * FROM {table} WHERE {column} IN ({marks})", chunk)
+        yield from conn.execute(f"SELECT {selected} FROM {table} WHERE {key} IN ({marks})", chunk)
 
 
 def resolve_targets(conn: sqlite3.Connection, artists: list[str], album_ids: list[int],
-                    item_ids: list[int]) -> Targets:
+                    item_ids: list[int], *, item_columns: Sequence[str] = (),
+                    album_columns: Sequence[str] = ()) -> Targets:
     """Resolve a removal request: the artists' albums and tracks, the albums
     and their tracks, the tracks; then which albums lose every track. The
     preview (huntarr.libquery) and the job both resolve through this, so the
-    job removes exactly what the preview fingerprinted. *conn* yields Rows."""
-    albums = {r["id"]: r for col, vals in (("albumartist", artists), ("id", album_ids))
-              for r in _rows_in(conn, "albums", col, vals)}
-    items = {r["id"]: r for col, vals in (("albumartist", artists), ("album_id", album_ids), ("id", item_ids))
-             for r in _rows_in(conn, "items", col, vals)}
+    job removes exactly what the preview fingerprinted. *conn* yields Rows of
+    the columns resolving reads, and *item_columns* and *album_columns* more."""
+    item_cols, album_cols = (*_ITEM_COLUMNS, *item_columns), (*_ALBUM_COLUMNS, *album_columns)
+    albums = {r["id"]: r for key, vals in (("albumartist", artists), ("id", album_ids))
+              for r in _rows_in(conn, "albums", album_cols, key, vals)}
+    items = {r["id"]: r for key, vals in (("albumartist", artists), ("album_id", album_ids), ("id", item_ids))
+             for r in _rows_in(conn, "items", item_cols, key, vals)}
     mine = Counter(r["album_id"] for r in items.values() if r["album_id"])
     counts: dict[int, int] = {}
     for chunk, marks in _chunks(sorted(set(mine) - set(albums))):
@@ -217,7 +229,8 @@ def resolve_targets(conn: sqlite3.Connection, artists: list[str], album_ids: lis
                                    " GROUP BY album_id", chunk).fetchall())
     full = set(albums) | {aid for aid, total in counts.items() if mine[aid] >= total}
     partial = set(mine) - full
-    albums.update((r["id"], r) for r in _rows_in(conn, "albums", "id", sorted((full | partial) - set(albums))))
+    albums.update((r["id"], r)
+                  for r in _rows_in(conn, "albums", album_cols, "id", sorted((full | partial) - set(albums))))
     return Targets(items, albums, full, partial, counts)
 
 
@@ -796,9 +809,9 @@ class _Removal:
         self._album_cols = ", ".join(c for c in _ALBUM_RECORD if c in _columns(conn, "albums"))
         self.counts = {Result.MOVED: 0, Result.MISSING: 0, Result.ALBUMS_REMOVED: 0, Result.BYTES: 0}
 
-    def run(self, items: dict[int, sqlite3.Row], full_albums: dict[int, sqlite3.Row]) -> dict:
-        self._quarantine_items(items)
-        self._drop_emptied_albums(full_albums)
+    def run(self, item_ids: Iterable[int], album_ids: Iterable[int]) -> dict:
+        self._quarantine_items(item_ids)
+        self._drop_emptied_albums(album_ids)
         self._sweep_extras()
         errors = len(self._journal.errors)
         return {Result.OK: not errors, Result.RUN_DIR: str(self._run_dir), **self.counts, Result.ERRORS: errors}
@@ -826,13 +839,25 @@ class _Removal:
                 why += f"; its file stays at {moved[1]}: {exc}"
         return why
 
-    def _quarantine_items(self, items: dict[int, sqlite3.Row]) -> None:
-        for idx, (iid, row) in enumerate(sorted(items.items()), 1):
-            self._quarantine_item(iid, row)
-            if idx % 20 == 0 or idx == len(items):
-                print(f"[{idx}/{len(items)}] moved {self.counts[Result.MOVED]} files", flush=True)
+    def _whole_row(self, kind: str, row_id: int) -> sqlite3.Row | None:
+        """Beets' *kind* row *row_id* with every column, as the journal keeps
+        it; None, with the error journaled, when it is gone."""
+        row = self._conn.execute(f"SELECT * FROM {kind}s WHERE id=?", (row_id,)).fetchone()
+        if row is None:
+            self._journal.error(f"{kind}:{row_id}", f"{kind} {row_id}: gone from beets since the run began")
+        return row
 
-    def _quarantine_item(self, iid: int, row: sqlite3.Row) -> None:
+    def _quarantine_items(self, item_ids: Iterable[int]) -> None:
+        ids = sorted(item_ids)
+        for idx, iid in enumerate(ids, 1):
+            self._quarantine_item(iid)
+            if idx % 20 == 0 or idx == len(ids):
+                print(f"[{idx}/{len(ids)}] moved {self.counts[Result.MOVED]} files", flush=True)
+
+    def _quarantine_item(self, iid: int) -> None:
+        row = self._whole_row("item", iid)
+        if row is None:
+            return
         src_str = _dec(row["path"])
         src = Path(src_str)
         if not src.is_file():
@@ -864,12 +889,15 @@ class _Removal:
         self.counts[Result.BYTES] += size
         self._touched.add(src.parent)
 
-    def _drop_emptied_albums(self, full_albums: dict[int, sqlite3.Row]) -> None:
-        for aid, row in sorted(full_albums.items()):
+    def _drop_emptied_albums(self, album_ids: Iterable[int]) -> None:
+        for aid in sorted(album_ids):
             if not self._conn.execute("SELECT COUNT(*) FROM items WHERE album_id=?", (aid,)).fetchone()[0]:
-                self._drop_album(aid, row)
+                self._drop_album(aid)
 
-    def _drop_album(self, aid: int, row: sqlite3.Row) -> None:
+    def _drop_album(self, aid: int) -> None:
+        row = self._whole_row("album", aid)
+        if row is None:
+            return
         art_src = _dec(row["artpath"])
         art_dst = self._dest(Path(art_src)) if art_src and Path(art_src).is_file() else None
         attrs = [
