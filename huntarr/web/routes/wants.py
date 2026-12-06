@@ -378,6 +378,7 @@ def candidates(ctx: Ctx):
                     min_bitrate=cfg.min_bitrate,
                     banned=banned,
                     reputation=rep,
+                    lossless_only=want_obj.lossless_only,
                 )
                 used = text
                 if ranked:
@@ -406,16 +407,18 @@ def grab(ctx: Ctx):
         or not all(isinstance(f, dict) and f.get("filename") for f in files)
     ):
         return ctx.error(400, f"id, username, and 1-{_MAX_ENQUEUE_FILES} files required")
+    from huntarr.slskd_client import SlskdClient, SlskdError, lossless_folder
+
     with common.state(cfg) as st:
         w = st.get_want(want_id)
         if w is None:
             return ctx.error(404, "unknown want")
+        if w.lossless_only and not lossless_folder(files):
+            return ctx.error(400, "a lossless upgrade takes only a lossless copy")
         if w.status == "grabbed":
             return ctx.error(409, f"already grabbed from {w.grabbed_username} — Retry to release it first")
         if not st.claim_grab(want_id, username, dir_, from_statuses=(w.status,)):
             return ctx.error(409, "want changed meanwhile — reload and try again")
-    from huntarr.slskd_client import SlskdClient, SlskdError
-
     with common.state(cfg) as st:
         try:
             with (
