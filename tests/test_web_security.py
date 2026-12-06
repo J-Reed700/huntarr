@@ -139,8 +139,8 @@ class WebSecurityTests(unittest.TestCase):
             },
         )
         self.assertEqual(status, 401)
-        with Auth(self.cfg.state_db) as a:
-            row = a.audit.rows(action="auth.login", limit=1)["rows"][0]
+        with audit.open_audit_log(self.cfg.state_db) as trail:
+            row = trail.rows(action="auth.login", limit=1)["rows"][0]
             self.assertEqual(row["ip"], "203.0.113.55")
 
         # Untrusted peer: clear trusted_proxies so 127.0.0.1 is NOT trusted -> ignores XFF & XFP

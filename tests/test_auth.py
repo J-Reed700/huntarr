@@ -9,9 +9,9 @@ from pathlib import Path
 from unittest import mock
 
 from huntarr import throttle
-from huntarr.audit import summarize_body
+from huntarr.audit import AuditLog, summarize_body
 from huntarr.auth import Auth, AuthError
-from huntarr.db import reset_schema_cache
+from huntarr.db import open_huntarr_db, reset_schema_cache
 from huntarr.web.cookies import clear_cookie, session_cookie
 
 
@@ -95,18 +95,19 @@ class AuthTests(unittest.TestCase):
 
     def test_audit_is_best_effort(self):
         """SEC-9: a failing audit insert is logged and leaves no open transaction."""
-        with Auth(self.db_path) as a:
-            a._conn.execute(
-                "CREATE TRIGGER audit_broken BEFORE INSERT ON audit"
-                " BEGIN SELECT RAISE(ABORT, 'audit broken'); END"
-            )
-            a._conn.commit()
-            with self.assertLogs("huntarr.audit", level="ERROR"):
-                try:
-                    a.audit.record(None, "auth.login", "alice", "", "127.0.0.1")
-                except sqlite3.Error as exc:
-                    self.fail(f"SEC-9: audit write failure raised to the caller: {exc!r}")
-            self.assertFalse(a._conn.in_transaction)
+        conn = open_huntarr_db(self.db_path)
+        self.addCleanup(conn.close)
+        conn.execute(
+            "CREATE TRIGGER audit_broken BEFORE INSERT ON audit"
+            " BEGIN SELECT RAISE(ABORT, 'audit broken'); END"
+        )
+        conn.commit()
+        with self.assertLogs("huntarr.audit", level="ERROR"):
+            try:
+                AuditLog(conn).record(None, "auth.login", "alice", "", "127.0.0.1")
+            except sqlite3.Error as exc:
+                self.fail(f"SEC-9: audit write failure raised to the caller: {exc!r}")
+        self.assertFalse(conn.in_transaction)
 
     def test_cookies_secure_flag_session_escape_and_audit_redact(self):
         self.assertIn("; Secure", session_cookie("tok", 60, secure=True))
