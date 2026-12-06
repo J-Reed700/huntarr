@@ -108,6 +108,20 @@ Each of these has its own commit and a test that failed first.
   - The want drawer looks up ownership by the want's stored `ident_rgid`.
   - The smart_merge re-run claim no longer holds on the current re-run path, so nothing changed.
 
+## Done on `fix/config-sweep`
+
+- **Item 9, config access.**
+  - Config fields are read as plain attributes. The 22 `getattr(cfg, …, default)` reads are gone, along with the duplicates behind them (`downloads`' own bundle limits, and the `getattr`-based beets accessors in `config.py`).
+  - MusicBrainz and ListenBrainz lookups take a required `cfg`. `PoliteClient` takes an injected limiter, and `HuntarrConfig.from_env()` is called only in `cli.py` and `scheduler.py`.
+  - Every blocklist function and `upsert_want` takes a required `cfg`. `blocklist._resolve()` decides the path with a single mount check; before, `snapshot()` checked twice, and a mount change between the checks read neither file.
+  - `tests/support/configs.make_cfg(**overrides)` is the one test factory.
+- **Item 13, `auth.py` split.**
+  - The cookie helpers are in `web/cookies.py`, the password primitives and `AuthError` in `passwords.py` (L1), and `Perm` in `web/router.py`.
+  - The audit trail is opened beside `Auth`, not through it.
+  - `_Server` owns the `RefusalTally` and the `Throttle`, and `Ctx` is handed both.
+  - A refusal is counted in memory by `audit.note_refusal`, which opens the store only to write a window that has closed.
+  - A refused `create_user` rolls back, so it holds no write lock.
+
 ## Still open
 
 6. **Linux verification.**
@@ -117,30 +131,6 @@ Each of these has its own commit and a test that failed first.
      - the mountinfo and Btrfs paths.
    - Build the Docker image (`python:3.12-alpine`). Run it as `PUID`/`PGID` and check the HEALTHCHECK.
    - Run the full suite inside a Linux container. Confirm the declared-dependencies test passes there (`urllib3>=2.0`).
-
-9. **Config-access sweep.**
-   - There are 24 `getattr(cfg, "<field>", default)` reads of real `HuntarrConfig` fields, for example in `huntarr/libops.py` (`storage_fstype`, `beets_container`). Each default duplicates the dataclass default. Replace them with plain attribute reads.
-   - **D-11:** in `huntarr/mb.py`, `mb_get`, `rg_track_count`, `search` and `artist_release_groups` should take a required `cfg`.
-     - About 12 callers: `pipeline.py`, `web/common.py`, `web/routes/{discover,wants,artists}.py`.
-     - Delete the `cfg or HuntarrConfig.from_env()` fallbacks in `mb.py` (`_user_agent`, `_session`, `_limiter`) and `listenbrainz.py`.
-     - `PoliteClient` gets an injected limiter.
-     - Add a test that production callers pass `cfg`.
-   - **G-12:** in `huntarr/blocklist.py`, every public function takes `cfg: Any = None`. Make `cfg` required, delete `_settings`, and resolve the path once in `snapshot()`. Do the same for `repos/wants.upsert_want`.
-   - Add one `make_cfg(**overrides)` test factory to replace the `SimpleNamespace` fakes.
-
-13. **Finish splitting `auth.py` (A-38).** It is 765 lines and mixes concerns.
-    - Move the cookie helpers (`SESSION_COOKIE`, the legacy cookie name, `parse_cookies`, `session_token`, `session_cookie`, `clear_cookie`) to `huntarr/web/cookies.py` (L5). Make `parse_cookies` private (G6).
-    - Remove the `Auth.audit` pass-through, which `Auth` never uses itself. Build `AuditLog` beside `Auth` at the composition point; there are about 24 call sites.
-    - Make the refusal tally owned state:
-      - Today `audit._refusals` is module-global, and tests clear it through privates.
-      - `_Server` should own it and pass it to `note_refusal` / `record`.
-      - Do the same for `throttle._fails`.
-    - Move the password primitives to `huntarr/passwords.py` (L1): `_scrypt`, `hash_password`, `needs_rehash`, `_rehashed`, `verify_password`, `_dummy_hash`, `check_password_policy`, `_verify_attempt`.
-    - Move `Perm` to `web/router.py`.
-    - Prune exports:
-      - Names with no outside users go private or leave `__all__`: `HASH_CONCURRENCY`, `MIN_PASSWORD`, `SESSION_TTL*`, `check_username`.
-      - Test-only names (`FAIL_DELAY`, `HASH_WAIT_S`) shouldn't be exported for tests.
-    - Update `LAYER_MAP`.
 
 17. **Lint gate.**
     - Add `[tool.ruff]` to `pyproject.toml` (E, F, W, I, B, SIM, UP, RUF; ignore E501) and fix every finding.
