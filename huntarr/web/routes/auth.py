@@ -100,10 +100,10 @@ def login(ctx: Ctx):
                 remember=ctx.bb("remember"),
             )
         except AuthError as exc:
-            if exc.code in (429, 503):  # throttled or busy: counted, not a row each
-                a.audit.note_refusal(f"auth.login {exc.code}")
-            else:
+            if exc.code == 401:  # a password checked under the throttle: a row each
                 a.audit.record(None, "auth.login", username[:64], str(exc), ctx.ip, ok=False)
+            else:  # malformed, throttled or busy, free to repeat: counted
+                a.audit.note_refusal(f"auth.login {exc.code}")
             return _fail(ctx, exc)
         a.audit.record(
             p,
