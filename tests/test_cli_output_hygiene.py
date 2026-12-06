@@ -119,6 +119,38 @@ class LogFilePrivateModeTests(_CliCase):
         self.assertEqual(lines[0], "old line")
         self.assertTrue(any("A-15 probe line" in ln for ln in lines), "A-15: the log file was not appended to")
 
+    def test_a_closed_or_broken_stderr_does_not_stop_the_cli(self) -> None:
+        """A-15 (F3): with stderr closed (or a broken pipe), the warning about a
+        log file that stays open to others is dropped; the CLI still runs and
+        logs to the file."""
+        closed = io.StringIO()
+        closed.close()
+        broken = mock.Mock(spec=io.TextIOBase)
+        broken.write.side_effect = BrokenPipeError(32, "Broken pipe")
+        existing = self.state_dir / "logs" / f"huntarr_{dt.datetime.now():%Y%m%d}.log"
+        existing.parent.mkdir(parents=True)
+        for name, stderr in (("closed", closed), ("broken pipe", broken)):
+            with self.subTest(stderr=name):
+                self.forget_logging()
+                existing.write_text("old line\n")
+                existing.chmod(0o644)
+                with (
+                    mock.patch("huntarr.cli.os.fchmod", side_effect=PermissionError(1, "denied")),
+                    mock.patch("sys.stdin", _Stdin("", tty=False)),
+                    redirect_stdout(io.StringIO()),
+                    redirect_stderr(stderr),
+                ):
+                    try:
+                        rc = cli.main(["user", "list"])
+                    except (ValueError, OSError) as exc:
+                        self.fail(f"A-15 (F3): a {name} stderr stopped the CLI: {exc!r}")
+                self.assertEqual(rc, 0)
+                logging.getLogger("huntarr").warning("A-15 probe line")
+                lines = existing.read_text().splitlines()
+                self.assertTrue(
+                    any("A-15 probe line" in ln for ln in lines), "A-15 (F3): the log file was not appended to"
+                )
+
 
 class PasswordErrorStreamTests(_CliCase):
     def test_password_errors_go_to_stderr(self) -> None:
