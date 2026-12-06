@@ -5,7 +5,7 @@ import re
 
 import requests
 
-from huntarr import blocklist, domain, mb
+from huntarr import blocklist, count_backfill, domain, mb
 from huntarr.domain import norm_album, norm_artist
 from huntarr.web import common
 from huntarr.web.router import get, post
@@ -77,7 +77,8 @@ def attempts(ctx: Ctx):
 
 
 @post("/api/request")
-def request(ctx: Ctx):
+@common.reports_pass_request
+def request(ctx: Ctx, ask_for_pass: common.PassAsker):
     cfg = ctx.cfg
     rgid, artist, album = ctx.b("rgid"), ctx.b("artist"), ctx.b("album")
     year = max(0, ctx.bi("year"))
@@ -104,14 +105,15 @@ def request(ctx: Ctx):
         if added:
             st.log_event("request", artist, album, "via ui")
     if added:
-        common.fetch_counts_async(cfg, [(key, rgid)])
-        common.spawn_pass()
-        log.info("request queued: %s — %s -> pass spawned", artist, album)
+        count_backfill.submit(cfg, [(key, rgid)])
+        outcome = ask_for_pass()
+        log.info("request queued: %s — %s (pass request %s)", artist, album, outcome)
     return ctx.json(200, {"added": added})
 
 
 @post("/api/request_artist")
-def request_artist(ctx: Ctx):
+@common.reports_pass_request
+def request_artist(ctx: Ctx, ask_for_pass: common.PassAsker):
     cfg = ctx.cfg
     artist_id, name = ctx.b("id"), ctx.b("name")
     if not artist_id or not name:
@@ -154,7 +156,7 @@ def request_artist(ctx: Ctx):
                 cfg=cfg,
             )
     if added:
-        common.spawn_pass()
+        ask_for_pass()
     log.info(
         "artist request: %s -> %d queued, %d already owned", name, added, skipped
     )
@@ -164,7 +166,8 @@ def request_artist(ctx: Ctx):
 
 
 @post("/api/request_bulk")
-def request_bulk(ctx: Ctx):
+@common.reports_pass_request
+def request_bulk(ctx: Ctx, ask_for_pass: common.PassAsker):
     cfg = ctx.cfg
     items = ctx.body.get("items")
     if not isinstance(items, list) or not items or len(items) > 200:
@@ -199,16 +202,17 @@ def request_bulk(ctx: Ctx):
                 backfill.append((key, rgid))
                 st.log_event("request", artist, album, "bulk via ui")
     if backfill:
-        common.fetch_counts_async(cfg, backfill)
+        count_backfill.submit(cfg, backfill)
     if added:
-        common.spawn_pass()
+        ask_for_pass()
     return ctx.json(
         200, {"added": added, "skipped_owned": skipped, "skipped_blocked": blocked}
     )
 
 
 @post("/api/add")
-def add(ctx: Ctx):
+@common.reports_pass_request
+def add(ctx: Ctx, ask_for_pass: common.PassAsker):
     cfg = ctx.cfg
     artist, album = ctx.b("artist"), ctx.b("album")
     if not artist or not album:
@@ -237,7 +241,7 @@ def add(ctx: Ctx):
         if new:
             st.log_event("request", artist, album, "manual add via ui")
     if new:
-        common.spawn_pass()
+        ask_for_pass()
     return ctx.json(200, {"added": bool(new)})
 
 
@@ -273,7 +277,8 @@ def drop_source(ctx: Ctx):
 
 
 @post("/api/retry")
-def retry(ctx: Ctx):
+@common.reports_pass_request
+def retry(ctx: Ctx, ask_for_pass: common.PassAsker):
     want_id = ctx.body.get("id")
     ids = ctx.body.get("ids")
     if isinstance(ids, list):
@@ -287,7 +292,7 @@ def retry(ctx: Ctx):
         for i in ids:
             n += 1 if st.retry_now(i) else 0
     if n:
-        common.spawn_pass()
+        ask_for_pass()
     return ctx.json(200 if n else 404, {"retried": n})
 
 
@@ -426,7 +431,8 @@ def grab(ctx: Ctx):
 
 
 @post("/api/resolve_url")
-def resolve_url(ctx: Ctx):
+@common.reports_pass_request
+def resolve_url(ctx: Ctx, ask_for_pass: common.PassAsker):
     cfg = ctx.cfg
     url = ctx.b("url")
     m = re.search(r"musicbrainz\.org/release-group/([0-9a-f-]{36})", url)
@@ -588,7 +594,7 @@ def resolve_url(ctx: Ctx):
                 sp_album.name,
                 "spotify url, no MB match — free-text want",
             )
-        common.spawn_pass()
+        ask_for_pass()
         return ctx.json(
             200,
             {

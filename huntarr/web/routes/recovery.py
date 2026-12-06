@@ -41,7 +41,8 @@ def missing_keys(ctx: Ctx):
 
 
 @post("/api/recovery/requeue")
-def requeue(ctx: Ctx):
+@common.reports_pass_request
+def requeue(ctx: Ctx, ask_for_pass: common.PassAsker):
     """Re-request the chosen missing tracks with operator priority (-50)."""
     body = ctx.body or {}
     if body.get("all"):
@@ -120,7 +121,7 @@ def requeue(ctx: Ctx):
             raise
         return ctx.error(503, "state DB busy — nothing was queued; retry")
     if added:
-        common.spawn_pass()
+        ask_for_pass()
     return ctx.json(
         200,
         {

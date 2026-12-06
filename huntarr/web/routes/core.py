@@ -274,8 +274,10 @@ def art(ctx: Ctx):
 
 
 @post("/api/pass")
-def run_pass(ctx: Ctx):
-    """Spawn a pass now. With flags -> tracked as a job with a log."""
+@common.reports_pass_request
+def run_pass(ctx: Ctx, ask_for_pass: common.PassAsker):
+    """Run a pass now: plain -> ask the scheduler (it runs one promptly, or
+    right after the current one); with flags -> a tracked job with a log."""
     flags = []
     for f in (
         "skip-spotify",
@@ -293,20 +295,22 @@ def run_pass(ctx: Ctx):
     if limit:
         flags += ["--limit", str(max(1, min(limit, 50)))]
     if ctx.bb("track") or flags:
-        from huntarr.jobs import huntarr_argv
+        from huntarr.jobs import PASS_EXCLUSIVE, huntarr_argv
 
         res = common.jobs(ctx.cfg).start_local(
             kind="huntarr",
             title="huntarr pass " + " ".join(flags),
             argv=huntarr_argv("pass", *flags),
             mode="run",
-            exclusive="huntarr-pass",
+            exclusive=PASS_EXCLUSIVE,
         )
         if not res["ok"]:
             return ctx.json(409, {"error": res["error"], "detail": res["error"]})
+        ask_for_pass.started()
         return ctx.json(200, {"detail": "pass started", "job": res["job"]})
-    common.spawn_pass()
-    return ctx.json(200, {"detail": "pass started (no-op if one is running)"})
+    if ask_for_pass() is common.PassRequest.FAILED:
+        return ctx.error(503, "pass request could not be recorded")
+    return ctx.json(200, {"detail": "pass requested (runs now or right after the current pass)"})
 
 
 @post("/api/apply")

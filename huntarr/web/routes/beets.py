@@ -332,7 +332,6 @@ def run(ctx: Ctx):
         if cmd.cls == "mutate" else None,
     )
     if res["ok"] and cmd.cls == "mutate" and apply:
-        common.invalidate_library()
         with common.state(cfg) as st:
             st.log_event(
                 "automation", detail=f"beet {shlex.join(argv)} started via console"

@@ -295,7 +295,8 @@ def sync(ctx: Ctx):
 
 
 @post("/api/spotify/request")
-def request(ctx: Ctx):
+@common.reports_pass_request
+def request(ctx: Ctx, ask_for_pass: common.PassAsker):
     cfg = ctx.cfg
     items = ctx.body.get("items")
     if not isinstance(items, list) or not items or len(items) > 500:
@@ -346,7 +347,7 @@ def request(ctx: Ctx):
                 added += 1
                 st.log_event("request", artist, album, "spotify pick via ui")
     if added:
-        common.spawn_pass()
+        ask_for_pass()
     log.info(
         "spotify pick: %d/%d album(s) requested, %d already owned",
         added,
@@ -381,7 +382,8 @@ def sp_drop(ctx: Ctx):
 
 
 @post("/api/playlist_toggle")
-def playlist_toggle(ctx: Ctx):
+@common.reports_pass_request
+def playlist_toggle(ctx: Ctx, ask_for_pass: common.PassAsker):
     cfg = ctx.cfg
     pid, field, value = ctx.b("id"), ctx.b("field"), ctx.bb("value")
     if not pid or field not in ("hunt", "mirror"):
@@ -405,7 +407,7 @@ def playlist_toggle(ctx: Ctx):
                         f" {moved} resurrected"
                     ),
                 )
-                common.spawn_pass()
+                ask_for_pass()
             else:
                 moved = st.set_source_status(src, "wanted", "skipped")
     log.info(
@@ -440,7 +442,8 @@ def playlist_forget(ctx: Ctx):
 
 
 @post("/api/spotify/spdc", audit=False)
-def spdc(ctx: Ctx):
+@common.reports_pass_request
+def spdc(ctx: Ctx, ask_for_pass: common.PassAsker):
     cfg = ctx.cfg
     sp_dc = ctx.b("sp_dc").strip('"')
     if not sp_dc:
@@ -467,7 +470,7 @@ def spdc(ctx: Ctx):
         with ctx.auth() as a:
             a.audit(ctx.user, "POST /api/spotify/spdc", f"user={name}", "", ctx.ip)
     log.info("spotify connected via sp_dc cookie (user %s)", name)
-    common.spawn_pass()
+    ask_for_pass()
     return ctx.json(200, {"connected": True, "user": name})
 
 
@@ -491,7 +494,8 @@ def auth_url(ctx: Ctx):
 
 
 @post("/api/spotify/exchange", audit=False)
-def exchange(ctx: Ctx):
+@common.reports_pass_request
+def exchange(ctx: Ctx, ask_for_pass: common.PassAsker):
     cfg = ctx.cfg
     code = spotify_mod.extract_oauth_code(ctx.b("url"))
     if not code:
@@ -515,7 +519,7 @@ def exchange(ctx: Ctx):
     if ctx.user:
         with ctx.auth() as a:
             a.audit(ctx.user, "POST /api/spotify/exchange", "oauth", "", ctx.ip)
-    common.spawn_pass()
+    ask_for_pass()
     return ctx.json(200, {"connected": True})
 
 

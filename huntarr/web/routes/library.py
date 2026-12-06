@@ -333,7 +333,8 @@ def genres(ctx: Ctx):
 # ---- actions ---------------------------------------------------------------
 
 @post("/api/library/want")
-def want(ctx: Ctx):
+@common.reports_pass_request
+def want(ctx: Ctx, ask_for_pass: common.PassAsker):
     """Turn a library album into a want: complete (gapfill) or upgrade."""
     cfg = ctx.cfg
     album_id = ctx.bi("album_id")
@@ -368,7 +369,7 @@ def want(ctx: Ctx):
                 "request", a["artist"], a["album"], f"{kind} from library via ui"
             )
     if added:
-        common.spawn_pass()
+        ask_for_pass()
     return ctx.json(200, {"added": bool(added)})
 
 
@@ -441,8 +442,6 @@ def beet_action(ctx: Ctx):
         },
         exclusive=beetcmd.LIBRARY_MUTATE,
     )
-    if res["ok"]:
-        common.invalidate_library()
     return ctx.json(200 if res["ok"] else 409, res)
 
 
@@ -512,8 +511,6 @@ def modify(ctx: Ctx):
         },
         exclusive=beetcmd.LIBRARY_MUTATE if apply else f"beet:modify:{query}",
     )
-    if res["ok"] and apply:
-        common.invalidate_library()
     return ctx.json(200 if res["ok"] else 409, res)
 
 
