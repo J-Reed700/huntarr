@@ -607,6 +607,7 @@ def atomic_write_json(
 __all__ = [
     "ARTIST_SOURCE_KINDS",
     "AUDIO_EXTENSIONS",
+    "BROWSE_KEY_PREFIX",
     "DEFAULT_SOURCE_KIND_RANK",
     "LOSSLESS_EXTENSIONS",
     "LOSSLESS_FORMATS",
@@ -626,7 +627,6 @@ __all__ = [
     "atomic_write_json",
     "atomic_write_text",
     "blocklist_norm",
-    "BROWSE_KEY_PREFIX",
     "bound_kind",
     "browse_key",
     "chunked",
