@@ -113,11 +113,12 @@ export async function bootApp({ hash = "#/dashboard", routes = {}, storage = {},
     get index() { return index; },
     pushState(state, _t, url) { entries.splice(index + 1); entries.push({ url: url ? new URL(url, entries[index].url).href : entries[index].url, state }); index++; },
     replaceState(state, _t, url) { entries[index] = { url: url ? new URL(url, entries[index].url).href : entries[index].url, state }; },
-    // one popstate for the whole jump, as a browser fires
+    // one popstate for the whole jump, counted from where history is when
+    // the jump lands, as a browser does
     go(n) {
-      const target = Math.max(0, Math.min(entries.length - 1, index + n));
-      if (target === index) return;
       realSetTimeout(() => {
+        const target = Math.max(0, Math.min(entries.length - 1, index + n));
+        if (target === index) return;
         const before = hashOf(entries[index].url);
         index = target;
         window.dispatchEvent(new FakeEvent("popstate", { state: entries[index].state }));
