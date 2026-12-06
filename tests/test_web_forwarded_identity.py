@@ -102,6 +102,19 @@ class SplitHostTests(unittest.TestCase):
             with self.subTest(raw=raw):
                 self.assertEqual(split_host(raw, scheme), expected, f"A-35: {raw!r} misread")
 
+    def test_an_ipv6_literal_must_be_one(self) -> None:
+        """R3 NIT: text with several colons, or in brackets, is an IPv6
+        literal only if it parses as one; otherwise it is no host."""
+        for raw, expected in (
+            ("fe80::1", ("fe80::1", "80")),
+            ("[fe80::1]:8080", ("fe80::1", "8080")),
+            ("nas.lan:80:80", ("", "")),
+            ("[nas.lan]:80", ("", "")),
+            ("[]", ("", "")),
+        ):
+            with self.subTest(raw=raw):
+                self.assertEqual(split_host(raw, "http"), expected, f"R3 NIT: {raw!r} misread")
+
     def test_no_host_is_allowed_even_by_a_malformed_entry(self) -> None:
         """A-35: a malformed Host matches no allowlist entry, a malformed one
         included."""
