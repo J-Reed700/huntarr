@@ -18,7 +18,8 @@ Strict 6-layer DAG architecture (enforced by tests/test_architecture.py):
              libquery_ops.py, libquery_stats.py, libquery.py,
              helpers/library_remove.py
     Layer 3  slskd_client.py, prowlarr.py, spotify.py, spgql.py, mb.py,
-             listenbrainz.py, subsonic.py, ytmusic.py
+             listenbrainz.py, subsonic.py, ytmusic_errors.py, ytmusic_cookies.py,
+             ytdlp.py, ytmusic_account.py, ytmusic_search.py, ytmusic_download.py
     Layer 4  spsync.py, playlist_sync.py, seeding.py, reconcile.py, hunting.py,
              pipeline.py, beetcmd.py, beets_watcher.py, beets_quarantine.py,
              beets_scripts.py, beetsops.py, jobs.py, job_finalizers.py, libops.py,
@@ -83,7 +84,12 @@ LAYER_MAP: dict[str, int] = {
     "huntarr.mb": 3,
     "huntarr.listenbrainz": 3,
     "huntarr.subsonic": 3,
-    "huntarr.ytmusic": 3,
+    "huntarr.ytmusic_errors": 3,
+    "huntarr.ytmusic_cookies": 3,
+    "huntarr.ytdlp": 3,
+    "huntarr.ytmusic_account": 3,
+    "huntarr.ytmusic_search": 3,
+    "huntarr.ytmusic_download": 3,
     # Layer 4 — orchestrators, sync engines, beets/library/download/recovery services
     "huntarr.spsync": 4,
     "huntarr.playlist_sync": 4,

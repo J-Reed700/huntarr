@@ -19,7 +19,7 @@ from huntarr.notify import Notifier
 from huntarr.ports import LibraryOracle, TransferClient
 from huntarr.slskd_client import SlskdError, norm_dir
 from huntarr.state import HuntarrState, Want
-from huntarr.ytmusic import MAX_DOWNLOAD_SECONDS
+from huntarr.ytmusic_download import MAX_DOWNLOAD_SECONDS
 
 log = logging.getLogger("huntarr.pipeline")
 

@@ -9,7 +9,7 @@ from typing import Any
 
 import requests
 
-from huntarr import config as config_mod, domain, http_client, libquery, storage, ytmusic
+from huntarr import config as config_mod, domain, http_client, libquery, storage, ytmusic_account
 from huntarr.web import common
 from huntarr.web.router import get, post
 from huntarr.web.context import Ctx
@@ -361,7 +361,7 @@ def settings(ctx: Ctx):
             has_spdc = bool(tok.get("sp_dc"))
     except (OSError, ValueError):
         pass
-    yt_stat = ytmusic.status_summary(cfg)
+    yt_stat = ytmusic_account.status_summary(cfg)
     yt_probe = yt_stat.get("probe") or {}
     yt_cookies = yt_stat.get("cookies") or {}
     return ctx.json(

@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import config, hunting, reconcile, ytmusic
+from huntarr import config, hunting, reconcile, ytdlp
 from huntarr.db import reset_schema_cache
 from huntarr.slskd_client import SlskdClient
 from huntarr.state import HuntarrState
@@ -49,7 +49,7 @@ class DropWindowFallbacksTest(unittest.TestCase):
         self.yt_passes: list[int] = []
         self.pass_no = 0
         for p in (
-            mock.patch.object(ytmusic, "ytdlp_available", return_value=True),
+            mock.patch.object(ytdlp, "ytdlp_available", return_value=True),
             mock.patch.object(hunting, "_ytmusic_fallback", side_effect=self._yt_fallback),
         ):
             p.start()

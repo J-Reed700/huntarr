@@ -180,9 +180,9 @@ class WantStatusCasTest(unittest.TestCase):
             self._ui_drop()
             return [cand]
 
-        with mock.patch("huntarr.ytmusic.ytdlp_available", return_value=True), \
-             mock.patch("huntarr.ytmusic.search_albums", side_effect=search_albums), \
-             mock.patch("huntarr.ytmusic.download_album") as download:
+        with mock.patch("huntarr.ytdlp.ytdlp_available", return_value=True), \
+             mock.patch("huntarr.ytmusic_search.search_albums", side_effect=search_albums), \
+             mock.patch("huntarr.ytmusic_download.download_album") as download:
             stats = hunting.hunt(self.cfg, self.st, slskd, None, True, 2, time.time() + 60)
         self.assertFalse(download.called, "DATA-8: downloaded a want dropped mid-search")
         self.assertEqual(stats["ytmusic"], 0, "DATA-8: counted a grab for a dropped want")

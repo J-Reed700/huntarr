@@ -213,10 +213,11 @@ def _ytmusic_fallback(
     """
     if want.lossless_only:
         return None
-    from huntarr import ytmusic
+    from huntarr import ytmusic_download, ytmusic_search
+    from huntarr.ytmusic_errors import YtMusicDeferred, YtMusicError, YtMusicUnavailable
 
     try:
-        cands = ytmusic.search_albums(
+        cands = ytmusic_search.search_albums(
             cfg,
             want.artist,
             want.album,
@@ -224,7 +225,7 @@ def _ytmusic_fallback(
             expected_tracks=want.track_count or None,
             limit=3,
         )
-    except ytmusic.YtMusicError as exc:
+    except YtMusicError as exc:
         log.warning("ytmusic search failed for %s — %s: %s", want.artist, want.album, exc)
         return None
 
@@ -255,20 +256,20 @@ def _ytmusic_fallback(
     # deferred or unavailable download leaves the want wanted and untried.
     try:
         with state.claim_held(want.id, "ytmusic", claimed_dir):
-            res = ytmusic.download_album(
+            res = ytmusic_download.download_album(
                 cfg,
                 best,
                 artist_override=want.artist,
                 album_override=want.album,
                 deadline=deadline,
             )
-    except ytmusic.YtMusicUnavailable as exc:
+    except YtMusicUnavailable as exc:
         log.warning("ytmusic downloads unavailable, skipping YouTube Music for the rest of this pass: %s", exc)
         return "unavailable"
-    except ytmusic.YtMusicDeferred as exc:
+    except YtMusicDeferred as exc:
         log.info("ytmusic download deferred for %s — %s (%s): %s", want.artist, want.album, best.playlist_id, exc)
         return "deferred"
-    except ytmusic.YtMusicError as exc:
+    except YtMusicError as exc:
         log.warning("ytmusic download failed for %s — %s (%s): %s", want.artist, want.album, best.playlist_id, exc)
         state.note_tried(want.id, "ytmusic", best.playlist_id)
         tried.add(("ytmusic", best.playlist_id))
@@ -308,12 +309,13 @@ def ytmusic_grab_wants(
     Each want is claimed before its download, so the hunter leaves it alone meanwhile,
     and handed back to its earlier status if the download fails (DATA-8). A want already
     grabbed is refused: Retry releases its grab first."""
-    from huntarr import ytmusic
+    from huntarr import ytdlp, ytmusic_download, ytmusic_search
+    from huntarr.ytmusic_errors import YtMusicError
 
     if not cfg.ytmusic_configured:
         log.error("HUNTARR_YTMUSIC_DROP_DIR is not configured or not mounted")
         return 1
-    if not ytmusic.ytdlp_available():
+    if not ytdlp.ytdlp_available():
         log.error("yt-dlp is not available in this container")
         return 1
 
@@ -342,7 +344,7 @@ def ytmusic_grab_wants(
                 continue
             cand = None
             if playlist_id and len(want_ids) == 1:
-                cand = ytmusic.YtAlbumCandidate(
+                cand = ytmusic_search.YtAlbumCandidate(
                     browse_id="",
                     playlist_id=playlist_id,
                     title=want.album,
@@ -355,7 +357,7 @@ def ytmusic_grab_wants(
                 )
             else:
                 try:
-                    cands = ytmusic.search_albums(
+                    cands = ytmusic_search.search_albums(
                         cfg,
                         want.artist,
                         want.album,
@@ -363,7 +365,7 @@ def ytmusic_grab_wants(
                         expected_tracks=want.track_count or None,
                         limit=3,
                     )
-                except ytmusic.YtMusicError as exc:
+                except YtMusicError as exc:
                     log.error("ytmusic search failed for #%d (%s — %s): %s", wid, want.artist, want.album, exc)
                     failed += 1
                     continue
@@ -396,14 +398,14 @@ def ytmusic_grab_wants(
             )
             try:
                 with held:
-                    res = ytmusic.download_album(
+                    res = ytmusic_download.download_album(
                         cfg,
                         cand,
                         artist_override=want.artist,
                         album_override=want.album,
                         dry_run=dry_run,
                     )
-            except ytmusic.YtMusicError as exc:
+            except YtMusicError as exc:
                 log.error("download failed for #%d (%s — %s): %s", wid, want.artist, want.album, exc)
                 failed += 1
                 continue
@@ -438,7 +440,7 @@ def hunt(
     deadline: float,
 ) -> dict[str, int]:
     """Search slskd (and Prowlarr / YouTube Music fallbacks) until *limit* grabs or deadline."""
-    from huntarr import ytmusic
+    from huntarr import ytdlp
 
     stats = {
         "searched": 0,
@@ -461,7 +463,7 @@ def hunt(
     banned = state.banned_peers()
     reputation = state.peer_reputation()
 
-    yt_ready = bool(cfg.ytmusic_fallback and cfg.ytmusic_configured and ytmusic.ytdlp_available())
+    yt_ready = bool(cfg.ytmusic_fallback and cfg.ytmusic_configured and ytdlp.ytdlp_available())
     if cfg.ytmusic_fallback and cfg.ytmusic_configured and not yt_ready:
         log.warning("ytmusic fallback enabled but yt-dlp binary is unavailable — skipping Tier-3 searches")
 

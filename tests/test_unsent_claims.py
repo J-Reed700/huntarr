@@ -11,7 +11,14 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import config, hunting, reconcile, scheduler, ytmusic
+from huntarr import (
+    config,
+    hunting,
+    reconcile,
+    scheduler,
+    ytmusic_download,
+    ytmusic_search,
+)
 from huntarr.db import reset_schema_cache
 from huntarr.slskd_client import SlskdClient, SlskdError, norm_dir
 from huntarr.state import HuntarrState
@@ -107,8 +114,8 @@ class UnsentClaimsTest(unittest.TestCase):
         """DATA-8 (R1-E7): the YouTube Music fallback releases its claim on any error too."""
         want = self.st.get_want(self.wid)
         cand = mock.Mock(playlist_id="pl-yt", title="War", track_count=2, score=99.0)
-        with mock.patch.object(ytmusic, "search_albums", return_value=[cand]), \
-             mock.patch.object(ytmusic, "download_album", side_effect=KeyboardInterrupt), \
+        with mock.patch.object(ytmusic_search, "search_albums", return_value=[cand]), \
+             mock.patch.object(ytmusic_download, "download_album", side_effect=KeyboardInterrupt), \
              self.assertRaises(KeyboardInterrupt):
             hunting._ytmusic_fallback(self.cfg, self.st, want, True, set(), deadline=time.time() + 3600)
         self._assert_released("R1-E7: an interrupted download stranded the claim")
@@ -117,7 +124,7 @@ class UnsentClaimsTest(unittest.TestCase):
         """DATA-8 (R1-E7): the bound is past a killed pass's last download, at any deadline."""
         for deadline in (60, 1200, 7200):
             cfg = dataclasses.replace(self.cfg, pass_deadline=deadline)
-            longest = deadline + scheduler.KILL_GRACE + ytmusic.MAX_DOWNLOAD_SECONDS
+            longest = deadline + scheduler.KILL_GRACE + ytmusic_download.MAX_DOWNLOAD_SECONDS
             self.assertGreater(reconcile.unsent_claim_seconds(cfg), longest, f"R1-E7: bound below a sender at {deadline}s")
 
     def test_reconcile_releases_a_claim_no_process_sent(self) -> None:

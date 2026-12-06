@@ -12,7 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from huntarr import proc_registry, scheduler, ytmusic
+from huntarr import proc_registry, scheduler, ytdlp, ytmusic_account, ytmusic_errors
 from huntarr.jobs import Jobs
 from tests.scheduler_harness import make_cfg
 
@@ -76,11 +76,11 @@ class Pid1Reaper(unittest.TestCase):
             locked_at_spawn.append(proc_registry._lock.locked())
             return real_popen(*args, **kwargs)
 
-        with mock.patch.object(ytmusic, "ytdlp_available", return_value=True), \
-             mock.patch.object(ytmusic, "_base_ytdlp_cmd",
+        with mock.patch.object(ytdlp, "ytdlp_available", return_value=True), \
+             mock.patch.object(ytdlp, "_base_ytdlp_cmd",
                                return_value=[sys.executable, "-c", "print('{}')", "--"]), \
              mock.patch("subprocess.Popen", side_effect=spy):
-            ytmusic.probe_account(self.cfg)
+            ytmusic_account.probe_account(self.cfg)
         self.assertEqual(locked_at_spawn, [True], "OPS-10: probe child spawned untracked")
 
     @unittest.skipUnless(sys.platform.startswith("linux") and hasattr(os, "waitid"),
@@ -102,12 +102,12 @@ class Pid1Reaper(unittest.TestCase):
         self.addCleanup(reaper.join)
         self.addCleanup(stop.set)
         fails = ["sh", "-c", "echo 'ERROR: no such video' >&2; exit 3", "yt-dlp"]
-        with mock.patch.object(ytmusic, "ytdlp_available", return_value=True), \
-             mock.patch.object(ytmusic, "_base_ytdlp_cmd", return_value=fails):
+        with mock.patch.object(ytdlp, "ytdlp_available", return_value=True), \
+             mock.patch.object(ytdlp, "_base_ytdlp_cmd", return_value=fails):
             for attempt in range(200):
                 try:
-                    res = ytmusic.probe_account(self.cfg)
-                except ytmusic.YtMusicError as exc:
+                    res = ytmusic_account.probe_account(self.cfg)
+                except ytmusic_errors.YtMusicError as exc:
                     self.fail(f"OPS-10: attempt {attempt}: the reaper took yt-dlp's exit status: {exc}")
                 self.assertEqual(res["error"], "ERROR: no such video", f"attempt {attempt}")
 

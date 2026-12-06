@@ -3,11 +3,13 @@ from __future__ import annotations
 
 import re
 
-from huntarr import ytmusic
+from huntarr import ytdlp, ytmusic_account, ytmusic_cookies
+from huntarr import ytmusic_search as yt_search
 from huntarr.jobs import huntarr_argv
 from huntarr.web import common
 from huntarr.web.context import Ctx
 from huntarr.web.router import get, post
+from huntarr.ytmusic_errors import YtMusicError
 
 log = common.log
 _PLAYLIST_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,80}$")
@@ -15,7 +17,7 @@ _PLAYLIST_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,80}$")
 
 @get("/api/ytmusic/status", role="operator")
 def ytmusic_status(ctx: Ctx):
-    return ctx.json(200, ytmusic.status_summary(ctx.cfg))
+    return ctx.json(200, ytmusic_account.status_summary(ctx.cfg))
 
 
 @post("/api/ytmusic/cookies")
@@ -24,10 +26,10 @@ def ytmusic_save_cookies(ctx: Ctx):
     if not raw:
         return ctx.error(400, "paste your cookies.txt export or music.youtube.com Cookie header")
     try:
-        stat = ytmusic.save_cookies(
+        stat = ytmusic_cookies.save_cookies(
             ctx.cfg.ytmusic_cookies_file,
             raw,
-            probe_cache=ytmusic.probe_cache_path(ctx.cfg),
+            probe_cache=ytmusic_account.probe_cache_path(ctx.cfg),
         )
     except ValueError as exc:
         return ctx.error(400, str(exc))
@@ -40,9 +42,9 @@ def ytmusic_save_cookies(ctx: Ctx):
 
 @post("/api/ytmusic/disconnect")
 def ytmusic_disconnect(ctx: Ctx):
-    ytmusic.delete_cookies(
+    ytmusic_cookies.delete_cookies(
         ctx.cfg.ytmusic_cookies_file,
-        probe_cache=ytmusic.probe_cache_path(ctx.cfg),
+        probe_cache=ytmusic_account.probe_cache_path(ctx.cfg),
     )
     log.info("YouTube Music cookies removed by %s", ctx.username)
     return ctx.json(200, {"ok": True})
@@ -51,8 +53,8 @@ def ytmusic_disconnect(ctx: Ctx):
 @post("/api/ytmusic/test")
 def ytmusic_test(ctx: Ctx):
     try:
-        res = ytmusic.probe_account(ctx.cfg)
-    except ytmusic.YtMusicError as exc:
+        res = ytmusic_account.probe_account(ctx.cfg)
+    except YtMusicError as exc:
         return ctx.error(502, str(exc))
     return ctx.json(200, res)
 
@@ -78,7 +80,7 @@ def ytmusic_search(ctx: Ctx):
     if not artist or not album:
         return ctx.error(400, "artist and album (or want id) required")
     try:
-        cands = ytmusic.search_albums(
+        cands = yt_search.search_albums(
             ctx.cfg,
             artist,
             album,
@@ -86,7 +88,7 @@ def ytmusic_search(ctx: Ctx):
             expected_tracks=tracks,
             limit=8,
         )
-    except ytmusic.YtMusicError as exc:
+    except YtMusicError as exc:
         return ctx.error(502, str(exc))
     return ctx.json(
         200,
@@ -106,7 +108,7 @@ def ytmusic_grab(ctx: Ctx):
             409,
             "HUNTARR_YTMUSIC_DROP_DIR is not configured or not mounted in this container",
         )
-    if not ytmusic.ytdlp_available():
+    if not ytdlp.ytdlp_available():
         return ctx.error(503, "yt-dlp is not available in this container")
 
     ids = ctx.blist("ids", int, limit=50)

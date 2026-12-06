@@ -12,7 +12,15 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import config, hunting, reconcile, seeding, spsync, ytmusic
+from huntarr import (
+    config,
+    hunting,
+    reconcile,
+    seeding,
+    spsync,
+    ytmusic_download,
+    ytmusic_search,
+)
 from huntarr.audit import RefusalTally
 from huntarr.db import reset_schema_cache
 from huntarr.slskd_client import SlskdClient
@@ -260,8 +268,8 @@ class DerivedSourceActivityTest(unittest.TestCase):
         want = self.st.want_by_key("alb-x")
         cand = mock.Mock(playlist_id="OLAK-1", title="Album alb-x", track_count=10, score=1.0)
         with (
-            mock.patch.object(ytmusic, "search_albums", side_effect=turned_off([cand])),
-            mock.patch.object(ytmusic, "download_album") as download,
+            mock.patch.object(ytmusic_search, "search_albums", side_effect=turned_off([cand])),
+            mock.patch.object(ytmusic_download, "download_album") as download,
         ):
             out = hunting._ytmusic_fallback(self.cfg, self.st, want, True, set(), deadline=time.time() + 3600)
         self.assertEqual(out, "changed")
