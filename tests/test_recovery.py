@@ -1,16 +1,16 @@
 from __future__ import annotations
 
+import dataclasses
 import errno
 import os
 import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from unittest import mock
 
 from huntarr import recovery
-from tests.support.mountinfo import ROOT_ONLY_MOUNTINFO
+from tests.support.configs import make_cfg
 
 
 class RecoveryTests(unittest.TestCase):
@@ -23,15 +23,12 @@ class RecoveryTests(unittest.TestCase):
         (self.music_root / "Music" / "Artist").mkdir(parents=True)
         self.quarantine.mkdir(parents=True)
         self.beets_db = root / "beets.db"
-        self.cfg = SimpleNamespace(
+        self.cfg = make_cfg(
             music_root=self.music_root,
             quarantine_dir=self.quarantine,
-            quarantine_enabled=True,
             beets_db=self.beets_db,
-            storage_fstype=None,
-            mountinfo=ROOT_ONLY_MOUNTINFO,
-            effective_beets_music_root="/merged",
-            effective_beets_quarantine_root="/quarantine",
+            beets_music_root="/merged",
+            beets_quarantine_root="/quarantine",
         )
         recovery._CACHE.clear()
 
@@ -102,16 +99,7 @@ class RecoveryTests(unittest.TestCase):
             self.assertEqual(recovery.verify(self.cfg, [2]), [])
 
     def test_missing_beets_db_caught_and_single_flight_shares_untrusted_result(self) -> None:
-        bad_cfg = SimpleNamespace(
-            music_root=self.music_root,
-            quarantine_dir=self.quarantine,
-            quarantine_enabled=True,
-            beets_db=Path(self.tmp.name) / "missing_beets.db",
-            storage_fstype=None,
-            mountinfo=self.cfg.mountinfo,
-            effective_beets_music_root="/merged",
-            effective_beets_quarantine_root="/quarantine",
-        )
+        bad_cfg = dataclasses.replace(self.cfg, beets_db=Path(self.tmp.name) / "missing_beets.db")
         res = recovery.scan(bad_cfg, refresh=True)
         self.assertFalse(res["trusted"])
         self.assertIn("beets DB read failed", res["untrusted_reason"])
@@ -147,7 +135,7 @@ class RecoveryTests(unittest.TestCase):
         table.write_text(f"22 1 0:21 / {os.path.realpath(self.tmp.name)} rw - libraryfs lib rw\n")
         for fstype, trusted in (("libraryfs", True), ("fixturefs", False)):
             with self.subTest(required=fstype):
-                cfg = SimpleNamespace(**{**vars(self.cfg), "mountinfo": str(table), "storage_fstype": fstype})
+                cfg = dataclasses.replace(self.cfg, mountinfo=str(table), storage_fstype=fstype)
                 res = recovery.scan(cfg, refresh=True)
                 self.assertEqual(res["trusted"], trusted, res.get("untrusted_reason"))
                 if not trusted:

@@ -3,32 +3,26 @@ subprocess, UI server, signal handlers or zombie reaping. Shared by the
 scheduler-level regression tests."""
 from __future__ import annotations
 
-import dataclasses
-import os
 from pathlib import Path
 from typing import Callable
 from unittest import mock
 
 from huntarr import config, scheduler
-from tests.support.mountinfo import ROOT_ONLY_MOUNTINFO
+from tests.support import configs
 
 
 def make_cfg(root: Path, **overrides) -> config.HuntarrConfig:
-    env = {
-        "HUNTARR_STATE_DIR": str(root / "state"),
-        "HUNTARR_BEETS_DB": str(root / "beets" / "library.db"),
-        "HUNTARR_BEETS_AUTOMATION": str(root / "beets"),
-        "HUNTARR_MUSIC_ROOT": str(root / "music"),
-        "HUNTARR_QUARANTINE_DIR": str(root / "quarantine"),
-        "HUNTARR_STORAGE_FSTYPE": "",
-        "DOCKER_SOCK": str(root / "no-docker.sock"),
+    """``tests.support.configs.make_cfg`` with every host path under *root*."""
+    fields = {
+        "state_dir": root / "state",
+        "beets_db": root / "beets" / "library.db",
+        "beets_automation_dir": root / "beets",
+        "music_root": root / "music",
+        "quarantine_dir": root / "quarantine",
+        "docker_sock": str(root / "no-docker.sock"),
+        "ui_port": 0,
     }
-    with mock.patch.dict(os.environ, env, clear=False):
-        config.clear_config_cache()
-        cfg = config.HuntarrConfig.from_env()
-    config.clear_config_cache()
-    overrides.setdefault("mountinfo", ROOT_ONLY_MOUNTINFO)
-    return dataclasses.replace(cfg, ui_port=0, **overrides)
+    return configs.make_cfg(**{**fields, **overrides})
 
 
 class FakeClock:

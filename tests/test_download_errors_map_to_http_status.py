@@ -11,6 +11,7 @@ from huntarr import downloads
 from huntarr.web.routes.downloads import _ERROR_STATUS
 from tests.http_harness import LiveServer
 from tests.support.bundles import seed_bundles
+from tests.support.configs import make_cfg
 
 _GB = 1 << 30
 
@@ -61,9 +62,8 @@ class DownloadErrorCodes(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.cfg = SimpleNamespace(state_dir=Path(self.tmp.name), state_db=Path(self.tmp.name) / "huntarr.db",
-                                   dl_max_bundle_bytes=100 * _GB,
-                                   dl_keep_bytes=200 * _GB, dl_ttl_seconds=3600, dl_max_files=500)
+        self.cfg = make_cfg(state_dir=Path(self.tmp.name), dl_max_bundle_bytes=100 * _GB,
+                            dl_keep_bytes=200 * _GB, dl_ttl_seconds=3600, dl_max_files=500)
 
     def _code(self, sel: dict, *, role: str = "", statvfs=_plenty_of_space):
         error_type = getattr(downloads, "DownloadError", None)
