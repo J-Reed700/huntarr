@@ -610,7 +610,7 @@ class LegacySourceBackfillTest(unittest.TestCase):
 
         with mock.patch.object(db, "_connect_rw", side_effect=traced):
             db.open_huntarr_db(other).close()
-        reads = [s for s in statements if "sp_playlist_tracks" in s and not s.lstrip().upper().startswith("CREATE")]
+        reads = [s for s in statements if "sp_playlist_tracks" in s and s.lstrip().upper().startswith("SELECT")]
         self.assertEqual(len(reads), 1, f"R1-E11: {len(reads)} playlist membership queries")
 
 

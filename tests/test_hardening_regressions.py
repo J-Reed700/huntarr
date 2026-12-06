@@ -21,7 +21,6 @@ from huntarr import (
     blocklist,
     config,
     db,
-    downloads,
     jobs,
     libops,
     libquery,
@@ -35,6 +34,7 @@ from huntarr import (
 from huntarr.web import common, start_ui
 from huntarr.web.routes import beets as beets_routes
 from huntarr.web.routes import library as library_routes
+from tests.support.bundles import seed_bundles
 from tests.support.mountinfo import ROOT_ONLY_MOUNTINFO, hermetic_from_env
 
 
@@ -607,7 +607,7 @@ class WebSecurityAndRoutesRegressions(unittest.TestCase):
         b1_zip.write_bytes(b"PK\x05\x06" + b"\x00" * 18)
         b2_zip.write_bytes(b"PK\x05\x06" + b"\x00" * 18)
         now = int(time.time())
-        downloads._save(
+        seed_bundles(
             self.cfg,
             [
                 {

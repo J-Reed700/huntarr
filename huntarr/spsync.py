@@ -340,6 +340,8 @@ def _sync_one_playlist(ctx: _Ctx, playlist_id: str, name: str) -> None:
             done = _page_done(items, offset, total, f"playlist {playlist_id}")
             if done:
                 state.sp_playlist_done(playlist_id, gen, total or pos)
+                # An album dropped from the playlist stops being wanted for it.
+                state.unlink_dropped_playlist_albums(playlist_id)
                 job["cursor"].pop("pl", None)
             else:
                 job["cursor"]["pl"] = {
@@ -460,6 +462,8 @@ def _stage_saved_albums(ctx: _Ctx) -> None:
 
     def _done() -> dict:
         removed = state.sp_sweep_saved_albums(gen)
+        # An album unsaved on Spotify stops being wanted for it; its files stay.
+        state.unlink_unsaved_albums()
         return {
             "ts": int(time.time()),
             "count": state.sp_counts()["saved_albums"],

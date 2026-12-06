@@ -3,9 +3,9 @@
 No spotipy. Every HTTP call uses a context-managed HttpSession with explicit
 timeouts, 429s honor Retry-After (via http_client.parse_retry_after) without
 double-sleeping or negative-sleep crashes, and what a successful refresh
-proves (the app, any rotated token) is recorded via
-config.record_refreshed_grant: an atomic 0o600 merge-write that never
-overwrites a token another writer changed meanwhile.
+proves (the app, any rotated token) is recorded under the token-file locks
+the whole refresh holds (config.refreshing_spotify_grant), so two processes
+never post the same refresh token.
 """
 from __future__ import annotations
 
@@ -430,6 +430,11 @@ class SpotifyClient:
         if state.get("sp_dc"):
             self._refresh_web(str(state["sp_dc"]))
             return
+        with config.refreshing_spotify_grant(self.token_file) as record:
+            # Read again under the lock: another process may have rotated it.
+            self._refresh_grant(self._state(), record)
+
+    def _refresh_grant(self, state: dict[str, Any], record: Callable[[str, str, str], None]) -> None:
         if not state.get("refresh_token"):
             raise SpotifyError(
                 "no sp_dc cookie or refresh token stored — connect Spotify in Settings"
@@ -467,7 +472,7 @@ class SpotifyClient:
         refreshed = str(state["refresh_token"])
         new_rt = str(tok.get("refresh_token") or refreshed)
         if new_rt != refreshed or state.get("client_id") != self.client_id:
-            config.record_refreshed_grant(self.token_file, refreshed, new_rt, self.client_id)
+            record(refreshed, new_rt, self.client_id)
 
     def get_access_token(self, force_refresh: bool = False) -> str:
         """Return a valid bearer token, refreshing when missing, expired, or forced."""

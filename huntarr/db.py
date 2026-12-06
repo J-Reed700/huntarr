@@ -103,7 +103,8 @@ CREATE TABLE IF NOT EXISTS playlists (
     tracks_state TEXT NOT NULL DEFAULT 'pending',
     tracks_synced_ts INTEGER NOT NULL DEFAULT 0,
     owner TEXT NOT NULL DEFAULT '',
-    gen INTEGER NOT NULL DEFAULT 0
+    gen INTEGER NOT NULL DEFAULT 0,
+    tracks_gen INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS events (
@@ -245,6 +246,13 @@ CREATE TABLE IF NOT EXISTS audit (
 );
 CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit(ts DESC);
 
+-- Download bundles (huntarr.downloads): the bundle is a JSON object.
+CREATE TABLE IF NOT EXISTS download_bundles (
+    id TEXT PRIMARY KEY,
+    created_ts INTEGER NOT NULL DEFAULT 0,
+    bundle TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS jobs (
     id TEXT PRIMARY KEY,
     kind TEXT NOT NULL,
@@ -291,6 +299,7 @@ _COLUMN_MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("playlists", "tracks_synced_ts", "INTEGER NOT NULL DEFAULT 0"),
     ("playlists", "owner", "TEXT NOT NULL DEFAULT ''"),
     ("playlists", "gen", "INTEGER NOT NULL DEFAULT 0"),
+    ("playlists", "tracks_gen", "INTEGER NOT NULL DEFAULT 0"),
     ("sp_tracks", "album_artist", "TEXT NOT NULL DEFAULT ''"),
     ("jobs", "pid_identity", "TEXT"),
     ("jobs", "finalize_state", "TEXT NOT NULL DEFAULT 'pending'"),
@@ -302,6 +311,13 @@ _COLUMN_MIGRATIONS: tuple[tuple[str, str, str], ...] = (
 # One-time data fixes that run only in the migration that adds the column,
 # and commit with it (see ``_migrate_columns``).
 _COLUMN_BACKFILLS: dict[tuple[str, str], str] = {
+    # A synced playlist whose links are one generation was crawled completely.
+    ("playlists", "tracks_gen"): (
+        "UPDATE playlists SET tracks_gen=(SELECT MIN(gen) FROM sp_playlist_tracks pt"
+        " WHERE pt.playlist_id=playlists.spotify_id)"
+        " WHERE tracks_state='ok' AND (SELECT COUNT(DISTINCT gen) FROM sp_playlist_tracks pt"
+        " WHERE pt.playlist_id=playlists.spotify_id)=1"
+    ),
     # Jobs finalized before the outbox columns existed carry meta.finalized_ts.
     ("jobs", "finalize_state"): (
         "UPDATE jobs SET finalize_state='done'"
