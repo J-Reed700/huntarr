@@ -50,30 +50,31 @@ def estimate(ctx: Ctx):
     )
 
 
-def _create_error_status(err: str) -> int:
-    low = (err or "").lower()
-    if any(k in low for k in ("too many active", "quota", "pending", "limit")):
-        return 429
-    if any(k in low for k in ("space", "disk", "cap is", "too large", "too many files")):
-        return 413
-    return 400
+_ERROR_STATUS = {
+    downloads.DownloadErrorCode.NOTHING_TO_DOWNLOAD: 400,
+    downloads.DownloadErrorCode.TOO_LARGE: 413,
+    downloads.DownloadErrorCode.TOO_MANY_FILES: 413,
+    downloads.DownloadErrorCode.INSUFFICIENT_SPACE: 507,
+    downloads.DownloadErrorCode.TOO_MANY_ACTIVE: 429,
+    downloads.DownloadErrorCode.VIEWER_PENDING_QUOTA: 429,
+    downloads.DownloadErrorCode.VIEWER_TOTAL_QUOTA: 429,
+}
 
 
 @post("/api/downloads", role="viewer")
 def create(ctx: Ctx):
-    res = downloads.create(
-        ctx.cfg,
-        title=ctx.b("title"),
-        requested_by=ctx.username,
-        role=ctx.user.role if ctx.user else "viewer",
-        **_sel(ctx),
-    )
-    if res.get("ok"):
-        out = dict(res)
-        if isinstance(out.get("bundle"), dict):
-            out["bundle"] = _public_bundle(out["bundle"])
-        return ctx.json(200, out)
-    return ctx.json(_create_error_status(res.get("error", "")), res)
+    try:
+        bundle = downloads.create(
+            ctx.cfg,
+            title=ctx.b("title"),
+            requested_by=ctx.username,
+            role=ctx.user.role if ctx.user else "viewer",
+            **_sel(ctx),
+        )
+    except downloads.DownloadError as exc:
+        return ctx.json(_ERROR_STATUS[exc.code],
+                        {"ok": False, "error": str(exc), "code": exc.code.value})
+    return ctx.json(200, {"ok": True, "bundle": _public_bundle(bundle)})
 
 
 @get("/api/downloads", role="viewer")
@@ -103,7 +104,7 @@ def file(ctx: Ctx):
         return ctx.error(409, f"bundle is {b['status']}")
     info = downloads.bundle_file_info(ctx.cfg, b)
     if info is None:
-        return ctx.error(410, "bundle file is gone (expired?)")
+        return ctx.error(410, "bundle expired or its file is gone")
     p, name = info
     rng = (ctx.header.get("Range") or "").strip()
     is_head = getattr(ctx.handler, "command", "GET") == "HEAD"

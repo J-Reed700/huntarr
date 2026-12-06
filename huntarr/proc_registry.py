@@ -1,72 +1,79 @@
-"""Unified in-process child-process PID registry.
+"""Unified in-process child-process registry.
 
-Layer 1 — stdlib only. Shared by ``jobs.py`` (L4), ``web/common.py`` (L5), and
-``scheduler.py`` (L5) so PID 1 zombie reaping never steals exit codes from
-tracked subprocesses without sideways Layer-5 coupling.
+Layer 1 — stdlib only. Every child huntarr spawns in-process goes through
+``spawn``/``run``, which register it inside the same critical section that
+forks it. The PID-1 reaper (scheduler) peeks and reaps only while ``held()``,
+so it can never see a tracked child as an untracked orphan and steal the
+exit status its owner is waiting for.
 """
 from __future__ import annotations
 
 import subprocess
 import threading
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from typing import Any
 
 _lock = threading.Lock()
 _procs: dict[subprocess.Popen[Any], Any] = {}
 
 
-def register(proc: subprocess.Popen[Any], tag: Any = None) -> None:
-    """Track *proc* (with optional dedup *tag*) until unregistered or exited."""
+def spawn(argv: Sequence[str], *, tag: Any = None, **popen_kw: Any) -> subprocess.Popen[Any]:
+    """``Popen(argv, **popen_kw)``, tracked under *tag* until ``unregister``."""
     with _lock:
+        proc = subprocess.Popen(argv, **popen_kw)
         _procs[proc] = tag
+    return proc
+
+
+def run(
+    argv: Sequence[str],
+    *,
+    timeout: float | None = None,
+    capture_output: bool = False,
+    check: bool = False,
+    **popen_kw: Any,
+) -> subprocess.CompletedProcess[Any]:
+    """``subprocess.run`` semantics for a tracked child."""
+    if capture_output:
+        popen_kw["stdout"] = popen_kw["stderr"] = subprocess.PIPE
+    proc = spawn(argv, **popen_kw)
+    try:
+        with proc:
+            try:
+                out, err = proc.communicate(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+                raise
+            except BaseException:
+                proc.kill()
+                raise
+    finally:
+        unregister(proc)
+    if check and proc.returncode:
+        raise subprocess.CalledProcessError(proc.returncode, argv, out, err)
+    return subprocess.CompletedProcess(argv, proc.returncode, out, err)
 
 
 def unregister(proc: subprocess.Popen[Any]) -> None:
-    """Stop tracking *proc*."""
+    """Stop tracking *proc* (its owner has collected its exit status)."""
     with _lock:
         _procs.pop(proc, None)
 
 
-def find_active_by_tag(tag: Any) -> subprocess.Popen[Any] | None:
-    """Return a still-running tracked process matching *tag*, pruning exited ones."""
+def get(tag: Any) -> subprocess.Popen[Any] | None:
+    """The tracked process registered under *tag*, exited or not."""
     with _lock:
-        for proc in list(_procs):
-            if proc.poll() is not None:
-                _procs.pop(proc, None)
-                continue
-            if _procs.get(proc) == tag:
-                return proc
-    return None
+        return next((p for p, t in _procs.items() if t == tag), None)
 
 
-def tracked_pids() -> set[int]:
-    """Thread-safe snapshot of live tracked child PIDs."""
+@contextmanager
+def held() -> Iterator[dict[int, subprocess.Popen[Any]]]:
+    """Freeze the registry and yield ``{pid: proc}``: nothing is spawned or
+    unregistered until the block exits."""
     with _lock:
-        out: set[int] = set()
-        for proc in list(_procs):
-            pid = getattr(proc, "pid", None)
-            if pid is None:
-                continue
-            try:
-                if proc.poll() is None:
-                    out.add(int(pid))
-            except OSError:
-                continue
-        return out
+        yield {int(p.pid): p for p in _procs}
 
 
-def reap_exited() -> int:
-    """Poll tracked processes and drop those that have already exited."""
-    with _lock:
-        done = [p for p in _procs if p.poll() is not None]
-        for p in done:
-            _procs.pop(p, None)
-        return len(done)
-
-
-__all__ = [
-    "find_active_by_tag",
-    "reap_exited",
-    "register",
-    "tracked_pids",
-    "unregister",
-]
+__all__ = ["get", "held", "run", "spawn", "unregister"]

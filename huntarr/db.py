@@ -230,7 +230,12 @@ CREATE TABLE IF NOT EXISTS jobs (
     started_ts INTEGER NOT NULL,
     finished_ts INTEGER,
     meta TEXT NOT NULL DEFAULT '{}',
-    origin TEXT NOT NULL DEFAULT 'ui'
+    origin TEXT NOT NULL DEFAULT 'ui',
+    pid_identity TEXT,
+    finalize_state TEXT NOT NULL DEFAULT 'pending',
+    finalize_attempts INTEGER NOT NULL DEFAULT 0,
+    finalize_next_ts INTEGER NOT NULL DEFAULT 0,
+    finalize_error TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_jobs_started ON jobs(started_ts DESC);
 """
@@ -248,23 +253,53 @@ _COLUMN_MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("playlists", "owner", "TEXT NOT NULL DEFAULT ''"),
     ("playlists", "gen", "INTEGER NOT NULL DEFAULT 0"),
     ("sp_tracks", "album_artist", "TEXT NOT NULL DEFAULT ''"),
+    ("jobs", "pid_identity", "TEXT"),
+    ("jobs", "finalize_state", "TEXT NOT NULL DEFAULT 'pending'"),
+    ("jobs", "finalize_attempts", "INTEGER NOT NULL DEFAULT 0"),
+    ("jobs", "finalize_next_ts", "INTEGER NOT NULL DEFAULT 0"),
+    ("jobs", "finalize_error", "TEXT NOT NULL DEFAULT ''"),
 )
 
+# One-time data fixes that run only in the migration that adds the column,
+# and commit with it (see ``_migrate_columns``).
+_COLUMN_BACKFILLS: dict[tuple[str, str], str] = {
+    # Jobs finalized before the outbox columns existed carry meta.finalized_ts.
+    ("jobs", "finalize_state"): (
+        "UPDATE jobs SET finalize_state='done'"
+        " WHERE json_valid(meta) AND json_extract(meta, '$.finalized_ts') IS NOT NULL"
+    ),
+}
 
-def _migrate_columns(conn: sqlite3.Connection) -> None:
+
+def _missing_columns(conn: sqlite3.Connection) -> list[tuple[str, str, str]]:
     cols_by_table: dict[str, set[str]] = {}
+    missing = []
     for table, col, col_def in _COLUMN_MIGRATIONS:
         if table not in cols_by_table:
             cols_by_table[table] = {
                 r[1] for r in conn.execute(f"PRAGMA table_info({table})")
             }
         if col not in cols_by_table[table]:
-            try:
-                conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {col_def}")
-            except sqlite3.OperationalError as exc:
-                if "duplicate column name" not in str(exc).lower():
-                    raise
-            cols_by_table[table].add(col)
+            missing.append((table, col, col_def))
+    return missing
+
+
+def _migrate_columns(conn: sqlite3.Connection) -> None:
+    """Add the missing columns and run their backfills in one write
+    transaction, which the caller commits. A crash part-way leaves the
+    tables as they were, so the next open redoes the whole migration.
+
+    Double-checked: an up-to-date database is detected without a lock, so
+    opening it never waits on a busy writer. Otherwise the columns are read
+    again under the write lock, so two processes cannot both add one."""
+    if not _missing_columns(conn):
+        return
+    conn.execute("BEGIN IMMEDIATE")
+    for table, col, col_def in _missing_columns(conn):
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {col_def}")
+        backfill = _COLUMN_BACKFILLS.get((table, col))
+        if backfill:
+            conn.execute(backfill)
 
 
 def _connect_rw(path: Path, timeout: float) -> sqlite3.Connection:
@@ -288,6 +323,21 @@ def _file_identity(path: Path) -> tuple[int, int] | None:
         return None
 
 
+def _enable_wal(conn: sqlite3.Connection, timeout: float) -> None:
+    """Switch a new database to WAL. The switch needs an exclusive lock, and
+    when two processes create the file at once SQLite can refuse it at once
+    (SQLITE_BUSY without consulting busy_timeout), so retry until *timeout*."""
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            conn.execute("PRAGMA journal_mode = WAL")
+            return
+        except sqlite3.OperationalError as exc:
+            if "locked" not in str(exc).lower() or time.monotonic() >= deadline:
+                raise
+            time.sleep(0.05)
+
+
 def open_huntarr_db(path: Path, timeout: float = 30.0) -> sqlite3.Connection:
     """Open ``huntarr.db`` with WAL, foreign keys, busy_timeout, and one-time
     thread-safe DDL + per-column idempotent migrations per DB inode per process."""
@@ -300,7 +350,7 @@ def open_huntarr_db(path: Path, timeout: float = 30.0) -> sqlite3.Connection:
             path.parent.mkdir(parents=True, exist_ok=True)
             conn = _connect_rw(path, timeout)
             try:
-                conn.execute("PRAGMA journal_mode = WAL")
+                _enable_wal(conn, timeout)
                 conn.executescript(_SCHEMA)
                 _migrate_columns(conn)
                 conn.commit()

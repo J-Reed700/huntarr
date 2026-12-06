@@ -438,13 +438,8 @@ class WebSecurityTests(unittest.TestCase):
         self.assertEqual(router.resolve("GET", "/api/audit")[1].role, "admin")  # type: ignore[index]
         self.assertEqual(router.resolve("GET", "/api/auth/me")[1].role, "public")  # type: ignore[index]
 
-    def test_common_reap_children_and_user_agent(self):
+    def test_common_art_client_user_agent(self):
         self.assertNotIn("jreed", common.ART_CLIENT.user_agent())
-        proc = mock.Mock()
-        proc.poll.return_value = 0
-        with common._children_lock:
-            common._children.add(proc)
-        self.assertGreaterEqual(common.reap_children(), 1)
 
     def test_http11_framing_desync_proxy_csrf_private_ip_and_nested_redact(self):
         cookie = self._setup_admin()

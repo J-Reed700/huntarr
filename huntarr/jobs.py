@@ -18,13 +18,17 @@ is safe to run — that is ``beetcmd`` (beet subcommand policy) and
 ``beetsops.SCRIPTS`` (the curated automation catalogue). This module only
 runs argv lists it is handed, never shell strings from the network.
 
-A job of a given kind may have a *finalizer* (register_finalizer): it runs
-exactly once when the row leaves ``running``, in whichever process first
-observes that — a UI poll, the scheduler's per-cycle refresh, the local
-reaper thread. The claim is the UPDATE that flips the row: rowcount 1 means
-"I settled it, I run the hook"; a concurrent reader sees 0 and does nothing.
-That is how a removal's huntarr-side bookkeeping follows the job's OUTCOME
-rather than its start (libops.start_removal).
+Reads never reconcile. Apart from a local job's own reaper thread recording
+its exit, only the reconciler — the scheduler, the one caller of
+``refresh()`` — settles finished rows, and only it drains the finalization
+outbox: a settled job's kind may have a *finalizer*
+(``job_finalizers.REGISTRY``, handed in as ``Jobs(cfg, finalizers=...)``).
+Its progress lives in the row's
+``finalize_*`` columns: ``pending`` until the hook succeeds (``done``); a hook
+that raises, or dies with the process, is retried with backoff and ends
+``failed`` after ``_FINALIZE_MAX_ATTEMPTS``. Delivery is at-least-once, so hooks must be
+idempotent. That is how a removal's huntarr-side bookkeeping follows the
+job's OUTCOME rather than its start (libops.start_removal).
 
 Progress is parsed heuristically from the log tail (``n/m``, ``NN%``,
 ``[n/m]``) — good enough for a progress bar, never load-bearing.
@@ -47,7 +51,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Callable
 
-from huntarr import config as huntarr_config, db as huntarr_db, proc_registry
+from huntarr import config as huntarr_config, db as huntarr_db, proc_identity, proc_registry
 from huntarr.config import HuntarrConfig
 from huntarr.dockerctl import DockerClient, DockerError
 from huntarr.domain import tail_file
@@ -58,9 +62,15 @@ log = logging.getLogger("huntarr.jobs")
 BEETS_JOB_LOG_DIR = "/config/automation/logs/jobs"
 BEETS_JOB_PID_DIR = "/config/automation/state/jobs"
 
+# exclusive key of a UI-started `huntarr pass` job: it holds the pass lock
+PASS_EXCLUSIVE = "huntarr-pass"
+
 _KEEP_ROWS = 400
 _LOG_KEEP_DAYS = 14
 _MAX_CONCURRENT = {"beets": 3, "local": 2}
+_FINALIZE_MAX_ATTEMPTS = 8
+_FINALIZE_BACKOFF_S = 30
+_FINALIZE_BACKOFF_CAP_S = 3600
 
 _PROGRESS_RES = (
     re.compile(r"\[(\d+)/(\d+)\]"),
@@ -68,24 +78,34 @@ _PROGRESS_RES = (
     re.compile(r"\b(\d{1,3}(?:\.\d)?)\s*%"),
 )
 
-# in-process handles for local jobs (reaped by a watcher thread each)
-_local_procs: dict[str, subprocess.Popen] = {}
-_lock = threading.Lock()
 _START_LOCK = threading.Lock()
 
-# kind → hook(jobs, settled_job_dict). Hooks must not raise; if one does it
-# is logged and the job is still marked finalized (no retry storms).
-_finalizers: dict[str, Callable[["Jobs", dict], None]] = {}
+Finalizer = Callable[["Jobs", dict], None]
 
 
-def register_finalizer(kind: str, fn: Callable[["Jobs", dict], None]) -> None:
-    _finalizers[kind] = fn
+def _proc_tag(job_id: str) -> tuple[str, str]:
+    """proc_registry tag of a local job's child process."""
+    return ("local_job", job_id)
 
 
-def tracked_local_pids() -> set[int]:
-    """Thread-safe snapshot of active local child PIDs owned by reaper threads."""
-    with _lock:
-        return {int(p.pid) for p in _local_procs.values() if getattr(p, "pid", None)}
+def _exclusive_key(r: sqlite3.Row) -> str | None:
+    try:
+        return json.loads(r["meta"] or "{}").get("exclusive")
+    except (TypeError, ValueError, AttributeError):
+        return None
+
+
+def _update_if_any(c: sqlite3.Connection, assign: str, assign_args: tuple,
+                   where: str, where_args: tuple) -> None:
+    """UPDATE jobs only when some row matches. An UPDATE takes the write lock
+    even when it changes nothing, and the reconciler runs every few seconds."""
+    if c.execute(f"SELECT EXISTS(SELECT 1 FROM jobs WHERE {where})", where_args).fetchone()[0]:
+        c.execute(f"UPDATE jobs SET {assign} WHERE {where}", (*assign_args, *where_args))
+        c.commit()
+
+
+def _finalize_backoff(attempt: int) -> int:
+    return min(_FINALIZE_BACKOFF_CAP_S, _FINALIZE_BACKOFF_S << (attempt - 1))
 
 
 def _conn(db: Path) -> sqlite3.Connection:
@@ -140,15 +160,20 @@ class Jobs:
         self,
         cfg: HuntarrConfig,
         *,
-        finalizers: Mapping[str, Callable[["Jobs", dict], None]] | None = None,
+        finalizers: Mapping[str, Finalizer] | None = None,
+        pid_identity: Callable[[int], str | None] = proc_identity.identity,
     ):
+        """*finalizers* makes this instance the reconciler's: ``refresh()``
+        then also drains the finalization outbox. Without it ``refresh()``
+        only settles rows and leaves finalization pending."""
         self.cfg = cfg
         self.db = cfg.state_db
         self.docker = DockerClient(cfg.docker_sock)
         self.local_log_dir = cfg.log_dir / "jobs"
         # huntarr-side view of the beets job log dir
         self.beets_log_dir = cfg.beets_automation_dir / "logs" / "jobs"
-        self._finalizers: dict[str, Callable[["Jobs", dict], None]] = dict(finalizers or {})
+        self._finalizers = dict(finalizers) if finalizers is not None else None
+        self._pid_identity = pid_identity
 
     def _beets_job_dirs(self) -> tuple[str, str]:
         base = huntarr_config.beets_automation_dir_str(self.cfg)
@@ -158,28 +183,7 @@ class Jobs:
 
     # ---- queries -------------------------------------------------------------
 
-    def get(self, job_id: str, *, refresh: bool = True) -> dict | None:
-        c = _conn(self.db)
-        settled = False
-        try:
-            row = c.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
-            if row is None:
-                return None
-            if refresh and row["status"] == "running":
-                # Reconcile on read: the log footer / exec state is the truth.
-                done, code, status = self._probe(row)
-                if done:
-                    settled = self._settle(c, row["id"], status, code)
-                    row = c.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
-            job = _row(row)
-        finally:
-            c.close()
-        if settled:
-            self._finalize(job)
-        return job
-
-    def _fetch(self, job_id: str) -> dict | None:
-        """Plain read, no reconciliation."""
+    def get(self, job_id: str) -> dict | None:
         c = _conn(self.db)
         try:
             return _row(c.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone())
@@ -187,9 +191,7 @@ class Jobs:
             c.close()
 
     def list(self, limit: int = 60, kind: str = "", status: str = "",
-             offset: int = 0, *, refresh: bool = True) -> list[dict]:
-        if refresh:
-            self.refresh()
+             offset: int = 0) -> list[dict]:
         where, args = [], []
         if kind:
             where.append("kind=?")
@@ -212,15 +214,27 @@ class Jobs:
         finally:
             c.close()
 
-    def running(self, kind: str | None = None, *, refresh: bool = True) -> list[dict]:
-        return [j for j in self.list(limit=50, status="running", refresh=refresh)
+    def running(self, kind: str | None = None) -> list[dict]:
+        return [j for j in self.list(limit=50, status="running")
                 if kind is None or j["kind"] == kind]
 
-    def running_count(self, *, refresh: bool = True) -> int:
-        return len(self.running(refresh=refresh))
+    def running_count(self) -> int:
+        return len(self.running())
 
-    def tail(self, job_id: str, lines: int = 200, *, refresh: bool = True) -> dict | None:
-        job = self.get(job_id, refresh=refresh)
+    def exclusive_running(self, key: str, *, started_after: int) -> bool:
+        """Whether a job holding the exclusive *key*, started at or after
+        *started_after* (epoch seconds), is still running, by the reconciler's
+        own read-only probe. Settles nothing."""
+        c = _conn(self.db)
+        try:
+            rows = c.execute("SELECT * FROM jobs WHERE status='running' AND started_ts >= ?",
+                             (started_after,)).fetchall()
+        finally:
+            c.close()
+        return any(_exclusive_key(r) == key and not self._probe(r)[0] for r in rows)
+
+    def tail(self, job_id: str, lines: int = 200) -> dict | None:
+        job = self.get(job_id)
         if not job:
             return None
         text = tail_file(job["log"], lines=lines)
@@ -230,131 +244,128 @@ class Jobs:
 
     def refresh(self) -> None:
         """Reconcile every running row with reality; finished rows freeze.
-        Rows THIS call settles get their finalizer run, once, here."""
-        settled: list[str] = []
+        With a finalizer registry, then drain the finalization outbox."""
         now = int(time.time())
         c = _conn(self.db)
         try:
-            stale_starting = c.execute(
-                "SELECT id FROM jobs WHERE status='starting' AND started_ts < ?",
-                (now - 120,),
-            ).fetchall()
-            for sr in stale_starting:
-                cur = c.execute(
-                    "UPDATE jobs SET status='failed', finished_ts=?"
-                    " WHERE id=? AND status='starting'",
-                    (now, sr["id"]),
-                )
-                if cur.rowcount == 1:
-                    settled.append(sr["id"])
-            c.commit()
+            _update_if_any(c, "status='failed', finished_ts=?", (now,),
+                           "status='starting' AND started_ts < ?", (now - 120,))
             rows = c.execute(
                 "SELECT * FROM jobs WHERE status='running'").fetchall()
             for r in rows:
                 done, code, status = self._probe(r)
-                if done and self._settle(c, r["id"], status, code):
-                    settled.append(r["id"])
-            # Also pick up any previously settled job whose finalizer wasn't registered yet.
-            known_kinds = set(self._finalizers) | set(_finalizers)
-            if known_kinds:
-                qmarks = ",".join("?" * len(known_kinds))
-                pending = c.execute(
-                    f"SELECT id, meta FROM jobs"
-                    f" WHERE status NOT IN ('starting', 'running')"
-                    f"   AND kind IN ({qmarks})",
-                    tuple(sorted(known_kinds)),
-                ).fetchall()
-                for pr in pending:
-                    if pr["id"] in settled:
-                        continue
-                    try:
-                        pmeta = json.loads(pr["meta"] or "{}")
-                    except ValueError:
-                        pmeta = {}
-                    if "finalized_ts" not in pmeta:
-                        settled.append(pr["id"])
+                if done:
+                    self._settle(c, r["id"], status, code)
         finally:
             c.close()
-        for job_id in settled:
-            job = self._fetch(job_id)
-            if job:
-                self._finalize(job)
+        if self._finalizers is not None:
+            self._finalize_due(now)
 
     @staticmethod
     def _settle(c: sqlite3.Connection, job_id: str, status: str,
-                code: int | None) -> bool:
-        """Flip running → terminal. True only for the ONE caller whose UPDATE
-        landed; everyone else racing on the same row gets False."""
-        cur = c.execute(
+                code: int | None) -> None:
+        """Flip running → terminal; a row already settled by a racer keeps
+        its first outcome."""
+        c.execute(
             "UPDATE jobs SET status=?, exit_code=?, finished_ts=?"
             " WHERE id=? AND status='running'",
             (status, code, int(time.time()), job_id))
         c.commit()
-        return cur.rowcount == 1
 
-    def _finalize(self, job: dict) -> None:
-        fn = self._finalizers.get(job["kind"]) or _finalizers.get(job["kind"])
-        meta = dict(job.get("meta") or {})
-        if "finalized_ts" in meta:
-            return
-        if fn is None:
-            if meta.get("side") is not None or (job["kind"] == "library" and meta.get("op")):
-                log.error(
-                    "job %s (%s) carries side-effect metadata but no finalizer is registered",
-                    job["id"],
-                    job["kind"],
-                )
-                return
-        else:
-            # Claim finalization atomically before running fn so concurrent refresh() calls
-            # cannot execute the same finalizer twice.
-            claimed = dict(meta)
-            claimed["finalized_ts"] = int(time.time())
-            c = _conn(self.db)
-            try:
-                cur = c.execute(
-                    "UPDATE jobs SET meta=? WHERE id=? AND meta NOT LIKE '%\"finalized_ts\"%'",
-                    (json.dumps(claimed), job["id"]),
-                )
-                c.commit()
-                if cur.rowcount != 1:
-                    return
-            finally:
-                c.close()
-            try:
-                fn(self, job)
-            except Exception:                        # noqa: BLE001
-                log.exception("finalizer for job %s (%s) failed", job["id"], job["kind"])
-            return
-        meta["finalized_ts"] = int(time.time())
+    def _finalize_due(self, now: int) -> None:
+        """Settled rows of kinds without a finalizer are done; every due row
+        of a kind with one gets an attempt."""
+        kinds = sorted(self._finalizers)
+        qmarks = ",".join("?" * len(kinds))
         c = _conn(self.db)
         try:
-            c.execute(
-                "UPDATE jobs SET meta=? WHERE id=? AND meta NOT LIKE '%\"finalized_ts\"%'",
-                (json.dumps(meta), job["id"]),
+            _update_if_any(c, "finalize_state='done'", (),
+                           "finalize_state='pending' AND status NOT IN ('starting', 'running')"
+                           f" AND kind NOT IN ({qmarks})", tuple(kinds))
+            due = c.execute(
+                "SELECT * FROM jobs WHERE finalize_state='pending'"
+                " AND status NOT IN ('starting', 'running') AND finalize_next_ts <= ?"
+                f" AND kind IN ({qmarks}) ORDER BY started_ts",
+                (now, *kinds),
+            ).fetchall()
+        finally:
+            c.close()
+        for r in due:
+            self._finalize(_row(r), now)
+
+    def _finalize(self, job: dict, now: int) -> None:
+        """One attempt. The claim bumps the attempt count and books the next
+        retry in one compare-and-set, so a crash mid-hook is retried later
+        and only the claimant's outcome lands. Attempts that died with the
+        process recorded no outcome; once they reach the cap the row fails
+        instead of being claimed again."""
+        attempt = job["finalize_attempts"] + 1
+        c = _conn(self.db)
+        try:
+            if attempt > _FINALIZE_MAX_ATTEMPTS:
+                log.error("finalizer for job %s (%s) gave up: %d attempts, the last"
+                          " recorded no outcome", job["id"], job["kind"], attempt - 1)
+                c.execute(
+                    "UPDATE jobs SET finalize_state='failed', finalize_error=?"
+                    " WHERE id=? AND finalize_state='pending' AND finalize_attempts=?",
+                    (f"gave up after {attempt - 1} attempts; the last recorded no outcome",
+                     job["id"], attempt - 1),
+                )
+                c.commit()
+                return
+            cur = c.execute(
+                "UPDATE jobs SET finalize_attempts=?, finalize_next_ts=?"
+                " WHERE id=? AND finalize_state='pending' AND finalize_attempts=?",
+                (attempt, now + _finalize_backoff(attempt), job["id"], attempt - 1),
             )
+            c.commit()
+            if cur.rowcount != 1:
+                return
+            try:
+                self._finalizers[job["kind"]](self, job)
+            except Exception as exc:                 # noqa: BLE001
+                gave_up = attempt >= _FINALIZE_MAX_ATTEMPTS
+                log.exception("finalizer for job %s (%s) failed (attempt %d/%d%s)",
+                              job["id"], job["kind"], attempt, _FINALIZE_MAX_ATTEMPTS,
+                              ", giving up" if gave_up else "")
+                c.execute(
+                    "UPDATE jobs SET finalize_state=?, finalize_error=?"
+                    " WHERE id=? AND finalize_attempts=?",
+                    ("failed" if gave_up else "pending", f"{type(exc).__name__}: {exc}"[:500],
+                     job["id"], attempt),
+                )
+            else:
+                c.execute(
+                    "UPDATE jobs SET finalize_state='done', finalize_error=''"
+                    " WHERE id=? AND finalize_attempts=?",
+                    (job["id"], attempt),
+                )
             c.commit()
         finally:
             c.close()
 
     def _probe(self, r: sqlite3.Row) -> tuple[bool, int | None, str]:
-        """(finished?, exit_code, status) for a running row."""
+        """(finished?, exit_code, status) for a running row. Read-only: the
+        caller decides whether to settle.
+
+        A local job with no Popen handle in this process (huntarr restarted)
+        counts as alive only while its recorded ``proc_identity`` still
+        matches. Hosts without procfs have no identity, so such a job is
+        marked lost (fail-safe) unless its log footer has its exit code."""
         footer = self._exit_from_log(r["log"])
         if r["runner"] == "local":
-            proc = _local_procs.get(r["id"])
+            proc = proc_registry.get(_proc_tag(r["id"]))
             if proc is not None:
                 rc = proc.poll()
                 if rc is None:
                     return False, None, "running"
                 return True, rc, self._status_for(rc)
-            # no handle: huntarr restarted → trust the footer, else verify PID identity
+            # no handle: huntarr restarted → trust the footer, else the very
+            # process recorded at spawn must still be alive (PIDs recycle).
             if footer is not None:
                 return True, footer, self._status_for(footer)
-            try:
-                argv = json.loads(r["argv"])
-            except (TypeError, ValueError):
-                argv = []
-            if r["pid"] and _pid_alive(r["pid"], argv):
+            recorded = r["pid_identity"]
+            if r["pid"] and recorded and self._pid_identity(r["pid"]) == recorded:
                 return False, None, "running"
             return True, None, "lost"
         # beets runner: inspect docker exec FIRST so stdout lines cannot fake completion
@@ -398,54 +409,63 @@ class Jobs:
                     return None
         return None
 
-    def _insert(self, rec: dict) -> dict:
-        c = _conn(self.db)
-        try:
-            c.execute(
-                "INSERT INTO jobs (id, kind, title, argv, mode, runner, exec_id,"
-                " pid, log, status, exit_code, started_ts, finished_ts, meta,"
-                " origin) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (rec["id"], rec["kind"], rec["title"], json.dumps(rec["argv"]),
-                 rec["mode"], rec["runner"], rec.get("exec_id"), rec.get("pid"),
-                 rec["log"], "running", None, rec["started_ts"], None,
-                 json.dumps(rec.get("meta") or {}), rec.get("origin", "ui")))
-            # bounded history
-            c.execute("DELETE FROM jobs WHERE id IN (SELECT id FROM jobs"
-                      " WHERE status!='running' ORDER BY started_ts DESC"
-                      " LIMIT -1 OFFSET ?)", (_KEEP_ROWS,))
-            c.commit()
-            return _row(c.execute("SELECT * FROM jobs WHERE id=?",
-                                  (rec["id"],)).fetchone())
-        finally:
-            c.close()
+    @staticmethod
+    def _prune_history(c: sqlite3.Connection) -> None:
+        """Bounded history: keep the newest ``_KEEP_ROWS`` finished rows. An
+        active row, or one whose finalizer is still owed, is never dropped."""
+        c.execute("DELETE FROM jobs WHERE id IN (SELECT id FROM jobs"
+                  " WHERE status NOT IN ('running', 'starting')"
+                  " AND finalize_state!='pending' ORDER BY started_ts DESC"
+                  " LIMIT -1 OFFSET ?)", (_KEEP_ROWS,))
 
     def new_id(self, kind: str) -> str:
         return f"{time.strftime('%Y%m%d_%H%M%S')}_{kind}_{uuid.uuid4().hex[:6]}"
 
     def _guard_and_reserve(self, rec: dict, runner: str, exclusive_key: str | None) -> str | None:
-        """Atomically check active job limits + exclusive key under BEGIN IMMEDIATE
-        and insert a 'starting' reservation row before releasing the DB lock."""
+        """Check the active-job limits and the exclusive key, and insert a
+        'starting' reservation row, atomically. Returns why the start is
+        refused, or None. Reads never reconcile, so a job whose process has
+        finished can still be 'running' here. After a refusal, the rows that
+        blocked it are probed outside every lock. The probe is the
+        reconciler's own and is read-only, and the rows are left for the
+        reconciler to settle. The guard is then retried once without the
+        finished ones."""
+        with _START_LOCK:
+            why, blockers = self._try_reserve(rec, runner, exclusive_key, frozenset())
+        if why is None:
+            return None
+        finished = frozenset(r["id"] for r in blockers
+                             if r["status"] == "running" and self._probe(r)[0])
+        if not finished:
+            return why
+        with _START_LOCK:
+            return self._try_reserve(rec, runner, exclusive_key, finished)[0]
+
+    def _try_reserve(self, rec: dict, runner: str, exclusive_key: str | None,
+                     finished: frozenset[str]) -> tuple[str | None, list[sqlite3.Row]]:
+        """One guarded insert under BEGIN IMMEDIATE that does not count the
+        ``finished`` rows. On refusal it also returns every row that could
+        block this start."""
         now = int(time.time())
         c = _conn(self.db)
         try:
             c.execute("BEGIN IMMEDIATE")
-            rows = c.execute(
-                "SELECT id, title, runner, status, started_ts, meta FROM jobs"
+            rows = [r for r in c.execute(
+                "SELECT * FROM jobs"
                 " WHERE status='running' OR (status='starting' AND started_ts >= ?)",
                 (now - 120,),
-            ).fetchall()
-            if sum(1 for r in rows if r["runner"] == runner) >= _MAX_CONCURRENT[runner]:
+            ).fetchall() if r["id"] not in finished]
+            same_runner = [r for r in rows if r["runner"] == runner]
+            rivals = [r for r in rows
+                      if exclusive_key and _exclusive_key(r) == exclusive_key]
+            why = None
+            if len(same_runner) >= _MAX_CONCURRENT[runner]:
+                why = f"{_MAX_CONCURRENT[runner]} {runner} jobs already running — wait for one to finish"
+            elif rivals:
+                why = f"already running: {rivals[0]['title']} ({rivals[0]['id']})"
+            if why:
                 c.rollback()
-                return f"{_MAX_CONCURRENT[runner]} {runner} jobs already running — wait for one to finish"
-            if exclusive_key:
-                for r in rows:
-                    try:
-                        m = json.loads(r["meta"] or "{}")
-                    except (TypeError, ValueError):
-                        m = {}
-                    if m.get("exclusive") == exclusive_key:
-                        c.rollback()
-                        return f"already running: {r['title']} ({r['id']})"
+                return why, list({r["id"]: r for r in same_runner + rivals}.values())
             c.execute(
                 "INSERT INTO jobs (id, kind, title, argv, mode, runner, exec_id,"
                 " pid, log, status, exit_code, started_ts, finished_ts, meta,"
@@ -456,7 +476,7 @@ class Jobs:
                  json.dumps(rec.get("meta") or {}), rec.get("origin", "ui")),
             )
             c.commit()
-            return None
+            return None, []
         except Exception:
             try:
                 c.rollback()
@@ -467,17 +487,16 @@ class Jobs:
             c.close()
 
     def _activate_reservation(self, job_id: str, *, exec_id: str | None = None,
-                              pid: int | None = None) -> dict:
+                              pid: int | None = None,
+                              pid_identity: str | None = None) -> dict:
         c = _conn(self.db)
         try:
             c.execute(
                 "UPDATE jobs SET status='running', exec_id=COALESCE(?, exec_id),"
-                " pid=COALESCE(?, pid) WHERE id=?",
-                (exec_id, pid, job_id),
+                " pid=COALESCE(?, pid), pid_identity=COALESCE(?, pid_identity) WHERE id=?",
+                (exec_id, pid, pid_identity, job_id),
             )
-            c.execute("DELETE FROM jobs WHERE id IN (SELECT id FROM jobs"
-                      " WHERE status NOT IN ('running', 'starting') ORDER BY started_ts DESC"
-                      " LIMIT -1 OFFSET ?)", (_KEEP_ROWS,))
+            self._prune_history(c)
             c.commit()
             return _row(c.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone())
         finally:
@@ -510,15 +529,12 @@ class Jobs:
         if exclusive:
             meta["exclusive"] = exclusive
 
-        # Reconcile stale rows BEFORE acquiring _START_LOCK / BEGIN IMMEDIATE.
-        self.refresh()
         jid = job_id or self.new_id(kind)
         rec = {"id": jid, "kind": kind, "title": title, "argv": argv,
                "mode": mode, "runner": "beets", "exec_id": None,
                "log": str(self.beets_log_dir / f"{jid}.log"),
                "started_ts": int(time.time()), "meta": meta, "origin": origin}
-        with _START_LOCK:
-            why = self._guard_and_reserve(rec, "beets", exclusive)
+        why = self._guard_and_reserve(rec, "beets", exclusive)
         if why:
             return {"ok": False, "error": why}
 
@@ -565,7 +581,6 @@ class Jobs:
         if exclusive:
             meta["exclusive"] = exclusive
 
-        self.refresh()
         job_id = self.new_id(kind)
         self.local_log_dir.mkdir(parents=True, exist_ok=True)
         log_path = self.local_log_dir / f"{job_id}.log"
@@ -573,8 +588,7 @@ class Jobs:
                "mode": mode, "runner": "local", "pid": None,
                "log": str(log_path), "started_ts": int(time.time()),
                "meta": meta, "origin": origin}
-        with _START_LOCK:
-            why = self._guard_and_reserve(rec, "local", exclusive)
+        why = self._guard_and_reserve(rec, "local", exclusive)
         if why:
             return {"ok": False, "error": why}
 
@@ -586,21 +600,17 @@ class Jobs:
                       f"# started {time.strftime('%F %T')}\n"
                       f"# argv: {shlex.join(argv)}\n").encode())
             fh.flush()
-            with _lock:
-                proc = subprocess.Popen(argv, stdout=fh, stderr=subprocess.STDOUT,
-                                        stdin=subprocess.DEVNULL,
-                                        start_new_session=True)
-                _local_procs[job_id] = proc
-            proc_registry.register(proc, tag=("local_job", job_id))
-            job = self._activate_reservation(job_id, pid=proc.pid)
+            proc = proc_registry.spawn(argv, tag=_proc_tag(job_id), stdout=fh,
+                                       stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                       start_new_session=True)
+            job = self._activate_reservation(job_id, pid=proc.pid,
+                                             pid_identity=self._pid_identity(proc.pid))
         except OSError as exc:
             if fh is not None:
                 try:
                     fh.close()
                 except OSError:
                     pass
-            with _lock:
-                _local_procs.pop(job_id, None)
             if proc is not None:
                 proc_registry.unregister(proc)
             self._release_reservation(job_id)
@@ -626,8 +636,6 @@ class Jobs:
                     fh.close()
                 except OSError:
                     pass
-            with _lock:
-                _local_procs.pop(job_id, None)
             self._release_reservation(job_id)
             raise
 
@@ -644,23 +652,14 @@ class Jobs:
                     fh.close()
                 except OSError:
                     pass
-            settled = False
             c = _conn(self.db)
             try:
-                settled = self._settle(c, job_id, self._status_for(rc), rc)
+                self._settle(c, job_id, self._status_for(rc), rc)
             except sqlite3.Error:
                 log.exception("failed settling local job %s", job_id)
             finally:
                 c.close()
-            with _lock:
-                _local_procs.pop(job_id, None)
             proc_registry.unregister(proc)
-            if settled:
-                done_job = self._fetch(job_id)
-                if done_job:
-                    self._finalize(done_job)
-            else:
-                self.refresh()
         threading.Thread(target=reap, daemon=True, name=f"job-{job_id}").start()
         log.info("job started [%s] %s: %s", job_id, title, shlex.join(argv))
         return {"ok": True, "job": job}
@@ -676,7 +675,7 @@ class Jobs:
         sig = "KILL" if force else "TERM"
         sig_num = signal.SIGKILL if force else signal.SIGTERM
         if job["runner"] == "local":
-            proc = _local_procs.get(job_id)
+            proc = proc_registry.get(_proc_tag(job_id))
             pid = proc.pid if proc is not None else job.get("pid")
             if not pid:
                 return {"ok": False, "error": "no pid recorded for local job"}
@@ -741,26 +740,6 @@ class Jobs:
             except OSError:
                 continue
         return n
-
-
-def _pid_alive(pid: int, expected_argv: list[str] | None = None) -> bool:
-    try:
-        os.kill(pid, 0)
-    except OSError:
-        return False
-    proc_cmdline = Path(f"/proc/{int(pid)}/cmdline")
-    try:
-        raw = proc_cmdline.read_bytes()
-    except OSError:
-        return True
-    parts = [p.decode("utf-8", "replace") for p in raw.split(b"\x00") if p]
-    if not parts:
-        return False
-    if expected_argv:
-        head = os.path.basename(str(expected_argv[0]))
-        joined = " ".join(parts)
-        return head in joined or "huntarr" in joined or "hunter" in joined
-    return True
 
 
 def huntarr_argv(*args: str) -> list[str]:

@@ -110,21 +110,28 @@ class TestScheduler(unittest.TestCase):
 
     def test_reap_zombies_preserves_tracked_local_job_exit_codes(self) -> None:
         from types import SimpleNamespace
-        from huntarr import jobs
+        from huntarr import proc_registry
 
-        # Case 1: exited PID is tracked in jobs.tracked_local_pids() -> waitpid NOT called!
+        child = MagicMock(spec=subprocess.Popen, pid=4242)
+        child.wait.return_value = 0
+        with patch("huntarr.proc_registry.subprocess.Popen", return_value=child):
+            proc_registry.spawn(["job"], tag=("local_job", "j1"))
+        self.addCleanup(proc_registry.unregister, child)
+
+        # Case 1: exited PID is tracked -> collected through its own Popen (which
+        # keeps the exit code for its owner), never by a raw waitpid
         tracked_res = SimpleNamespace(si_pid=4242)
-        with patch.object(jobs, "tracked_local_pids", return_value={4242}, create=True), \
-             patch("huntarr.scheduler.os.waitid", return_value=tracked_res) as mock_waitid, \
+        with patch("huntarr.scheduler.os.waitid", side_effect=[tracked_res, None],
+                   create=True) as mock_waitid, \
              patch("huntarr.scheduler.os.waitpid") as mock_waitpid:
             scheduler._reap_zombies()
-        mock_waitid.assert_called_once()
+        self.assertEqual(mock_waitid.call_count, 2)
+        child.wait.assert_called_once_with(timeout=scheduler.TRACKED_REAP_TIMEOUT)
         mock_waitpid.assert_not_called()
 
         # Case 2: exited PID is NOT tracked -> waitpid reaps it cleanly
         orphan_res = SimpleNamespace(si_pid=9999)
-        with patch.object(jobs, "tracked_local_pids", return_value={4242}, create=True), \
-             patch("huntarr.scheduler.os.waitid", side_effect=[orphan_res, None]), \
+        with patch("huntarr.scheduler.os.waitid", side_effect=[orphan_res, None], create=True), \
              patch("huntarr.scheduler.os.waitpid", return_value=(9999, 0)) as mock_waitpid:
             scheduler._reap_zombies()
         mock_waitpid.assert_called_once_with(9999, scheduler.os.WNOHANG)
@@ -158,8 +165,9 @@ class TestScheduler(unittest.TestCase):
             mock_rec.assert_called_once_with(cfg)
             http_srv.shutdown.assert_called_once()
             http_srv.server_close.assert_called_once()
-            self.assertGreaterEqual(fake_jobs.refresh.call_count, 4)
-            self.assertGreaterEqual(mock_reap.call_count, 4)
+            # Housekeeping runs on its own thread; wakes during a run coalesce.
+            self.assertGreaterEqual(fake_jobs.refresh.call_count, 1)
+            self.assertGreaterEqual(mock_reap.call_count, 1)
             # Only 1 failure alert (on cycle 3, NOT re-fired on cycle 4 when rc==3)
             mock_send.assert_called_once()
             self.assertTrue(mock_send.call_args.kwargs["force"])
