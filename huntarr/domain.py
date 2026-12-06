@@ -100,15 +100,17 @@ _FEAT_RE = re.compile(
     r"\s+(?:feat\.?|ft\.?|featuring)(?=[\s.]+\S).*$",
     re.IGNORECASE,
 )
+# A possessive version ("Taylor's Version") is a re-recording, another album,
+# so neither edition rule strips it.
 _PARENS_EDITION_RE = re.compile(
-    r"\s*[(\[](?![^)\]]*\blive\b)[^)\]]*\b(?:"
+    r"\s*[(\[](?![^)\]]*\blive\b)(?![^)\]]*\w['\u2019]s\s+version\b)[^)\]]*\b(?:"
     r"deluxe|remaster(?:ed)?|expanded|anniversary|bonus|"
     r"edition|explicit|special|extended|version|reissue|mono|stereo"
     r")\b[^)\]]*[)\]]",
     re.IGNORECASE,
 )
 _DASH_EDITION_RE = re.compile(
-    r"\s+[-–—]\s+(?!.*\blive\b).*\b(?:"
+    r"\s+[-–—]\s+(?!.*\blive\b)(?!.*\w['\u2019]s\s+version\b).*\b(?:"
     r"deluxe|remaster(?:ed)?|expanded|anniversary|bonus|"
     r"edition|explicit|special|extended|version|reissue|mono|stereo"
     r")\b.*$",
@@ -170,7 +172,8 @@ def norm_artist(artist: str | None) -> str:
 def norm_album(album: str | None) -> str:
     """Normalize an album title: strip non-live edition tags (parenthetical/
     bracketed and Spotify dash-delimited suffixes), preserving '(Live)' and
-    '(Live Version)' so live records never collide with studio albums."""
+    '(Live Version)' so live records never collide with studio albums, and a
+    possessive version ('(Taylor's Version)'), a re-recording."""
     if not album:
         return ""
     stripped = _PARENS_EDITION_RE.sub("", album)
