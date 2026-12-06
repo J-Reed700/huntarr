@@ -76,22 +76,14 @@ class _AdmissionCase(_LiveServer):
 
     def _counts(self) -> tuple[int, int, int]:
         """Slots held per admission stage (connections, client requests, in flight)."""
-
-        def held(stage: object) -> int:
-            if stage is None:  # no per-client request stage before A-02
-                return 0
-            count = getattr(stage, "held", None)
-            return count() if count else stage._open  # pre-A-02 admission object
-
         srv = self.server
-        stages = (srv.connections, getattr(srv, "requests", None), srv.inflight)
-        return tuple(held(stage) for stage in stages)
+        return tuple(stage.held() for stage in (srv.connections, srv.requests, srv.inflight))
 
     def _await_held(self, n: int) -> None:
-        """Wait until *n* requests hold a per-client request slot (before A-02,
-        an in-flight slot): their slow bodies are being read."""
+        """Wait until *n* requests hold a per-client request slot: their slow
+        bodies are being read."""
         deadline = time.monotonic() + 5
-        while max(self._counts()[1:]) < n and time.monotonic() < deadline:
+        while self._counts()[1] < n and time.monotonic() < deadline:
             time.sleep(0.02)
 
     def _await_idle(self) -> tuple[int, int, int]:
