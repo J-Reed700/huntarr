@@ -215,10 +215,10 @@ class CreditMatchTests(unittest.TestCase):
                 with self.subTest(want=want, credit=credit):
                     self.assertEqual(matching.credit_match(want, (credit,)), "same")
 
-    def test_credits_are_a_list_of_names_not_one_string(self) -> None:
+    def test_credits_are_a_tuple_of_names_not_one_string(self) -> None:
         """D-2: a joined credit string would be read one character at a time."""
         with self.assertRaises(TypeError):
-            matching.credit_match("Air", "Air")
+            matching.credit_match("Air", "Air")  # type: ignore[arg-type]  # the runtime guard
 
 
 class YtMusicCreditScoringTests(unittest.TestCase):

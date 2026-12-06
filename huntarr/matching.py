@@ -24,7 +24,6 @@ entry: "Tina Turner" is not "Ike & Tina Turner".
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
 from typing import Literal
 
 from huntarr import domain
@@ -110,7 +109,7 @@ def _identities(name: str) -> set[str]:
     return {key for key in map(_key, _aliases(name)) if key}
 
 
-def credit_match(want_artist: str, credits: Sequence[str]) -> Literal["same", "collab"] | None:
+def credit_match(want_artist: str, credits: tuple[str, ...]) -> Literal["same", "collab"] | None:
     """How a release's artist *credits* (one entry per credited artist, as
     YouTube Music lists them) relate to the wanted artist:
 
@@ -120,9 +119,12 @@ def credit_match(want_artist: str, credits: Sequence[str]) -> Literal["same", "c
       "Drake & Future");
     - ``None``: another artist, even one whose name contains the wanted one
       ("Air Supply" for "Air", "Ike & Tina Turner" for "Tina Turner").
+
+    *credits* is a tuple, so a type checker refuses one joined string; the
+    runtime check refuses it too.
     """
     if isinstance(credits, str):
-        raise TypeError("credits must be a sequence of artist names, not one string")
+        raise TypeError("credits must be a tuple of artist names, not one string")
     wanted = _identities(want_artist)
     if len(credits) == 1 and _identities(credits[0]) & wanted:
         return "same"
