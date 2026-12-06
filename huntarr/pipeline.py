@@ -352,7 +352,12 @@ def run_pass(
 
                         apply_play_weights(cfg, state)
 
-                        if not skip_hunt and slskd_cm is not None:
+                        if lib is None:
+                            # Reconcile is what marks owned wants as owned, so
+                            # hunting without it would grab what is already in
+                            # the library.
+                            log.warning("beets db unavailable — hunt skipped")
+                        elif not skip_hunt and slskd_cm is not None:
                             hunt_stats = hunt(
                                 cfg,
                                 state,

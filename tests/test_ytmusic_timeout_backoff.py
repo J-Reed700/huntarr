@@ -3,6 +3,7 @@ backoff, honours the pass deadline, kills yt-dlp's whole process group and
 leaves no staging folders behind."""
 from __future__ import annotations
 
+import dataclasses
 import os
 import signal
 import subprocess
@@ -53,7 +54,7 @@ def _candidate() -> ytmusic.YtAlbumCandidate:
         title="Album",
         credits=("Artist",),
         year=2024,
-        track_count=2,
+        track_count=1,
         kind="album",
         url=f"https://music.youtube.com/playlist?list={PLAYLIST_ID}",
         score=95.0,
@@ -145,6 +146,26 @@ class YtMusicTimeoutBackoffTests(unittest.TestCase):
         assert want is not None
         self.assertEqual(want.search_misses, 1)
         self.assertGreater(want.next_attempt_ts, time.time())
+
+    def _assert_backed_off_untried(self, want_id: int) -> None:
+        """A deferred download backs the want off without counting a miss:
+        YouTube Music has not tried it yet."""
+        want = self.st.get_want(want_id)
+        assert want is not None
+        self.assertEqual(want.search_misses, 0)
+        self.assertGreater(want.next_attempt_ts, time.time())
+
+    def test_spent_per_pass_cap_does_not_count_a_miss(self) -> None:
+        """A want due for YouTube Music after the pass's cap is spent was never
+        tried by it, so the empty search must not move it toward exhausted."""
+        self.cfg = dataclasses.replace(self.cfg, ytmusic_max_per_pass=1)
+        first, second = self._want("sp:1"), self._want("sp:2")
+        with mock.patch.dict(os.environ, install_fake_ytdlp(self.bin, WRITE_ONE_TRACK)):
+            stats = self._hunt(time.time() + 600)
+        self.assertEqual(stats["ytmusic"], 1)
+        grabbed, capped = sorted((first, second), key=lambda i: self.st.get_want(i).status != "grabbed")
+        self.assertEqual(self.st.get_want(grabbed).status, "grabbed")
+        self._assert_backed_off_untried(capped)
 
     def test_unrunnable_ytdlp_is_a_ytmusic_miss_not_a_hunt_crash(self) -> None:
         """ACQ-1: yt-dlp that cannot be executed never crashes the hunt: every
@@ -264,7 +285,7 @@ class YtMusicTimeoutBackoffTests(unittest.TestCase):
             "ACQ-1: yt-dlp was started although the pass deadline leaves no time to finish",
         )
         self.assertEqual(self.st.tried_candidates(want_id), set())
-        self._assert_backed_off_once(want_id)
+        self._assert_backed_off_untried(want_id)
         self.assertEqual(list(self.drop.glob(".huntarr_yt_*")), [])
 
     def test_deadline_capped_timeout_kills_the_whole_process_group(self) -> None:
@@ -289,7 +310,7 @@ class YtMusicTimeoutBackoffTests(unittest.TestCase):
         self.assertTrue(_gone(grandchild_pid), "ACQ-1: yt-dlp's child survived the timeout")
         self.assertEqual(list(self.drop.glob(".huntarr_yt_*")), [])
         self.assertEqual(self.st.tried_candidates(want_id), set())
-        self._assert_backed_off_once(want_id)
+        self._assert_backed_off_untried(want_id)
 
     def test_timeout_with_a_distant_deadline_fails_the_candidate(self) -> None:
         """Review D-8: yt-dlp outliving its own time limit, with the pass
