@@ -76,12 +76,12 @@ class RequestIdentity:
     ) -> RequestIdentity:
         peer = (peer or "").strip()
         trusted = peer_is_trusted(peer, cfg)
-        client_ip = _client_ip(headers, peer, trusted, cfg)
+        client_ip, after = _client_hop(headers, peer, trusted, cfg)
         https = tls or (
-            trusted and next(iter(_forwarded(headers, "X-Forwarded-Proto")), "").lower() == "https"
+            trusted and _hop_value(_forwarded(headers, "X-Forwarded-Proto"), after).lower() == "https"
         )
         xfh = _forwarded(headers, "X-Forwarded-Host") if trusted else []
-        host = xfh[0] if xfh else (headers.get("Host") or "").strip()
+        host = _hop_value(xfh, after) or (headers.get("Host") or "").strip()
         return cls(
             peer=peer[:MAX_ADDRESS_TEXT],
             peer_trusted=trusted,
@@ -93,17 +93,32 @@ class RequestIdentity:
         )
 
 
-def _client_ip(headers: Message, peer: str, trusted: bool, cfg: HuntarrConfig) -> str:
-    """The right-most X-Forwarded-For hop that is not itself a trusted proxy;
-    the walk stops at an unparsable hop, since nothing left of it can be trusted."""
+def _client_hop(headers: Message, peer: str, trusted: bool, cfg: HuntarrConfig) -> tuple[str, int]:
+    """The client: the right-most X-Forwarded-For hop that is not itself a
+    trusted proxy (else the peer), and how many trusted hops follow it. The walk
+    stops at an unparsable hop, since nothing left of it can be trusted."""
+    after = 0
     if trusted:
         for hop in reversed(_forwarded(headers, "X-Forwarded-For")):
             ip = _hop_address(hop)
             if ip is None:
                 break
             if not _is_proxy(ip, cfg):
-                return str(ip)[:MAX_ADDRESS_TEXT]
-    return peer[:MAX_ADDRESS_TEXT]
+                return str(ip)[:MAX_ADDRESS_TEXT], after
+            after += 1
+    return peer[:MAX_ADDRESS_TEXT], after
+
+
+def _hop_value(values: list[str], after: int) -> str:
+    """The value of a forwarded header (X-Forwarded-Proto, -Host) that the
+    proxy nearest the client added, *after* trusted hops from the right, as a
+    proxy that appends lines its values up with X-Forwarded-For's hops. Proxies
+    that overwrite the header leave fewer values; the oldest is then the
+    nearest view of the client there is. Values further left came from the
+    client and are never read."""
+    if not values:
+        return ""
+    return values[-(after + 1)] if len(values) > after else values[0]
 
 
 def _hosts_allowed(headers: Message, xfh: list[str], scheme: str, cfg: HuntarrConfig) -> bool:
