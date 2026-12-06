@@ -13,7 +13,7 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from huntarr import cli
+from huntarr import audit, cli
 from huntarr.audit import RefusalTally, open_audit_log
 from huntarr.auth import Auth
 from huntarr.config import HuntarrConfig, clear_config_cache
@@ -178,6 +178,20 @@ class TestCli(unittest.TestCase):
                 ap = cli._build_parser()
                 args = ap.parse_args(["seed-gaps"])
                 self.assertIsNone(args.coverage)
+
+    def test_user_list_opens_no_audit_log(self) -> None:
+        """`huntarr user list` changes nothing, so it writes no audit row and
+        opens no audit log beside its Auth."""
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            with patch.dict(os.environ, _env_for(tmp), clear=False):
+                clear_config_cache()
+                with (
+                    patch.object(audit, "open_huntarr_db", wraps=audit.open_huntarr_db) as store,
+                    redirect_stdout(io.StringIO()),
+                ):
+                    self.assertEqual(cli.main(["user", "list"]), 0)
+                self.assertEqual(store.call_count, 0, "user list opened an audit log")
 
     def test_user_add_audits_and_role_supports_positional_and_flag(self) -> None:
         with tempfile.TemporaryDirectory() as d:

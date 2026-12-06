@@ -22,7 +22,7 @@ import time
 from datetime import datetime
 
 from huntarr import blocklist, domain, pipeline, spotify, spotify_creds, storage
-from huntarr.audit import RefusalTally, open_audit_log
+from huntarr.audit import RefusalTally, record_row
 from huntarr.auth import ROLES, Auth
 from huntarr.config import HuntarrConfig
 from huntarr.http_client import RedactingLogFilter
@@ -306,10 +306,7 @@ def cmd_user(cfg: HuntarrConfig, args: argparse.Namespace) -> int:
 
     sub = args.user_cmd
     name = getattr(args, "username", "") or ""
-    with (
-        Auth(cfg.state_db, session_lifetime=cfg.session_lifetime) as a,
-        open_audit_log(cfg.state_db, RefusalTally()) as trail,  # the CLI counts no refusals
-    ):
+    with Auth(cfg.state_db, session_lifetime=cfg.session_lifetime) as a:
         try:
             if sub == "list":
                 rows = a.users()
@@ -329,39 +326,41 @@ def cmd_user(cfg: HuntarrConfig, args: argparse.Namespace) -> int:
             if sub == "add":
                 role = args.role or ("admin" if a.setup_required else "viewer")
                 u = a.create_user(name, read_pw(), role, created_by="cli")
-                trail.record(None, "cli.user.add", u["username"], f"role={u['role']}", "cli")
+                row = ("cli.user.add", u["username"], f"role={u['role']}")
                 print(f"created {u['username']} ({u['role']})")
-                return 0
-            u = a.user_by_name(name)
-            if not u:
-                print(f"no such user {name!r}", file=sys.stderr)
-                return 1
-            if sub == "passwd":
-                a.set_password(u["id"], read_pw())
-                print(f"password set for {name}; all sessions revoked")
-            elif sub == "role":
-                role = args.role_flag or args.role_pos
-                if role not in ROLES:
-                    print(f"role must be one of {', '.join(ROLES)}", file=sys.stderr)
-                    return 2
-                a.update_user(u["id"], role=role)
-                print(f"{name} is now {role}")
-            elif sub == "enable":
-                a.update_user(u["id"], disabled=False)
-                print(f"{name} enabled")
-            elif sub == "disable":
-                a.update_user(u["id"], disabled=True)
-                print(f"{name} disabled; sessions revoked")
-            elif sub == "delete":
-                a.delete_user(u["id"])
-                print(f"{name} deleted")
-            elif sub == "revoke":
-                n = a.revoke_all(u["id"])
-                print(f"{n} session(s) revoked for {name}")
-            trail.record(None, f"cli.user.{sub}", name, "via huntarr CLI", "cli")
+            else:
+                u = a.user_by_name(name)
+                if not u:
+                    print(f"no such user {name!r}", file=sys.stderr)
+                    return 1
+                if sub == "passwd":
+                    a.set_password(u["id"], read_pw())
+                    print(f"password set for {name}; all sessions revoked")
+                elif sub == "role":
+                    role = args.role_flag or args.role_pos
+                    if role not in ROLES:
+                        print(f"role must be one of {', '.join(ROLES)}", file=sys.stderr)
+                        return 2
+                    a.update_user(u["id"], role=role)
+                    print(f"{name} is now {role}")
+                elif sub == "enable":
+                    a.update_user(u["id"], disabled=False)
+                    print(f"{name} enabled")
+                elif sub == "disable":
+                    a.update_user(u["id"], disabled=True)
+                    print(f"{name} disabled; sessions revoked")
+                elif sub == "delete":
+                    a.delete_user(u["id"])
+                    print(f"{name} deleted")
+                elif sub == "revoke":
+                    n = a.revoke_all(u["id"])
+                    print(f"{n} session(s) revoked for {name}")
+                row = (f"cli.user.{sub}", name, "via huntarr CLI")
         except Refused as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 1
+    # Auth is closed: the row is written on a connection of its own.
+    record_row(cfg.state_db, RefusalTally(), None, *row, "cli")  # the CLI counts no refusals
     return 0
 
 

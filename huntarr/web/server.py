@@ -27,7 +27,6 @@ import mimetypes
 import os
 import re
 import socket
-import sqlite3
 import ssl
 import sys
 import threading
@@ -475,20 +474,7 @@ class _Handler(BaseHTTPRequestHandler):
             self.server.inflight.release()
 
     def _audit_success(self, ctx: Ctx) -> None:
-        try:
-            with ctx.audit() as trail:
-                trail.record(
-                    ctx.user,
-                    f"{ctx.method} {ctx.path}",
-                    target_of(ctx.body),
-                    summarize_body(ctx.body),
-                    ctx.ip,
-                    ok=True,
-                )
-        except (sqlite3.Error, OSError):
-            # AuditLog.record absorbs write failures; this is the store failing to
-            # open. The action already happened: a 500 would invite a retry.
-            log.exception("audit store unavailable for %s %s", ctx.method, ctx.path)
+        ctx.record(ctx.user, f"{ctx.method} {ctx.path}", target_of(ctx.body), summarize_body(ctx.body))
 
     def do_GET(self) -> None:
         self._dispatch("GET")

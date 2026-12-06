@@ -97,6 +97,15 @@ class RefusalTallyTests(_WithUsers):
             self.assertEqual({self._login(evil, "x") for _ in range(10)}, {403})
         self.assertEqual(store.call_count, 0, "each refusal opened the state DB")
 
+    def test_a_refused_sign_in_opens_no_audit_log(self) -> None:
+        """A sign-in refused for free (400: the password is not a string) is
+        only counted, so the state DB is opened for its Auth alone, never for
+        an audit log beside it (e6f6411: two connections on one thread)."""
+        own = f"http://127.0.0.1:{self.port}"
+        with mock.patch.object(audit, "open_huntarr_db", wraps=audit.open_huntarr_db) as store:
+            self.assertEqual(self._login(own, 12345), 400)
+        self.assertEqual(store.call_count, 0, "a refused sign-in opened an audit log it never wrote")
+
     def test_server_shutdown_writes_the_window_still_open(self) -> None:
         """A-04: refusals counted in a window still open when the server stops
         get their summary row then, not lost with the process."""
