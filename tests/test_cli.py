@@ -191,7 +191,7 @@ class TestCli(unittest.TestCase):
                 with Auth(tmp / "huntarr.db") as a:
                     u = a.user_by_name("alice")
                     self.assertEqual(u["role"], "admin")
-                    aud = a.audit_rows(limit=10)["rows"]
+                    aud = a.audit.rows(limit=10)["rows"]
                     actions = [r["action"] for r in aud]
                     self.assertIn("cli.user.add", actions)
                     self.assertIn("cli.user.role", actions)

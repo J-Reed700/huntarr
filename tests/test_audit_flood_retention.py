@@ -12,9 +12,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import auth as authmod
-from huntarr.auth import Auth, Principal
-from huntarr.db import reset_schema_cache
+from huntarr import audit, auth as authmod, throttle
+from huntarr.audit import AuditLog
+from huntarr.auth import Principal
+from huntarr.db import open_huntarr_db, reset_schema_cache
 from tests.test_web_request_gating import _http_req, _WithUsers
 
 
@@ -26,21 +27,19 @@ class AnonymousRetentionTests(unittest.TestCase):
         reset_schema_cache()
         self.addCleanup(reset_schema_cache)
         admin = Principal(1, "admin1", "admin1", "admin", "cookie", "", False)
+        conn = open_huntarr_db(Path(tmp.name) / "state.db")
+        self.addCleanup(conn.close)
+        trail = AuditLog(conn)
         with (
-            mock.patch.object(authmod, "_AUDIT_KEEP", 50),
-            mock.patch.object(authmod, "_AUDIT_KEEP_ANONYMOUS", 20),
-            Auth(Path(tmp.name) / "state.db") as a,
+            mock.patch.object(audit, "_AUDIT_KEEP", 50),
+            mock.patch.object(audit, "_AUDIT_KEEP_ANONYMOUS", 20),
         ):
             for i in range(30):
-                a.audit(admin, "POST /api/apply", f"t{i}", "", "10.0.0.1", ok=True)
+                trail.record(admin, "POST /api/apply", f"t{i}", "", "10.0.0.1", ok=True)
             for _ in range(420):
-                a.audit(None, "auth.login", "admin1", "invalid credentials", "203.0.113.9", ok=False)
-            kept = a._conn.execute(
-                "SELECT COUNT(*) FROM audit WHERE user != 'anonymous'"
-            ).fetchone()[0]
-            anonymous = a._conn.execute(
-                "SELECT COUNT(*) FROM audit WHERE user = 'anonymous'"
-            ).fetchone()[0]
+                trail.record(None, "auth.login", "admin1", "invalid credentials", "203.0.113.9", ok=False)
+        kept = conn.execute("SELECT COUNT(*) FROM audit WHERE user != 'anonymous'").fetchone()[0]
+        anonymous = conn.execute("SELECT COUNT(*) FROM audit WHERE user = 'anonymous'").fetchone()[0]
         self.assertEqual(kept, 30, "A-04: anonymous failures evicted authenticated audit rows")
         self.assertLessEqual(anonymous, 20 + 200)
 
@@ -64,18 +63,18 @@ class RefusalTallyTests(_WithUsers):
     def test_refusal_flood_writes_one_summary_row_per_window(self) -> None:
         """A-04: anonymous cross-origin refusals and throttled (429) sign-ins write
         no row each; each window's counts land in one summary row."""
-        authmod._refusals.clear()  # process-wide
+        audit._refusals.clear()  # process-wide
         clock = [time.monotonic()]
         frozen = types.SimpleNamespace(time=time.time, sleep=time.sleep, monotonic=lambda: clock[0])
         evil, own = "http://evil.example", f"http://127.0.0.1:{self.port}"
-        with mock.patch.object(authmod, "FAIL_DELAY", 0), mock.patch.object(authmod, "time", frozen):
+        with mock.patch.object(authmod, "FAIL_DELAY", 0), mock.patch.object(audit, "time", frozen):
             self.assertEqual({self._login(evil, "x") for _ in range(40)}, {403})
-            for _ in range(authmod.LOCKOUT_AFTER):
+            for _ in range(throttle.LOCKOUT_AFTER):
                 self.assertEqual(self._login(own, "wrong-pass-0000"), 401)
             self.assertEqual({self._login(own, "wrong-pass-0000") for _ in range(20)}, {429})
             self.assertLessEqual(
                 len(self._rows("ok=0")),
-                authmod.LOCKOUT_AFTER,
+                throttle.LOCKOUT_AFTER,
                 "A-04: refusals each wrote an audit row",
             )
             clock[0] += 301
@@ -86,12 +85,12 @@ class RefusalTallyTests(_WithUsers):
         self.assertIn("cross-origin refused=40", detail)
         self.assertIn("auth.login 429=20", detail)
         failures = self._rows("action='auth.login' AND ok=0")
-        self.assertEqual(len(failures), authmod.LOCKOUT_AFTER, "A-04: sign-in failures must stay rows")
+        self.assertEqual(len(failures), throttle.LOCKOUT_AFTER, "A-04: sign-in failures must stay rows")
 
     def test_server_shutdown_writes_the_window_still_open(self) -> None:
         """A-04: refusals counted in a window still open when the server stops
         get their summary row then, not lost with the process."""
-        authmod._refusals.clear()  # process-wide
+        audit._refusals.clear()  # process-wide
         evil = "http://evil.example"
         self.assertEqual({self._login(evil, "x") for _ in range(5)}, {403})
         self.server.shutdown()
@@ -110,25 +109,25 @@ class ShutdownSummaryTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.db_path = Path(tmp.name) / "state.db"
-        authmod._refusals.clear()
-        self.addCleanup(authmod._refusals.clear)
+        audit._refusals.clear()
+        self.addCleanup(audit._refusals.clear)
 
     def test_nothing_counted_opens_no_store(self) -> None:
         """A-04: a stop with no refusal counted does not open the store."""
-        with mock.patch.object(authmod, "Auth") as store:
-            authmod.write_refusal_tally(self.db_path)
+        with mock.patch.object(audit, "open_huntarr_db") as store:
+            audit.write_refusal_tally(self.db_path)
         store.assert_not_called()
 
     def test_a_store_that_will_not_open_is_logged_and_survived(self) -> None:
         """A-04: the summary is best-effort like any audit row: a store that
         will not open costs a logged error naming the counts, not the stop."""
-        authmod._refusals.add("cross-origin refused", time.monotonic())
+        audit._refusals.add("cross-origin refused", time.monotonic())
         locked = sqlite3.OperationalError("database is locked")
         with (
-            mock.patch.object(authmod, "Auth", side_effect=locked),
-            self.assertLogs("huntarr.auth", "ERROR") as logs,
+            mock.patch.object(audit, "open_huntarr_db", side_effect=locked),
+            self.assertLogs("huntarr.audit", "ERROR") as logs,
         ):
-            authmod.write_refusal_tally(self.db_path)
+            audit.write_refusal_tally(self.db_path)
         self.assertIn("cross-origin refused=1", "\n".join(logs.output))
 
 

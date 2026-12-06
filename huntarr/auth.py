@@ -1,29 +1,27 @@
-"""Authentication + authorization for the huntarr console.
+"""Authentication + authorization for the huntarr console: users, passwords
+and sessions.
 
-Layer 2 — uses ``huntarr.db.open_huntarr_db``, ``huntarr.domain`` and
-``huntarr.netaddr``.
+Layer 2 — uses ``huntarr.db.open_huntarr_db``, ``huntarr.domain``,
+``huntarr.throttle`` and ``huntarr.audit``.
 """
 from __future__ import annotations
 
 import base64
 import hashlib
 import hmac
-import json
 import logging
-import math
 import os
 import secrets
 import sqlite3
 import threading
 import time
-from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from huntarr import domain
+from huntarr import domain, throttle
+from huntarr.audit import AuditLog
 from huntarr.db import open_huntarr_db
-from huntarr.netaddr import client_key
 
 log = logging.getLogger("huntarr.auth")
 
@@ -36,25 +34,7 @@ SESSION_TTL_REMEMBER = 30 * 86_400  # "remember me"
 SESSION_TOUCH_EVERY = 300           # write last_seen at most this often
 
 MIN_PASSWORD = 8
-LOCKOUT_AFTER = 6
-LOCKOUT_SECONDS = 300
 FAIL_DELAY = 0.3
-_MAX_THROTTLE_ENTRIES = 10_000
-
-_REDACT_EXACT = frozenset({"new", "current", "code", "auth_code", "url", "sp_dc"})
-_REDACT_SUBSTR = (
-    "password", "passwd", "secret", "token", "api_key", "cookie", "authorization",
-)
-
-
-def _should_redact(key: str) -> bool:
-    lk = key.lower()
-    return lk in _REDACT_EXACT or any(s in lk for s in _REDACT_SUBSTR)
-
-_AUDIT_KEEP = 20_000            # rows kept, anonymous failures aside
-_AUDIT_KEEP_ANONYMOUS = 5_000   # anonymous failed rows (failed sign-ins) kept
-_ANONYMOUS_FAILURE = "user='anonymous' AND ok=0"
-_REFUSAL_WINDOW_S = 300         # refusals are summed into one audit row per window
 
 
 class AuthError(Exception):
@@ -198,204 +178,21 @@ def check_username(username: str) -> str:
     return u
 
 
-# --------------------------------------------------------------------------
-# bounded LRU brute-force throttle (evicts expired/oldest; never clears all)
-# --------------------------------------------------------------------------
-
-# A record is (failures, last_failure, locked_until). A bucket is locked while
-# locked_until lies ahead, and its count starts afresh once its last failure is
-# LOCKOUT_SECONDS old. Password checks charge two buckets: (client, subject)
-# and, keyed by the bare client (never contains "|"), the client across all
-# subjects. UI-token checks charge (client, token) and, while the configured
-# token is shorter than UI_TOKEN_MIN_LENGTH, one bucket for every client
-# together, so rotating addresses buys no extra guesses at a short token.
-IP_LOCKOUT_AFTER = 30
-UI_TOKEN_LOCKOUT_AFTER = 60  # wrong UI tokens from all clients per LOCKOUT_SECONDS
-UI_TOKEN_MIN_LENGTH = 32  # shorter tokens are warned about and throttled across clients
-
-_fails: OrderedDict[str, tuple[int, float, float]] = OrderedDict()
-_fails_lock = threading.Lock()
-_TOKEN_SUBJECT = "__ui_token__"
-_TOKEN_ALL_CLIENTS = f"*|{_TOKEN_SUBJECT}"  # no client key is "*"
-_NEVER_EVICTED = frozenset({_TOKEN_ALL_CLIENTS})  # a flood of new keys must not reset it
-_MAX_SUBJECT_KEY = 64  # longer than any valid username: bounds key memory
-
-
-def _throttle_key(ip: str, subject: str) -> str:
-    return f"{client_key(ip)}|{subject.lower()[:_MAX_SUBJECT_KEY]}"
-
-
-def _evict_if_full(now: float) -> None:
-    if len(_fails) < _MAX_THROTTLE_ENTRIES:
-        return
-    # Reclaim headroom in batches (10%) to avoid O(N) thrashing on every request.
-    target_size = max(1, int(_MAX_THROTTLE_ENTRIES * 0.9))
-    stale = [k for k, (_n, last, _until) in _fails.items() if now - last >= LOCKOUT_SECONDS]
-    for k in stale:
-        _fails.pop(k, None)
-    if len(_fails) <= target_size:
-        return
-    non_locked = [
-        k for k, (_n, _last, until) in _fails.items() if until <= now and k not in _NEVER_EVICTED
-    ]
-    for k in non_locked:
-        _fails.pop(k, None)
-        if len(_fails) <= target_size:
-            return
-    oldest = [k for k in _fails if k not in _NEVER_EVICTED]
-    for k in oldest[: len(_fails) - target_size]:
-        del _fails[k]
-
-
-def _locked_remaining(key: str, now: float) -> int:
-    """Seconds left on *key*'s lock (0 = open). Caller holds ``_fails_lock``."""
-    rec = _fails.get(key)
-    if rec is None or rec[2] <= now:
-        return 0
-    _fails.move_to_end(key)
-    return max(1, int(rec[2] - now))
-
-
-def _charge(key: str, limit: int, now: float) -> None:
-    """Count one failure; the *limit*-th locks the bucket. Caller holds the lock."""
-    rec = _fails.get(key)
-    if rec is None:
-        _evict_if_full(now)
-    n = 1 if rec is None or now - rec[1] >= LOCKOUT_SECONDS else rec[0] + 1
-    _fails[key] = (n, now, now + LOCKOUT_SECONDS if n >= limit else 0.0)
-    _fails.move_to_end(key)
-
-
-def _refund(key: str, limit: int) -> None:
-    """Undo one ``_charge`` (unlocking below *limit*). Caller holds the lock."""
-    rec = _fails.get(key)
-    if rec is None:
-        return
-    n, last, until = rec
-    if n <= 1:
-        del _fails[key]
-    else:
-        _fails[key] = (n - 1, last, until if n - 1 >= limit else 0.0)
-
-
-def _reserve_attempt(ip: str, subject: str) -> None:
-    """Charge a failure to both buckets *before* the password is verified.
-
-    Check and charge are one atomic step, so N concurrent wrong guesses can
-    never exceed the threshold. Raises 429, charging nothing, while locked.
-    """
-    key, client = _throttle_key(ip, subject), client_key(ip)
-    now = time.monotonic()
-    with _fails_lock:
-        rem = max(_locked_remaining(key, now), _locked_remaining(client, now))
-        if rem:
-            raise AuthError(f"too many attempts — try again in {rem} s", 429)
-        _charge(key, LOCKOUT_AFTER, now)
-        _charge(client, IP_LOCKOUT_AFTER, now)
-
-
-def _refund_attempt(ip: str, subject: str) -> None:
-    """The attempt reached no verdict (e.g. hashing busy): return its charge."""
-    with _fails_lock:
-        _refund(_throttle_key(ip, subject), LOCKOUT_AFTER)
-        _refund(client_key(ip), IP_LOCKOUT_AFTER)
-
-
-def _attempt_succeeded(ip: str, subject: str) -> None:
-    """Correct password: forget the subject's failures, return the client charge."""
-    with _fails_lock:
-        _fails.pop(_throttle_key(ip, subject), None)
-        _refund(client_key(ip), IP_LOCKOUT_AFTER)
-
-
 def _verify_attempt(ip: str, subject: str, password: str, stored: str | None) -> bool:
     """Verify *password* (dummy hash if *stored* is None) under the throttle.
 
     The reserved charge stands as the failure unless the caller settles a
-    success with ``_attempt_succeeded``; only an attempt that reaches no
-    verdict (hashing busy, 503) is refunded here.
+    success with ``throttle.attempt_succeeded``; only an attempt that reaches
+    no verdict (hashing busy, 503) is refunded here.
     """
-    _reserve_attempt(ip, subject)
+    rem = throttle.reserve_attempt(ip, subject)
+    if rem:
+        raise AuthError(f"too many attempts — try again in {rem} s", 429)
     try:
         return verify_password(password, _dummy_hash() if stored is None else stored)
     except AuthError:
-        _refund_attempt(ip, subject)
+        throttle.refund_attempt(ip, subject)
         raise
-
-
-def verify_ui_token(ip: str, supplied: str, expected: str) -> tuple[Principal | None, bool]:
-    """Check a supplied HUNTARR_UI_TOKEN under the throttle: ``(principal,
-    locked)``. Lock check, comparison and charge are one atomic step, so
-    concurrent guesses cannot overshoot a threshold and concurrent correct
-    tokens are never refused. While a bucket it charges is locked, nothing
-    is compared.
-
-    The client's own bucket always applies. A token shorter than
-    UI_TOKEN_MIN_LENGTH could be guessed by spreading attempts over many
-    addresses, so its failures also count in one bucket for all clients. A
-    longer one cannot be, and that bucket would only let anyone lock the
-    token out for everyone."""
-    buckets = [(_throttle_key(ip, _TOKEN_SUBJECT), LOCKOUT_AFTER)]
-    if len(expected) < UI_TOKEN_MIN_LENGTH:
-        buckets.append((_TOKEN_ALL_CLIENTS, UI_TOKEN_LOCKOUT_AFTER))
-    now = time.monotonic()
-    with _fails_lock:
-        if any(_locked_remaining(key, now) for key, _limit in buckets):
-            return None, True
-        if expected and hmac.compare_digest(supplied.encode("utf-8"), expected.encode("utf-8")):
-            _fails.pop(buckets[0][0], None)
-            return token_principal(), False
-        for key, limit in buckets:
-            _charge(key, limit, now)
-        return None, False
-
-
-# --------------------------------------------------------------------------
-# refusal tally: counted, not written row by row
-# --------------------------------------------------------------------------
-
-
-class _RefusalTally:
-    """Counts, by reason, refusals that cost the sender nothing to repeat:
-    throttled or busy sign-ins (429, 503), anonymous cross-origin POSTs and
-    locked-out UI tokens.
-
-    A row each would let a flood push the real trail out of the audit table,
-    so they are counted here and written as one summary row per window
-    (``Auth.note_refusal``), and what is left at shutdown as one more
-    (``write_refusal_tally``). Process-wide like ``_fails``, for the same
-    reason: each request opens its own Auth, so no instance could own it.
-    """
-
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self.clear()
-
-    def clear(self) -> None:
-        with self._lock:
-            self._opened: float | None = None  # monotonic start of the open window
-            self._since = 0  # its wall-clock start, for the summary row
-            self._counts: dict[str, int] = {}
-
-    def add(self, reason: str, now: float) -> None:
-        with self._lock:
-            if self._opened is None:
-                self._opened, self._since = now, int(time.time())
-            self._counts[reason] = self._counts.get(reason, 0) + 1
-
-    def take_closed(self, now: float) -> tuple[int, str] | None:
-        """``(window start, "reason=count, …")`` of a window that has run its
-        course, which is then forgotten; None while it is still open."""
-        with self._lock:
-            if self._opened is None or now - self._opened < _REFUSAL_WINDOW_S:
-                return None
-            summary = ", ".join(f"{r}={n}" for r, n in sorted(self._counts.items()))
-            since = self._since
-            self._opened, self._counts = None, {}
-            return since, summary
-
-
-_refusals = _RefusalTally()
 
 
 # --------------------------------------------------------------------------
@@ -487,6 +284,7 @@ class Auth:
         """
         self._conn = open_huntarr_db(db_path, timeout=15.0)
         self._lifetime = session_lifetime
+        self.audit = AuditLog(self._conn)
         if session_lifetime is not None:
             try:
                 self._clamp_session_expiry()
@@ -766,7 +564,7 @@ class Auth:
         if not r or not pw_ok:
             time.sleep(FAIL_DELAY)
             raise AuthError("current password is wrong", 403)
-        _attempt_succeeded(ip, subject)
+        throttle.attempt_succeeded(ip, subject)
         if current == new:
             raise AuthError("new password must differ")
         self.set_password(user_id, new, keep_session=keep_session)
@@ -792,7 +590,7 @@ class Auth:
             time.sleep(FAIL_DELAY)
             raise AuthError("invalid credentials", 401)
 
-        _attempt_succeeded(ip, username)
+        throttle.attempt_succeeded(ip, username)
         upgraded_pw = _rehashed(r["pw"], password)
         token = secrets.token_urlsafe(32)
         now = int(time.time())
@@ -916,200 +714,6 @@ class Auth:
             for r in rows
         ]
 
-    # ---- audit ---------------------------------------------------------------
-
-    def audit(
-        self,
-        user: Principal | None,
-        action: str,
-        target: str = "",
-        detail: str = "",
-        ip: str = "",
-        ok: bool = True,
-    ) -> None:
-        """Append an audit row. Best-effort: the action it records has already
-        happened, so a failed write is logged, never raised to the caller."""
-        self._flush_refusals(time.monotonic())
-        username, role = (user.username, user.role) if user else ("anonymous", "")
-        self._append_audit(int(time.time()), username, role, action, target, detail, ip, ok)
-
-    def note_refusal(self, reason: str) -> None:
-        """Count a refusal that gets no row of its own (see ``_RefusalTally``)."""
-        now = time.monotonic()
-        self._flush_refusals(now)
-        _refusals.add(reason, now)
-
-    def _flush_refusals(self, now: float) -> None:
-        """Write a refusal window that has run its course by *now*."""
-        closed = _refusals.take_closed(now)
-        if closed:
-            self._append_refusals(*closed)
-
-    def _append_refusals(self, since: int, summary: str) -> None:
-        """A refusal window's ``audit.refusals`` row, by ``system`` (a reserved username)."""
-        self._append_audit(since, "system", "", "audit.refusals", "", summary, "", ok=False)
-
-    def _append_audit(
-        self,
-        ts: int,
-        username: str,
-        role: str,
-        action: str,
-        target: str,
-        detail: str,
-        ip: str,
-        ok: bool,
-    ) -> None:
-        try:
-            cur = self._conn.execute(
-                "INSERT INTO audit (ts, user, role, action, target, detail, ip, ok)"
-                " VALUES (?,?,?,?,?,?,?,?)",
-                (ts, username, role, action[:120], target[:200], detail[:600], ip[:64], int(ok)),
-            )
-            if (cur.lastrowid or 0) % 200 == 0:
-                self._prune_audit()
-            self._conn.commit()
-        except sqlite3.Error:
-            log.exception("audit write failed: %s %s", action[:120], target[:200])
-            if self._conn.in_transaction:
-                self._conn.rollback()
-
-    def _prune_audit(self) -> None:
-        """Keep the newest rows of each partition: anonymous failures (failed
-        sign-ins, which anyone can cause) have their own cap, so a flood of
-        them cannot push the rest of the trail out."""
-        for where, keep in (
-            (_ANONYMOUS_FAILURE, _AUDIT_KEEP_ANONYMOUS),
-            (f"NOT ({_ANONYMOUS_FAILURE})", _AUDIT_KEEP),
-        ):
-            self._conn.execute(
-                f"DELETE FROM audit WHERE {where} AND id NOT IN"
-                f" (SELECT id FROM audit WHERE {where} ORDER BY id DESC LIMIT ?)",
-                (keep,),
-            )
-
-    def audit_rows(
-        self,
-        *,
-        user: str = "",
-        action: str = "",
-        q: str = "",
-        limit: int = 100,
-        offset: int = 0,
-    ) -> dict[str, Any]:
-        where: list[str] = []
-        args: list[Any] = []
-        if user:
-            where.append("user=?")
-            args.append(user)
-        if action:
-            where.append("action LIKE ? ESCAPE '\\'")
-            args.append(f"%{domain.escape_like(action)}%")
-        if q:
-            pat = f"%{domain.escape_like(q)}%"
-            where.append(
-                "(target LIKE ? ESCAPE '\\' OR detail LIKE ? ESCAPE '\\'"
-                " OR action LIKE ? ESCAPE '\\')"
-            )
-            args.extend([pat, pat, pat])
-        wsql = (" WHERE " + " AND ".join(where)) if where else ""
-        total = self._conn.execute(
-            f"SELECT COUNT(*) FROM audit{wsql}", args
-        ).fetchone()[0]
-        rows = [
-            dict(r)
-            for r in self._conn.execute(
-                f"SELECT id, ts, user, role, action, target, detail, ip, ok,"
-                f" datetime(ts,'unixepoch','localtime') AS at FROM audit{wsql}"
-                f" ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?",
-                [*args, limit, offset],
-            )
-        ]
-        users = [
-            r[0]
-            for r in self._conn.execute(
-                "SELECT user FROM audit GROUP BY user ORDER BY COUNT(*) DESC LIMIT 30"
-            )
-        ]
-        return {"total": total, "rows": rows, "users": users}
-
-
-def write_refusal_tally(db_path: Path) -> None:
-    """Write the refusals counted so far as their summary row, whether or not
-    their window has run its course: at server shutdown, so they are not lost
-    with the process (one a handler still running counts after this is).
-    The store is opened only when there is something to write, waiting as
-    long as any other write for a locked one; a failure is logged, as for any
-    audit row."""
-    pending = _refusals.take_closed(math.inf)  # by then every window has closed
-    if pending is None:
-        return
-    try:
-        with Auth(db_path) as auth:
-            auth._append_refusals(*pending)
-    except (sqlite3.Error, OSError):
-        log.exception("refusal summary not written: %s", pending[1])
-
-
-# --------------------------------------------------------------------------
-# request-body summarizer for the audit trail
-# --------------------------------------------------------------------------
-
-def _redact_value(val: Any, depth: int = 0) -> Any:
-    if depth >= 4:
-        return "…"
-    if isinstance(val, dict):
-        out: dict[str, Any] = {}
-        for k, v in val.items():
-            ks = str(k)
-            out[ks] = "•••" if _should_redact(ks) else _redact_value(v, depth + 1)
-        return out
-    if isinstance(val, list):
-        return [_redact_value(item, depth + 1) for item in val[:25]]
-    return val
-
-
-def summarize_body(body: dict, limit: int = 600) -> str:
-    if not isinstance(body, dict) or not body:
-        return ""
-    clean: dict[str, Any] = {}
-    for k, v in body.items():
-        if _should_redact(str(k)):
-            clean[k] = "•••"
-        elif isinstance(v, (list, dict)):
-            redacted = _redact_value(v)
-            try:
-                s = json.dumps(redacted, ensure_ascii=False, default=str)
-            except (TypeError, ValueError):
-                s = str(redacted)
-            clean[k] = s if len(s) <= 160 else s[:157] + "…"
-        else:
-            s = str(v)
-            clean[k] = s if len(s) <= 160 else s[:157] + "…"
-    try:
-        out = json.dumps(clean, ensure_ascii=False, default=str)
-    except (TypeError, ValueError):
-        out = str(clean)
-    return out if len(out) <= limit else out[: limit - 1] + "…"
-
-
-def target_of(body: dict) -> str:
-    if not isinstance(body, dict):
-        return ""
-    parts = []
-    for k in (
-        "artist", "album", "name", "username", "id", "album_id", "item_id",
-        "command", "action", "script", "program", "kind", "query",
-    ):
-        v = body.get(k)
-        if v not in (None, "", [], {}):
-            s = str(v)
-            parts.append(f"{k}={s if len(s) <= 60 else s[:57] + '…'}")
-        if len(parts) >= 3:
-            break
-    return " ".join(parts)
-
-
 def token_principal() -> Principal:
     return Principal(0, "token", "API token", "admin", "token", "")
 
@@ -1131,9 +735,6 @@ __all__ = [
     "FAIL_DELAY",
     "HASH_CONCURRENCY",
     "HASH_WAIT_S",
-    "IP_LOCKOUT_AFTER",
-    "LOCKOUT_AFTER",
-    "LOCKOUT_SECONDS",
     "MIN_PASSWORD",
     "Perm",
     "Principal",
@@ -1141,8 +742,6 @@ __all__ = [
     "SESSION_COOKIE",
     "SESSION_TTL",
     "SESSION_TTL_REMEMBER",
-    "UI_TOKEN_LOCKOUT_AFTER",
-    "UI_TOKEN_MIN_LENGTH",
     "SetupToken",
     "check_password_policy",
     "check_username",
@@ -1151,10 +750,6 @@ __all__ = [
     "needs_rehash",
     "parse_cookies",
     "session_cookie",
-    "summarize_body",
-    "target_of",
     "token_principal",
     "verify_password",
-    "verify_ui_token",
-    "write_refusal_tally",
 ]

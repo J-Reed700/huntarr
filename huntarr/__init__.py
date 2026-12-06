@@ -10,9 +10,9 @@ One container, four responsibilities, replacing Lidarr + soularr ×3:
 Strict 6-layer DAG architecture (enforced by tests/test_architecture.py):
     Layer 0  domain.py, ports.py, config.py, storage.py, lock.py, netaddr.py
     Layer 1  db.py, http_client.py, dockerctl.py, notify.py, proc_registry.py,
-             ttl_cache.py
+             ttl_cache.py, throttle.py
     Layer 2  repos/ (base, wants, peers, artists, events, spotify), state.py,
-             sp_store.py, auth.py, library.py, blocklist.py,
+             sp_store.py, auth.py, audit.py, library.py, blocklist.py,
              libquery_common.py, libquery_browse.py, libquery_hygiene.py,
              libquery_ops.py, libquery_stats.py, libquery.py
     Layer 3  slskd_client.py, prowlarr.py, spotify.py, spgql.py, mb.py,
@@ -45,6 +45,7 @@ LAYER_MAP: dict[str, int] = {
     "huntarr.notify": 1,
     "huntarr.proc_registry": 1,
     "huntarr.ttl_cache": 1,
+    "huntarr.throttle": 1,
     # Layer 2 — state repositories, auth, beets library oracle & read-only queries
     "huntarr.blocklist": 2,
     "huntarr.repos": 2,
@@ -57,6 +58,7 @@ LAYER_MAP: dict[str, int] = {
     "huntarr.state": 2,
     "huntarr.sp_store": 2,
     "huntarr.auth": 2,
+    "huntarr.audit": 2,
     "huntarr.library": 2,
     "huntarr.libquery_common": 2,
     "huntarr.libquery_browse": 2,

@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import auth, beetsops, blocklist, config, db, domain, library, state
+from huntarr import auth, beetsops, blocklist, config, db, domain, library, state, throttle
 from huntarr.web import common, start_ui
 from huntarr.web.routes import recovery as recovery_routes
 from huntarr.web.routes import wants as wants_routes
@@ -201,8 +201,8 @@ class WebRoutesTest(unittest.TestCase):
         library.invalidate_library_cache()
         blocklist.invalidate()
         beetsops.cache.drop("watcher_config")
-        with auth._fails_lock:
-            auth._fails.clear()
+        with throttle._fails_lock:
+            throttle._fails.clear()
 
     def _login(self, username: str, password: str) -> str:
         status, headers, _ = _http_req(

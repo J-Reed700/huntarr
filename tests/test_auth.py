@@ -8,13 +8,13 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import auth as auth_mod
+from huntarr import throttle
+from huntarr.audit import summarize_body
 from huntarr.auth import (
     Auth,
     AuthError,
     clear_cookie,
     session_cookie,
-    summarize_body,
 )
 from huntarr.db import reset_schema_cache
 
@@ -24,13 +24,13 @@ class AuthTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.db_path = Path(self.tmp.name) / "huntarr.db"
         reset_schema_cache()
-        with auth_mod._fails_lock:
-            auth_mod._fails.clear()
+        with throttle._fails_lock:
+            throttle._fails.clear()
 
     def tearDown(self):
         reset_schema_cache()
-        with auth_mod._fails_lock:
-            auth_mod._fails.clear()
+        with throttle._fails_lock:
+            throttle._fails.clear()
         self.tmp.cleanup()
 
     def test_create_first_admin_is_atomic_under_concurrency(self):
@@ -85,18 +85,17 @@ class AuthTests(unittest.TestCase):
 
     def test_bounded_lockout_eviction_and_token_throttle(self):
         # Fill above capacity: must evict oldest entries without wiping recent lockouts
-        # (A-09: UI tokens are checked by verify_ui_token, lock and compare in one step)
+        # (A-09: UI tokens are checked by throttle.verify_ui_token, lock and compare in one step)
         token = "t" * 20  # short: its failures also charge the all-clients bucket
-        with mock.patch.object(auth_mod, "_MAX_THROTTLE_ENTRIES", 5):
+        with mock.patch.object(throttle, "_MAX_THROTTLE_ENTRIES", 5):
             for i in range(6):
-                self.assertEqual(auth_mod.verify_ui_token(f"10.0.0.{i}", "wrong", token), (None, False))
-            for _ in range(auth_mod.LOCKOUT_AFTER):
-                self.assertEqual(auth_mod.verify_ui_token("10.0.0.99", "wrong", token), (None, False))
-            self.assertEqual(auth_mod.verify_ui_token("10.0.0.99", token, token), (None, True))
-            self.assertEqual(len(auth_mod._fails), 5)
-            self.assertIn(auth_mod._TOKEN_ALL_CLIENTS, auth_mod._fails, "the global bucket is pinned")
-            principal, locked = auth_mod.verify_ui_token("10.0.0.7", token, token)
-            self.assertEqual((principal, locked), (auth_mod.token_principal(), False))
+                self.assertEqual(throttle.verify_ui_token(f"10.0.0.{i}", "wrong", token), (False, False))
+            for _ in range(throttle.LOCKOUT_AFTER):
+                self.assertEqual(throttle.verify_ui_token("10.0.0.99", "wrong", token), (False, False))
+            self.assertEqual(throttle.verify_ui_token("10.0.0.99", token, token), (False, True))
+            self.assertEqual(len(throttle._fails), 5)
+            self.assertIn(throttle._TOKEN_ALL_CLIENTS, throttle._fails, "the global bucket is pinned")
+            self.assertEqual(throttle.verify_ui_token("10.0.0.7", token, token), (True, False))
 
     def test_audit_is_best_effort(self):
         """SEC-9: a failing audit insert is logged and leaves no open transaction."""
@@ -106,9 +105,9 @@ class AuthTests(unittest.TestCase):
                 " BEGIN SELECT RAISE(ABORT, 'audit broken'); END"
             )
             a._conn.commit()
-            with self.assertLogs("huntarr.auth", level="ERROR"):
+            with self.assertLogs("huntarr.audit", level="ERROR"):
                 try:
-                    a.audit(None, "auth.login", "alice", "", "127.0.0.1")
+                    a.audit.record(None, "auth.login", "alice", "", "127.0.0.1")
                 except sqlite3.Error as exc:
                     self.fail(f"SEC-9: audit write failure raised to the caller: {exc!r}")
             self.assertFalse(a._conn.in_transaction)
