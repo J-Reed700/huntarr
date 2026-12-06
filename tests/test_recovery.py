@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import errno
+import os
 import sqlite3
 import tempfile
 import unittest
@@ -139,6 +140,18 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(calls, 1)
         self.assertEqual(len(out), 4)
         self.assertTrue(all(not r["trusted"] for r in out))
+
+    def test_scan_checks_the_library_mount_in_the_configured_mount_table(self) -> None:
+        """Item 11: the storage check reads ``cfg.mountinfo``, not the host's table."""
+        table = Path(self.tmp.name) / "mountinfo"
+        table.write_text(f"22 1 0:21 / {os.path.realpath(self.tmp.name)} rw - libraryfs lib rw\n")
+        for fstype, trusted in (("libraryfs", True), ("fixturefs", False)):
+            with self.subTest(required=fstype):
+                cfg = SimpleNamespace(**{**vars(self.cfg), "mountinfo": str(table), "storage_fstype": fstype})
+                res = recovery.scan(cfg, refresh=True)
+                self.assertEqual(res["trusted"], trusted, res.get("untrusted_reason"))
+                if not trusted:
+                    self.assertIn("libraryfs", res["untrusted_reason"])
 
 
 if __name__ == "__main__":
