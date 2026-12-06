@@ -10,8 +10,9 @@ from unittest import mock
 
 from huntarr import throttle
 from huntarr.audit import AuditLog, RefusalTally, summarize_body
-from huntarr.auth import Auth, AuthError
+from huntarr.auth import Auth
 from huntarr.db import open_huntarr_db, reset_schema_cache
+from huntarr.passwords import AuthError
 from huntarr.web.cookies import clear_cookie, session_cookie
 
 

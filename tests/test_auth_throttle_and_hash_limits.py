@@ -14,9 +14,10 @@ from pathlib import Path
 from unittest import mock
 
 from huntarr import auth as auth_mod
-from huntarr import throttle
-from huntarr.auth import Auth, AuthError
+from huntarr import passwords, throttle
+from huntarr.auth import Auth
 from huntarr.db import reset_schema_cache
+from huntarr.passwords import AuthError
 from huntarr.throttle import Throttle
 
 
@@ -34,7 +35,7 @@ class _AuthCase(unittest.TestCase):
         self.throttle = Throttle()
         for patch in (
             mock.patch.object(auth_mod, "FAIL_DELAY", 0.0),
-            mock.patch.object(auth_mod, "_DUMMY_PW_HASH", None),
+            mock.patch.object(passwords, "_DUMMY_PW_HASH", None),
         ):
             patch.start()
             self.addCleanup(patch.stop)
@@ -50,7 +51,7 @@ class _AuthCase(unittest.TestCase):
 class ThrottleTests(_AuthCase):
     def setUp(self) -> None:
         super().setUp()
-        scrypt = mock.patch("huntarr.auth.hashlib.scrypt", side_effect=_fast_scrypt)
+        scrypt = mock.patch("huntarr.passwords.hashlib.scrypt", side_effect=_fast_scrypt)
         self.scrypt = scrypt.start()
         self.addCleanup(scrypt.stop)
         with Auth(self.db_path) as a:
@@ -208,7 +209,7 @@ class UiTokenBucketTests(_AuthCase):
 class LoginRaceTests(_AuthCase):
     def setUp(self) -> None:
         super().setUp()
-        scrypt = mock.patch("huntarr.auth.hashlib.scrypt", side_effect=_fast_scrypt)
+        scrypt = mock.patch("huntarr.passwords.hashlib.scrypt", side_effect=_fast_scrypt)
         scrypt.start()
         self.addCleanup(scrypt.stop)
         with Auth(self.db_path) as a:
@@ -216,7 +217,7 @@ class LoginRaceTests(_AuthCase):
 
     def _login_while(self, sql: str) -> tuple[int, int]:
         """Log in while *sql* commits on another connection mid-login."""
-        real_verify = auth_mod.verify_password
+        real_verify = passwords.verify_password
 
         def meanwhile(password: str, stored: str) -> bool:
             with closing(sqlite3.connect(self.db_path)) as other:
@@ -225,7 +226,7 @@ class LoginRaceTests(_AuthCase):
             return real_verify(password, stored)
 
         with (
-            mock.patch.object(auth_mod, "verify_password", side_effect=meanwhile),
+            mock.patch.object(passwords, "verify_password", side_effect=meanwhile),
             Auth(self.db_path) as a,
         ):
             code = self._codes(a.authenticate, "alice", "correct-horse-99", throttle=self.throttle, ip="198.51.100.40")
@@ -271,7 +272,7 @@ class HashLimitTests(_AuthCase):
         codes: list[int] = []
 
         def hash_one() -> None:
-            code = self._codes(auth_mod.hash_password, "correct-horse-99")
+            code = self._codes(passwords.hash_password, "correct-horse-99")
             with cond:
                 codes.append(code)
                 if code != 200:
@@ -280,8 +281,8 @@ class HashLimitTests(_AuthCase):
 
         n_threads = 8
         with (
-            mock.patch("huntarr.auth.hashlib.scrypt", side_effect=blocking_scrypt),
-            mock.patch.object(auth_mod, "HASH_WAIT_S", 0.05),
+            mock.patch("huntarr.passwords.hashlib.scrypt", side_effect=blocking_scrypt),
+            mock.patch.object(passwords, "HASH_WAIT_S", 0.05),
         ):
             threads = [threading.Thread(target=hash_one) for _ in range(n_threads)]
             for t in threads:
@@ -300,7 +301,7 @@ class HashLimitTests(_AuthCase):
     def test_login_when_hashing_is_saturated_returns_503_and_charges_nothing(self) -> None:
         """SEC-4/SEC-2: a busy refusal is not a failed guess and never locks the user out."""
         with (
-            mock.patch("huntarr.auth.hashlib.scrypt", side_effect=_fast_scrypt),
+            mock.patch("huntarr.passwords.hashlib.scrypt", side_effect=_fast_scrypt),
             Auth(self.db_path) as a,
         ):
             a.create_first_admin("alice", "correct-horse-99")
@@ -317,15 +318,15 @@ class HashLimitTests(_AuthCase):
             return _fast_scrypt(password, **kw)
 
         def hold() -> None:
-            self._codes(auth_mod.hash_password, "x" * 12)
+            self._codes(passwords.hash_password, "x" * 12)
             with cond:
                 state["finished"] += 1
                 cond.notify_all()
 
         n_holders = 4
         with (
-            mock.patch("huntarr.auth.hashlib.scrypt", side_effect=scrypt),
-            mock.patch.object(auth_mod, "HASH_WAIT_S", 0.02),
+            mock.patch("huntarr.passwords.hashlib.scrypt", side_effect=scrypt),
+            mock.patch.object(passwords, "HASH_WAIT_S", 0.02),
         ):
             holders = [threading.Thread(target=hold, name=f"holder{i}") for i in range(n_holders)]
             for t in holders:
@@ -358,12 +359,12 @@ class HashLimitTests(_AuthCase):
     def test_setup_checks_setup_required_before_hashing(self) -> None:
         """SEC-4: a refused setup (users exist) runs no scrypt at all."""
         with (
-            mock.patch("huntarr.auth.hashlib.scrypt", side_effect=_fast_scrypt),
+            mock.patch("huntarr.passwords.hashlib.scrypt", side_effect=_fast_scrypt),
             Auth(self.db_path) as a,
         ):
             a.create_first_admin("alice", "correct-horse-99")
         with (
-            mock.patch("huntarr.auth.hashlib.scrypt", side_effect=_fast_scrypt) as m_scrypt,
+            mock.patch("huntarr.passwords.hashlib.scrypt", side_effect=_fast_scrypt) as m_scrypt,
             Auth(self.db_path) as a,
         ):
             self.assertEqual(self._codes(a.create_first_admin, "mallory", "correct-horse-99"), 409)
@@ -373,7 +374,7 @@ class HashLimitTests(_AuthCase):
 class RehashTests(_AuthCase):
     def test_successful_login_upgrades_outdated_hash_parameters(self) -> None:
         """SEC-13: needs_rehash runs on successful login and re-hashes with current params."""
-        with mock.patch.object(auth_mod, "_SCRYPT_N", 2 ** 14), Auth(self.db_path) as a:
+        with mock.patch.object(passwords, "_SCRYPT_N", 2 ** 14), Auth(self.db_path) as a:
             a.create_first_admin("alice", "correct-horse-99")
 
         def stored() -> str:

@@ -23,10 +23,11 @@ from datetime import datetime
 
 from huntarr import blocklist, config, domain, pipeline, spotify, storage
 from huntarr.audit import RefusalTally, open_audit_log
-from huntarr.auth import ROLES, Auth, AuthError
+from huntarr.auth import ROLES, Auth
 from huntarr.config import HuntarrConfig
 from huntarr.http_client import RedactingLogFilter
 from huntarr.library import BeetsLibrary
+from huntarr.passwords import AuthError
 from huntarr.state import HuntarrState
 
 log = logging.getLogger("huntarr")
