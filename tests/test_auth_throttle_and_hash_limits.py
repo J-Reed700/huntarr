@@ -170,6 +170,46 @@ class ThrottleTests(_AuthCase):
         self.assertLessEqual(longest, 200, f"SEC-2: {longest}-character throttle key")
 
 
+class UiTokenBucketTests(_AuthCase):
+    """The all-clients bucket a short UI token's failures count in (A-09)."""
+
+    token = "t" * 20  # shorter than UI_TOKEN_MIN_LENGTH
+
+    def _wrong(self, client: str) -> tuple[bool, bool]:
+        return throttle.verify_ui_token(client, "wrong", self.token)
+
+    def _guess_from_fresh_clients(self, n: int, net: int) -> None:
+        """*n* wrong guesses, each from a client of its own (none locks alone)."""
+        for i in range(n):
+            self.assertEqual(self._wrong(f"10.{net}.{i // 250}.{i % 250}"), (False, False))
+
+    def test_a_correct_token_leaves_the_all_clients_count(self) -> None:
+        """A-29: a correct token clears its own client's failures only, so an
+        attacker interleaving with a legitimate poller gains no guesses."""
+        self._guess_from_fresh_clients(throttle.UI_TOKEN_LOCKOUT_AFTER - 1, net=1)
+        self.assertEqual(throttle.verify_ui_token("10.9.0.1", self.token, self.token), (True, False))
+        self.assertEqual(self._wrong("10.2.0.1"), (False, False))  # the limit-th: locks
+        self.assertEqual(
+            self._wrong("10.2.0.2"),
+            (False, True),
+            "A-29: a correct token reset the all-clients count",
+        )
+
+    def test_a_flood_of_new_keys_cannot_evict_the_all_clients_count(self) -> None:
+        """A-29: when the table is full, eviction skips the all-clients bucket,
+        so a flood of fresh throttle keys cannot reset it."""
+        with mock.patch.object(throttle, "_MAX_THROTTLE_ENTRIES", 20):
+            self._guess_from_fresh_clients(3, net=1)
+            for i in range(200):
+                throttle.reserve_attempt(f"10.3.0.{i}", "nobody")
+            self._guess_from_fresh_clients(throttle.UI_TOKEN_LOCKOUT_AFTER - 3, net=2)
+            self.assertEqual(
+                self._wrong("10.4.0.1"),
+                (False, True),
+                "A-29: a flood of new throttle keys evicted the all-clients count",
+            )
+
+
 class LoginRaceTests(_AuthCase):
     def setUp(self) -> None:
         super().setUp()

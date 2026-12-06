@@ -154,6 +154,37 @@ class ConnectionCapTests(_AdmissionCase):
             self._connect()
             self.assertEqual(self._get("/healthz"), 503)
 
+    def test_ipv6_peers_share_the_per_peer_cap_per_64(self) -> None:
+        """A-16, A-29: connections from untrusted IPv6 peers are counted by
+        their /64 at accept, as requests and the throttle count them."""
+        self._start_with(_MAX_CONNECTIONS_PER_IP=2)
+
+        def accept(peer: str) -> socket.socket:
+            ours, theirs = socket.socketpair()
+            ours.settimeout(1)
+            self.addCleanup(ours.close)
+            self.server.process_request(theirs, (peer, 40000, 0, 0))
+            return ours
+
+        def healthz(s: socket.socket) -> bytes:
+            try:
+                s.sendall(b"GET /healthz HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+            except OSError:
+                pass  # refused at accept: the 503 is already waiting
+            try:
+                return s.recv(4096)[:12]
+            except OSError:
+                return b""
+
+        accept("2001:db8:0:1::1")
+        accept("2001:db8:0:1::2")
+        self.assertEqual(
+            healthz(accept("2001:db8:0:1::3")),
+            b"HTTP/1.1 503",
+            "A-16: a third address in the same /64 got connections of its own",
+        )
+        self.assertEqual(healthz(accept("2001:db8:0:2::1")), b"HTTP/1.1 200")
+
 
 class LingerTests(_AdmissionCase):
     def test_refusals_left_draining_cannot_fill_the_server(self) -> None:
@@ -195,6 +226,21 @@ class GlobalInFlightTests(_AdmissionCase):
             self._get("/api/_test/ok"),
             200,
             "A-02: a response stuck in its write held the global in-flight slot",
+        )
+
+    def test_unread_response_still_holds_its_request_slot(self) -> None:
+        """A-02, A-29: the client's request slot covers writing the response, so
+        responses a client never reads count against that client's slots."""
+        big = Response(200, b"x" * 8_000_000, "application/octet-stream", {})
+        self._route("/api/_test/big", lambda _ctx: big)
+        self._start()
+        stuck = self._connect(SO_RCVBUF=4096)
+        stuck.sendall(b"GET /api/_test/big HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+        stuck.recv(1, socket.MSG_PEEK)  # the response has begun, and cannot finish
+        self.assertEqual(
+            self.server.requests.held("127.0.0.1"),
+            1,
+            "A-29: the request slot was released before the response was written",
         )
 
     def test_handler_exceptions_release_their_slots(self) -> None:
