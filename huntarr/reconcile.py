@@ -234,7 +234,8 @@ def reconcile(
             state.record_peer_outcome(want.grabbed_username, False)
 
         abandon(want)
-        if want.attempts >= cfg.max_attempts:
+        browse = want.bound_kind == "browse"
+        if browse or want.attempts >= cfg.max_attempts:
             why = (
                 "last download failed outright"
                 if fast
@@ -244,7 +245,9 @@ def reconcile(
             moved = state.set_status(
                 want.id,
                 "exhausted",
-                f"{want.attempts} attempts, {why}",
+                f"Discover download: {why} — download it again from Discover"
+                if browse
+                else f"{want.attempts} attempts, {why}",
                 from_statuses=("grabbed",),
                 grabbed_by=(want.grabbed_username, want.grabbed_dir),
             )
@@ -401,6 +404,34 @@ def reconcile(
                         ac.coverage * 100,
                     )
                     continue
+
+        # --- Discover downloads ----------------------------------------------
+        # A peer's folder, not an album beets can match by name: done when its
+        # transfer finishes, and never handed to the hunt.
+        if want.bound_kind == "browse":
+            if want.status == "wanted":
+                if state.set_status(
+                    want.id,
+                    "exhausted",
+                    "Discover download not sent — download it again from Discover",
+                    from_statuses=("wanted",),
+                ):
+                    stats["exhausted"] += 1
+                continue
+            dl = (dl_states or {}).get((want.grabbed_username or "", norm_dir(want.grabbed_dir or "")))
+            if want.status == "grabbed" and dl and dl.get("state") == "succeeded":
+                if state.set_status(
+                    want.id,
+                    "done",
+                    f"downloaded from {want.grabbed_username}",
+                    from_statuses=("grabbed",),
+                    grabbed_by=(want.grabbed_username, want.grabbed_dir),
+                ):
+                    state.record_peer_outcome(want.grabbed_username, True)
+                    stats["done"] += 1
+                continue
+            reconcile_grab_or_misses(want, "")
+            continue
 
         # --- Standard & recovery wants --------------------------------------
         result = lib.lookup_owned(
