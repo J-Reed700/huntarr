@@ -16,7 +16,6 @@ import time
 import unittest
 from contextlib import contextmanager
 from pathlib import Path
-from types import SimpleNamespace
 from unittest import mock
 
 from huntarr import mb
@@ -24,6 +23,7 @@ from huntarr.jobs import Jobs
 from huntarr.web import router
 from tests.http_harness import LiveServer
 from tests.job_rows import seed_job
+from tests.support.configs import make_cfg
 
 
 def _insert_finished_running_row(cfg, job_id: str, kind: str = "huntarr", meta: dict | None = None) -> None:
@@ -117,9 +117,9 @@ class JobApiNeverReconciles(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         d = Path(self.tmp.name)
-        self.cfg = SimpleNamespace(
-            state_db=d / "huntarr.db", log_dir=d / "logs", beets_automation_dir=d / "auto",
-            docker_sock=f"{d}/no.sock", beets_container="beets", beets_exec_user="abc",
+        self.cfg = make_cfg(
+            state_dir=d, beets_automation_dir=d / "auto",
+            docker_sock=f"{d}/no.sock", beets_exec_user="abc",
         )
         _insert_finished_running_row(self.cfg, "j_other")
 

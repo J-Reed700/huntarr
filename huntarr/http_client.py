@@ -356,13 +356,13 @@ class PoliteClient:
     def __init__(
         self,
         *,
+        limiter: RateLimiter,
         timeout: float = 12.0,
-        min_interval: float = 1.0,
         component: str = "huntarr",
     ) -> None:
         self._timeout = float(timeout)
         self._component = component
-        self.limiter = RateLimiter(min_interval)
+        self.limiter = limiter
         self._local = threading.local()
 
     def user_agent(self, cfg: Any) -> str:

@@ -9,7 +9,7 @@ import re
 from pathlib import Path
 
 from huntarr import domain
-from huntarr.beets_watcher import _safe_seg, _walk_confined, cache
+from huntarr.beets_watcher import cache
 from huntarr.config import HuntarrConfig
 
 _Q_CAP = 500
@@ -98,7 +98,7 @@ def quarantine_entries(
     limit: int = 100,
     q: str = "",
 ) -> dict | None:
-    if not (_safe_seg(bucket) and _safe_seg(reason)):
+    if not (domain.is_safe_segment(bucket) and domain.is_safe_segment(reason)):
         return None
     qroot = quarantine_root(cfg)
     d = domain.resolve_under(qroot, qroot / bucket / reason)
@@ -153,7 +153,7 @@ def quarantine_entries(
 def quarantine_entry(
     cfg: HuntarrConfig, bucket: str, reason: str, name: str
 ) -> dict | None:
-    if not (_safe_seg(bucket) and _safe_seg(reason) and _safe_seg(name)):
+    if not (domain.is_safe_segment(bucket) and domain.is_safe_segment(reason) and domain.is_safe_segment(name)):
         return None
     qroot = quarantine_root(cfg)
     p = domain.resolve_under(qroot, qroot / bucket / reason / name)
@@ -162,7 +162,7 @@ def quarantine_entry(
     files = []
     reason_txt = ""
     if p.is_dir():
-        files = _walk_confined(p)
+        files = domain.walk_confined(p)
         rt = p / "_reason.txt"
         if rt.is_file() and domain.resolve_under(p, rt) is not None:
             try:

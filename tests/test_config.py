@@ -11,15 +11,9 @@ from pathlib import Path
 from unittest import mock
 
 from huntarr import config as cfg_mod
-from huntarr.config import (
-    HuntarrConfig,
-    clear_config_cache,
-    parse_tunable,
-    save_apply_override,
-    save_spotify_app,
-    save_spotify_token,
-    save_tunables,
-)
+from huntarr.config import HuntarrConfig, clear_config_cache, parse_tunable
+from huntarr.spotify_creds import save_spotify_app, save_spotify_token
+from huntarr.ui_settings import save_apply_override, save_tunables
 
 
 class ConfigTests(unittest.TestCase):
@@ -126,7 +120,7 @@ class ConfigTests(unittest.TestCase):
     def test_cache_hits_without_reparsing_until_file_changes(self):
         with self._env():
             cfg1 = HuntarrConfig.from_env()
-            with mock.patch("huntarr.config._read_json_dict", side_effect=AssertionError("should hit cache")):
+            with mock.patch("huntarr.domain.read_json_dict", side_effect=AssertionError("should hit cache")):
                 cfg2 = HuntarrConfig.from_env()
             self.assertIs(cfg1, cfg2)
             save_apply_override(cfg1, True)

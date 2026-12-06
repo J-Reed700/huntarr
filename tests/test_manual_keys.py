@@ -11,9 +11,11 @@ import unittest
 from unittest import mock
 
 from huntarr import cli, config
+from huntarr.audit import RefusalTally
 from huntarr.db import reset_schema_cache
 from huntarr.spotify import SpAlbum
 from huntarr.state import HuntarrState
+from huntarr.throttle import Throttle
 from huntarr.web import common
 from huntarr.web.context import Ctx
 from huntarr.web.routes import spotify as spotify_routes
@@ -41,7 +43,7 @@ class ManualKeysTest(unittest.TestCase):
         self._tmp.cleanup()
 
     def _post(self, handler, body: dict) -> dict:
-        return json.loads(handler(Ctx(mock.Mock(), self.cfg, "POST", "/", {}, body)).body)
+        return json.loads(handler(Ctx(mock.Mock(), self.cfg, "POST", "/", {}, body, throttle=Throttle(), refusals=RefusalTally())).body)
 
     def _api_add(self, artist: str, album: str, year: int) -> None:
         self._post(wants_routes.add, {"artist": artist, "album": album, "year": year})
@@ -70,7 +72,7 @@ class ManualKeysTest(unittest.TestCase):
         rows = self.st._conn.execute(
             "SELECT spotify_album_id FROM wants WHERE artist = ? AND album = ?", (artist, album)
         ).fetchall()
-        return [self.st.want_by_key(r[0]) for r in rows]
+        return [self.st.wants.want_by_key(r[0]) for r in rows]
 
     def test_an_edition_asked_for_by_name_is_its_own_want(self) -> None:
         """ACQ-3 (R2-7): after 'Fearless' is done, asking by name for 'Fearless (Taylor's

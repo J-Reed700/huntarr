@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import ytmusic
+from huntarr import ytmusic_account, ytmusic_download, ytmusic_errors, ytmusic_search
 from huntarr.config import HuntarrConfig
 from tests.fake_ytdlp import WRITE_ONE_TRACK, install_fake_ytdlp
 
@@ -53,8 +53,8 @@ raise SystemExit(1)
 """
 
 
-def _candidate() -> ytmusic.YtAlbumCandidate:
-    return ytmusic.YtAlbumCandidate(
+def _candidate() -> ytmusic_search.YtAlbumCandidate:
+    return ytmusic_search.YtAlbumCandidate(
         browse_id="MPREb_p",
         playlist_id="OLAK5uy_proxy01",
         title="Album",
@@ -108,19 +108,19 @@ class YtDlpProxyEnvTests(unittest.TestCase):
 
     def test_download_passes_proxy_via_environment_only(self) -> None:
         """SEC-12: download_album hands the proxy to yt-dlp via HTTP(S)_PROXY/ALL_PROXY."""
-        ytmusic.download_album(self.cfg, _candidate())
+        ytmusic_download.download_album(self.cfg, _candidate())
         self._assert_proxy_only_in_env()
 
     def test_probe_passes_proxy_via_environment_only(self) -> None:
         """SEC-12: probe_account hands the proxy to yt-dlp via HTTP(S)_PROXY/ALL_PROXY."""
-        ytmusic.probe_account(self.cfg)
+        ytmusic_account.probe_account(self.cfg)
         self._assert_proxy_only_in_env()
 
     def test_inherited_no_proxy_cannot_bypass_the_proxy(self) -> None:
         """SEC-12: a NO_PROXY inherited from the container never lets
         YouTube traffic skip the configured proxy."""
         with mock.patch.dict(os.environ, {"NO_PROXY": "*", "no_proxy": "*"}):
-            ytmusic.probe_account(self.cfg)
+            ytmusic_account.probe_account(self.cfg)
         seen = json.loads(self.record.read_text())
         for var in ("NO_PROXY", "no_proxy"):
             self.assertNotIn(var, seen["env"], f"SEC-12: inherited {var} lets yt-dlp bypass the proxy")
@@ -129,9 +129,9 @@ class YtDlpProxyEnvTests(unittest.TestCase):
         """SEC-12: a yt-dlp error line echoing the proxy never carries its
         credentials into the raised error or the probe result."""
         with mock.patch.dict(os.environ, install_fake_ytdlp(self.tmp / "fail-bin", FAIL_ECHOING_PROXY)):
-            with self.assertRaises(ytmusic.YtMusicError) as ctx:
-                ytmusic.download_album(self.cfg, _candidate())
-            probe = ytmusic.probe_account(self.cfg)
+            with self.assertRaises(ytmusic_errors.YtMusicError) as ctx:
+                ytmusic_download.download_album(self.cfg, _candidate())
+            probe = ytmusic_account.probe_account(self.cfg)
         self.assertNotIn("s3cret-pw", str(ctx.exception), "SEC-12: proxy credentials in a download error")
         self.assertNotIn("s3cret-pw", json.dumps(probe), "SEC-12: proxy credentials in the probe result")
 
@@ -146,9 +146,9 @@ class YtDlpProxyEnvTests(unittest.TestCase):
             with self.subTest(proxy=proxy):
                 cfg = dataclasses.replace(self.cfg, ytmusic_proxy=proxy)
                 with mock.patch.dict(os.environ, install_fake_ytdlp(self.tmp / "pw-bin", FAIL_ECHOING_PASSWORD)):
-                    with self.assertRaises(ytmusic.YtMusicError) as ctx:
-                        ytmusic.download_album(cfg, _candidate())
-                    probe = json.dumps(ytmusic.probe_account(cfg))
+                    with self.assertRaises(ytmusic_errors.YtMusicError) as ctx:
+                        ytmusic_download.download_album(cfg, _candidate())
+                    probe = json.dumps(ytmusic_account.probe_account(cfg))
                 self.assertIn("refused user vpnuser", str(ctx.exception))
                 for leaked in (plain, encoded):
                     self.assertNotIn(leaked, str(ctx.exception), "D-16: proxy password in a download error")
@@ -162,8 +162,8 @@ class YtDlpProxyEnvTests(unittest.TestCase):
             with self.subTest(password=password):
                 cfg = dataclasses.replace(self.cfg, ytmusic_proxy=f"http://vpnuser:{password}@gluetun:8888")
                 with mock.patch.dict(os.environ, install_fake_ytdlp(self.tmp / "txt-bin", FAIL_ECHOING_PASSWORD_IN_TEXT)):
-                    with self.assertRaises(ytmusic.YtMusicError) as ctx:
-                        ytmusic.download_album(cfg, _candidate())
+                    with self.assertRaises(ytmusic_errors.YtMusicError) as ctx:
+                        ytmusic_download.download_album(cfg, _candidate())
                 error = str(ctx.exception)
                 self.assertIn("vpnuser:<redacted>@gluetun", error, "D-28: the password in a URL was not hidden")
                 if hidden_everywhere:

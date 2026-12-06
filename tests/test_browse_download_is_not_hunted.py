@@ -27,8 +27,8 @@ class BrowseDownloadTest(unittest.TestCase):
         _create_beets_db(self.cfg.beets_db)
         self.lib = BeetsLibrary(self.cfg.beets_db)
         self.st = HuntarrState(self.cfg.state_db)
-        self.st.upsert_want(_KEY, "search label", "Some Folder", 0, 0, "browse")
-        want = self.st.want_by_key(_KEY)
+        self.st.wants.upsert_want(_KEY, "search label", "Some Folder", 0, 0, "browse", cfg=self.cfg)
+        want = self.st.wants.want_by_key(_KEY)
         assert want is not None
         self.wid = want.id
 
@@ -37,14 +37,14 @@ class BrowseDownloadTest(unittest.TestCase):
         self._tmp.cleanup()
 
     def _grab(self) -> None:
-        self.assertTrue(self.st.claim_grab(self.wid, _PEER, _DIR, from_statuses=("wanted",)))
-        self.st.record_grab(self.wid, _PEER, _DIR)
+        self.assertTrue(self.st.grabs.claim_grab(self.wid, _PEER, _DIR, from_statuses=("wanted",)))
+        self.st.grabs.record_grab(self.wid, _PEER, _DIR)
 
     def _reconcile(self, **transfer: int) -> str:
         slskd = mock.MagicMock()
         slskd.download_states.return_value = {(_PEER, _DIR): {"active": 0, "pct": 100.0, **transfer}}
         reconcile.reconcile(self.cfg, self.st, self.lib, slskd)
-        return self.st.get_want(self.wid).status
+        return self.st.wants.get_want(self.wid).status
 
     def test_finished_transfer_is_done(self) -> None:
         self._grab()
@@ -63,11 +63,11 @@ class BrowseDownloadTest(unittest.TestCase):
         self._grab()
         status = self._reconcile(total=3, succeeded=0, errored=3, state="failed")
         self.assertNotEqual(status, "wanted", "a failed Discover download went back to the hunt")
-        self.assertNotIn(self.wid, [w.id for w in self.st.eligible_for_hunt(50)])
+        self.assertNotIn(self.wid, [w.id for w in self.st.hunt_queue.eligible_for_hunt(50)])
 
     def test_open_browse_want_is_never_hunted(self) -> None:
         # A refused enqueue hands the claim back, leaving the want wanted.
-        self.assertNotIn(self.wid, [w.id for w in self.st.eligible_for_hunt(50)])
+        self.assertNotIn(self.wid, [w.id for w in self.st.hunt_queue.eligible_for_hunt(50)])
 
 
 if __name__ == "__main__":

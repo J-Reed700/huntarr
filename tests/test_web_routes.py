@@ -20,12 +20,11 @@ from huntarr import (
     db,
     domain,
     library,
+    mb,
     state,
-    throttle,
 )
 from huntarr.web import common, start_ui
 from huntarr.web.routes import recovery as recovery_routes
-from huntarr.web.routes import wants as wants_routes
 from tests.beets_library import create_beets_db
 from tests.support.mountinfo import hermetic_from_env
 
@@ -131,8 +130,6 @@ class WebRoutesTest(unittest.TestCase):
         library.invalidate_library_cache()
         blocklist.invalidate()
         beetsops.cache.drop("watcher_config")
-        with throttle._fails_lock:
-            throttle._fails.clear()
 
     def _login(self, username: str, password: str) -> str:
         status, headers, _ = _http_req(
@@ -200,7 +197,7 @@ class WebRoutesTest(unittest.TestCase):
 
     def test_library_modify_confirm_count_gate(self) -> None:
         with (
-            mock.patch("huntarr.web.routes.library.DockerClient") as m_docker,
+            mock.patch("huntarr.beet_actions.DockerClient") as m_docker,
             mock.patch.object(common, "jobs") as m_jobs,
         ):
             m_jobs.return_value.start_beets.return_value = {"ok": True, "job": {"id": "job-small"}}
@@ -255,7 +252,7 @@ class WebRoutesTest(unittest.TestCase):
 
     def test_library_beet_apostrophe_quoting(self) -> None:
         with (
-            mock.patch("huntarr.web.routes.library.DockerClient") as m_docker,
+            mock.patch("huntarr.beet_actions.DockerClient") as m_docker,
             mock.patch.object(common, "jobs") as m_jobs,
         ):
             m_docker.return_value.exec_run.return_value = {
@@ -290,10 +287,10 @@ class WebRoutesTest(unittest.TestCase):
         self.assertTrue(payload["added"])
         st = state.HuntarrState(self.cfg.state_db)
         try:
-            wid = st.want_id_by_key("gapfill:beets:1")
+            wid = st.wants.want_id_by_key("gapfill:beets:1")
             self.assertIsNotNone(wid)
             assert wid is not None
-            row = st.want_row(wid)
+            row = st.want_queries.want_row(wid)
             self.assertIsNotNone(row)
             assert row is not None
             self.assertEqual(row["priority"], domain.PRIORITY_OPERATOR)
@@ -320,7 +317,7 @@ class WebRoutesTest(unittest.TestCase):
         self.assertFalse(json.loads(raw)["added"])
         st = state.HuntarrState(self.cfg.state_db)
         try:
-            self.assertIsNone(st.want_id_by_key("upgrade:beets:1"))
+            self.assertIsNone(st.wants.want_id_by_key("upgrade:beets:1"))
         finally:
             st.close()
 
@@ -351,7 +348,7 @@ class WebRoutesTest(unittest.TestCase):
 
             st_verify = state.HuntarrState(self.cfg.state_db)
             try:
-                nd_map = json.loads(st_verify.get_meta("nd_playlists", "{}") or "{}")
+                nd_map = json.loads(st_verify.events.get_meta("nd_playlists", "{}") or "{}")
                 self.assertEqual(nd_map.get("My Mix"), "nd-1")
             finally:
                 st_verify.close()
@@ -373,7 +370,7 @@ class WebRoutesTest(unittest.TestCase):
         today = datetime.date.today().isoformat()
         st = state.HuntarrState(self.cfg.state_db)
         try:
-            st.upsert_calendar(
+            st.artists.upsert_calendar(
                 "22222222-2222-4222-8222-222222222222",
                 "mb-a1",
                 "A, B; C\\D\nE",
@@ -437,13 +434,13 @@ class WebRoutesTest(unittest.TestCase):
 
         st = state.HuntarrState(self.cfg.state_db)
         try:
-            wid1 = st.want_id_by_key("recovery:a1")
-            wid2 = st.want_id_by_key("recovery:a2")
+            wid1 = st.wants.want_id_by_key("recovery:a1")
+            wid2 = st.wants.want_id_by_key("recovery:a2")
             self.assertIsNotNone(wid1)
             self.assertIsNotNone(wid2)
             assert wid1 is not None and wid2 is not None
-            w1 = st.want_row(wid1)
-            w2 = st.want_row(wid2)
+            w1 = st.want_queries.want_row(wid1)
+            w2 = st.want_queries.want_row(wid2)
             self.assertIsNotNone(w1)
             self.assertIsNotNone(w2)
             assert w1 is not None and w2 is not None
@@ -524,7 +521,7 @@ class WebRoutesTest(unittest.TestCase):
 
     def test_wants_mb_unavailable_returns_503(self) -> None:
         with mock.patch.object(
-            wants_routes.mb, "artist_release_groups", side_effect=wants_routes.mb.MBUnavailable("down")
+            mb, "artist_release_groups", side_effect=mb.MBUnavailable("down")
         ):
             st_1, _, raw_1 = _http_req(
                 self.port,
@@ -537,7 +534,7 @@ class WebRoutesTest(unittest.TestCase):
             self.assertTrue(json.loads(raw_1).get("retry"))
 
         with mock.patch.object(
-            wants_routes.mb, "mb_get", side_effect=wants_routes.mb.MBUnavailable("down")
+            mb, "mb_get", side_effect=mb.MBUnavailable("down")
         ):
             st_2, _, raw_2 = _http_req(
                 self.port,
@@ -611,8 +608,8 @@ class WebRoutesTest(unittest.TestCase):
             "too_many": False,
         }
         with (
-            mock.patch("huntarr.web.routes.library.libops.removal_plan", return_value=fake_plan),
-            mock.patch("huntarr.web.routes.library.libops.removal_preflight", return_value={"ok": True}) as m_pf,
+            mock.patch("huntarr.removal_plan.build", return_value=fake_plan),
+            mock.patch("huntarr.removal_helper.preflight", return_value={"ok": True}) as m_pf,
         ):
             st_p, _, _ = _http_req(
                 self.port,
@@ -627,10 +624,10 @@ class WebRoutesTest(unittest.TestCase):
         # 2. playlist_tracks handles missing beets DB cleanly (no KeyError 500)
         st = state.HuntarrState(self.cfg.state_db)
         try:
-            st.upsert_playlist("pl-off", "Offline Mix", 1)
-            st.sp_upsert_track("tr-off", "Welcome", "Guns N' Roses", "Appetite", "sp-alb", 1987, 200)
-            st.sp_link_track("pl-off", "tr-off", 0, 1)
-            st.sp_playlist_done("pl-off", 1, 1)
+            st.spotify.upsert_playlist("pl-off", "Offline Mix", 1)
+            st.spotify.sp_upsert_track("tr-off", "Welcome", "Guns N' Roses", "Appetite", "sp-alb", 1987, 200)
+            st.spotify.sp_link_track("pl-off", "tr-off", 0, 1)
+            st.spotify.sp_playlist_done("pl-off", 1, 1)
         finally:
             st.close()
         with mock.patch.object(common, "library", return_value=None):

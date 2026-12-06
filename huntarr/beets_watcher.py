@@ -9,7 +9,6 @@ import os
 import re
 import time
 from pathlib import Path
-from typing import Any
 
 from huntarr import domain
 from huntarr.config import HuntarrConfig
@@ -54,35 +53,9 @@ def _classify(msg: str) -> str:
     return "info"
 
 
-def _safe_seg(s: str) -> bool:
-    return bool(s) and "/" not in s and s not in (".", "..") and "\x00" not in s
-
-
 def _host_path(cfg: HuntarrConfig, container_path: str) -> Path | None:
     """Map a beets-container path to huntarr's view, strictly confined."""
     return domain.container_to_host_path(cfg, container_path, allow_quarantine=True)
-
-
-def _walk_confined(root: Path, *, max_files: int = 400) -> list[dict[str, Any]]:
-    """Walk *root* up to *max_files*, skipping any symlink escaping *root*."""
-    files: list[dict[str, Any]] = []
-    for r, _d, fs in os.walk(root):
-        for f in sorted(fs):
-            fp = Path(r) / f
-            if domain.resolve_under(root, fp) is None:
-                continue
-            try:
-                size = fp.stat().st_size
-            except OSError:
-                size = 0
-            files.append({
-                "name": str(fp.relative_to(root)),
-                "size": size,
-                "audio": fp.suffix.lower() in _AUDIO,
-            })
-            if len(files) >= max_files:
-                return files
-    return files
 
 
 # --------------------------------------------------------------------------
@@ -251,7 +224,7 @@ def source_dirs(
 def resolve_source_dir(
     cfg: HuntarrConfig, docker: DockerClient, source_name: str, dirname: str
 ):
-    if not _safe_seg(dirname):
+    if not domain.is_safe_segment(dirname):
         return None
     for src in watcher_config(cfg, docker)["sources"]:
         if src["name"] == source_name and src["mode"] == "album_per_dir":
@@ -274,7 +247,7 @@ def source_dir_files(
         return None
     src, c_path = res
     root = _host_path(cfg, c_path)
-    files = _walk_confined(root) if (root and root.is_dir()) else []
+    files = domain.walk_confined(root) if (root and root.is_dir()) else []
     return {
         "source": src, "path": c_path, "files": files,
         "audio": sum(1 for f in files if f["audio"]),
@@ -293,9 +266,9 @@ def log_sources(cfg: HuntarrConfig) -> dict[str, tuple[str, str]]:
         "beets-notifications": ("file", str(a / "logs" / "notifications.log")),
         "beets-maintenance": ("newest", str(a / "logs" / "maintenance_")),
         "beets-container": ("docker", cfg.beets_container),
-        "huntarr-container": ("docker", getattr(cfg, "huntarr_container", "huntarr") or "huntarr"),
-        "slskd-container": ("docker", getattr(cfg, "slskd_container", "slskd") or "slskd"),
-        "navidrome-container": ("docker", getattr(cfg, "navidrome_container", "navidrome") or "navidrome"),
+        "huntarr-container": ("docker", cfg.huntarr_container),
+        "slskd-container": ("docker", cfg.slskd_container),
+        "navidrome-container": ("docker", cfg.navidrome_container),
         "huntarr-pass": ("newest", str(cfg.log_dir / "huntarr_")),
     }
 
@@ -396,9 +369,6 @@ def maintenance_status(cfg: HuntarrConfig, ttl: int = 20) -> dict:
 
 
 __all__ = [
-    "_host_path",
-    "_safe_seg",
-    "_walk_confined",
     "cache",
     "log_sources",
     "maintenance_reports",

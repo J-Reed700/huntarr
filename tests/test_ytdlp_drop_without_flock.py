@@ -13,13 +13,13 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import lock, ytmusic
+from huntarr import lock, ytmusic_download, ytmusic_search
 from huntarr.config import HuntarrConfig
 from tests.fake_ytdlp import WRITE_ONE_TRACK, install_fake_ytdlp
 
 
-def _candidate() -> ytmusic.YtAlbumCandidate:
-    return ytmusic.YtAlbumCandidate(
+def _candidate() -> ytmusic_search.YtAlbumCandidate:
+    return ytmusic_search.YtAlbumCandidate(
         browse_id="MPREb_n",
         playlist_id="OLAK5uy_nolock01",
         title="Album",
@@ -61,7 +61,7 @@ class DropWithoutFlockTests(unittest.TestCase):
                 cfg = HuntarrConfig.from_env()
                 with mock.patch("huntarr.lock.fcntl.flock", side_effect=no_locks), \
                         self.assertLogs("huntarr", "WARNING") as logs:
-                    results = [ytmusic.download_album(cfg, _candidate(), deadline=time.time() + 600) for _ in range(2)]
+                    results = [ytmusic_download.download_album(cfg, _candidate(), deadline=time.time() + 600) for _ in range(2)]
             self.assertEqual([len(r.files) for r in results], [1, 1])
             self.assertFalse(orphan.exists(), "D-23: the old orphan was not swept")
             warnings = [r.getMessage() for r in logs.records if r.name == "huntarr.lock"]

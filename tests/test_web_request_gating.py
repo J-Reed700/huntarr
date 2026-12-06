@@ -20,8 +20,8 @@ from pathlib import Path
 from typing import ClassVar
 from unittest import mock
 
+from huntarr import audit, throttle
 from huntarr import auth as authmod
-from huntarr import throttle
 from huntarr.audit import AuditLog
 from huntarr.auth import Auth
 from huntarr.config import HuntarrConfig, clear_config_cache
@@ -86,8 +86,6 @@ class _LiveServer(unittest.TestCase):
     def _reset() -> None:
         reset_schema_cache()
         clear_config_cache()
-        with throttle._fails_lock:
-            throttle._fails.clear()
 
     def _start(self) -> int:
         self.server = start_ui(HuntarrConfig.from_env, host="127.0.0.1", port=0)
@@ -366,7 +364,7 @@ class AuditFailureTests(_WithUsers):
 class UiTokenThrottleTests(_WithUsers):
     def test_concurrent_wrong_tokens_cannot_exceed_the_threshold(self) -> None:
         """SEC-2, A-29: a UI-token attempt is checked, compared and charged in
-        one atomic step (A-09: throttle.verify_ui_token), so concurrent guesses
+        one atomic step (A-09: Throttle.verify_ui_token), so concurrent guesses
         cannot overshoot. Each comparison waits (up to 0.3 s) for every guess
         to reach one: atomic, they arrive one at a time and the lock stops all
         past the limit; with the check apart from the charge, all n arrive."""
@@ -405,6 +403,25 @@ class UiTokenThrottleTests(_WithUsers):
             f"SEC-2: {compared} concurrent token guesses were compared (limit {throttle.LOCKOUT_AFTER})",
         )
         self.assertEqual(sorted(codes), [401] * throttle.LOCKOUT_AFTER + [429] * (n - throttle.LOCKOUT_AFTER))
+
+
+    def test_a_locked_out_token_opens_no_state_db(self) -> None:
+        """A UI token locked out is refused (429) by the throttle alone, before
+        the state DB is opened: neither Auth nor the refusal count opens a
+        connection for it (e6f6411: two on one thread wait out the timeout)."""
+        for _ in range(throttle.LOCKOUT_AFTER):
+            _http_req(self.port, "GET", "/api/transfers", headers={"X-Huntarr-Token": "wrong-token-00"})
+        with (
+            mock.patch.object(authmod, "open_huntarr_db", wraps=authmod.open_huntarr_db) as auth_db,
+            mock.patch.object(audit, "open_huntarr_db", wraps=audit.open_huntarr_db) as audit_db,
+        ):
+            st, _h, _d = _http_req(
+                self.port, "GET", "/api/transfers", headers={"X-Huntarr-Token": self.cfg.ui_token}
+            )
+        self.assertEqual(st, 429)
+        self.assertEqual(
+            auth_db.call_count + audit_db.call_count, 0, "a locked-out token opened the state DB"
+        )
 
 
 class TransfersRawRoleTests(_WithUsers):

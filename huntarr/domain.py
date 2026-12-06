@@ -63,6 +63,12 @@ PRIORITY_DEFAULT = 0
 PRIORITY_MIN = -1000
 PRIORITY_MAX = 100
 
+
+def clamp_priority(priority: int) -> int:
+    """A want priority the user set, held within ``PRIORITY_MIN``..``PRIORITY_MAX``."""
+    return max(PRIORITY_MIN, min(priority, PRIORITY_MAX))
+
+
 # Want lifecycle statuses. Open wants are still to be acquired — neither done nor
 # dismissed (skipped).
 WANT_STATUSES = ("wanted", "grabbed", "done", "exhausted", "skipped")
@@ -83,6 +89,12 @@ def counted_misses(search_misses: int, window_misses: int) -> int:
     """The empty searches that count against a want: those outside a drop window. The
     miss cap and the backoff read these; the fallbacks read every miss."""
     return search_misses - window_misses
+
+
+def backoff_delay(schedule: tuple[int, ...], attempts: int) -> int:
+    """The wait before a want's next try after *attempts*: the matching entry of
+    *schedule* (``cfg.backoff_seconds``), whose last entry repeats."""
+    return schedule[min(max(attempts - 1, 0), len(schedule) - 1)]
 
 
 def misses_exhausted(
@@ -209,6 +221,17 @@ def manual_key(artist: str, album: str) -> str:
     return f"{MANUAL_KEY_PREFIX}{norm_artist(artist)}:{identity_name(album)}"
 
 
+def request_key(rgid: str) -> str:
+    """The want key of an album the user asked for by its MusicBrainz release group."""
+    return f"request:rg:{rgid}"
+
+
+def spotify_want_key(album_id: str, artist: str, album: str) -> str:
+    """The want key of an album in the Spotify cache: its Spotify id, or its name
+    (``manual_key``) when the cache has no id for it."""
+    return album_id or manual_key(artist, album)
+
+
 def blocklist_norm(text: str | None) -> str:
     """Canonical blocklist key matching beets' normalization rules:
     strip feat. tail, NFKD+casefold, map English number words 0..12,
@@ -306,6 +329,34 @@ def resolve_under(base: Path, candidate: Path) -> Path | None:
         return resolved_cand
     except (OSError, ValueError):
         return None
+
+
+def is_safe_segment(s: str) -> bool:
+    """Whether *s* is one path segment: not empty, ``.`` or ``..``, and free of
+    ``/`` and NUL."""
+    return bool(s) and "/" not in s and s not in (".", "..") and "\x00" not in s
+
+
+def walk_confined(root: Path, *, max_files: int = 400) -> list[dict[str, Any]]:
+    """The files under *root*, up to *max_files*, skipping any symlink escaping *root*."""
+    files: list[dict[str, Any]] = []
+    for r, _d, fs in os.walk(root):
+        for f in sorted(fs):
+            fp = Path(r) / f
+            if resolve_under(root, fp) is None:
+                continue
+            try:
+                size = fp.stat().st_size
+            except OSError:
+                size = 0
+            files.append({
+                "name": str(fp.relative_to(root)),
+                "size": size,
+                "audio": fp.suffix.lower() in AUDIO_EXTENSIONS,
+            })
+            if len(files) >= max_files:
+                return files
+    return files
 
 
 def _match_prefix(s: str, prefix: str) -> str | None:
@@ -611,6 +662,16 @@ def atomic_write_json(
     atomic_write_text(path, json.dumps(obj, indent=indent), mode=mode)
 
 
+def read_json_dict(path: Path) -> dict[str, Any]:
+    """The JSON object stored at *path*, or ``{}`` when it is missing,
+    unreadable, or not an object."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
 __all__ = [
     "ARTIST_SOURCE_KINDS",
     "AUDIO_EXTENSIONS",
@@ -633,10 +694,12 @@ __all__ = [
     "atomic_write_bytes",
     "atomic_write_json",
     "atomic_write_text",
+    "backoff_delay",
     "blocklist_norm",
     "bound_kind",
     "browse_key",
     "chunked",
+    "clamp_priority",
     "compile_playlist_exclude",
     "container_to_host_path",
     "counted_misses",
@@ -650,6 +713,7 @@ __all__ = [
     "grab_provider",
     "identity_name",
     "is_external_grab",
+    "is_safe_segment",
     "lossless_only",
     "manual_key",
     "misses_exhausted",
@@ -657,9 +721,13 @@ __all__ = [
     "norm_artist",
     "normalize",
     "period_end",
+    "read_json_dict",
+    "request_key",
     "resolve_under",
     "split_source_label",
+    "spotify_want_key",
     "strip_feat",
     "tail_file",
     "tokens_match_path",
+    "walk_confined",
 ]

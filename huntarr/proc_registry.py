@@ -67,7 +67,9 @@ def run_group(
 
     On timeout, Ctrl-C or any other exception while the child runs, its whole
     process group is SIGKILLed and the child collected before the exception
-    propagates. SIGTERM (a job cancel, the scheduler's deadline) never reaches
+    propagates. That holds after communicate() has reaped the child too: the
+    group outlives it while any member (yt-dlp's ffmpeg) lives, which keeps
+    the PGID reserved. SIGTERM (a job cancel, the scheduler's deadline) never reaches
     a child in its own session, so on the main thread it raises
     ``SystemExit(128 + SIGTERM)`` while the child runs, which kills the group
     the same way.

@@ -42,7 +42,7 @@ class HuntarrCompatTests(unittest.TestCase):
                 ua = http_client.default_user_agent(config.HuntarrConfig.from_env())
                 self.assertIn("CustomApp-huntarr/", ua)
                 self.assertIn("ops@example.com", ua)
-                self.assertEqual(blocklist.path(), Path(td) / "artist_blocklist.txt")
+                self.assertEqual(blocklist.path(config.HuntarrConfig.from_env()), Path(td) / "artist_blocklist.txt")
 
     def test_legacy_hunter_db_fallback_when_huntarr_db_absent(self) -> None:
         with tempfile.TemporaryDirectory() as td:

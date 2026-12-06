@@ -1,4 +1,4 @@
-"""OPS-7: libops reads the removal helper's RESULT through the helper's own
+"""OPS-7: huntarr reads the removal helper's RESULT through the helper's own
 keys, and the helper takes no flag it ignores."""
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from huntarr import libops
+from huntarr import removal_helper, removal_plan, removal_runs, removal_saga
 from huntarr.helpers import library_remove
 from huntarr.state import HuntarrState
 from tests.library_fixture import BeetsLibrary, FakeJobs
@@ -33,20 +33,20 @@ class RemovalResultContractTests(unittest.TestCase):
         self._td.cleanup()
 
     def test_helper_rejects_the_block_flag(self) -> None:
-        """OPS-7: --block was parsed and silently ignored; blocking belongs to libops."""
+        """OPS-7: --block was parsed and silently ignored; blocking belongs to huntarr."""
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(
                 SystemExit, msg="OPS-7: helper still accepts the unused --block flag"):
             self.lib.run("--preflight", "--block")
 
     def test_start_removal_does_not_send_block_to_the_helper(self) -> None:
-        plan = libops.removal_plan(self.cfg, ["A"], [], [])
+        plan = removal_plan.build(self.cfg, ["A"], [], [])
         jobs = FakeJobs(self.cfg)
-        libops.start_removal(self.cfg, jobs, plan, block=True, reason="", requested_by="t",
+        removal_saga.start_removal(self.cfg, jobs, plan, block=True, reason="", requested_by="t",
                              drop_wants=False, unfollow=False)
-        self.assertNotIn("--block", jobs.started[0]["argv"], "OPS-7: libops passes an ignored --block")
+        self.assertNotIn("--block", jobs.started[0]["argv"], "OPS-7: huntarr passes an ignored --block")
 
     def test_every_key_of_a_preflight_and_a_dry_run_is_one_the_helper_names(self) -> None:
-        """m7: libops read the preflight's "quarantine"/"free_bytes" and a dry
+        """m7: huntarr read the preflight's "quarantine"/"free_bytes" and a dry
         run's counts by bare strings the helper declared nowhere."""
         _, preflight = self.lib.run("--preflight")
         _, dry_run = self.lib.run("--artist=A")
@@ -57,7 +57,7 @@ class RemovalResultContractTests(unittest.TestCase):
         self.assertLessEqual(emitted, named, f"m7: keys the helper emits but never names: {emitted - named}")
 
     def test_every_key_of_a_runs_entries_is_one_the_helper_names(self) -> None:
-        """m7: libops read a run's entries (row, moved, error, art_dst, ...) by
+        """m7: huntarr read a run's entries (row, moved, error, art_dst, ...) by
         bare strings."""
         self.lib.run("--artist=A", "--apply")
         run = library_remove.load_run(self.lib.manifest())
@@ -87,10 +87,10 @@ class RemovalResultContractTests(unittest.TestCase):
 
     def test_a_manifest_written_with_the_literal_keys_reads_the_same(self) -> None:
         """B2-1, B2-4: manifests already on disk carry these literal keys, its
-        targets and plan records included: libops reads one, and the helper's
+        targets and plan records included: huntarr reads one, and the helper's
         undo honours its undone_ts, by them."""
         run_id = "20260102_030405_abcd_a"
-        run_dir = libops.prune_root(self.cfg) / run_id
+        run_dir = removal_runs.prune_root(self.cfg) / run_id
         run_dir.mkdir(parents=True)
         targets, plan = {"artists": ["A"], "album_ids": [7], "item_ids": [5]}, {"artists": ["A"], "bytes": 6000}
         (run_dir / "manifest.json").write_text(json.dumps({
@@ -102,7 +102,7 @@ class RemovalResultContractTests(unittest.TestCase):
         self.assertEqual(library_remove.Request.from_record(targets), library_remove.Request(["A"], [7], [5]))
         self.assertEqual(library_remove.RunPlan.from_record(plan), library_remove.RunPlan(["A"], 6000))
 
-        summary = libops.removal(self.cfg, run_id)
+        summary = removal_runs.removal(self.cfg, run_id)
         _, undo = self.lib.run("--undo", str(run_dir / "manifest.json"), "--apply")
 
         self.assertEqual(
@@ -141,15 +141,15 @@ class RemovalResultContractTests(unittest.TestCase):
                 with self.subTest(key=key, value=value):
                     path.write_text(json.dumps({**written, key: value}))
 
-                    listing = {s["id"]: s for s in libops.removals(self.cfg)}
-                    found = libops._run_for_job(self.cfg, {"id": "library_9", "started_ts": 0}, {"artists": ["A"]})
+                    listing = {s["id"]: s for s in removal_runs.removals(self.cfg)}
+                    found = removal_saga._run_for_job(self.cfg, {"id": "library_9", "started_ts": 0}, {"artists": ["A"]})
 
                     self.assertEqual(listing[path.parent.name], {"id": path.parent.name, "broken": True})
                     self.assertEqual(listing[kept_id]["tracks"], 1)
                     self.assertIsNone(found)
 
     def test_the_helper_and_the_preflight_want_the_same_room(self) -> None:
-        """m8: libops asked for the plan's bytes x 1.05 + 1 GB free, the helper
+        """m8: huntarr asked for the plan's bytes x 1.05 + 1 GB free, the helper
         for its bytes x 1.05: a removal the UI refuses could run, and the other
         way round. Both must apply one rule."""
         room = SimpleNamespace(total=10**12, used=0, free=500_000_000)
@@ -159,18 +159,18 @@ class RemovalResultContractTests(unittest.TestCase):
             _, applied = self.lib.run("--artist=A", "--apply")
         docker = mock.MagicMock(available=True)
         docker.exec_run.return_value = {"exit_code": 0, "output": "RESULT " + json.dumps(preflight)}
-        with mock.patch.object(libops, "DockerClient", return_value=docker):
-            ui = libops.removal_preflight(self.cfg, force=True, need_bytes=dry_run["bytes"])
+        with mock.patch.object(removal_helper, "DockerClient", return_value=docker):
+            ui = removal_helper.preflight(self.cfg, force=True, need_bytes=dry_run["bytes"])
 
         self.assertEqual(applied["ok"], ui["ok"],
-                         f"m8: the helper and libops disagree on room: helper {applied}, libops {ui}")
+                         f"m8: the helper and huntarr disagree on room: helper {applied}, huntarr {ui}")
 
     def test_a_removal_summary_names_no_blocked_artists(self) -> None:
         """m11: no run records "blocked", and undo unblocks no one, yet the
         summary carried the key, and the undo dialog promises an unblock for it."""
         self.lib.run("--artist=A", "--apply")
 
-        summary = libops.removal(self.cfg, self.lib.manifest().parent.name)
+        summary = removal_runs.removal(self.cfg, self.lib.manifest().parent.name)
 
         self.assertNotIn("blocked", summary, "m11: the removal summary still carries a dead 'blocked' list")
 
@@ -186,16 +186,16 @@ class RemovalResultContractTests(unittest.TestCase):
                "exit_code": 0, "log": str(log), "started_ts": int(time.time()),
                "meta": {"op": "undo", "removal": run_id, "requested_by": "t"}}
 
-        libops.on_library_job(FakeJobs(self.cfg), job)
+        removal_saga.on_library_job(FakeJobs(self.cfg), job)
 
         with HuntarrState(self.cfg.state_db) as st:
-            (restored,) = [r["detail"] for r in st.events(20) if r["kind"] == "restored"]
+            (restored,) = [r["detail"] for r in st.events.events(20) if r["kind"] == "restored"]
         self.assertNotIn("?", restored, f"OPS-7: restored event lost the helper's counts: {restored}")
         self.assertIn("2 tracks", restored)
 
     def test_undo_result_reaches_libops_when_a_path_is_not_utf8(self) -> None:
         """OPS-7: beets paths are bytes; an undo that reports a non-UTF-8 path
-        must still print its RESULT on a strict UTF-8 stdout, and libops must
+        must still print its RESULT on a strict UTF-8 stdout, and huntarr must
         be able to record it."""
         self.lib.run("--artist=A", "--apply")
         run_dir = self.lib.manifest().parent
@@ -217,7 +217,7 @@ class RemovalResultContractTests(unittest.TestCase):
 
         stdout.flush()
         output = stdout.buffer.getvalue().decode()
-        res = libops._parse_result_json(output)
+        res = removal_helper._parse_result_json(output)
         self.assertEqual(res.get("missing"), 1, res)
         self.assertEqual(res.get("items_restored"), 2, res)
 
@@ -227,11 +227,11 @@ class RemovalResultContractTests(unittest.TestCase):
                "exit_code": 1, "log": str(log), "started_ts": int(time.time()),
                "meta": {"op": "undo", "removal": run_dir.name, "requested_by": "t"}}
         try:
-            libops.on_library_job(FakeJobs(self.cfg), job)
+            removal_saga.on_library_job(FakeJobs(self.cfg), job)
         except UnicodeEncodeError as exc:
             self.fail(f"OPS-7: the undo finalizer could not record the helper's RESULT: {exc}")
         with HuntarrState(self.cfg.state_db) as st:
-            failed = [r["detail"] for r in st.events(20) if r["kind"] == "undo_failed"]
+            failed = [r["detail"] for r in st.events.events(20) if r["kind"] == "undo_failed"]
         self.assertEqual(len(failed), 1, "OPS-7: undo_failed not recorded")
 
 

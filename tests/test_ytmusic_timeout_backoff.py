@@ -15,7 +15,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import hunting, ytmusic
+from huntarr import hunting, ytmusic_download, ytmusic_errors, ytmusic_search
 from huntarr.config import HuntarrConfig
 from huntarr.state import HuntarrState
 from tests.fake_ytdlp import WRITE_ONE_TRACK, install_fake_ytdlp
@@ -39,17 +39,17 @@ time.sleep(60)
 SWEEP_OWN_STAGING = f"""
 import os, pathlib, sys, time
 sys.path.insert(0, {str(ROOT)!r})
-from huntarr import ytmusic
+from huntarr import ytdlp, ytmusic_download
 _args = sys.argv[1:]
 _staging = pathlib.Path(_args[_args.index("-o") + 1]).parent
 _old = time.time() - 6 * 3600
 os.utime(_staging, (_old, _old))
-ytmusic._sweep_orphans(_staging.parent, ytmusic._STAGING_PREFIX + "*")
+ytdlp.sweep_orphans(_staging.parent, ytmusic_download._STAGING_PREFIX + "*")
 """ + WRITE_ONE_TRACK
 
 
-def _candidate() -> ytmusic.YtAlbumCandidate:
-    return ytmusic.YtAlbumCandidate(
+def _candidate() -> ytmusic_search.YtAlbumCandidate:
+    return ytmusic_search.YtAlbumCandidate(
         browse_id="MPREb_t",
         playlist_id=PLAYLIST_ID,
         title="Album",
@@ -109,19 +109,19 @@ class YtMusicTimeoutBackoffTests(unittest.TestCase):
     def _want(self, key: str) -> int:
         # One album per key: the same artist and title under a second key
         # would join the first want (ACQ-3).
-        self.st.upsert_want(key, "Artist", f"Album {key}", 2024, 2, "saved_albums")
-        want = self.st.want_by_key(key)
+        self.st.wants.upsert_want(key, "Artist", f"Album {key}", 2024, 2, "saved_albums", cfg=self.cfg)
+        want = self.st.wants.want_by_key(key)
         assert want is not None
         return want.id
 
     def _hunt(self, deadline: float) -> dict[str, int]:
         slskd = mock.MagicMock()
         slskd.search.return_value = []
-        with mock.patch.object(ytmusic, "search_albums", return_value=[_candidate()]):
+        with mock.patch.object(ytmusic_search, "search_albums", return_value=[_candidate()]):
             return hunting.hunt(self.cfg, self.st, slskd, None, True, 2, deadline)
 
     def _assert_backed_off_once(self, want_id: int) -> None:
-        want = self.st.get_want(want_id)
+        want = self.st.wants.get_want(want_id)
         assert want is not None
         self.assertEqual(want.search_misses, 1)
         self.assertGreater(want.next_attempt_ts, time.time())
@@ -129,7 +129,7 @@ class YtMusicTimeoutBackoffTests(unittest.TestCase):
     def _assert_backed_off_untried(self, want_id: int) -> None:
         """A deferred download backs the want off without counting a miss:
         YouTube Music has not tried it yet."""
-        want = self.st.get_want(want_id)
+        want = self.st.wants.get_want(want_id)
         assert want is not None
         self.assertEqual(want.search_misses, 0)
         self.assertGreater(want.next_attempt_ts, time.time())
@@ -142,8 +142,8 @@ class YtMusicTimeoutBackoffTests(unittest.TestCase):
         with mock.patch.dict(os.environ, install_fake_ytdlp(self.bin, WRITE_ONE_TRACK)):
             stats = self._hunt(time.time() + 600)
         self.assertEqual(stats["ytmusic"], 1)
-        grabbed, capped = sorted((first, second), key=lambda i: self.st.get_want(i).status != "grabbed")
-        self.assertEqual(self.st.get_want(grabbed).status, "grabbed")
+        grabbed, capped = sorted((first, second), key=lambda i: self.st.wants.get_want(i).status != "grabbed")
+        self.assertEqual(self.st.wants.get_want(grabbed).status, "grabbed")
         self._assert_backed_off_untried(capped)
 
     def test_unrunnable_ytdlp_is_a_ytmusic_miss_not_a_hunt_crash(self) -> None:
@@ -160,7 +160,7 @@ class YtMusicTimeoutBackoffTests(unittest.TestCase):
         self.assertEqual(stats["no_candidate"], 2)
         for want_id in (first, second):
             self._assert_backed_off_once(want_id)
-            self.assertEqual(self.st.tried_candidates(want_id), set())
+            self.assertEqual(self.st.grabs.tried_candidates(want_id), set())
         self.assertEqual(list(self.drop.glob(".huntarr_yt_*")), [])
 
     def test_unrunnable_ytdlp_warns_once_and_skips_the_tier_for_the_pass(self) -> None:
@@ -174,7 +174,7 @@ class YtMusicTimeoutBackoffTests(unittest.TestCase):
         slskd.search.return_value = []
         with (
             mock.patch.dict(os.environ, path_env),
-            mock.patch.object(ytmusic, "search_albums", return_value=[_candidate()]) as search,
+            mock.patch.object(ytmusic_search, "search_albums", return_value=[_candidate()]) as search,
             self.assertLogs("huntarr", "INFO") as logs,
         ):
             hunting.hunt(self.cfg, self.st, slskd, None, True, 2, time.time() + 600)
@@ -188,13 +188,13 @@ class YtMusicTimeoutBackoffTests(unittest.TestCase):
         empty_bin = self.tmp / "empty-bin"
         empty_bin.mkdir()
         with mock.patch.dict(os.environ, {"PATH": str(empty_bin)}):
-            with self.assertRaises(ytmusic.YtMusicUnavailable, msg="D-7: missing yt-dlp"):
-                ytmusic.download_album(self.cfg, _candidate())
+            with self.assertRaises(ytmusic_errors.YtMusicUnavailable, msg="D-7: missing yt-dlp"):
+                ytmusic_download.download_album(self.cfg, _candidate())
         self.drop.rmdir()
         try:
             with mock.patch.dict(os.environ, install_fake_ytdlp(self.bin, WRITE_ONE_TRACK)):
-                with self.assertRaises(ytmusic.YtMusicUnavailable, msg="D-7: missing drop folder"):
-                    ytmusic.download_album(self.cfg, _candidate())
+                with self.assertRaises(ytmusic_errors.YtMusicUnavailable, msg="D-7: missing drop folder"):
+                    ytmusic_download.download_album(self.cfg, _candidate())
         finally:
             self.drop.mkdir()
 
@@ -209,7 +209,7 @@ class YtMusicTimeoutBackoffTests(unittest.TestCase):
                 self._hunt(time.time() + 600)
         finally:
             self.drop.chmod(0o755)
-        self.assertEqual(self.st.tried_candidates(want_id), set())
+        self.assertEqual(self.st.grabs.tried_candidates(want_id), set())
         self._assert_backed_off_once(want_id)
 
     def test_local_error_after_download_fails_the_candidate_not_the_hunt(self) -> None:
@@ -230,13 +230,13 @@ class YtMusicTimeoutBackoffTests(unittest.TestCase):
         self.assertEqual(stats["no_candidate"], 2)
         for want_id in (first, second):
             self._assert_backed_off_once(want_id)
-            self.assertEqual(self.st.tried_candidates(want_id), {("ytmusic", PLAYLIST_ID)})
+            self.assertEqual(self.st.grabs.tried_candidates(want_id), {("ytmusic", PLAYLIST_ID)})
 
     def test_long_non_ascii_names_fit_the_filename_limit(self) -> None:
         """ACQ-1: folder names are cut by bytes, so a long Cyrillic artist and
         album stay under NAME_MAX (255 bytes on Linux) instead of failing
         with ENAMETOOLONG on every pass."""
-        cand = ytmusic.YtAlbumCandidate(
+        cand = ytmusic_search.YtAlbumCandidate(
             browse_id="MPREb_t",
             playlist_id=PLAYLIST_ID,
             title="Ю" * 120,
@@ -248,7 +248,7 @@ class YtMusicTimeoutBackoffTests(unittest.TestCase):
             score=95.0,
         )
         with mock.patch.dict(os.environ, install_fake_ytdlp(self.bin, WRITE_ONE_TRACK)):
-            res = ytmusic.download_album(self.cfg, cand)
+            res = ytmusic_download.download_album(self.cfg, cand)
         self.assertLessEqual(len(Path(res.dir_path).name.encode()), 255, "ACQ-1: folder name exceeds NAME_MAX")
 
     def test_no_download_starts_when_the_pass_deadline_leaves_no_budget(self) -> None:
@@ -263,7 +263,7 @@ class YtMusicTimeoutBackoffTests(unittest.TestCase):
             started.exists(),
             "ACQ-1: yt-dlp was started although the pass deadline leaves no time to finish",
         )
-        self.assertEqual(self.st.tried_candidates(want_id), set())
+        self.assertEqual(self.st.grabs.tried_candidates(want_id), set())
         self._assert_backed_off_untried(want_id)
         self.assertEqual(list(self.drop.glob(".huntarr_yt_*")), [])
 
@@ -272,13 +272,13 @@ class YtMusicTimeoutBackoffTests(unittest.TestCase):
         whole process group dies, staging is removed, and the want backs off
         without blacklisting the playlist.
 
-        Reads the new ``ytmusic._DEADLINE_MARGIN_S``: the base commit has no
+        Reads the new ``ytmusic_download._DEADLINE_MARGIN_S``: the base commit has no
         deadline-aware timeout (its minimum is 180 s), so it cannot express a
         short timeout at all."""
         pids_file = self.tmp / "pids"
         want_id = self._want("sp:1")
         env = {**install_fake_ytdlp(self.bin, HANG_WITH_GRANDCHILD), "FAKE_YTDLP_PIDS": str(pids_file)}
-        with mock.patch.dict(os.environ, env), mock.patch.object(ytmusic, "_DEADLINE_MARGIN_S", 0.0):
+        with mock.patch.dict(os.environ, env), mock.patch.object(ytmusic_download, "_DEADLINE_MARGIN_S", 0.0):
             started = time.monotonic()
             self._hunt(time.time() + 3.0)
             elapsed = time.monotonic() - started
@@ -288,7 +288,7 @@ class YtMusicTimeoutBackoffTests(unittest.TestCase):
         self.assertTrue(gone(ytdlp_pid), "ACQ-1: yt-dlp survived its timeout")
         self.assertTrue(gone(grandchild_pid), "ACQ-1: yt-dlp's child survived the timeout")
         self.assertEqual(list(self.drop.glob(".huntarr_yt_*")), [])
-        self.assertEqual(self.st.tried_candidates(want_id), set())
+        self.assertEqual(self.st.grabs.tried_candidates(want_id), set())
         self._assert_backed_off_untried(want_id)
 
     def test_timeout_with_a_distant_deadline_fails_the_candidate(self) -> None:
@@ -300,12 +300,12 @@ class YtMusicTimeoutBackoffTests(unittest.TestCase):
         env = {**install_fake_ytdlp(self.bin, HANG_WITH_GRANDCHILD), "FAKE_YTDLP_PIDS": str(pids_file)}
         with (
             mock.patch.dict(os.environ, env),
-            mock.patch.object(ytmusic, "_download_timeout_s", return_value=1.0),
+            mock.patch.object(ytmusic_download, "_download_timeout_s", return_value=1.0),
             self.assertLogs("huntarr", "WARNING") as logs,
         ):
             self._hunt(time.time() + 600)
         self.pids += list(_read_pids(pids_file))
-        self.assertEqual(self.st.tried_candidates(want_id), {("ytmusic", PLAYLIST_ID)})
+        self.assertEqual(self.st.grabs.tried_candidates(want_id), {("ytmusic", PLAYLIST_ID)})
         self.assertTrue(any("timed out" in line for line in logs.output), logs.output)
         self.assertEqual(list(self.drop.glob(".huntarr_yt_*")), [])
 
@@ -320,7 +320,7 @@ class YtMusicTimeoutBackoffTests(unittest.TestCase):
         live = self.drop / ".huntarr_yt_feedface0000"
         live.mkdir()
         with mock.patch.dict(os.environ, install_fake_ytdlp(self.bin, WRITE_ONE_TRACK)):
-            res = ytmusic.download_album(self.cfg, _candidate())
+            res = ytmusic_download.download_album(self.cfg, _candidate())
         self.assertFalse(stale.exists(), "ACQ-1: orphaned staging folder was never swept")
         self.assertTrue(live.is_dir())
         self.assertTrue(Path(res.dir_path).is_dir())
@@ -331,8 +331,8 @@ class YtMusicTimeoutBackoffTests(unittest.TestCase):
         folder merely looks old."""
         with mock.patch.dict(os.environ, install_fake_ytdlp(self.bin, SWEEP_OWN_STAGING)):
             try:
-                res = ytmusic.download_album(self.cfg, _candidate())
-            except ytmusic.YtMusicError as exc:
+                res = ytmusic_download.download_album(self.cfg, _candidate())
+            except ytmusic_errors.YtMusicError as exc:
                 self.fail(f"D-10: a sweep deleted a live run's staging folder: {exc}")
         self.assertEqual(res.files, ("01 - Track.m4a",))
         self.assertEqual(sorted(p.name for p in Path(res.dir_path).iterdir()), ["01 - Track.m4a"])
@@ -350,8 +350,8 @@ class YtMusicTimeoutBackoffTests(unittest.TestCase):
             real_replace(src, dst)
 
         with mock.patch.dict(os.environ, install_fake_ytdlp(self.bin, WRITE_ONE_TRACK)), \
-                mock.patch("huntarr.ytmusic.os.replace", side_effect=replace):
-            res = ytmusic.download_album(self.cfg, _candidate())
+                mock.patch("huntarr.ytmusic_download.os.replace", side_effect=replace):
+            res = ytmusic_download.download_album(self.cfg, _candidate())
         self.assertEqual(lock_at_rename, [False], "D-30: the album folder appeared with its run lock in it")
         self.assertEqual(sorted(p.name for p in Path(res.dir_path).iterdir()), ["01 - Track.m4a"])
 
@@ -361,9 +361,9 @@ class YtMusicTimeoutBackoffTests(unittest.TestCase):
         pids_file = self.tmp / "pids"
         script = textwrap.dedent(
             f"""
-            from huntarr import ytmusic
+            from huntarr import ytmusic_download, ytmusic_search
             from huntarr.config import HuntarrConfig
-            ytmusic.download_album(HuntarrConfig.from_env(), ytmusic.YtAlbumCandidate(
+            ytmusic_download.download_album(HuntarrConfig.from_env(), ytmusic_search.YtAlbumCandidate(
                 browse_id="MPREb_t", playlist_id={PLAYLIST_ID!r}, title="Album", credits=("Artist",),
                 year=2024, track_count=2, kind="album",
                 url="https://music.youtube.com/playlist?list={PLAYLIST_ID}", score=95.0))

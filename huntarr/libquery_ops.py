@@ -1,5 +1,5 @@
 """Dedicated read-only beets DB queries for internal L4 orchestrators
-(``libops``, ``recovery``, ``downloads``, ``reconcile``).
+(``removal_plan``, ``recovery``, ``downloads``, ``reconcile``).
 
 Layer 2 — eliminates raw SQL leaks from Layer 4 modules.
 """

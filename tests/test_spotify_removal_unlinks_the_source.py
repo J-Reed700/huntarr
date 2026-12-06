@@ -16,7 +16,10 @@ from unittest import mock
 from huntarr import library as lib_mod
 from huntarr import spsync
 from huntarr.state import HuntarrState
+from tests.support.configs import make_cfg
 from tests.test_spotify_sync import _make_cfg
+
+CFG = make_cfg()  # no artist blocklist
 
 _PID = "pl1"
 
@@ -25,35 +28,35 @@ class SpotifyRemovalTest(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.st = HuntarrState(Path(self._tmp.name) / "huntarr.db")
-        self.st.upsert_playlist(_PID, "Mix", 1)
-        self.st.set_playlist_flag(_PID, "hunt", True)
+        self.st.spotify.upsert_playlist(_PID, "Mix", 1)
+        self.st.spotify.set_playlist_flag(_PID, "hunt", True)
 
     def tearDown(self) -> None:
         self.st.close()
         self._tmp.cleanup()
 
     def _want(self, key: str, source: str, **kw) -> int:
-        self.st.upsert_want(key, "Artist", f"Album {key}", 2020, 10, source, **kw)
-        wid = self.st.want_id_by_key(key)
+        self.st.wants.upsert_want(key, "Artist", f"Album {key}", 2020, 10, source, **kw, cfg=CFG)
+        wid = self.st.wants.want_id_by_key(key)
         assert wid is not None
         return wid
 
     def _hunted(self, wid: int) -> bool:
-        return self.st.hunted(wid)
+        return self.st.sources.hunted(wid)
 
     def _save(self, gen: int, *album_ids: str) -> None:
         for aid in album_ids:
-            self.st.sp_upsert_saved_album(aid, "Artist", f"Album {aid}", 2020, 10, gen)
-        self.st.sp_sweep_saved_albums(gen)
-        self.st.unlink_unsaved_albums()
+            self.st.spotify.sp_upsert_saved_album(aid, "Artist", f"Album {aid}", 2020, 10, gen)
+        self.st.spotify.sp_sweep_saved_albums(gen)
+        self.st.sources.unlink_unsaved_albums()
 
     def _crawl(self, gen: int, *album_ids: str) -> None:
-        self.st.sp_playlist_begin(_PID)
+        self.st.spotify.sp_playlist_begin(_PID)
         for pos, aid in enumerate(album_ids):
-            self.st.sp_upsert_track(f"t-{aid}", "Song", "Artist", f"Album {aid}", aid, 2020, 200)
-            self.st.sp_link_track(_PID, f"t-{aid}", pos, gen)
-        self.st.sp_playlist_done(_PID, gen, len(album_ids))
-        self.st.unlink_dropped_playlist_albums(_PID)
+            self.st.spotify.sp_upsert_track(f"t-{aid}", "Song", "Artist", f"Album {aid}", aid, 2020, 200)
+            self.st.spotify.sp_link_track(_PID, f"t-{aid}", pos, gen)
+        self.st.spotify.sp_playlist_done(_PID, gen, len(album_ids))
+        self.st.sources.unlink_dropped_playlist_albums(_PID)
 
     def test_unsaved_album_is_no_longer_hunted(self) -> None:
         kept, gone = self._want("al1", "saved_albums"), self._want("al2", "saved_albums")
@@ -61,7 +64,7 @@ class SpotifyRemovalTest(unittest.TestCase):
         self._save(2, "al1")
         self.assertTrue(self._hunted(kept))
         self.assertFalse(self._hunted(gone), "an unsaved album is still hunted")
-        self.assertEqual(self.st.get_want(gone).status, "wanted", "the want itself must stay")
+        self.assertEqual(self.st.wants.get_want(gone).status, "wanted", "the want itself must stay")
 
     def test_album_dropped_from_a_playlist_is_no_longer_hunted(self) -> None:
         kept = self._want("al1", "playlist:Mix", source_ref=_PID)
@@ -113,9 +116,9 @@ class SyncUnlinksTest(unittest.TestCase):
                     job = spsync.run_sync_job(cfg, scope="albums", ignore_cooldown=True)
                     self.assertEqual(job["status"], "done")
             with HuntarrState(cfg.state_db) as st:
-                wid = st.want_id_by_key("alb1")
+                wid = st.wants.want_id_by_key("alb1")
                 self.assertIsNotNone(wid)
-                self.assertFalse(st.hunted(wid), "the sync left an unsaved album hunted")
+                self.assertFalse(st.sources.hunted(wid), "the sync left an unsaved album hunted")
 
 
 if __name__ == "__main__":

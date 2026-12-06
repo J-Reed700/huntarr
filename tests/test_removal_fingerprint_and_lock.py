@@ -8,8 +8,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import beets_scripts, libops
+from huntarr import beet_actions, beets_scripts, removal_plan, removal_saga
+from huntarr.audit import RefusalTally
 from huntarr.auth import Principal
+from huntarr.throttle import Throttle
 from huntarr.web.context import Ctx
 from huntarr.web.routes import beets as beets_routes
 from huntarr.web.routes import library as library_routes
@@ -32,10 +34,10 @@ class RemovalFingerprintTests(unittest.TestCase):
 
     def test_job_refuses_when_the_library_changed_since_the_preview(self) -> None:
         """DATA-5: a track that appears after the preview is never removed."""
-        plan = libops.removal_plan(self.cfg, ["A"], [], [])
+        plan = removal_plan.build(self.cfg, ["A"], [], [])
         late_id, late_path = self.lib.add_item(self.album_id, "A", "Alb", "03-late")
         jobs = FakeJobs(self.cfg)
-        libops.start_removal(self.cfg, jobs, plan, block=False, reason="", requested_by="t",
+        removal_saga.start_removal(self.cfg, jobs, plan, block=False, reason="", requested_by="t",
                              drop_wants=False, unfollow=False)
         argv = jobs.started[0]["argv"]
         self.assertEqual(argv[1], "-c")
@@ -48,9 +50,9 @@ class RemovalFingerprintTests(unittest.TestCase):
         self.assertFalse(res["ok"], res)
 
     def _start(self, artists: list[str], album_ids: list[int]) -> list[str]:
-        plan = libops.removal_plan(self.cfg, artists, album_ids, [])
+        plan = removal_plan.build(self.cfg, artists, album_ids, [])
         jobs = FakeJobs(self.cfg)
-        libops.start_removal(self.cfg, jobs, plan, block=False, reason="", requested_by="t",
+        removal_saga.start_removal(self.cfg, jobs, plan, block=False, reason="", requested_by="t",
                              drop_wants=False, unfollow=False)
         return jobs.started[0]["argv"][3:]
 
@@ -82,9 +84,9 @@ class RemovalFingerprintTests(unittest.TestCase):
 
     def test_unchanged_library_matches_the_preview(self) -> None:
         """DATA-5: the helper resolves exactly what the plan fingerprinted."""
-        plan = libops.removal_plan(self.cfg, ["A"], [], [])
+        plan = removal_plan.build(self.cfg, ["A"], [], [])
         jobs = FakeJobs(self.cfg)
-        libops.start_removal(self.cfg, jobs, plan, block=False, reason="", requested_by="t",
+        removal_saga.start_removal(self.cfg, jobs, plan, block=False, reason="", requested_by="t",
                              drop_wants=False, unfollow=False)
 
         _, res = self.lib.run(*jobs.started[0]["argv"][3:])
@@ -109,7 +111,7 @@ class LibraryMutateLockTests(unittest.TestCase):
         for p in (
             mock.patch("huntarr.web.common.jobs", return_value=self.jobs),
             mock.patch("huntarr.beetsops.guard_mutation", return_value=None),
-            mock.patch.object(library_routes, "DockerClient"),
+            mock.patch.object(beet_actions, "DockerClient"),
             mock.patch.object(beets_routes, "DockerClient"),
         ):
             p.start()
@@ -120,21 +122,21 @@ class LibraryMutateLockTests(unittest.TestCase):
 
     def _ctx(self, path: str, body: dict) -> Ctx:
         user = Principal(id=1, username="op", display="op", role="admin")
-        return Ctx(handler=None, cfg=self.cfg, method="POST", path=path, query={}, body=body, user=user)
+        return Ctx(handler=None, cfg=self.cfg, method="POST", path=path, query={}, body=body, user=user, throttle=Throttle(), refusals=RefusalTally())
 
     def _lock(self) -> str | None:
         self.assertEqual(len(self.jobs.started), 1)
         return self.jobs.started[0].get("exclusive")
 
     def test_removal_takes_library_mutate(self) -> None:
-        plan = libops.removal_plan(self.cfg, ["A"], [], [])
-        libops.start_removal(self.cfg, self.jobs, plan, block=False, reason="", requested_by="t",
+        plan = removal_plan.build(self.cfg, ["A"], [], [])
+        removal_saga.start_removal(self.cfg, self.jobs, plan, block=False, reason="", requested_by="t",
                              drop_wants=False, unfollow=False)
         self.assertEqual(self._lock(), LOCK, "DATA-5: removal not serialized with other library writes")
 
     def test_undo_takes_library_mutate(self) -> None:
         self.lib.run("--artist=A", "--apply")
-        libops.start_undo(self.cfg, self.jobs, self.lib.manifest().parent.name, "t")
+        removal_saga.start_undo(self.cfg, self.jobs, self.lib.manifest().parent.name, "t")
         self.assertEqual(self._lock(), LOCK, "DATA-5: undo not serialized with other library writes")
 
     def test_library_beet_action_takes_library_mutate(self) -> None:

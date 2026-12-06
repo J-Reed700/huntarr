@@ -4,8 +4,8 @@ from __future__ import annotations
 import os
 import shlex
 
-from huntarr import beetcmd, beetsops, config as huntarr_config
-from huntarr.dockerctl import DockerClient, DockerError
+from huntarr import beetcmd, beetsops
+from huntarr.dockerctl import DockerClient
 from huntarr.web import common
 from huntarr.web.router import get, post
 from huntarr.web.context import Ctx
@@ -50,7 +50,7 @@ def watcher_restart(ctx: Ctx):
     res = beetsops.restart_watcher(ctx.cfg, d)
     if res.get("ok"):
         with common.state(ctx.cfg) as st:
-            st.log_event("automation", detail="beets watcher bounced via ui")
+            st.events.log_event("automation", detail="beets watcher bounced via ui")
     return ctx.json(200 if res["ok"] else 502, res)
 
 
@@ -237,7 +237,7 @@ def _quick(ctx: Ctx, argv: list[str], timeout: int = 45) -> dict:
     res = d.exec_run(
         ctx.cfg.beets_container,
         beetcmd.beet_argv(ctx.cfg) + argv,
-        user=huntarr_config.beets_exec_user_str(ctx.cfg),
+        user=ctx.cfg.beets_exec_user,
         timeout=timeout,
     )
     out = res["output"]
@@ -270,10 +270,7 @@ def preview(ctx: Ctx):
     }
     if cmd.query == "none":
         return ctx.json(200, out)
-    try:
-        count, sample, rc = beetsops.count_matches(ctx.cfg, _docker(ctx), qtoks, album)
-    except DockerError as exc:
-        return ctx.error(502, str(exc))
+    count, sample, rc = beetsops.count_matches(ctx.cfg, _docker(ctx), qtoks, album)
     out["count"] = count
     out["sample"] = sample
     out["exit_code"] = rc
@@ -299,20 +296,15 @@ def run(ctx: Ctx):
     if cmd is None:
         return ctx.error(400, "unknown command")
     if cmd.cls == "mutate" and apply:
-        err = beetsops.guard_mutation(
+        beetsops.guard_mutation(
             cfg,
             _docker(ctx),
             argv,
             allow_all=ctx.bb("allow_all"),
             confirm_count=ctx.bi("confirm_count", -1),
         )
-        if err is not None:
-            return ctx.json(err[0], err[1])
     if ctx.bb("quick") and cmd.quick:
-        try:
-            res = _quick(ctx, argv)
-        except DockerError as exc:
-            return ctx.error(502, str(exc))
+        res = _quick(ctx, argv)
         return ctx.json(200, {"quick": True, "argv": argv, **res})
     mode = "apply" if apply else ("dry-run" if cmd.cls == "mutate" else "run")
     title = f"beet {shlex.join(argv)}"
@@ -327,7 +319,7 @@ def run(ctx: Ctx):
     )
     if res["ok"] and cmd.cls == "mutate" and apply:
         with common.state(cfg) as st:
-            st.log_event(
+            st.events.log_event(
                 "automation", detail=f"beet {shlex.join(argv)} started via console"
             )
     return ctx.json(200 if res["ok"] else 409, res)

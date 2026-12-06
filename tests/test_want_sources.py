@@ -10,9 +10,11 @@ from pathlib import Path
 from unittest import mock
 
 from huntarr import config, domain, hunting, mb, pipeline, reconcile, spsync
+from huntarr.audit import RefusalTally
 from huntarr.db import reset_schema_cache
 from huntarr.slskd_client import SlskdClient
 from huntarr.state import HuntarrState
+from huntarr.throttle import Throttle
 from huntarr.web import common
 from huntarr.web.context import Ctx
 from huntarr.web.routes import spotify as spotify_routes
@@ -56,8 +58,8 @@ class WantSourcesTest(unittest.TestCase):
 
     def _playlist(self, pid: str, name: str, album_ids: list[str], *, hunt: bool) -> None:
         """A synced Spotify playlist; hunted playlists queue their albums as sync does."""
-        self.st.upsert_playlist(pid, name, len(album_ids))
-        self.st.set_playlist_flag(pid, "hunt", hunt)
+        self.st.spotify.upsert_playlist(pid, name, len(album_ids))
+        self.st.spotify.set_playlist_flag(pid, "hunt", hunt)
         for pos, album_id in enumerate(album_ids):
             tid = f"{pid}:{album_id}"
             self.st._conn.execute(
@@ -75,17 +77,17 @@ class WantSourcesTest(unittest.TestCase):
 
     def _toggle_hunt(self, pid: str, value: bool) -> None:
         body = {"id": pid, "field": "hunt", "value": value}
-        spotify_routes.playlist_toggle(Ctx(mock.Mock(), self.cfg, "POST", "/api/playlist_toggle", {}, body))
+        spotify_routes.playlist_toggle(Ctx(mock.Mock(), self.cfg, "POST", "/api/playlist_toggle", {}, body, throttle=Throttle(), refusals=RefusalTally()))
 
     def _status(self, key: str) -> str:
-        return self.st.want_by_key(key).status
+        return self.st.wants.want_by_key(key).status
 
     def _hunted(self, key: str) -> bool:
         """Whether the hunter would search for the album now, backoff aside."""
-        wid = self.st.want_id_by_key(key)
+        wid = self.st.wants.want_id_by_key(key)
         self.st._conn.execute("UPDATE wants SET next_attempt_ts=0 WHERE id=?", (wid,))
         self.st._conn.commit()
-        return wid in {w.id for w in self.st.eligible_for_hunt(1000)}
+        return wid in {w.id for w in self.st.hunt_queue.eligible_for_hunt(1000)}
 
     def test_album_on_two_hunted_playlists_survives_one_hunt_off(self) -> None:
         """ACQ-3(a): turning hunt off on one playlist must not park an album another hunted
@@ -116,7 +118,7 @@ class WantSourcesTest(unittest.TestCase):
     def test_renamed_playlist_keeps_its_wants(self) -> None:
         """ACQ-3(c): a renamed playlist still controls the wants it created (linked by id)."""
         self._playlist("pl-1", "Old Name", ["alb-r"], hunt=True)
-        self.st.upsert_playlist("pl-1", "New Name", 1)
+        self.st.spotify.upsert_playlist("pl-1", "New Name", 1)
         self._toggle_hunt("pl-1", False)
         self.assertFalse(self._hunted("alb-r"), "ACQ-3(c): rename orphaned the playlist's wants")
         self._toggle_hunt("pl-1", True)
@@ -125,19 +127,19 @@ class WantSourcesTest(unittest.TestCase):
     def test_renamed_playlist_relabels_its_wants(self) -> None:
         """ACQ-3 (R2-3): a want's source label follows its playlist's new name."""
         self._playlist("pl-1", "Old Name", ["alb-r"], hunt=True)
-        self.st.upsert_playlist("pl-1", "New Name", 1)
+        self.st.spotify.upsert_playlist("pl-1", "New Name", 1)
         spsync.ingest_playlist_wants(self.cfg, self.st, "pl-1", "New Name")
-        row = self.st.want_row(self.st.want_id_by_key("alb-r"))
+        row = self.st.want_queries.want_row(self.st.wants.want_id_by_key("alb-r"))
         self.assertEqual(row["source"], "playlist:New Name", "R2-3: the label kept the old playlist name")
 
     def test_a_request_is_hunted_before_a_program_want(self) -> None:
         """ACQ-3 (R2-3): the hunt order ranks a want by its most urgent source: a request
         before a gap-fill queued earlier at the same priority."""
-        self.st.upsert_want("gapfill:beets:1", "G", "G1", 2000, 10, "gapfill")
-        self.st.upsert_want("request:r1", "R", "R1", 2000, 10, "request")
+        self.st.wants.upsert_want("gapfill:beets:1", "G", "G1", 2000, 10, "gapfill", cfg=self.cfg)
+        self.st.wants.upsert_want("request:r1", "R", "R1", 2000, 10, "request", cfg=self.cfg)
         for key in ("gapfill:beets:1", "request:r1"):
-            self.st.set_priority(key, 0)
-        due = [w.spotify_album_id for w in self.st.eligible_for_hunt(1)]
+            self.st.wants.set_priority(key, 0)
+        due = [w.spotify_album_id for w in self.st.hunt_queue.eligible_for_hunt(1)]
         self.assertEqual(due, ["request:r1"], "R2-3: a gap-fill was hunted before a request")
 
     def test_forgotten_playlist_parks_only_its_own_wants(self) -> None:
@@ -146,24 +148,24 @@ class WantSourcesTest(unittest.TestCase):
         self._playlist("pl-b", "Mix", ["alb-2"], hunt=True)
         body = {"id": "pl-a"}
         spotify_routes.playlist_forget(
-            Ctx(mock.Mock(), self.cfg, "POST", "/api/spotify/playlist_forget", {}, body)
+            Ctx(mock.Mock(), self.cfg, "POST", "/api/spotify/playlist_forget", {}, body, throttle=Throttle(), refusals=RefusalTally())
         )
         self.assertFalse(self._hunted("alb-1"))
         self.assertTrue(self._hunted("alb-2"), "ACQ-3: forget parked an album 'pl-b' still wants")
 
     def test_one_album_under_two_keys_is_hunted_once(self) -> None:
         """ACQ-3(b): a saved Spotify album and the same followed-artist release are one want."""
-        self.st.upsert_want("sp_album_2", "Artist Z", "New Record", 2026, 12, "saved_albums")
-        self.st.upsert_want("release:rg:rg-z", "Artist Z", "New Record", 2026, 12, "release:Artist Z")
-        due = [w for w in self.st.eligible_for_hunt(50) if w.album == "New Record"]
+        self.st.wants.upsert_want("sp_album_2", "Artist Z", "New Record", 2026, 12, "saved_albums", cfg=self.cfg)
+        self.st.wants.upsert_want("release:rg:rg-z", "Artist Z", "New Record", 2026, 12, "release:Artist Z", cfg=self.cfg)
+        due = [w for w in self.st.hunt_queue.eligible_for_hunt(50) if w.album == "New Record"]
         self.assertEqual(len(due), 1, f"ACQ-3(b): the same album is due {len(due)} times")
-        self.assertTrue(self.st.has_want("release:rg:rg-z"), "ACQ-3(b): the second key is unknown")
+        self.assertTrue(self.st.wants.has_want("release:rg:rg-z"), "ACQ-3(b): the second key is unknown")
 
     def test_hunt_on_again_keeps_a_user_drop(self) -> None:
         """ACQ-3: hunt ON returns what hunt OFF parked, not an album the user dropped."""
         self._playlist("pl-road", "Road Trip", ["alb-x", "alb-y"], hunt=True)
-        drop = {"id": self.st.want_id_by_key("alb-y")}
-        wants_routes.drop(Ctx(mock.Mock(), self.cfg, "POST", "/api/drop", {}, drop))
+        drop = {"id": self.st.wants.want_id_by_key("alb-y")}
+        wants_routes.drop(Ctx(mock.Mock(), self.cfg, "POST", "/api/drop", {}, drop, throttle=Throttle(), refusals=RefusalTally()))
         self._toggle_hunt("pl-road", False)
         self._toggle_hunt("pl-road", True)
         self.assertTrue(self._hunted("alb-x"))
@@ -173,40 +175,40 @@ class WantSourcesTest(unittest.TestCase):
         """ACQ-3: a want is active while any linked source is, so a parked album comes back
         when an active source (saved albums) asks for it; a dropped one stays dropped."""
         self._playlist("pl-road", "Road Trip", ["alb-x", "alb-y"], hunt=True)
-        drop = {"id": self.st.want_id_by_key("alb-y")}
-        wants_routes.drop(Ctx(mock.Mock(), self.cfg, "POST", "/api/drop", {}, drop))
+        drop = {"id": self.st.wants.want_id_by_key("alb-y")}
+        wants_routes.drop(Ctx(mock.Mock(), self.cfg, "POST", "/api/drop", {}, drop, throttle=Throttle(), refusals=RefusalTally()))
         self._toggle_hunt("pl-road", False)
-        self.st.upsert_want("alb-x", "Artist alb-x", "Album alb-x", 2024, 10, "saved_albums")
-        self.st.upsert_want("alb-y", "Artist alb-y", "Album alb-y", 2024, 10, "saved_albums")
+        self.st.wants.upsert_want("alb-x", "Artist alb-x", "Album alb-x", 2024, 10, "saved_albums", cfg=self.cfg)
+        self.st.wants.upsert_want("alb-y", "Artist alb-y", "Album alb-y", 2024, 10, "saved_albums", cfg=self.cfg)
         self.assertTrue(self._hunted("alb-x"), "ACQ-3: saved album left parked")
         self.assertEqual(self._status("alb-y"), "skipped", "ACQ-3: a new source resurrected a user drop")
 
     def test_same_title_albums_from_different_years_stay_apart(self) -> None:
         """ACQ-3: identity by names must not merge an artist's distinct same-titled albums."""
-        self.assertTrue(self.st.upsert_want("sp-blue", "Weezer", "Weezer", 1994, 10, "saved_albums"))
+        self.assertTrue(self.st.wants.upsert_want("sp-blue", "Weezer", "Weezer", 1994, 10, "saved_albums", cfg=self.cfg))
         self.assertTrue(
-            self.st.upsert_want("sp-green", "Weezer", "Weezer", 2001, 10, "saved_albums"),
+            self.st.wants.upsert_want("sp-green", "Weezer", "Weezer", 2001, 10, "saved_albums", cfg=self.cfg),
             "ACQ-3: the 2001 album was merged into the 1994 one",
         )
         self.assertTrue(
-            self.st.upsert_want("release:rg:rg-white", "Weezer", "Weezer", 2016, 10, "release:Weezer"),
+            self.st.wants.upsert_want("release:rg:rg-white", "Weezer", "Weezer", 2016, 10, "release:Weezer", cfg=self.cfg),
             "ACQ-3: the 2016 release was merged into an older namesake",
         )
 
     def test_removal_finds_a_want_by_its_alias(self) -> None:
         """ACQ-3: library removal parks the want for an album it knows by a second key."""
-        self.st.upsert_want("sp_album_2", "Artist Z", "New Record", 2026, 12, "saved_albums")
-        self.st.upsert_want("release:rg:rg-z", "Artist Z", "New Record", 2026, 12, "release:Artist Z")
+        self.st.wants.upsert_want("sp_album_2", "Artist Z", "New Record", 2026, 12, "saved_albums", cfg=self.cfg)
+        self.st.wants.upsert_want("release:rg:rg-z", "Artist Z", "New Record", 2026, 12, "release:Artist Z", cfg=self.cfg)
         keys = ["release:rg:rg-z"]
-        self.assertEqual(self.st.open_wants_count_for_keys(keys), 1, "ACQ-3: removal plan misses an aliased want")
-        self.assertEqual(len(self.st.wants_for_artists_and_keys([], keys)), 1, "ACQ-3: removal plan misses an aliased want")
-        self.assertEqual(self.st.park_wants([], keys, "parked by removal job 1"), 1, "ACQ-3: removal left an aliased want hunting")
+        self.assertEqual(self.st.want_queries.open_wants_count_for_keys(keys), 1, "ACQ-3: removal plan misses an aliased want")
+        self.assertEqual(len(self.st.want_queries.wants_for_artists_and_keys([], keys)), 1, "ACQ-3: removal plan misses an aliased want")
+        self.assertEqual(self.st.want_status.park_wants([], keys, "parked by removal job 1"), 1, "ACQ-3: removal left an aliased want hunting")
         self.assertEqual(self._status("sp_album_2"), "skipped")
 
     def test_reconcile_matches_a_merged_album_by_release_group(self) -> None:
         """ACQ-3: a want that gained a release-group key is checked against the library by it."""
-        self.st.upsert_want("sp_album_2", "Artist Z", "New Record", 2026, 12, "saved_albums")
-        self.st.upsert_want("release:rg:rg-z", "Artist Z", "New Record", 2026, 12, "release:Artist Z")
+        self.st.wants.upsert_want("sp_album_2", "Artist Z", "New Record", 2026, 12, "saved_albums", cfg=self.cfg)
+        self.st.wants.upsert_want("release:rg:rg-z", "Artist Z", "New Record", 2026, 12, "release:Artist Z", cfg=self.cfg)
         lib = mock.MagicMock()
         lib.lookup_owned.return_value.owned = False
         reconcile.reconcile(self.cfg, self.st, lib, None, now=time.time())
@@ -215,7 +217,7 @@ class WantSourcesTest(unittest.TestCase):
     def _release_fresh_today(self) -> None:
         """Band, followed a month ago, releases "Fresh" today; the artist watch sees it."""
         self.cfg = dataclasses.replace(self.cfg, drop_window_hours=48)
-        self.st.follow_artist("mbid-band", "Band")
+        self.st.artists.follow_artist("mbid-band", "Band")
         self.st._conn.execute("UPDATE artists SET followed_ts=?", (int(time.time()) - 30 * 86400,))
         self.st._conn.commit()
         today = time.strftime("%Y-%m-%d")
@@ -226,19 +228,19 @@ class WantSourcesTest(unittest.TestCase):
 
     def test_fresh_release_of_a_wanted_album_opens_its_drop_window(self) -> None:
         """ACQ-3/ACQ-4: a new release merged into an open want still gets its drop window."""
-        self.st.upsert_want("sp-fresh", "Band", "Fresh", 2026, 10, "saved_albums")
+        self.st.wants.upsert_want("sp-fresh", "Band", "Fresh", 2026, 10, "saved_albums", cfg=self.cfg)
         self._release_fresh_today()
-        w = self.st.want_by_key("release:rg:rg-fresh")
+        w = self.st.wants.want_by_key("release:rg:rg-fresh")
         self.assertEqual(w.spotify_album_id, "sp-fresh")
         self.assertTrue(w.in_drop_window(time.time()), "ACQ-3: merged new release has no drop window")
 
     def test_fresh_release_of_an_exhausted_album_is_hunted(self) -> None:
         """ACQ-3/ACQ-4: a new release merged into an exhausted want is hunted in its window."""
-        self.st.upsert_want("sp-fresh", "Band", "Fresh", 2026, 10, "saved_albums")
+        self.st.wants.upsert_want("sp-fresh", "Band", "Fresh", 2026, 10, "saved_albums", cfg=self.cfg)
         self.st._conn.execute("UPDATE wants SET status='exhausted', search_misses=9")
         self.st._conn.commit()
         self._release_fresh_today()
-        due = [w.spotify_album_id for w in self.st.eligible_for_hunt(50)]
+        due = [w.spotify_album_id for w in self.st.hunt_queue.eligible_for_hunt(50)]
         self.assertIn("sp-fresh", due, "ACQ-3: the fresh release of an exhausted album is not hunted")
 
     def test_blocking_an_artist_holds_its_parked_album(self) -> None:
@@ -246,7 +248,7 @@ class WantSourcesTest(unittest.TestCase):
         hunt is turned back on."""
         self._playlist("pl-road", "Road Trip", ["alb-x"], hunt=True)
         self._toggle_hunt("pl-road", False)
-        blocked = self.st.drop_wants_for_blocked({domain.blocklist_norm("Artist alb-x")})
+        blocked = self.st.want_status.drop_wants_for_blocked({domain.blocklist_norm("Artist alb-x")})
         self.assertEqual(blocked, 1, "ACQ-3: the blocklist passed over a parked album")
         self._toggle_hunt("pl-road", True)
         self.assertEqual(self._status("alb-x"), "skipped", "ACQ-3: hunt ON resurrected a blocked artist")
@@ -256,21 +258,21 @@ class WantSourcesTest(unittest.TestCase):
         again; a failed removal hands it back to its source."""
         self._playlist("pl-road", "Road Trip", ["alb-x", "alb-y"], hunt=True)
         self._toggle_hunt("pl-road", False)
-        self.assertEqual(self.st.park_wants([], ["alb-x"], "parked by removal job 1"), 1,
+        self.assertEqual(self.st.want_status.park_wants([], ["alb-x"], "parked by removal job 1"), 1,
                          "ACQ-3: removal passed over a parked album")
-        self.assertEqual(self.st.park_wants([], ["alb-y"], "parked by removal job 2"), 1)
-        self.assertEqual(self.st.restore_parked("parked by removal job 2"), 1)
+        self.assertEqual(self.st.want_status.park_wants([], ["alb-y"], "parked by removal job 2"), 1)
+        self.assertEqual(self.st.want_status.restore_parked("parked by removal job 2"), 1)
         self._toggle_hunt("pl-road", True)
         self.assertEqual(self._status("alb-x"), "skipped", "ACQ-3: hunt ON resurrected a removed album")
         self.assertTrue(self._hunted("alb-y"), "ACQ-3: a failed removal kept the album from its source")
 
     def test_hunter_grabs_an_album_once_per_pass(self) -> None:
         """ACQ-3(b): two open wants for one album (legacy duplicates) are grabbed once."""
-        self.st.upsert_want("sp_album_2", "U2", "War", 1983, 2, "saved_albums")
+        self.st.wants.upsert_want("sp_album_2", "U2", "War", 1983, 2, "saved_albums", cfg=self.cfg)
         self.st._conn.execute("UPDATE wants SET status='skipped' WHERE spotify_album_id='sp_album_2'")
         self.st._conn.commit()
-        self.st.follow_artist("mbid-u2", "U2")
-        self.st.upsert_want("release:rg:rg-war", "U2", "War", 1983, 2, "release:U2", source_ref="mbid-u2")
+        self.st.artists.follow_artist("mbid-u2", "U2")
+        self.st.wants.upsert_want("release:rg:rg-war", "U2", "War", 1983, 2, "release:U2", source_ref="mbid-u2", cfg=self.cfg)
         self.st._conn.execute("UPDATE wants SET status='wanted' WHERE spotify_album_id='sp_album_2'")
         self.st._conn.commit()
         slskd = mock.MagicMock(spec=SlskdClient)

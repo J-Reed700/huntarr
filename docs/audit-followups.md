@@ -108,49 +108,61 @@ Each of these has its own commit and a test that failed first.
   - The want drawer looks up ownership by the want's stored `ident_rgid`.
   - The smart_merge re-run claim no longer holds on the current re-run path, so nothing changed.
 
+## Done on `fix/config-sweep`
+
+- **Item 9, config access.**
+  - Config fields are read as plain attributes. The 22 `getattr(cfg, …, default)` reads are gone, along with the duplicates behind them (`downloads`' own bundle limits, and the `getattr`-based beets accessors in `config.py`).
+  - MusicBrainz and ListenBrainz lookups take a required `cfg`. `PoliteClient` takes an injected limiter, and `HuntarrConfig.from_env()` is called only in `cli.py` and `scheduler.py`.
+  - Every blocklist function and `upsert_want` takes a required `cfg`. `blocklist._resolve()` decides the path with a single mount check; before, `snapshot()` checked twice, and a mount change between the checks read neither file.
+  - `tests/support/configs.make_cfg(**overrides)` is the one test factory.
+- **Item 13, `auth.py` split.**
+  - The cookie helpers are in `web/cookies.py`, the password primitives and `AuthError` in `passwords.py` (L1), and `Perm` in `web/router.py`.
+  - The audit trail is opened beside `Auth`, not through it.
+  - `_Server` owns the `RefusalTally` and the `Throttle`, and `Ctx` is handed both.
+  - A refusal is counted in memory by `audit.note_refusal`, which opens the store only to write a window that has closed.
+  - A refused `create_user` rolls back, so it holds no write lock.
+
+## Done on `refactor/split-modules`
+
+- **Module splits.** Each large module is now split into one module per responsibility:
+  - `ytmusic.py` → `ytmusic_errors`, `ytmusic_cookies`, `ytdlp`, `ytmusic_account`, `ytmusic_search`, `ytmusic_download`.
+  - `libops.py` → `removal_helper`, `removal_plan`, `removal_runs`, `blocklist_admin`, `removal_saga`.
+  - `libquery_browse.py` → `libquery_albums`, `libquery_artists`, `libquery_tracks`, `libquery_facets`.
+  - `config.py` (951 → 684 lines) → `envparse`, `ui_settings`, `spotify_creds`.
+  - `WantsRepo` → `want_rows`, `wants`, `grabs`, `hunt_queue`, `want_status`, `want_queries`. All six share the state's one connection, and none commits on its own.
+- **Thin routes.** The library, wants and Spotify routes parse the request, call a service and answer. The rules moved to `library_catalogue`, `beet_actions`, `album_requests`, `link_resolver`, `spotify_views`, `hunting`, `seeding`, `spsync` and `playlist_sync`.
+- **One refusal mechanism.** Every service refusal raises `refusal.Refused(kind, message, **detail)`. `web/context.py` maps kind → status in one table, and `answer()` turns a refusal into the response. The per-service exception classes, the `(status, body)` tuples and the per-route status tables are gone.
+- **One way to write an audit row.** `audit.record_row`, reached from a request through `Ctx.record`, writes a row after the `Auth` connection has closed, and only on paths that write. Neither a refused sign-in nor a locked-out UI token opens a store, and `_authorize` counts its refusals after `Auth` exits. `RefusalTally.count` adds a refusal and closes its window under one lock.
+- **Fixes:**
+  - `/api/add` asks the owned check with the track count it was given.
+  - A blocked artist sent with a bad count still gets 409.
+  - `/api/candidates` closes the state before its slskd search.
+  - Every request key comes from `domain.request_key`.
+
+## Done on `fix/leftovers`
+
+- **Item 18, small leftovers.**
+  - A blocked-artist browse download whose post-send `record_peer_grab` meets a busy DB is logged and answered 200, not 503, so a retry doesn't send it again.
+  - `removal_saga`'s two `blocklist.invalidate()` calls are gone. `blocklist_admin.edit` invalidates on every write.
+  - No private name crosses modules. The shared helpers are `domain.backoff_delay`, `domain.is_safe_segment` and `domain.walk_confined`. No `__all__` or re-export lists a private name.
+  - `answer()` maps `SlskdError`, `MBUnavailable`, `YtMusicError` and `DockerError` to their statuses, beside the refusal mapping. A test pins every moved site. Three mappings stay per route, on purpose:
+    - `RequestException`/`ValueError` → `"musicbrainz: …"`: the types aren't MusicBrainz's own.
+    - The two Spotify routes, which disagree on the message.
+    - `PolicyError`, a `ValueError` caught as input validation.
+  - `run_group` killing the group after `communicate()` reaped the child is correct, so it stays. The group outlives the child while any member lives, and that member keeps the PGID reserved. Skipping the signal would leave yt-dlp's ffmpeg running after a Ctrl-C, and a test now pins this.
+
 ## Still open
 
 6. **Linux verification.**
-   - CI runs Linux, but this work was done on macOS. These tests are Linux-only and skipped here, so they need a Linux run:
-     - the reaper race test (`tests/test_pid1_reaper.py`);
-     - the PDEATHSIG thread-count test;
-     - the mountinfo and Btrfs paths.
-   - Build the Docker image (`python:3.12-alpine`). Run it as `PUID`/`PGID` and check the HEALTHCHECK.
-   - Run the full suite inside a Linux container. Confirm the declared-dependencies test passes there (`urllib3>=2.0`).
-
-9. **Config-access sweep.**
-   - There are 24 `getattr(cfg, "<field>", default)` reads of real `HuntarrConfig` fields, for example in `huntarr/libops.py` (`storage_fstype`, `beets_container`). Each default duplicates the dataclass default. Replace them with plain attribute reads.
-   - **D-11:** in `huntarr/mb.py`, `mb_get`, `rg_track_count`, `search` and `artist_release_groups` should take a required `cfg`.
-     - About 12 callers: `pipeline.py`, `web/common.py`, `web/routes/{discover,wants,artists}.py`.
-     - Delete the `cfg or HuntarrConfig.from_env()` fallbacks in `mb.py` (`_user_agent`, `_session`, `_limiter`) and `listenbrainz.py`.
-     - `PoliteClient` gets an injected limiter.
-     - Add a test that production callers pass `cfg`.
-   - **G-12:** in `huntarr/blocklist.py`, every public function takes `cfg: Any = None`. Make `cfg` required, delete `_settings`, and resolve the path once in `snapshot()`. Do the same for `repos/wants.upsert_want`.
-   - Add one `make_cfg(**overrides)` test factory to replace the `SimpleNamespace` fakes.
-
-13. **Finish splitting `auth.py` (A-38).** It is 765 lines and mixes concerns.
-    - Move the cookie helpers (`SESSION_COOKIE`, the legacy cookie name, `parse_cookies`, `session_token`, `session_cookie`, `clear_cookie`) to `huntarr/web/cookies.py` (L5). Make `parse_cookies` private (G6).
-    - Remove the `Auth.audit` pass-through, which `Auth` never uses itself. Build `AuditLog` beside `Auth` at the composition point; there are about 24 call sites.
-    - Make the refusal tally owned state:
-      - Today `audit._refusals` is module-global, and tests clear it through privates.
-      - `_Server` should own it and pass it to `note_refusal` / `record`.
-      - Do the same for `throttle._fails`.
-    - Move the password primitives to `huntarr/passwords.py` (L1): `_scrypt`, `hash_password`, `needs_rehash`, `_rehashed`, `verify_password`, `_dummy_hash`, `check_password_policy`, `_verify_attempt`.
-    - Move `Perm` to `web/router.py`.
-    - Prune exports:
-      - Names with no outside users go private or leave `__all__`: `HASH_CONCURRENCY`, `MIN_PASSWORD`, `SESSION_TTL*`, `check_username`.
-      - Test-only names (`FAIL_DELAY`, `HASH_WAIT_S`) shouldn't be exported for tests.
-    - Update `LAYER_MAP`.
+   - On `fix/config-sweep` (`d180e2c`), a review ran the suite on Linux. The three Linux-only tests passed: the reaper race (`tests/test_pid1_reaper.py`), the PDEATHSIG thread count, and the mountinfo and Btrfs paths. The only failures were the four `tests/test_ytdlp_cookie_jar_isolation.py` tests, because that host lacked the declared `yt-dlp`.
+   - Still to do:
+     - Build the Docker image (`python:3.12-alpine`). Run it as `PUID`/`PGID` and check the HEALTHCHECK.
+     - Run the full suite inside the container, with yt-dlp installed. Confirm the declared-dependencies test passes there (`urllib3>=2.0`).
 
 17. **Lint gate.**
     - Add `[tool.ruff]` to `pyproject.toml` (E, F, W, I, B, SIM, UP, RUF; ignore E501) and fix every finding.
     - Add a CI lint job with ruff pinned.
     - mypy must show nothing new; 65 errors are pre-existing.
-
-18. **Small leftovers found in review.**
-    - libops' `blocklist.invalidate()` calls look redundant: `blocklist_edit` already invalidates, and an undo never touches the blocklist.
-    - A browse download for a blocked artist records `record_peer_grab` after the slskd enqueue. If that write meets a busy DB, the client gets a 503 asking for a retry, and a retry enqueues again. Tracked wants are safe, because their claim is committed before the enqueue.
-    - `proc_registry.run_group` kills the group on an interrupt even when `communicate()` has already reaped the child. The PGID stays reserved while any grandchild lives, so this only matters once the whole group is gone and a new group leader has taken the PID.
 
 ## P3: front end (WP-F round-3 review): done on `fix/ui-bugs`
 
@@ -189,7 +201,11 @@ The UI lives in `huntarr/web/static/`. JS tests live in `tests/js/`.
 - Credit matching misses transliterations and short forms, which would need MusicBrainz ids or aliases. The slskd/Prowlarr path matcher trades precision for recall.
 - The schema upgrade is one-way (the backup is `<db>.pre-want-sources`) and needs SQLite ≥ 3.35.
 
-## Roadmap (larger refactors, not started)
+## Done on `refactor/state-facade`
 
-- `WantsRepo` (`huntarr/repos/wants.py`, 933 lines): split it by concern.
-- Remove the `HuntarrState.__getattr__` facade: callers should use the repos directly.
+- **The `HuntarrState` facade is gone.** Every caller names its store, e.g. `state.wants.upsert_want(...)` or `st.peers.banned_peers()`.
+  - `__getattr__`, `_repos` and `WantsRepo`'s `owner` back-reference are removed.
+  - `events_repo` is now `events`.
+  - The three type errors the facade's `Any` had hidden are fixed.
+
+The roadmap has no items left.

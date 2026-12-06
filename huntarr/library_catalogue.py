@@ -1,0 +1,140 @@
+"""The library catalogue as huntarr shows it: beets reads joined with
+huntarr's own state.
+
+``libquery`` answers from beets alone; this module adds what huntarr knows
+about the same albums and artists — the wants open on an album, whether an
+artist is followed or blocked — and turns the huntarr-side artist filters
+(followed, blocked and their opposites) into the names beets should match.
+
+Layer 2.
+"""
+from __future__ import annotations
+
+from typing import Any
+
+from huntarr import blocklist, domain, libquery
+from huntarr.config import HuntarrConfig
+from huntarr.state import HuntarrState
+
+# Artist filters huntarr answers, not beets.
+_HUNTARR_ARTIST_FLAGS = {"followed", "unfollowed", "blocked", "unblocked"}
+
+
+def _attach_wants(cfg: HuntarrConfig, rows: list[dict]) -> None:
+    keys = []
+    for r in rows:
+        keys += [f"gapfill:beets:{r['id']}", f"upgrade:beets:{r['id']}"]
+        if r.get("rgid"):
+            keys.append(domain.request_key(r["rgid"]))
+    with HuntarrState(cfg.state_db) as st:
+        wm = st.want_queries.wants_status_map(keys)
+    for r in rows:
+        r["wants"] = {
+            k: v
+            for k, v in (
+                ("gapfill", wm.get(f"gapfill:beets:{r['id']}")),
+                ("upgrade", wm.get(f"upgrade:beets:{r['id']}")),
+                ("request", wm.get(domain.request_key(r["rgid"])) if r.get("rgid") else None),
+            )
+            if v
+        }
+
+
+def albums(cfg: HuntarrConfig, **query: Any) -> dict[str, Any]:
+    """A page of albums (``libquery.albums``), each with its open wants."""
+    res = libquery.albums(cfg, **query)
+    _attach_wants(cfg, res["albums"])
+    return res
+
+
+def album(cfg: HuntarrConfig, album_id: int) -> dict[str, Any] | None:
+    """One album (``libquery.album``) with its open wants."""
+    res = libquery.album(cfg, album_id)
+    if res:
+        _attach_wants(cfg, [res])
+    return res
+
+
+def _artist_filters(cfg: HuntarrConfig, filt: str, **filters: Any) -> dict[str, Any]:
+    """Resolve huntarr-side filters (`followed`/`blocked`) using normalized matching
+    so filtered results match the displayed badges."""
+    parts = [f.strip() for f in filt.split(",") if f.strip()]
+    names_in: list[str] | None = None
+    names_not_in: list[str] | None = None
+    if any(f in _HUNTARR_ARTIST_FLAGS for f in parts):
+        with HuntarrState(cfg.state_db) as st:
+            followed_cf = {r["name"].casefold() for r in st.artists.followed_artists()}
+        snap = blocklist.snapshot(cfg)
+        all_names = [
+            a["name"]
+            for a in libquery.artist_names(cfg, cap=50000)["artists"]
+        ]
+        matched_followed = [n for n in all_names if n.casefold() in followed_cf]
+        matched_blocked = [n for n in all_names if domain.blocklist_norm(n) in snap.keys]
+
+        if "followed" in parts:
+            names_in = matched_followed
+        if "blocked" in parts:
+            if names_in is None:
+                names_in = matched_blocked
+            else:
+                bset = set(matched_blocked)
+                names_in = [n for n in names_in if n in bset]
+        excl: list[str] = []
+        if "unfollowed" in parts:
+            excl.extend(matched_followed)
+        if "unblocked" in parts:
+            excl.extend(matched_blocked)
+        names_not_in = excl or None
+        parts = [f for f in parts if f not in _HUNTARR_ARTIST_FLAGS]
+    return {**filters, "filt": ",".join(parts), "names_in": names_in, "names_not_in": names_not_in}
+
+
+def artists(cfg: HuntarrConfig, *, offset: int, limit: int, sort: str, filt: str = "",
+            **filters: Any) -> dict[str, Any]:
+    """A page of artists, each marked followed and blocked or not."""
+    res = libquery.artists(
+        cfg, offset=offset, limit=limit, sort=sort, **_artist_filters(cfg, filt, **filters)
+    )
+    with HuntarrState(cfg.state_db) as st:
+        followed = {r["name"].casefold(): r["mbid"] for r in st.artists.followed_artists()}
+    blocked = blocklist.blocked_set([r["name"] for r in res["artists"]], cfg)
+    for r in res["artists"]:
+        r["followed"] = r["name"].casefold() in followed
+        r["followed_mbid"] = followed.get(r["name"].casefold(), "")
+        r["blocked"] = r["name"] in blocked
+    return res
+
+
+def artist_names(cfg: HuntarrConfig, *, cap: int, filt: str = "", **filters: Any) -> dict[str, Any]:
+    return libquery.artist_names(cfg, cap=cap, **_artist_filters(cfg, filt, **filters))
+
+
+def artist_groups(cfg: HuntarrConfig, *, by: str, limit: int, filt: str = "",
+                  **filters: Any) -> dict[str, Any]:
+    return libquery.artist_groups(cfg, by=by, limit=limit, **_artist_filters(cfg, filt, **filters))
+
+
+def artist(cfg: HuntarrConfig, name: str) -> dict[str, Any] | None:
+    """One artist's albums (``libquery.artist``) with their open wants, the
+    artist's follow, open wants count and whether it is blocked."""
+    res = libquery.artist(cfg, name)
+    if not res:
+        return None
+    _attach_wants(cfg, res["albums"])
+    with HuntarrState(cfg.state_db) as st:
+        f = next(
+            (
+                dict(r)
+                for r in st.artists.followed_artists()
+                if r["name"].casefold() == name.casefold()
+            ),
+            None,
+        )
+        res["open_wants"] = st.want_queries.open_wants_count_for_artists([name])
+    res["followed"] = f
+    res["blocked"] = blocklist.is_blocked(name, cfg)
+    return res
+
+
+__all__ = ["album", "albums", "artist", "artist_groups", "artist_names", "artists"]

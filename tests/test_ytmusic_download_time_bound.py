@@ -1,4 +1,4 @@
-"""No YouTube Music download outlasts ``ytmusic.MAX_DOWNLOAD_SECONDS``, however many
+"""No YouTube Music download outlasts ``ytmusic_download.MAX_DOWNLOAD_SECONDS``, however many
 tracks the album has and however far off the pass deadline is: the reconciler's bound
 on an unsent claim (``reconcile.unsent_claim_seconds``) counts on it (M1, E7)."""
 from __future__ import annotations
@@ -10,12 +10,12 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import ytmusic
+from huntarr import ytdlp, ytmusic_download, ytmusic_errors, ytmusic_search
 from tests.scheduler_harness import make_cfg
 
 
-def _candidate(track_count: int) -> ytmusic.YtAlbumCandidate:
-    return ytmusic.YtAlbumCandidate(
+def _candidate(track_count: int) -> ytmusic_search.YtAlbumCandidate:
+    return ytmusic_search.YtAlbumCandidate(
         browse_id="MPREb_long",
         playlist_id="OLAK5uy_long01",
         title="Box Set",
@@ -45,22 +45,22 @@ class YtMusicDownloadTimeBound(unittest.TestCase):
             return subprocess.CompletedProcess(args, 1, "", "stopped by the test")
 
         with (
-            mock.patch.object(ytmusic, "ytdlp_available", return_value=True),
-            mock.patch.object(ytmusic, "_run_ytdlp", side_effect=run),
-            self.assertRaises(ytmusic.YtMusicError),
+            mock.patch.object(ytdlp, "ytdlp_available", return_value=True),
+            mock.patch.object(ytdlp, "run_ytdlp", side_effect=run),
+            self.assertRaises(ytmusic_errors.YtMusicError),
         ):
-            ytmusic.download_album(self.cfg, _candidate(track_count), deadline=deadline)
+            ytmusic_download.download_album(self.cfg, _candidate(track_count), deadline=deadline)
         self.assertEqual(len(timeouts), 1, timeouts)
         return timeouts[0]
 
     def test_a_100_track_album_is_bounded_by_the_constant(self) -> None:
         for deadline in (None, time.time() + 24 * 3600):
             with self.subTest(deadline=deadline):
-                self.assertLessEqual(self._ytdlp_timeout(100, deadline), ytmusic.MAX_DOWNLOAD_SECONDS)
+                self.assertLessEqual(self._ytdlp_timeout(100, deadline), ytmusic_download.MAX_DOWNLOAD_SECONDS)
 
     def test_the_constant_is_the_one_bound_download_album_applies(self) -> None:
         """Lowering the constant lowers the time limit: no second literal caps it."""
-        with mock.patch.object(ytmusic, "MAX_DOWNLOAD_SECONDS", 300):
+        with mock.patch.object(ytmusic_download, "MAX_DOWNLOAD_SECONDS", 300):
             self.assertLessEqual(self._ytdlp_timeout(100, None), 300)
 
 

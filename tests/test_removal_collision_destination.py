@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from huntarr import libops
+from huntarr import removal_runs
 from tests.library_fixture import BeetsLibrary
 
 
@@ -30,7 +30,7 @@ class CollisionDestinationTests(unittest.TestCase):
     def test_run_records_where_each_file_actually_went(self) -> None:
         """DATA-3: each item's recorded destination holds that item's file."""
         cfg = self.lib.cfg()
-        detail = libops.removal(cfg, self.lib.manifest().parent.name)
+        detail = removal_runs.removal(cfg, self.lib.manifest().parent.name)
         dsts = {e["src"]: e["dst"] for e in detail["items"]}
         self.assertEqual(len(set(dsts.values())), 2, f"DATA-3: two files recorded at one destination: {dsts}")
         for n, src in enumerate(self.paths, 1):

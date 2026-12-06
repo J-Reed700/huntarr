@@ -21,11 +21,13 @@ import sys
 import time
 from datetime import datetime
 
-from huntarr import blocklist, config, domain, pipeline, spotify, storage
-from huntarr.auth import ROLES, Auth, AuthError
+from huntarr import blocklist, domain, pipeline, spotify, spotify_creds, storage
+from huntarr.audit import RefusalTally, record_row
+from huntarr.auth import ROLES, Auth
 from huntarr.config import HuntarrConfig
 from huntarr.http_client import RedactingLogFilter
 from huntarr.library import BeetsLibrary
+from huntarr.refusal import Refused
 from huntarr.state import HuntarrState
 
 log = logging.getLogger("huntarr")
@@ -132,11 +134,11 @@ def cmd_add(cfg: HuntarrConfig, args: argparse.Namespace) -> int:
 
     key = domain.manual_key(args.artist, args.album)
     with HuntarrState(cfg.state_db) as state:
-        is_new = state.upsert_want(
+        is_new = state.wants.upsert_want(
             key, args.artist, args.album, 0, None, "manual", resurrect=True, cfg=cfg
         )
-        state.log_event("request", args.artist, args.album, "added via cli")
-        counts = state.counts()
+        state.events.log_event("request", args.artist, args.album, "added via cli")
+        counts = state.want_queries.counts()
     print(
         f"{'added' if is_new else 'already tracked'}: "
         f"{args.artist} — {args.album}\ncounts: {counts}"
@@ -149,13 +151,13 @@ def cmd_drop(cfg: HuntarrConfig, args: argparse.Namespace) -> int:
         print('usage: huntarr drop "Artist" ["Album"] [--source SRC] (SQL LIKE patterns)')
         return 2
     with HuntarrState(cfg.state_db) as state:
-        dropped = state.drop_wants(
+        dropped = state.want_status.drop_wants(
             args.artist or "%",
             args.album or "%",
             args.source,
             literal=False,
         )
-        counts = state.counts()
+        counts = state.want_queries.counts()
     print(
         f"dropped {dropped} want(s) matching "
         f"{args.artist!r} — {args.album!r} (source {args.source!r})\ncounts: {counts}"
@@ -194,7 +196,7 @@ def cmd_seed_gaps(cfg: HuntarrConfig, args: argparse.Namespace) -> int:
             apply=True,
             rows=rows,
         )
-        counts = state.counts()
+        counts = state.want_queries.counts()
     print(
         f"seeded {new} new gap-fill wants ({len(rows)} qualifying partial albums, "
         f"{missing_total} missing tracks)\ncounts: {counts}"
@@ -223,7 +225,7 @@ def cmd_seed_upgrades(cfg: HuntarrConfig, args: argparse.Namespace) -> int:
             apply=True,
             rows=rows,
         )
-        counts = state.counts()
+        counts = state.want_queries.counts()
     print(f"seeded {new} upgrade wants ({len(rows)} lossy-only albums)\ncounts: {counts}")
     return 0
 
@@ -235,8 +237,8 @@ def cmd_status(cfg: HuntarrConfig, _args: argparse.Namespace) -> int:
             f"{'configured' if cfg.spotify_configured else 'NOT CONFIGURED'}   "
             f"slskd: {'configured' if cfg.slskd_configured else 'NOT CONFIGURED'}"
         )
-        print(f"counts: {state.counts()}")
-        for row in state.recent_open(limit=40):
+        print(f"counts: {state.want_queries.counts()}")
+        for row in state.want_queries.recent_open(limit=40):
             print(
                 f"  [{row['status']:>9}] {row['artist']} — {row['album']}"
                 f"  (src={row['source']}, attempts={row['attempts']}, {row['upd']})"
@@ -277,7 +279,7 @@ def cmd_auth(cfg: HuntarrConfig, _args: argparse.Namespace) -> int:
         print(f"no refresh_token in response: {tok}")
         return 1
 
-    config.save_spotify_grant(cfg.token_file, refresh_token, cfg.spotify_client_id)
+    spotify_creds.save_spotify_grant(cfg.token_file, refresh_token, cfg.spotify_client_id)
     print(f"\nrefresh token saved → {cfg.token_file}")
     print("passes will sync Spotify from here on. Done.")
     return 0
@@ -324,39 +326,41 @@ def cmd_user(cfg: HuntarrConfig, args: argparse.Namespace) -> int:
             if sub == "add":
                 role = args.role or ("admin" if a.setup_required else "viewer")
                 u = a.create_user(name, read_pw(), role, created_by="cli")
-                a.audit.record(None, "cli.user.add", u["username"], f"role={u['role']}", "cli")
+                row = ("cli.user.add", u["username"], f"role={u['role']}")
                 print(f"created {u['username']} ({u['role']})")
-                return 0
-            u = a.user_by_name(name)
-            if not u:
-                print(f"no such user {name!r}", file=sys.stderr)
-                return 1
-            if sub == "passwd":
-                a.set_password(u["id"], read_pw())
-                print(f"password set for {name}; all sessions revoked")
-            elif sub == "role":
-                role = args.role_flag or args.role_pos
-                if role not in ROLES:
-                    print(f"role must be one of {', '.join(ROLES)}", file=sys.stderr)
-                    return 2
-                a.update_user(u["id"], role=role)
-                print(f"{name} is now {role}")
-            elif sub == "enable":
-                a.update_user(u["id"], disabled=False)
-                print(f"{name} enabled")
-            elif sub == "disable":
-                a.update_user(u["id"], disabled=True)
-                print(f"{name} disabled; sessions revoked")
-            elif sub == "delete":
-                a.delete_user(u["id"])
-                print(f"{name} deleted")
-            elif sub == "revoke":
-                n = a.revoke_all(u["id"])
-                print(f"{n} session(s) revoked for {name}")
-            a.audit.record(None, f"cli.user.{sub}", name, "via huntarr CLI", "cli")
-        except AuthError as exc:
+            else:
+                u = a.user_by_name(name)
+                if not u:
+                    print(f"no such user {name!r}", file=sys.stderr)
+                    return 1
+                if sub == "passwd":
+                    a.set_password(u["id"], read_pw())
+                    print(f"password set for {name}; all sessions revoked")
+                elif sub == "role":
+                    role = args.role_flag or args.role_pos
+                    if role not in ROLES:
+                        print(f"role must be one of {', '.join(ROLES)}", file=sys.stderr)
+                        return 2
+                    a.update_user(u["id"], role=role)
+                    print(f"{name} is now {role}")
+                elif sub == "enable":
+                    a.update_user(u["id"], disabled=False)
+                    print(f"{name} enabled")
+                elif sub == "disable":
+                    a.update_user(u["id"], disabled=True)
+                    print(f"{name} disabled; sessions revoked")
+                elif sub == "delete":
+                    a.delete_user(u["id"])
+                    print(f"{name} deleted")
+                elif sub == "revoke":
+                    n = a.revoke_all(u["id"])
+                    print(f"{n} session(s) revoked for {name}")
+                row = (f"cli.user.{sub}", name, "via huntarr CLI")
+        except Refused as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 1
+    # Auth is closed: the row is written on a connection of its own.
+    record_row(cfg.state_db, RefusalTally(), None, *row, "cli")  # the CLI counts no refusals
     return 0
 
 

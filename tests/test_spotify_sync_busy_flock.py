@@ -13,9 +13,11 @@ from pathlib import Path
 from unittest import mock
 
 from huntarr import spsync
+from huntarr.audit import RefusalTally
 from huntarr.config import HuntarrConfig
 from huntarr.lock import hold
 from huntarr.state import HuntarrState
+from huntarr.throttle import Throttle
 from huntarr.web.context import Ctx
 from huntarr.web.routes import spotify as spotify_routes
 
@@ -48,12 +50,12 @@ class SpotifySyncBusyTests(unittest.TestCase):
                 t.join(5)
 
     def _post(self, **body: object) -> tuple[int, dict]:
-        resp = spotify_routes.sync(Ctx(None, self.cfg, "POST", "/api/spotify/sync", {}, {"scope": "all", **body}))
+        resp = spotify_routes.sync(Ctx(None, self.cfg, "POST", "/api/spotify/sync", {}, {"scope": "all", **body}, throttle=Throttle(), refusals=RefusalTally()))
         return resp.code, json.loads(resp.body)
 
     def _stale_running_row(self) -> None:
         with HuntarrState(self.cfg.state_db) as st:
-            st.set_meta(spsync.JOB_META, json.dumps({
+            st.events.set_meta(spsync.JOB_META, json.dumps({
                 "status": "running", "scope": "all", "plan": ["playlists"], "requests": 3,
                 "new_wants": 0, "updated_ts": int(time.time()),
             }))

@@ -14,8 +14,10 @@ from pathlib import Path
 from unittest import mock
 
 from huntarr import config, db, domain, spsync
+from huntarr.audit import RefusalTally
 from huntarr.db import reset_schema_cache
 from huntarr.state import HuntarrState
+from huntarr.throttle import Throttle
 from huntarr.web import common
 from huntarr.web.context import Ctx
 from huntarr.web.routes import artists as artists_routes
@@ -129,21 +131,21 @@ class LegacySourceBackfillTest(unittest.TestCase):
         self._tmp.cleanup()
 
     def _post(self, handler, body: dict, cfg: config.HuntarrConfig | None = None) -> dict:
-        return json.loads(handler(Ctx(mock.Mock(), cfg or self.cfg, "POST", "/", {}, body)).body)
+        return json.loads(handler(Ctx(mock.Mock(), cfg or self.cfg, "POST", "/", {}, body, throttle=Throttle(), refusals=RefusalTally())).body)
 
     def _toggle_hunt(self, pid: str, value: bool) -> None:
         self._post(spotify_routes.playlist_toggle, {"id": pid, "field": "hunt", "value": value})
 
     def _status(self, key: str) -> str:
-        return self.st.want_by_key(key).status
+        return self.st.wants.want_by_key(key).status
 
     def _hunted(self, key: str, st: HuntarrState | None = None) -> bool:
         """Whether the hunter would search for the album now, backoff aside."""
         st = st or self.st
-        wid = st.want_id_by_key(key)
+        wid = st.wants.want_id_by_key(key)
         st._conn.execute("UPDATE wants SET next_attempt_ts=0 WHERE id=?", (wid,))
         st._conn.commit()
-        return wid in {w.id for w in st.eligible_for_hunt(1000)}
+        return wid in {w.id for w in st.hunt_queue.eligible_for_hunt(1000)}
 
     def _open_legacy(self, rows: str, name: str = "other.db") -> HuntarrState:
         """Another DB as the f3384de release left it, holding only ``rows``, upgraded."""
@@ -168,13 +170,12 @@ class LegacySourceBackfillTest(unittest.TestCase):
             name=name,
         )
 
-    @staticmethod
-    def _ask(st: HuntarrState, artist: str, album: str) -> tuple[bool, str]:
+    def _ask(self, st: HuntarrState, artist: str, album: str) -> tuple[bool, str]:
         """Ask for an album by name, as ``huntarr add`` does: whether that queued it (a new
         want, or a dropped one revived), and the title of the want the name reaches."""
         key = domain.manual_key(artist, album)
-        new = st.upsert_want(key, artist, album, 0, None, "manual", resurrect=True)
-        return new, st.want_by_key(key).album
+        new = st.wants.upsert_want(key, artist, album, 0, None, "manual", resurrect=True, cfg=self.cfg)
+        return new, st.wants.want_by_key(key).album
 
     @staticmethod
     def _titled(st: HuntarrState, album: str) -> int:
@@ -227,7 +228,7 @@ class LegacySourceBackfillTest(unittest.TestCase):
         self.assertFalse(self._hunted("gapfill:beets:3"), "R1-E4: a reseed of the paused program hunts")
         self.assertTrue(self._hunted("gapfill:beets:4"), "R1-E4: a library request the old code hunted stopped")
         self.assertTrue(self._hunted("gapfill:beets:5"), "R1-E4: a Retry the old code hunted stopped")
-        resp = automation_routes.automation(Ctx(mock.Mock(), self.cfg, "GET", "/", {}, {}))
+        resp = automation_routes.automation(Ctx(mock.Mock(), self.cfg, "GET", "/", {}, {}, throttle=Throttle(), refusals=RefusalTally()))
         self.assertIs(json.loads(resp.body)["programs"].get("gapfill_paused"), True, "R1-E4: pause not migrated")
         self._post(automation_routes.program, {"program": "gapfill", "action": "resume"})
         self.assertTrue(self._hunted("gapfill:beets:2"), "R1-E4: resume did not hunt the paused want")
@@ -253,8 +254,8 @@ class LegacySourceBackfillTest(unittest.TestCase):
             "INSERT INTO wants (spotify_album_id, artist, album, source, status, created_ts, updated_ts)"
             " VALUES ('upgrade:beets:5', 'U', 'Album U5', 'upgrade', 'skipped', 1, 1);"
         )
-        self.assertEqual(st.want_by_key("upgrade:beets:5").status, "skipped", "R1-E4: a cleared want came back")
-        self.assertFalse(st.program_paused("upgrade"), "R1-E4: a cleared program was taken for paused")
+        self.assertEqual(st.wants.want_by_key("upgrade:beets:5").status, "skipped", "R1-E4: a cleared want came back")
+        self.assertFalse(st.sources.program_paused("upgrade"), "R1-E4: a cleared program was taken for paused")
 
     def test_wanted_albums_no_hunted_playlist_holds_keep_hunting(self) -> None:
         """ACQ-3 (R1-E3): an album the old code hunted though no hunted playlist holds it (a
@@ -262,7 +263,7 @@ class LegacySourceBackfillTest(unittest.TestCase):
         the user's own want, under its label."""
         self.assertTrue(self._hunted("alb-pick"), "R1-E3: a legacy pick from a hunt-off playlist stopped hunting")
         self.assertTrue(self._hunted("alb-lost"), "R1-E3: a legacy want of a forgotten playlist stopped hunting")
-        self.assertEqual(self.st.want_row(self.st.want_id_by_key("alb-pick"))["source"], "playlist:Off")
+        self.assertEqual(self.st.want_queries.want_row(self.st.wants.want_id_by_key("alb-pick"))["source"], "playlist:Off")
 
     def test_park_on_a_renamed_idle_playlist_returns_with_it(self) -> None:
         """ACQ-3 (R2-3): a label naming no current playlist links a parked want to the
@@ -274,10 +275,10 @@ class LegacySourceBackfillTest(unittest.TestCase):
             "INSERT INTO wants (spotify_album_id, artist, album, source, status, note, created_ts, updated_ts)"
             " VALUES ('alb-cold', 'C', 'Album C', 'playlist:Cold Old', 'skipped', '', 1, 1);"
         )
-        self.assertEqual(sum(st.playlist_want_counts().get("pl-cold", {}).values()), 1,
+        self.assertEqual(sum(st.sources.playlist_want_counts().get("pl-cold", {}).values()), 1,
                          "R2-3: the renamed playlist does not hold its parked want")
         self.assertFalse(self._hunted("alb-cold", st))
-        st.set_playlist_flag("pl-cold", "hunt", True)
+        st.spotify.set_playlist_flag("pl-cold", "hunt", True)
         self.assertTrue(self._hunted("alb-cold", st), "R2-3: hunt on for the renamed playlist hunted nothing")
 
     def test_park_beside_a_hunted_namesake_returns_with_its_playlist(self) -> None:
@@ -292,10 +293,10 @@ class LegacySourceBackfillTest(unittest.TestCase):
             "INSERT INTO wants (spotify_album_id, artist, album, source, status, note, created_ts, updated_ts)"
             " VALUES ('alb-mix2', 'M', 'Album M', 'playlist:Mix', 'skipped', '', 1, 1);"
         )
-        self.assertEqual(st.want_by_key("alb-mix2").status, "wanted",
+        self.assertEqual(st.wants.want_by_key("alb-mix2").status, "wanted",
                          "R2-2: a hunt-off park stayed skipped because a namesake hunts")
         self.assertFalse(self._hunted("alb-mix2", st))
-        st.set_playlist_flag("pl-mix-2", "hunt", True)
+        st.spotify.set_playlist_flag("pl-mix-2", "hunt", True)
         self.assertTrue(self._hunted("alb-mix2", st), "R2-2: hunt on for its own playlist hunted nothing")
 
     def test_hunt_off_on_one_of_two_namesake_playlists_reads_the_same_either_way(self) -> None:
@@ -317,9 +318,9 @@ class LegacySourceBackfillTest(unittest.TestCase):
             )
             links = st._conn.execute(
                 "SELECT ref FROM want_sources WHERE want_id = ? AND kind = 'playlist' ORDER BY ref",
-                (st.want_id_by_key("alb-m"),),
+                (st.wants.want_id_by_key("alb-m"),),
             ).fetchall()
-            seen[off] = (st.want_by_key("alb-m").status, [row[0] for row in links])
+            seen[off] = (st.wants.want_by_key("alb-m").status, [row[0] for row in links])
         self.assertEqual(seen["first"], seen["second"], "R4-4: which namesake was made first changed the upgrade")
         self.assertEqual(seen["first"], ("skipped", ["pl-a", "pl-b"]))
 
@@ -336,7 +337,7 @@ class LegacySourceBackfillTest(unittest.TestCase):
             "INSERT INTO events (ts, kind, detail) VALUES"
             " (5, 'automation', 'playlist ''Gone'' forgotten via ui (1 wants parked)');"
         )
-        self.assertEqual(st.want_by_key("alb-fg").status, "wanted", "R2r-2: the forgotten playlist's park stayed skipped")
+        self.assertEqual(st.wants.want_by_key("alb-fg").status, "wanted", "R2r-2: the forgotten playlist's park stayed skipped")
         self.assertTrue(self._hunted("alb-fg", st))
 
     def test_skip_on_a_still_hunted_playlist_stays_skipped(self) -> None:
@@ -349,7 +350,7 @@ class LegacySourceBackfillTest(unittest.TestCase):
             "INSERT INTO wants (spotify_album_id, artist, album, source, status, note, created_ts, updated_ts)"
             " VALUES ('alb-clr', 'C', 'Album C', 'playlist:Road Trip', 'skipped', '', 1, 1);"
         )
-        self.assertEqual(st.want_by_key("alb-clr").status, "skipped", "R2-3: the upgrade revived a cleared want")
+        self.assertEqual(st.wants.want_by_key("alb-clr").status, "skipped", "R2-3: the upgrade revived a cleared want")
         self.assertFalse(self._hunted("alb-clr", st))
 
     def test_a_legacy_single_does_not_stand_in_for_its_album(self) -> None:
@@ -361,10 +362,10 @@ class LegacySourceBackfillTest(unittest.TestCase):
             " ('sp-single', 'Taylor Swift', 'Lover', 2019, 1, 'manual', 'grabbed', 1, 'p1', 'TS/Lover', 1, 1),"
             " ('sp-album', 'Taylor Swift', 'Lover', 2019, 18, 'manual', 'wanted', NULL, NULL, NULL, 1, 1);"
         )
-        self.assertNotEqual(st.want_id_by_key("sp-single"), st.want_id_by_key("sp-album"))
+        self.assertNotEqual(st.wants.want_id_by_key("sp-single"), st.wants.want_id_by_key("sp-album"))
         self.assertTrue(self._hunted("sp-album", st), "R2-1: the legacy single held back its album")
-        st.upsert_want("manual:taylor swift:lover", "Taylor Swift", "Lover", 2019, 18, "manual")
-        self.assertEqual(st.want_id_by_key("manual:taylor swift:lover"), st.want_id_by_key("sp-album"),
+        st.wants.upsert_want("manual:taylor swift:lover", "Taylor Swift", "Lover", 2019, 18, "manual", cfg=self.cfg)
+        self.assertEqual(st.wants.want_id_by_key("manual:taylor swift:lover"), st.wants.want_id_by_key("sp-album"),
                          "R2-1: the album's own listing did not join it")
 
     def test_legacy_wants_asked_for_by_name_are_keyed_by_their_titles(self) -> None:
@@ -386,9 +387,9 @@ class LegacySourceBackfillTest(unittest.TestCase):
             for artist, album, year, new in asks:
                 with self.subTest(order=order, album=album):
                     key = domain.manual_key(artist, album)
-                    self.assertEqual(st.upsert_want(key, artist, album, year, None, "manual", resurrect=True), new,
+                    self.assertEqual(st.wants.upsert_want(key, artist, album, year, None, "manual", resurrect=True, cfg=self.cfg), new,
                                      "R2r-1/R3-1: a legacy key answered for another title, or its own was left behind")
-                    self.assertEqual(st.want_by_key(key).album, album)
+                    self.assertEqual(st.wants.want_by_key(key).album, album)
 
     def test_legacy_titles_sharing_one_new_key_both_survive(self) -> None:
         """ACQ-3 (R3-2, K1, R4-1): "Rock & Roll" and "Rock and Roll" had two keys in the old
@@ -411,7 +412,7 @@ class LegacySourceBackfillTest(unittest.TestCase):
         self.assertEqual(len(set(keys.values())), 2)
         dup = self._titled(st, "Rock & Roll")
         cfg = dataclasses.replace(self.cfg, state_db=self.state_dir / "shared.db")
-        listed = json.loads(wants_routes.wants(Ctx(mock.Mock(), cfg, "GET", "/", {}, {})).body)["wants"]
+        listed = json.loads(wants_routes.wants(Ctx(mock.Mock(), cfg, "GET", "/", {}, {}, throttle=Throttle(), refusals=RefusalTally())).body)["wants"]
         self.assertIn(dup, [w["id"] for w in listed], "R4-1: the duplicate is not listed")
         self.assertEqual(self._post(wants_routes.drop, {"id": dup}, cfg), {"dropped": 1})
         self.assertEqual(self._ask(st, "Band R", "Rock & Roll"), (False, "Rock and Roll"))
@@ -419,10 +420,10 @@ class LegacySourceBackfillTest(unittest.TestCase):
                          "R4-1: the duplicate's old key answered for another title")
         spelled = keys["Rock & Roll"].rsplit(":", 1)[1]  # its key's title part, as typed
         self.assertNotEqual(self._ask(st, "Band R", spelled)[1], "Rock & Roll", "R4-1: a title reached the duplicate")
-        self.assertEqual(st.get_want(dup).status, "skipped", "R4-1: asking by name brought back the dropped duplicate")
+        self.assertEqual(st.wants.get_want(dup).status, "skipped", "R4-1: asking by name brought back the dropped duplicate")
         self.assertEqual(self._post(wants_routes.retry, {"id": dup}, cfg),
                          {"retried": 1, "pass_request": "queued"})
-        self.assertEqual(st.get_want(dup).status, "wanted")
+        self.assertEqual(st.wants.get_want(dup).status, "wanted")
 
     def test_a_title_behind_two_spellings_of_one_edition_is_keyed_by_its_title(self) -> None:
         """ACQ-3 (R4-1): "Dont Stop (Deluxe)" and "Dont Stop Deluxe" share one new key, and
@@ -438,11 +439,11 @@ class LegacySourceBackfillTest(unittest.TestCase):
             with self.subTest(order):
                 st = self._legacy_by_name(f"s5-{order}.db", *made)
                 deluxe = self._titled(st, "Dont Stop (Deluxe)")
-                st.set_status(deluxe, "skipped", "dropped via ui", from_statuses=domain.OPEN_STATUSES)
+                st.want_status.set_status(deluxe, "skipped", "dropped via ui", from_statuses=domain.OPEN_STATUSES)
                 self.assertEqual(self._ask(st, "Band D", "Don't Stop"), (False, "Don't Stop"),
                                  "R4-1: a title stuck behind a duplicate answered for another")
                 self.assertEqual(self._ask(st, "Band D", "Dont Stop Deluxe"), (False, "Dont Stop Deluxe"))
-                self.assertEqual(st.get_want(deluxe).status, "skipped", "R4-1: asking by name brought back a dropped edition")
+                self.assertEqual(st.wants.get_want(deluxe).status, "skipped", "R4-1: asking by name brought back a dropped edition")
 
     def test_a_chain_of_three_titles_is_keyed_by_its_titles(self) -> None:
         """ACQ-3 (R4-1): each of three wants holds, as its old key, the new key of the next;
@@ -484,7 +485,7 @@ class LegacySourceBackfillTest(unittest.TestCase):
                 st = self._legacy_by_name(f"three-{order}.db", *made)
                 first = self._titled(st, made[0][2])
                 for _, artist, album in wants:
-                    self.assertEqual(st.want_id_by_key(domain.manual_key(artist, album)), first,
+                    self.assertEqual(st.wants.want_id_by_key(domain.manual_key(artist, album)), first,
                                      "R4-1: a shared key went to a want other than the first made")
 
     def test_backfill_keeps_explicit_skips(self) -> None:
@@ -498,8 +499,8 @@ class LegacySourceBackfillTest(unittest.TestCase):
         hunted once the playlist is synced and hunted again."""
         self.assertEqual(self._status("alb-gone"), "wanted", "R1-E3: legacy park of a forgotten playlist lost")
         self.assertFalse(self._hunted("alb-gone"), "R1-E3: a forgotten playlist's want is hunted")
-        self.st.upsert_playlist("pl-gone", "Gone", 1)
-        self.st.set_playlist_flag("pl-gone", "hunt", True)
+        self.st.spotify.upsert_playlist("pl-gone", "Gone", 1)
+        self.st.spotify.set_playlist_flag("pl-gone", "hunt", True)
         self.st._conn.execute(
             "INSERT INTO sp_tracks (track_id, title, artist, album, album_id) VALUES ('t9', 'Song', 'F', 'Album F', 'alb-gone')"
         )
@@ -510,7 +511,7 @@ class LegacySourceBackfillTest(unittest.TestCase):
 
     def test_backfill_keeps_a_removal_park(self) -> None:
         """ACQ-3: the backfill leaves a removal job's parked wants for that job to restore."""
-        self.assertEqual(self.st.restore_parked("parked by removal job j1"), 1,
+        self.assertEqual(self.st.want_status.restore_parked("parked by removal job j1"), 1,
                          "ACQ-3: backfill took over a removal job's parked want")
         self.assertEqual(self._status("alb-rm"), "wanted")
 
@@ -532,7 +533,7 @@ class LegacySourceBackfillTest(unittest.TestCase):
     def test_labels_survive_the_backfill(self) -> None:
         """ACQ-3: a want still shows the label of the source that first wanted it."""
         def label(key: str) -> str:
-            return self.st.want_row(self.st.want_id_by_key(key))["source"]
+            return self.st.want_queries.want_row(self.st.wants.want_id_by_key(key))["source"]
 
         self.assertEqual(label("alb-x"), "playlist:Road Trip")
         self.assertEqual(label("release:rg:rg-2"), "drop")

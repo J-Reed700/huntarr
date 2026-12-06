@@ -5,13 +5,19 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from unittest import mock
 
-from huntarr import libops
+from huntarr import (
+    blocklist_admin,
+    removal_helper,
+    removal_plan,
+    removal_runs,
+    removal_saga,
+)
 from huntarr.jobs import Jobs
 from huntarr.state import HuntarrState
 from tests.library_fixture import FakeJobs
+from tests.support.configs import make_cfg
 
 
 def _want(st, key, artist, album, status="wanted"):
@@ -40,12 +46,12 @@ class ParkRestoreTests(unittest.TestCase):
         _want(self.st, "gapfill:beets:7", "Someone", "Album 7")
         _want(self.st, "k4", "Other", "Untouched")
         _want(self.st, "k5", "Other", "Parked by hand", status="skipped")
-        n = self.st.park_wants(["Drake"], ["gapfill:beets:7"], "parked by removal job J")
+        n = self.st.want_status.park_wants(["Drake"], ["gapfill:beets:7"], "parked by removal job J")
         self.assertEqual(n, 2)
         self.assertEqual(tuple(self._status("k1")), ("skipped", "parked by removal job J"))
         self.assertEqual(self._status("k2")["status"], "wanted")
         self.assertEqual(self._status("gapfill:beets:7")["status"], "skipped")
-        restored = self.st.restore_parked("parked by removal job J")
+        restored = self.st.want_status.restore_parked("parked by removal job J")
         self.assertEqual(restored, 2)
         self.assertEqual(tuple(self._status("k1")), ("wanted", ""))
         self.assertEqual(self._status("k5")["status"], "skipped")   # someone else's park survives
@@ -55,17 +61,15 @@ class FinishRemovalTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         d = self.tmp.name
-        self.cfg = SimpleNamespace(state_db=Path(d) / "huntarr.db", quarantine_dir=Path(d) / "q",
-                                   beets_automation_dir=Path(d) / "auto", log_dir=Path(d) / "logs",
-                                   beets_db=Path(d) / "beets.db", docker_sock=f"{d}/no.sock",
-                                   beets_container="beets", beets_exec_user="abc",
-                                   music_root=Path(d) / "merged",
-                                   effective_beets_music_root="/merged",
-                                   effective_beets_quarantine_root="/quarantine")
+        self.cfg = make_cfg(state_dir=Path(d), quarantine_dir=Path(d) / "q",
+                            beets_automation_dir=Path(d) / "auto",
+                            beets_db=Path(d) / "beets.db", docker_sock=f"{d}/no.sock",
+                            beets_exec_user="abc", music_root=Path(d) / "merged",
+                            beets_music_root="/merged", beets_quarantine_root="/quarantine")
         (Path(d) / "q").mkdir()
         self.st = HuntarrState(self.cfg.state_db)
         _want(self.st, "k1", "Drake", "Scorpion")
-        self.st.park_wants(["Drake"], [], "parked by removal job J")
+        self.st.want_status.park_wants(["Drake"], [], "parked by removal job J")
 
     def tearDown(self):
         self.st.close()
@@ -85,11 +89,11 @@ class FinishRemovalTests(unittest.TestCase):
                                                    "label": "Drake", "requested_by": "admin"}}}
 
     def _events(self):
-        return [(r["kind"], r["artist"]) for r in self.st.events(20)]
+        return [(r["kind"], r["artist"]) for r in self.st.events.events(20)]
 
     def test_refusal_compensates(self):
         job = self._job("failed", 3, {"ok": False, "error": "quarantine: unreachable"})
-        libops._finish_removal(FakeJobs(self.cfg), job, job["meta"])
+        removal_saga._finish_removal(FakeJobs(self.cfg), job, job["meta"])
         row = self.st._conn.execute("SELECT status FROM wants WHERE spotify_album_id='k1'").fetchone()
         self.assertEqual(row["status"], "wanted")
         self.assertIn(("removal_failed", "Drake"), self._events())
@@ -98,7 +102,7 @@ class FinishRemovalTests(unittest.TestCase):
     def test_success_confirms(self):
         job = self._job("ok", 0, {"ok": True, "moved": 227, "albums_removed": 31, "run_dir": "/q/x",
                                   "blocked": ["Drake"], "errors": 0})
-        libops._finish_removal(FakeJobs(self.cfg), job, job["meta"])
+        removal_saga._finish_removal(FakeJobs(self.cfg), job, job["meta"])
         row = self.st._conn.execute("SELECT status FROM wants WHERE spotify_album_id='k1'").fetchone()
         self.assertEqual(row["status"], "skipped")
         self.assertIn(("removed", "Drake"), self._events())
@@ -108,18 +112,16 @@ class LibOpsHardeningTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         d = Path(self.tmp.name)
-        self.cfg = SimpleNamespace(
-            state_db=d / "huntarr.db",
+        self.cfg = make_cfg(
+            state_dir=d,
             quarantine_dir=d / "q",
             beets_automation_dir=d / "auto",
-            log_dir=d / "logs",
             beets_db=d / "beets.db",
             docker_sock=str(d / "docker.sock"),
-            beets_container="beets",
             beets_exec_user="abc",
             music_root=d / "merged",
-            effective_beets_music_root="/merged",
-            effective_beets_quarantine_root="/quarantine",
+            beets_music_root="/merged",
+            beets_quarantine_root="/quarantine",
         )
         (d / "q" / "library_prune").mkdir(parents=True)
         (d / "auto" / "lib").mkdir(parents=True)
@@ -135,13 +137,13 @@ class LibOpsHardeningTests(unittest.TestCase):
             con.execute("INSERT INTO items VALUES (?, ?, '-M-', '-M-', ?, 'T', 100.0, 320000, 'FLAC', ?)", (aid, aid, f"Alb {aid}", f"/m/{aid}.flac".encode()))
         con.commit()
         con.close()
-        libops._PREFLIGHT.update(ts=0.0, res=None)
+        removal_helper._PREFLIGHT.update(ts=0.0, res=None)
 
     def tearDown(self):
         self.tmp.cleanup()
 
     def test_removal_plan_keeps_all_album_ids_and_artpath_blob(self):
-        plan = libops.removal_plan(self.cfg, ["-M-"], [], [], sample=10)
+        plan = removal_plan.build(self.cfg, ["-M-"], [], [], sample=10)
         self.assertEqual(len(plan["albums"]), 10)
         self.assertEqual(len(plan["all_album_ids"]), 45)
         self.assertFalse(plan["albums"][0]["has_art"])
@@ -151,10 +153,10 @@ class LibOpsHardeningTests(unittest.TestCase):
         _want(st, "k_m", "-M-", "Qui de nous deux")
         st.close()
 
-        plan = libops.removal_plan(self.cfg, ["-M-"], [], [])
+        plan = removal_plan.build(self.cfg, ["-M-"], [], [])
         jobs = Jobs(self.cfg)
         with mock.patch.object(jobs, "start_beets", return_value={"ok": False, "error": "busy"}) as sb:
-            res = libops.start_removal(self.cfg, jobs, plan, block=False, reason="-test-", requested_by="admin")
+            res = removal_saga.start_removal(self.cfg, jobs, plan, block=False, reason="-test-", requested_by="admin")
         self.assertFalse(res["ok"])
         # Compensated back to wanted!
         st2 = HuntarrState(self.cfg.state_db)
@@ -184,8 +186,8 @@ class LibOpsHardeningTests(unittest.TestCase):
             "albums": [],
             "result": {"moved": 1, "albums_removed": 0, "bytes": 10},
         }))
-        self.assertIsNotNone(libops.removal(self.cfg, "20261122_010203_a1b2_artist"))
-        got = libops._run_for_job(self.cfg, {"id": "job-exact-1", "started_ts": int(time.time())}, {"artists": ["Other"]})
+        self.assertIsNotNone(removal_runs.removal(self.cfg, "20261122_010203_a1b2_artist"))
+        got = removal_saga._run_for_job(self.cfg, {"id": "job-exact-1", "started_ts": int(time.time())}, {"artists": ["Other"]})
         self.assertIsNotNone(got)
         self.assertEqual(got["id"], "20261122_010203_a1b2_artist")
 
@@ -194,7 +196,7 @@ class LibOpsHardeningTests(unittest.TestCase):
         docker = mock.MagicMock()
         docker.available = True
         docker.exec_run.return_value = {"exit_code": 0, "output": json.dumps({"ok": True, "added": ["-M-"], "count": 1})}
-        res = libops.blocklist_edit(self.cfg, docker, add=["-M-"], remove=[])
+        res = blocklist_admin.edit(self.cfg, docker, add=["-M-"], remove=[])
         self.assertTrue(res["ok"])
         cmd = docker.exec_run.call_args.args[1]
         self.assertIn("--", cmd)
@@ -204,22 +206,22 @@ class LibOpsHardeningTests(unittest.TestCase):
         _want(st, "k_tt", "The The", "Soul Mining")
         _want(st, "k_ok", "Other", "Keep")
         st.close()
-        dropped = libops.blocklist_delta_for_wants(self.cfg, ["The The"])
+        dropped = blocklist_admin.park_wants(self.cfg, ["The The"])
         self.assertEqual(dropped, 1)
 
     def test_preflight_never_caches_failures_and_checks_need_bytes(self):
         Path(self.cfg.docker_sock).write_text("")
-        with mock.patch("huntarr.libops.DockerClient") as dc_cls:
+        with mock.patch("huntarr.removal_helper.DockerClient") as dc_cls:
             dc = dc_cls.return_value
             dc.available = True
             dc.exec_run.side_effect = [
                 {"exit_code": 3, "output": 'RESULT {"ok": false, "error": "down"}'},
                 {"exit_code": 0, "output": 'RESULT {"ok": true, "quarantine": {"free_bytes": 500}}'},
             ]
-            r1 = libops.removal_preflight(self.cfg)
+            r1 = removal_helper.preflight(self.cfg)
             self.assertFalse(r1["ok"])
             # Failure wasn't cached, so second call hits docker again
-            r2 = libops.removal_preflight(self.cfg, need_bytes=1000)
+            r2 = removal_helper.preflight(self.cfg, need_bytes=1000)
             self.assertFalse(r2["ok"])
             self.assertIn("free space", r2["error"])
 

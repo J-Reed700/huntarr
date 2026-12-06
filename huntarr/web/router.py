@@ -7,8 +7,19 @@ keeps every route's own permission spec intact.
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import dataclass, field
 
-from huntarr.auth import Perm
+
+@dataclass
+class Perm:
+    role: str = "operator"
+    audit: bool = True
+    fields: tuple[str, ...] = field(default_factory=tuple)
+
+    @property
+    def is_public(self) -> bool:
+        return self.role == "public"
+
 
 _EXACT: dict[str, dict[str, tuple[Callable, Perm]]] = {"GET": {}, "POST": {}}
 _PREFIX: dict[str, list[tuple[str, Callable, Perm]]] = {"GET": [], "POST": []}
@@ -108,6 +119,7 @@ def routes() -> list[tuple[str, str, str]]:
 
 
 __all__ = [
+    "Perm",
     "allowed_methods",
     "get",
     "perm_of",

@@ -10,8 +10,10 @@ from pathlib import Path
 from unittest import mock
 
 from huntarr import config, mb, pipeline, reconcile
+from huntarr.audit import RefusalTally
 from huntarr.db import reset_schema_cache
 from huntarr.state import HuntarrState
+from huntarr.throttle import Throttle
 from huntarr.web import common
 from huntarr.web.context import Ctx
 from huntarr.web.routes import artists as artists_routes
@@ -33,7 +35,7 @@ class UnfollowParksWantsTest(unittest.TestCase):
         spawn = mock.patch.object(common, "request_pass")
         spawn.start()
         self.addCleanup(spawn.stop)
-        self.st.follow_artist("mbid-band", "Band")
+        self.st.artists.follow_artist("mbid-band", "Band")
         self.st._conn.execute(
             "UPDATE artists SET followed_ts=?, last_check_ts=0", (int(time.time()) - 30 * 86400,)
         )
@@ -49,7 +51,7 @@ class UnfollowParksWantsTest(unittest.TestCase):
              mock.patch.object(mb, "rg_track_count", return_value=10):
             stats = pipeline.watch_artists(self.cfg, self.st, None, time.time() + 60)
         self.assertEqual(stats["new_wants"], 3)
-        self.st.upsert_want("release:rg:rg-req", "Band", "Requested", 2026, 10, "request", resurrect=True)
+        self.st.wants.upsert_want("release:rg:rg-req", "Band", "Requested", 2026, 10, "request", resurrect=True, cfg=self.cfg)
 
     def tearDown(self) -> None:
         self.st.close()
@@ -58,17 +60,17 @@ class UnfollowParksWantsTest(unittest.TestCase):
         self._tmp.cleanup()
 
     def _post(self, handler, body: dict) -> None:
-        handler(Ctx(mock.Mock(), self.cfg, "POST", "/", {}, body))
+        handler(Ctx(mock.Mock(), self.cfg, "POST", "/", {}, body, throttle=Throttle(), refusals=RefusalTally()))
 
     def _status(self, rgid: str) -> str:
-        return self.st.want_by_key(f"release:rg:{rgid}").status
+        return self.st.wants.want_by_key(f"release:rg:{rgid}").status
 
     def _hunted(self, rgid: str) -> bool:
         """Whether the hunter would search for the release now, backoff aside."""
-        wid = self.st.want_id_by_key(f"release:rg:{rgid}")
+        wid = self.st.wants.want_id_by_key(f"release:rg:{rgid}")
         self.st._conn.execute("UPDATE wants SET next_attempt_ts=0 WHERE id=?", (wid,))
         self.st._conn.commit()
-        return wid in {w.id for w in self.st.eligible_for_hunt(1000)}
+        return wid in {w.id for w in self.st.hunt_queue.eligible_for_hunt(1000)}
 
     def test_unfollow_parks_release_wants_without_another_source(self) -> None:
         """ACQ-10: unfollow parks the artist's release and drop wants, but not one the user
@@ -87,7 +89,7 @@ class UnfollowParksWantsTest(unittest.TestCase):
 
     def test_follow_again_keeps_a_user_drop(self) -> None:
         """ACQ-10: following again resumes what unfollow parked, not what the user dropped."""
-        self._post(wants_routes.drop, {"id": self.st.want_id_by_key("release:rg:rg-old")})
+        self._post(wants_routes.drop, {"id": self.st.wants.want_id_by_key("release:rg:rg-old")})
         self._post(artists_routes.unfollow, {"id": "mbid-band"})
         self._post(artists_routes.follow, {"id": "mbid-band", "name": "Band"})
         self.assertTrue(self._hunted("rg-drop"))
@@ -97,8 +99,8 @@ class UnfollowParksWantsTest(unittest.TestCase):
         """ACQ-10: a release grabbed when the artist was unfollowed is parked, not re-hunted,
         when that grab fails."""
         cfg = dataclasses.replace(self.cfg, grab_stale_seconds=3600, max_attempts=3)
-        wid = self.st.want_id_by_key("release:rg:rg-old")
-        self.assertTrue(self.st.mark_grabbed(wid, "p1", "Band/Older"))
+        wid = self.st.wants.want_id_by_key("release:rg:rg-old")
+        self.assertTrue(self.st.grabs.mark_grabbed(wid, "p1", "Band/Older"))
         self.st._conn.execute("UPDATE wants SET grabbed_ts=? WHERE id=?", (int(time.time()) - 7200, wid))
         self.st._conn.commit()
         self._post(artists_routes.unfollow, {"id": "mbid-band"})
@@ -111,10 +113,10 @@ class UnfollowParksWantsTest(unittest.TestCase):
         """ACQ-10/DATA-8: undoing a grab that was never sent leaves the want as it was, even
         one the user retried after its artist was unfollowed."""
         self._post(artists_routes.unfollow, {"id": "mbid-band"})
-        wid = self.st.want_id_by_key("release:rg:rg-old")
+        wid = self.st.wants.want_id_by_key("release:rg:rg-old")
         self._post(wants_routes.retry, {"id": wid})
-        self.assertTrue(self.st.claim_grab(wid, "p1", "Band/Older"))
-        self.assertTrue(self.st.release_grab(wid, "p1", "Band/Older"))
+        self.assertTrue(self.st.grabs.claim_grab(wid, "p1", "Band/Older"))
+        self.assertTrue(self.st.grabs.release_grab(wid, "p1", "Band/Older"))
         self.assertTrue(self._hunted("rg-old"), "DATA-8: undoing an unsent grab parked the want")
 
 

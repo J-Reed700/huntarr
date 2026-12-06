@@ -18,9 +18,11 @@ from pathlib import Path
 from unittest import mock
 
 from huntarr import domain, mb, pipeline, playlist_sync
+from huntarr.audit import RefusalTally
 from huntarr.config import HuntarrConfig
 from huntarr.spotify import SpAlbum, SpPlaylist, SpTrack
 from huntarr.state import HuntarrState
+from huntarr.throttle import Throttle
 from huntarr.web.context import Ctx
 from huntarr.web.routes import discover
 
@@ -46,11 +48,11 @@ class CalendarDatePrecisionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             cfg = _cfg(td)
             with HuntarrState(cfg.state_db) as st:
-                st.follow_artist(MBID, "Band")
+                st.artists.follow_artist(MBID, "Band")
                 with mock.patch.object(mb, "artist_release_groups", return_value=rgs), \
                      mock.patch.object(mb, "rg_track_count", return_value=None):
                     pipeline.watch_artists(cfg, st, None, time.time() + 60)
-                stored = {r["rgid"] for r in st.calendar_rows("0000", "9999")}
+                stored = {r["rgid"] for r in st.artists.calendar_rows("0000", "9999")}
         self.assertIn("rg-year", stored, "ACQ-9: a year-only release date dropped out of the calendar")
         self.assertIn("rg-month", stored, "ACQ-9: a year-month release date dropped out of the calendar")
         self.assertNotIn("rg-old", stored)
@@ -69,14 +71,14 @@ class CalendarRouteDatePrecisionTests(unittest.TestCase):
                 ("rg-next", str(year + 1)),
                 ("rg-gone", str(year - 2)),
             ]:
-                st.upsert_calendar(rgid, MBID, "Band", rgid, date, "album")
+                st.artists.upsert_calendar(rgid, MBID, "Band", rgid, date, "album")
         patcher = mock.patch("huntarr.web.common.annotate_owned", lambda *_a, **_k: None)
         patcher.start()
         self.addCleanup(patcher.stop)
 
     def test_calendar_route_lists_year_and_month_precision_releases(self) -> None:
         """D-3: a current-year "YYYY" and current-month "YYYY-MM" release are shown."""
-        body = json.loads(discover.calendar(Ctx(None, self.cfg, "GET", "/api/calendar", {}, {})).body)
+        body = json.loads(discover.calendar(Ctx(None, self.cfg, "GET", "/api/calendar", {}, {}, throttle=Throttle(), refusals=RefusalTally())).body)
         self.assertEqual([r["rgid"] for r in body["upcoming"]], ["rg-next"])
         self.assertCountEqual(
             [r["rgid"] for r in body["recent"]],
@@ -86,7 +88,7 @@ class CalendarRouteDatePrecisionTests(unittest.TestCase):
 
     def test_ics_feed_keeps_releases_whose_period_has_not_ended(self) -> None:
         """D-3: the iCal feed (today onwards) keeps this year's and this month's releases."""
-        body = discover.calendar_ics(Ctx(None, self.cfg, "GET", "/calendar.ics", {}, {})).body.decode()
+        body = discover.calendar_ics(Ctx(None, self.cfg, "GET", "/calendar.ics", {}, {}, throttle=Throttle(), refusals=RefusalTally())).body.decode()
         self.assertEqual(
             sorted(line[4:].split("@")[0] for line in body.split("\r\n") if line.startswith("UID:")),
             ["rg-month", "rg-next", "rg-year"],
@@ -99,8 +101,8 @@ class CalendarRouteDatePrecisionTests(unittest.TestCase):
         unknown unless the date is a full one."""
         next_year = int(time.strftime("%Y")) + 1
         with HuntarrState(self.cfg.state_db) as st:
-            st.upsert_calendar("rg-day", MBID, "Band", "rg-day", f"{next_year}-03-15", "album")
-        body = discover.calendar_ics(Ctx(None, self.cfg, "GET", "/calendar.ics", {}, {})).body.decode()
+            st.artists.upsert_calendar("rg-day", MBID, "Band", "rg-day", f"{next_year}-03-15", "album")
+        body = discover.calendar_ics(Ctx(None, self.cfg, "GET", "/calendar.ics", {}, {}, throttle=Throttle(), refusals=RefusalTally())).body.decode()
         events = {}
         for block in body.split("BEGIN:VEVENT")[1:]:
             fields = dict(line.split(":", 1) for line in block.strip().split("\r\n") if ":" in line)
@@ -149,8 +151,8 @@ class InvalidExcludeRegexTests(unittest.TestCase):
             with HuntarrState(cfg.state_db) as st, \
                  mock.patch("huntarr.playlist_sync.SubsonicClient", return_value=sub), \
                  self.assertLogs("huntarr", "WARNING") as logs:
-                st.upsert_playlist("p1", "Mix", 1)
-                st.set_playlist_flag("p1", "mirror", True)
+                st.spotify.upsert_playlist("p1", "Mix", 1)
+                st.spotify.set_playlist_flag("p1", "mirror", True)
                 try:
                     stats = pipeline.mirror(cfg, spotify, st, True, time.time() + 60)
                 except Exception as exc:  # noqa: BLE001

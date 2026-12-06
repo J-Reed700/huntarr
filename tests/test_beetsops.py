@@ -1,15 +1,17 @@
 from __future__ import annotations
 
+import dataclasses
 import os
 import tempfile
 import threading
 import time
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from unittest import mock
 
 from huntarr import beetsops
+from huntarr.ttl_cache import TTLCache
+from tests.support.configs import make_cfg
 
 
 class BeetsOpsTests(unittest.TestCase):
@@ -24,9 +26,8 @@ class BeetsOpsTests(unittest.TestCase):
         self.merged.mkdir()
         self.quarantine = self.root / "quarantine"
         (self.quarantine / "music" / "2026-11-21" / "unverified").mkdir(parents=True)
-        self.cfg = SimpleNamespace(
+        self.cfg = make_cfg(
             beets_automation_dir=self.auto,
-            beets_container="beets",
             beets_exec_user="abc",
             beets_db=self.root / "beets" / "musiclibrary.db",
             music_root=self.merged,
@@ -34,8 +35,8 @@ class BeetsOpsTests(unittest.TestCase):
             log_dir=self.root / "logs",
             docker_sock=str(self.root / "docker.sock"),
             # beets mounts the library at /merged and the quarantine at /quarantine
-            effective_beets_music_root="/merged",
-            effective_beets_quarantine_root="/quarantine",
+            beets_music_root="/merged",
+            beets_quarantine_root="/quarantine",
         )
         beetsops.cache._d.clear()
 
@@ -78,7 +79,7 @@ class BeetsOpsTests(unittest.TestCase):
         )
 
     def test_cache_single_flight_never_caches_failures_and_source_dirs_key(self) -> None:
-        c = beetsops._Cache()
+        c = TTLCache()
         calls = 0
 
         def fail_once():
@@ -174,11 +175,14 @@ class BeetsOpsTests(unittest.TestCase):
         )
 
     def test_configured_containers_and_python_used_in_ops(self) -> None:
-        self.cfg.beets_python = "/venv/bin/python3"
-        self.cfg.beets_automation_container_dir = "/srv/auto"
-        self.cfg.huntarr_container = "my-huntarr"
-        self.cfg.slskd_container = "my-slskd"
-        self.cfg.navidrome_container = "my-navi"
+        self.cfg = dataclasses.replace(
+            self.cfg,
+            beets_python="/venv/bin/python3",
+            beets_automation_container_dir="/srv/auto",
+            huntarr_container="my-huntarr",
+            slskd_container="my-slskd",
+            navidrome_container="my-navi",
+        )
 
         sources = beetsops.log_sources(self.cfg)
         self.assertEqual(sources["huntarr-container"], ("docker", "my-huntarr"))
@@ -197,7 +201,7 @@ class BeetsOpsTests(unittest.TestCase):
         )
 
     def test_cache_evicts_expired_and_oldest_entries_above_max_keys(self) -> None:
-        c = beetsops._Cache(max_keys=5)
+        c = TTLCache(max_keys=5)
         for i in range(12):
             val = c.get(f"k{i}", 60, lambda i=i: {"ok": True, "i": i})
             self.assertEqual(val["i"], i)
@@ -207,7 +211,7 @@ class BeetsOpsTests(unittest.TestCase):
         self.assertEqual(set(c._d.keys()), {"k7", "k8", "k9", "k10", "k11"})
 
         # Expired entries are evicted first before live entries
-        c2 = beetsops._Cache(max_keys=3)
+        c2 = TTLCache(max_keys=3)
         c2.get("exp1", 0.0, lambda: {"ok": True, "v": 1})
         c2.get("live1", 60.0, lambda: {"ok": True, "v": 2})
         c2.get("live2", 60.0, lambda: {"ok": True, "v": 3})

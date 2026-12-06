@@ -7,9 +7,12 @@ stage completion.
 """
 from __future__ import annotations
 
+import enum
 import json
 import logging
+import threading
 import time
+from dataclasses import dataclass
 
 from huntarr import domain, library, spgql
 from huntarr.config import HuntarrConfig
@@ -146,7 +149,7 @@ class _Ctx:
 
 
 def get_job(state: HuntarrState) -> dict | None:
-    raw = state.get_meta(JOB_META, "")
+    raw = state.events.get_meta(JOB_META, "")
     if not raw:
         return None
     try:
@@ -158,7 +161,7 @@ def get_job(state: HuntarrState) -> dict | None:
 
 def _save(state: HuntarrState, job: dict) -> None:
     job["updated_ts"] = int(time.time())
-    state.set_meta(JOB_META, json.dumps(job))
+    state.events.set_meta(JOB_META, json.dumps(job))
 
 
 def is_sync_busy(cfg: HuntarrConfig) -> bool:
@@ -208,7 +211,7 @@ def ensure_job(
 def needs_sync(state: HuntarrState) -> bool:
     """True when no full sync has ever completed or the last one is stale."""
     try:
-        done_ts = float(state.get_meta(COMPLETED_META, "0"))
+        done_ts = float(state.events.get_meta(COMPLETED_META, "0"))
     except ValueError:
         return True
     return time.time() - done_ts > RESYNC_AFTER_S
@@ -216,7 +219,7 @@ def needs_sync(state: HuntarrState) -> bool:
 
 def cooldown_remaining(state: HuntarrState) -> int:
     try:
-        until = float(state.get_meta(COOLDOWN_META, "0"))
+        until = float(state.events.get_meta(COOLDOWN_META, "0"))
     except ValueError:
         return 0
     return max(0, int(until - time.time()))
@@ -257,7 +260,7 @@ def _stage_playlists(ctx: _Ctx) -> None:
     job, state, cfg = ctx.job, ctx.state, ctx.cfg
     gen = job["gen"]
     exclude = domain.compile_playlist_exclude(cfg.playlist_exclude)
-    known = {r["spotify_id"]: r["track_count"] for r in state.playlists()}
+    known = {r["spotify_id"]: r["track_count"] for r in state.spotify.playlists()}
 
     def _apply(items: list) -> None:
         for item in items:
@@ -269,14 +272,14 @@ def _stage_playlists(ctx: _Ctx) -> None:
             pid, name, owner, count = parsed
             if exclude and exclude.search(name):
                 continue
-            state.upsert_playlist(pid, name, count or known.get(pid, 0))
-            state.sp_mark_playlist(pid, gen, owner)
+            state.spotify.upsert_playlist(pid, name, count or known.get(pid, 0))
+            state.spotify.sp_mark_playlist(pid, gen, owner)
 
     def _done() -> dict:
-        removed = state.sp_sweep_playlists(gen)
+        removed = state.spotify.sp_sweep_playlists(gen)
         return {
             "ts": int(time.time()),
-            "count": state.sp_counts()["playlists"],
+            "count": state.spotify.sp_counts()["playlists"],
             "removed": removed,
         }
 
@@ -307,7 +310,7 @@ def _sync_one_playlist(ctx: _Ctx, playlist_id: str, name: str) -> None:
     total = 0
 
     ctx.check()
-    state.sp_playlist_begin(playlist_id)
+    state.spotify.sp_playlist_begin(playlist_id)
     album_artists: dict[str, str] = {}
     while True:
         ctx.check()
@@ -323,7 +326,7 @@ def _sync_one_playlist(ctx: _Ctx, playlist_id: str, name: str) -> None:
                 aa = t.get("album_artist") or t["artist"]
                 if t.get("album_id"):
                     album_artists.setdefault(t["album_id"], aa)
-                state.sp_upsert_track(
+                state.spotify.sp_upsert_track(
                     track_id=t["track_id"],
                     title=t["title"],
                     artist=t["artist"],
@@ -334,14 +337,14 @@ def _sync_one_playlist(ctx: _Ctx, playlist_id: str, name: str) -> None:
                     duration_s=t["duration_s"],
                     album_total=t.get("album_total", 0),
                 )
-                state.sp_link_track(playlist_id, t["track_id"], pos, gen)
+                state.spotify.sp_link_track(playlist_id, t["track_id"], pos, gen)
                 pos += 1
             offset += len(items)
             done = _page_done(items, offset, total, f"playlist {playlist_id}")
             if done:
-                state.sp_playlist_done(playlist_id, gen, total or pos)
+                state.spotify.sp_playlist_done(playlist_id, gen, total or pos)
                 # An album dropped from the playlist stops being wanted for it.
-                state.unlink_dropped_playlist_albums(playlist_id)
+                state.sources.unlink_dropped_playlist_albums(playlist_id)
                 job["cursor"].pop("pl", None)
             else:
                 job["cursor"]["pl"] = {
@@ -364,19 +367,19 @@ def ingest_playlist_wants(
     """A hunt-enabled playlist's albums join the want queue from local cache."""
     if "playlists" not in cfg.want_sources:
         return 0
-    if not state.playlist_flags().get(playlist_id, (False, True))[0]:
+    if not state.spotify.playlist_flags().get(playlist_id, (False, True))[0]:
         return 0
     # Warm the beets library snapshot BEFORE opening a state.db write transaction.
     library.get_cached_library(cfg)
     added = skipped = 0
     aa_map = album_artists or {}
     with state.transaction():
-        for r in state.sp_playlist_album_rows(playlist_id):
+        for r in state.spotify.sp_playlist_album_rows(playlist_id):
             artist = aa_map.get(r["album_id"]) or r["artist"]
             if _have(cfg, artist, r["album"], r["album_total"] or None):
                 skipped += 1
                 continue
-            added += state.upsert_want(
+            added += state.wants.upsert_want(
                 r["album_id"],
                 artist,
                 r["album"],
@@ -410,7 +413,7 @@ def _ingest_playlist_wants(
 
 def _stage_playlist_tracks(ctx: _Ctx) -> None:
     job, state = ctx.job, ctx.state
-    roster = state.sp_roster_for_sync()
+    roster = state.spotify.sp_roster_for_sync()
     done_ids = set(job["cursor"].get("done_ids") or [])
     for row in roster:
         pid = row["spotify_id"]
@@ -430,7 +433,7 @@ def _stage_playlist_tracks(ctx: _Ctx) -> None:
 def _stage_one_playlist(ctx: _Ctx) -> None:
     job = ctx.job
     pid = job.get("playlist_id") or ""
-    row = ctx.state.playlist_meta(pid)
+    row = ctx.state.spotify.playlist_meta(pid)
     if not row:
         job["detail"] = f"playlist {pid} not in roster — sync playlists first"
         return
@@ -454,19 +457,19 @@ def _stage_saved_albums(ctx: _Ctx) -> None:
             if not parsed:
                 continue
             aid, artist, name, year = parsed
-            state.sp_upsert_saved_album(aid, artist, name, year, 0, gen)
+            state.spotify.sp_upsert_saved_album(aid, artist, name, year, 0, gen)
             if want_saved and name and not _have(cfg, artist, name):
-                job["new_wants"] += state.upsert_want(
+                job["new_wants"] += state.wants.upsert_want(
                     aid, artist, name, year, None, "saved_albums", cfg=cfg
                 )
 
     def _done() -> dict:
-        removed = state.sp_sweep_saved_albums(gen)
+        removed = state.spotify.sp_sweep_saved_albums(gen)
         # An album unsaved on Spotify stops being wanted for it; its files stay.
-        state.unlink_unsaved_albums()
+        state.sources.unlink_unsaved_albums()
         return {
             "ts": int(time.time()),
-            "count": state.sp_counts()["saved_albums"],
+            "count": state.spotify.sp_counts()["saved_albums"],
             "removed": removed,
         }
 
@@ -491,7 +494,7 @@ def _stage_liked(ctx: _Ctx) -> None:
             t = spgql.parse_track(item.get("track"))
             if not t:
                 continue
-            state.sp_upsert_track(
+            state.spotify.sp_upsert_track(
                 track_id=t["track_id"],
                 title=t["title"],
                 artist=t["artist"],
@@ -505,10 +508,10 @@ def _stage_liked(ctx: _Ctx) -> None:
             )
 
     def _done() -> dict:
-        state.sp_sweep_liked(gen)
+        state.spotify.sp_sweep_liked(gen)
         return {
             "ts": int(time.time()),
-            "count": state.sp_counts()["liked"],
+            "count": state.spotify.sp_counts()["liked"],
         }
 
     _run_paged_stage(
@@ -533,13 +536,13 @@ def _stage_artists(ctx: _Ctx) -> None:
             if not parsed:
                 continue
             arid, name = parsed
-            state.sp_upsert_artist(arid, name, "", gen)
+            state.spotify.sp_upsert_artist(arid, name, "", gen)
 
     def _done() -> dict:
-        removed = state.sp_sweep_artists(gen)
+        removed = state.spotify.sp_sweep_artists(gen)
         return {
             "ts": int(time.time()),
-            "count": state.sp_counts()["artists"],
+            "count": state.spotify.sp_counts()["artists"],
             "removed": removed,
         }
 
@@ -610,9 +613,9 @@ def continue_sync(
                 job["cursor"] = {}
                 ctx.save()
             job["status"] = "done"
-            state.set_meta(COOLDOWN_META, "0")
+            state.events.set_meta(COOLDOWN_META, "0")
             if job["scope"] == "all":
-                state.set_meta(COMPLETED_META, str(int(time.time())))
+                state.events.set_meta(COMPLETED_META, str(int(time.time())))
             log.info(
                 "spotify sync done: %d requests, %d new wants, stages %s",
                 job["requests"],
@@ -631,7 +634,7 @@ def continue_sync(
             job["pace"] = gql.pace
             job["status"] = "cooldown"
             delay = exc.retry_after if (exc.retry_after and exc.retry_after > COOLDOWN_SECONDS) else COOLDOWN_SECONDS
-            state.set_meta(COOLDOWN_META, str(time.time() + delay))
+            state.events.set_meta(COOLDOWN_META, str(time.time() + delay))
             log.warning(
                 "spotify sync rate-limited — cooldown so throttle de-escalates "
                 "(cursor saved at %s)",
@@ -722,14 +725,135 @@ def overview(state: HuntarrState, cfg: HuntarrConfig) -> dict:
         # Nobody holds sp_sync.lock: the run was interrupted (e.g. a restart
         # mid-sync). Show it as resumable rather than live.
         job["status"] = "partial"
+    pls = state.spotify.playlists()
     return {
         **cfg.spotify_readiness,
         "busy": busy,
         "cooldown_s": cooldown_remaining(state),
         "stale": needs_sync(state),
-        "counts": state.sp_counts(),
+        "counts": state.spotify.sp_counts(),
         "job": job,
+        "playlists": {
+            "total": len(pls),
+            "hunting": sum(1 for p in pls if p["hunt"]),
+            "mirroring": sum(1 for p in pls if p["mirror"]),
+        },
+        "wants_from_spotify": state.sources.spotify_want_counts(),
     }
+
+
+# --- UI-started sync -----------------------------------------------------------
+
+# sp_sync.lock decides whether a sync is running. _UI_SYNC is held for a UI
+# worker's whole life so a second click cannot start another one before the
+# first has taken sp_sync.lock.
+_UI_SYNC = threading.Lock()
+
+
+class SyncStart(enum.Enum):
+    STARTED = "started"
+    RUNNING = "running"          # a sync is running already
+    COOLDOWN = "cooldown"        # Spotify's cooldown has not run out
+    RESET_REFUSED = "reset_refused"  # a reset asked for while a sync runs
+
+
+def start_ui_sync(
+    cfg: HuntarrConfig,
+    scope: str,
+    playlist_id: str | None,
+    *,
+    ignore_cooldown: bool = False,
+    reset: bool = False,
+) -> tuple[SyncStart, int]:
+    """Start a sync run in a background thread for the UI, unless one is running or
+    the cooldown (its seconds left returned alongside) holds it back. ``reset`` drops
+    the saved job first, so the run starts over; refused while a sync runs."""
+    if not _UI_SYNC.acquire(blocking=False):
+        return (SyncStart.RESET_REFUSED if reset else SyncStart.RUNNING), 0
+    started = False
+    try:
+        busy = is_sync_busy(cfg)
+        if reset and busy:
+            return SyncStart.RESET_REFUSED, 0
+        with HuntarrState(cfg.state_db) as st:
+            cool = cooldown_remaining(st)
+            if reset and get_job(st):
+                st.events.set_meta(JOB_META, "")
+        if cool > 0 and not ignore_cooldown:
+            return SyncStart.COOLDOWN, cool
+        if busy:
+            return SyncStart.RUNNING, 0
+
+        def _work() -> None:
+            try:
+                run_sync_job(
+                    cfg,
+                    scope,
+                    playlist_id,
+                    budget_s=840,
+                    max_requests=80,
+                    ignore_cooldown=ignore_cooldown,
+                )
+            except Exception as exc:                    # noqa: BLE001
+                log.warning("ui-triggered sync run failed: %s", exc)
+            finally:
+                _UI_SYNC.release()
+
+        threading.Thread(target=_work, daemon=True, name="sp-sync").start()
+        started = True
+    finally:
+        if not started:
+            _UI_SYNC.release()
+    return SyncStart.STARTED, 0
+
+
+# --- playlist roster -------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class PlaylistToggle:
+    name: str
+    moved: int   # wants linked to the playlist that the switch queued (or idled)
+    added: int   # albums hunt on then queued: new, or newly linked
+
+
+def toggle_playlist(
+    cfg: HuntarrConfig, state: HuntarrState, playlist_id: str, field: str, value: bool
+) -> PlaylistToggle | None:
+    """Turn a playlist's ``hunt`` or ``mirror`` switch; hunt on queues its albums from
+    the cache. None for an unknown playlist."""
+    with state.transaction():
+        before = state.sources.queued_count("playlist", playlist_id)
+        name = state.spotify.set_playlist_flag(playlist_id, field, value)
+        moved = abs(state.sources.queued_count("playlist", playlist_id) - before)
+    if name is None:
+        return None
+    added = 0
+    if field == "hunt" and value:
+        added = ingest_playlist_wants(cfg, state, playlist_id, name)
+        state.events.log_event(
+            "automation",
+            detail=(
+                f"hunt ON for playlist {name!r}: {added} new want(s),"
+                f" {moved} back in the queue"
+            ),
+        )
+    return PlaylistToggle(name, moved, added)
+
+
+def forget_playlist(state: HuntarrState, playlist_id: str) -> tuple[str, int] | None:
+    """Remove a pasted or foreign playlist from the roster: its name and how many
+    wants it alone hunted went idle, or None for an unknown playlist."""
+    meta = state.spotify.playlist_meta(playlist_id)
+    if not meta:
+        return None
+    name = meta["name"]
+    with state.transaction():
+        before = state.sources.queued_count("playlist", playlist_id)
+        state.spotify.sp_delete_playlist(playlist_id)
+        n = before - state.sources.queued_count("playlist", playlist_id)
+    state.events.log_event("automation", detail=f"playlist {name!r} forgotten via ui ({n} wants idle)")
+    return name, n
 
 
 # --- cache-backed Spotify for the mirror -------------------------------------
@@ -749,7 +873,7 @@ class CachedSpotify:
                 name=r["name"],
                 track_count=r["track_count"],
             )
-            for r in self._state.sp_cached_playlists()
+            for r in self._state.spotify.sp_cached_playlists()
         ]
 
     def playlist_tracks(self, playlist_id: str) -> list[SpTrack]:
@@ -767,5 +891,5 @@ class CachedSpotify:
                     total_tracks=r["album_total"],
                 ),
             )
-            for r in self._state.sp_playlist_track_rows(playlist_id)
+            for r in self._state.spotify.sp_playlist_track_rows(playlist_id)
         ]

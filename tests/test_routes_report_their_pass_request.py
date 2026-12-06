@@ -25,7 +25,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 import huntarr
-from huntarr import config, state
+from huntarr import spotify_creds, state
 from huntarr.web import common
 from huntarr.web.context import Ctx, Response
 from tests.http_harness import LiveServer
@@ -131,7 +131,7 @@ class RoutesReportTheirPassRequest(unittest.TestCase):
         """An album already owned, or a want or artist that does not exist, is
         not requested, so no pass is either."""
         owned = SimpleNamespace(item_count=10, expected=10, album_id=1)
-        with mock.patch("huntarr.web.common.already_have", return_value=owned):
+        with mock.patch("huntarr.album_requests.already_have", return_value=owned):
             for route, body, status in (
                 ("/api/add", {"artist": "Artist", "album": "Owned"}, 200),
                 ("/api/request", {"rgid": "dddddddd-0000-0000-0000-000000000001",
@@ -191,7 +191,7 @@ class RoutesReportTheirPassRequest(unittest.TestCase):
     def test_a_playlist_asks_for_a_pass_only_when_its_hunt_is_turned_on(self) -> None:
         st = state.HuntarrState(self.srv.cfg.state_db)
         try:
-            st.upsert_playlist("pl1", "Mix", 1)
+            st.spotify.upsert_playlist("pl1", "Mix", 1)
         finally:
             st.close()
         for hunt, pass_request in ((False, "not_needed"), (True, "queued")):
@@ -206,7 +206,7 @@ class RoutesReportTheirPassRequest(unittest.TestCase):
     def test_a_spotify_album_queued_as_a_free_text_want_asks_for_a_pass(self) -> None:
         """No MusicBrainz match, and not owned: the album is wanted as free
         text, and a pass looks for it."""
-        config.save_spotify_token(self.srv.cfg, {"sp_dc": "cookie"})
+        spotify_creds.save_spotify_token(self.srv.cfg, {"sp_dc": "cookie"})
         album = SimpleNamespace(artist="Nobody", name="Unmatched", year=2020, total_tracks=10)
         with mock.patch("huntarr.spotify.SpotifyClient", _spotify_client(album=album)), \
              mock.patch("huntarr.mb.search", return_value=[]):

@@ -65,7 +65,7 @@ class TransportStreakTests(unittest.TestCase):
                 cfg = HuntarrConfig.from_env()
             with HuntarrState(cfg.state_db) as st:
                 for i in range(1, wants + 1):
-                    st.upsert_want(f"req:{i}", f"Artist{i}", f"Album{i}", 2000, 3, "request")
+                    st.wants.upsert_want(f"req:{i}", f"Artist{i}", f"Album{i}", 2000, 3, "request", cfg=cfg)
                 stats = hunting.hunt(cfg, st, slskd, None, False, 10, time.time() + 60)
         return stats, slskd.wants_searched
 

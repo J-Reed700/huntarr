@@ -9,7 +9,7 @@ from dataclasses import MISSING, fields
 from pathlib import Path
 from unittest import mock
 
-from huntarr import libops
+from huntarr import removal_helper
 from huntarr.config import HuntarrConfig, clear_config_cache
 
 # Intentional differences, each with the reason it cannot be a static default.
@@ -80,7 +80,7 @@ class SingleSourceDefaultsTests(unittest.TestCase):
             music_root=Path("/data/music"),
             quarantine_dir=Path("/data/quarantine"),
         )
-        argv, _env = libops._removal_exec_spec(moved, ["--preflight"])
+        argv, _env = removal_helper.exec_spec(moved, ["--preflight"])
         self.assertEqual(
             (argv[argv.index("--music-root") + 1], argv[argv.index("--quarantine-root") + 1]),
             ("/data/music", "/data/quarantine"),
@@ -97,7 +97,7 @@ class SingleSourceDefaultsTests(unittest.TestCase):
         with (
             mock.patch.dict(HuntarrConfig.UI_TUNABLE, narrowed),
             mock.patch.dict(os.environ, {"HUNTARR_STATE_DIR": self.tmp.name, **env}, clear=True),
-            mock.patch("huntarr.config.log"),
+            mock.patch("huntarr.envparse.log"),
         ):
             built = HuntarrConfig.from_env()
         for key in int_tunables:

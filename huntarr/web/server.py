@@ -27,7 +27,6 @@ import mimetypes
 import os
 import re
 import socket
-import sqlite3
 import ssl
 import sys
 import threading
@@ -38,13 +37,15 @@ from typing import Any
 from urllib.parse import ParseResult, parse_qs, urlparse
 
 from huntarr import auth as authmod, db, domain, netaddr, throttle
-from huntarr.audit import summarize_body, target_of, write_refusal_tally
-from huntarr.auth import Auth, Perm, Principal
+from huntarr.throttle import Throttle
+from huntarr.audit import RefusalTally, note_refusal, summarize_body, target_of, write_refusal_tally
+from huntarr.auth import Auth, Principal
 from huntarr.config import HuntarrConfig
-from huntarr.web import framing, router
+from huntarr.web import cookies, framing, router
 from huntarr.web.admission import Admission
-from huntarr.web.context import Ctx, Response
+from huntarr.web.context import Ctx, Response, answer
 from huntarr.web.identity import RequestIdentity, peer_is_trusted, same_origin
+from huntarr.web.router import Perm
 
 log = logging.getLogger("huntarr.webui")
 
@@ -221,26 +222,6 @@ class _Handler(BaseHTTPRequestHandler):
             return query.get("token", [""])[0]
         return ""
 
-    def _principal(
-        self,
-        cfg: HuntarrConfig,
-        method: str,
-        path: str,
-        query: dict[str, list[str]],
-        session: str,
-        ip: str,
-        auth: Auth,
-    ) -> tuple[Principal | None, bool]:
-        """Returns ``(principal, token_locked_out)``; *session* is the session
-        cookie's token ("" if none)."""
-        tok = self._token_supplied(method, path, query)
-        if tok:
-            matched, locked = throttle.verify_ui_token(ip, tok, cfg.ui_token)
-            return (authmod.token_principal() if matched else None), locked
-        if session:
-            return auth.principal_for_token(session, ip=ip), False
-        return None, False
-
     def _authorize(
         self,
         cfg: HuntarrConfig,
@@ -253,43 +234,69 @@ class _Handler(BaseHTTPRequestHandler):
         """The caller and, when the request is refused, the refusal: UI-token
         lockout, cross-origin POST, setup or sign-in required, role, or a
         required password change. A refusal is counted, not written as a row:
-        it costs the sender nothing to repeat."""
-        action = f"{method} {path}"
-        session = authmod.session_token(self.headers.get("Cookie", ""))
-        with Auth(cfg.state_db, session_lifetime=cfg.session_lifetime) as auth:
-            user, tok_locked = self._principal(
-                cfg, method, path, query, session, who.client_ip, auth
-            )
-            if tok_locked:
-                auth.audit.note_refusal("ui-token 429")
+        it costs the sender nothing to repeat.
+
+        A locked-out UI token is refused before the state DB is opened, and a
+        refusal is counted only once the Auth connection is closed, as counting
+        may open one of its own to write a closed window."""
+        tok = self._token_supplied(method, path, query)
+        matched = False
+        if tok:
+            matched, locked = self.server.throttle.verify_ui_token(who.client_ip, tok, cfg.ui_token)
+            if locked:
+                self._note_refusal(cfg, "ui-token 429")
                 return None, Ctx.error(429, "too many invalid token attempts")
-            if method == "POST" and (
-                (user is not None and user.via == "cookie") or path in _CSRF_CHECKED_PUBLIC
-            ):
-                allow_absent = user is None and not session and path in _CSRF_CHECKED_PUBLIC
-                if not same_origin(self.headers, who, allow_absent=allow_absent):
-                    if user is None:
-                        auth.audit.note_refusal("cross-origin refused")
-                    else:
-                        auth.audit.note_refusal(f"{action} cross-origin refused", user)
-                    return user, Ctx.error(403, "cross-origin request refused")
-            if perm.is_public:
-                return user, None
-            if auth.setup_required:
-                return user, Ctx.json(401, {"error": "setup required", "setup_required": True})
-            if user is None:
-                return None, Ctx.json(401, {"error": "sign in required", "setup_required": False})
-            if not user.can(perm.role):
-                auth.audit.note_refusal(f"{action} needs {perm.role}", user)
-                return user, Ctx.error(
-                    403,
-                    f"this action needs the {perm.role} role (you are {user.role})",
-                    role=user.role,
-                    needs=perm.role,
-                )
-            if user.must_change_pw and path not in _MUST_CHANGE_ALLOW:
-                return user, Ctx.error(403, "password change required", must_change_pw=True)
-        return user, None
+        session = cookies.session_token(self.headers.get("Cookie", ""))
+        with Auth(cfg.state_db, session_lifetime=cfg.session_lifetime) as auth:
+            if tok:
+                user = authmod.token_principal() if matched else None
+            else:
+                user = auth.principal_for_token(session, ip=who.client_ip) if session else None
+            refusal, tallied = self._refusal(method, path, perm, who, session, user, auth)
+        if tallied:
+            self._note_refusal(cfg, tallied, user)
+        return user, refusal
+
+    def _refusal(
+        self,
+        method: str,
+        path: str,
+        perm: Perm,
+        who: RequestIdentity,
+        session: str,
+        user: Principal | None,
+        auth: Auth,
+    ) -> tuple[Response | None, str]:
+        """The refusal of *user*'s request, if any, and the reason it is counted
+        under ("" when it is not counted). *session* is the session cookie's
+        token ("" if none)."""
+        action = f"{method} {path}"
+        if method == "POST" and (
+            (user is not None and user.via == "cookie") or path in _CSRF_CHECKED_PUBLIC
+        ):
+            allow_absent = user is None and not session and path in _CSRF_CHECKED_PUBLIC
+            if not same_origin(self.headers, who, allow_absent=allow_absent):
+                reason = "cross-origin refused" if user is None else f"{action} cross-origin refused"
+                return Ctx.error(403, "cross-origin request refused"), reason
+        if perm.is_public:
+            return None, ""
+        if auth.setup_required:
+            return Ctx.json(401, {"error": "setup required", "setup_required": True}), ""
+        if user is None:
+            return Ctx.json(401, {"error": "sign in required", "setup_required": False}), ""
+        if not user.can(perm.role):
+            return Ctx.error(
+                403,
+                f"this action needs the {perm.role} role (you are {user.role})",
+                role=user.role,
+                needs=perm.role,
+            ), f"{action} needs {perm.role}"
+        if user.must_change_pw and path not in _MUST_CHANGE_ALLOW:
+            return Ctx.error(403, "password change required", must_change_pw=True), ""
+        return None, ""
+
+    def _note_refusal(self, cfg: HuntarrConfig, reason: str, user: Principal | None = None) -> None:
+        note_refusal(cfg.state_db, self.server.refusals, reason, user)
 
     # ---- plumbing ----------------------------------------------------------
 
@@ -447,7 +454,10 @@ class _Handler(BaseHTTPRequestHandler):
         if refusal is not None:
             return refusal
         body = self._read_body(method)
-        ctx = Ctx(self, cfg, method, path, query, body, user, who.client_ip, is_https=who.https)
+        ctx = Ctx(
+            self, cfg, method, path, query, body, user, who.client_ip, is_https=who.https,
+            throttle=self.server.throttle, refusals=self.server.refusals,
+        )
         return self._run(fn, perm, ctx)
 
     def _run(self, fn: Callable[[Ctx], Response], perm: Perm, ctx: Ctx) -> Response:
@@ -457,7 +467,7 @@ class _Handler(BaseHTTPRequestHandler):
             self.close_connection = True
             return Ctx.error(503, "server overloaded")
         try:
-            resp = fn(ctx)
+            resp = answer(fn, ctx)
             if not isinstance(resp, Response):
                 raise TypeError(f"{fn.__qualname__} returned {type(resp).__name__}, not a Response")
             if perm.audit and 200 <= resp.code < 300 and ctx.user is not None:
@@ -467,20 +477,7 @@ class _Handler(BaseHTTPRequestHandler):
             self.server.inflight.release()
 
     def _audit_success(self, ctx: Ctx) -> None:
-        try:
-            with Auth(ctx.cfg.state_db, session_lifetime=ctx.cfg.session_lifetime) as auth:
-                auth.audit.record(
-                    ctx.user,
-                    f"{ctx.method} {ctx.path}",
-                    target_of(ctx.body),
-                    summarize_body(ctx.body),
-                    ctx.ip,
-                    ok=True,
-                )
-        except (sqlite3.Error, OSError):
-            # AuditLog.record absorbs write failures; this is the store failing to
-            # open. The action already happened: a 500 would invite a retry.
-            log.exception("audit store unavailable for %s %s", ctx.method, ctx.path)
+        ctx.record(ctx.user, f"{ctx.method} {ctx.path}", target_of(ctx.body), summarize_body(ctx.body))
 
     def do_GET(self) -> None:
         self._dispatch("GET")
@@ -570,6 +567,8 @@ class _Server(ThreadingHTTPServer):
     ):
         self.config = config  # every request's configuration, read afresh
         self._state_db = state_db  # for the refusal tally left at shutdown
+        self.refusals = RefusalTally()  # refusals counted, not written a row each
+        self.throttle = Throttle()  # failed sign-ins and UI tokens, per client
         self.connections = Admission(_MAX_CONNECTIONS, _MAX_CONNECTIONS_PER_IP)
         self.requests = Admission(None, _MAX_REQUESTS_PER_CLIENT)
         self.inflight = Admission(_MAX_INFLIGHT, None)
@@ -626,7 +625,7 @@ class _Server(ThreadingHTTPServer):
 
     def server_close(self) -> None:
         super().server_close()
-        write_refusal_tally(self._state_db)
+        write_refusal_tally(self._state_db, self.refusals)
 
     def handle_error(self, request, client_address) -> None:
         """A connection's unhandled error: a peer that reset or vanished

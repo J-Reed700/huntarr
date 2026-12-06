@@ -10,11 +10,11 @@ from __future__ import annotations
 import tempfile
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from unittest import mock
 
 from huntarr import jobs as jobs_mod
 from huntarr.jobs import Jobs
+from tests.support.configs import make_cfg
 
 _EXITED = {"running": False, "exit_code": 0}
 _LIVE = {"running": True}
@@ -26,9 +26,9 @@ class FinishedHoldersDoNotBlock(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         d = Path(tmp.name)
         (d / "docker.sock").write_text("")
-        cfg = SimpleNamespace(
-            state_db=d / "huntarr.db", log_dir=d / "logs", beets_automation_dir=d / "auto",
-            docker_sock=str(d / "docker.sock"), beets_container="beets", beets_exec_user="abc",
+        cfg = make_cfg(
+            state_dir=d, beets_automation_dir=d / "auto",
+            docker_sock=str(d / "docker.sock"), beets_exec_user="abc",
         )
         self.jobs = Jobs(cfg)
         self.jobs.docker = mock.MagicMock(available=True)

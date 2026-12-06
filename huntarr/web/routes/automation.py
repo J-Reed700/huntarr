@@ -6,7 +6,7 @@ import sqlite3
 import threading
 import time
 
-from huntarr import config as config_mod, db, domain
+from huntarr import db, domain, ui_settings
 from huntarr.config import HuntarrConfig
 from huntarr.web import common
 from huntarr.web.router import get, post
@@ -22,11 +22,11 @@ _BACKUP_COOLDOWN_S = 15.0
 def automation(ctx: Ctx):
     cfg = ctx.cfg
     with common.state(cfg) as st:
-        sc = st.source_counts()
-        paused = {kind: st.program_paused(kind) for kind in domain.PROGRAM_KINDS}
-        followed = len(st.followed_artists())
-        pl_hunting = sum(1 for p in st.playlists() if p["hunt"])
-        last_reseed = st.get_meta("last_reseed", "0")
+        sc = st.sources.source_counts()
+        paused = {kind: st.sources.program_paused(kind) for kind in domain.PROGRAM_KINDS}
+        followed = len(st.artists.followed_artists())
+        pl_hunting = sum(1 for p in st.spotify.playlists() if p["hunt"])
+        last_reseed = st.events.get_meta("last_reseed", "0")
     upgrade_candidates = gap_candidates = None
     if "upgrade" not in sc or ctx.q("count") == "1":
         try:
@@ -119,7 +119,7 @@ def automation(ctx: Ctx):
 @post("/api/automation/settings")
 def settings(ctx: Ctx):
     updates = ctx.body if isinstance(ctx.body, dict) else {}
-    applied = config_mod.save_tunables(ctx.cfg, updates)
+    applied = ui_settings.save_tunables(ctx.cfg, updates)
     if not applied:
         return ctx.error(400, "no valid settings in body")
     log.info("automation settings updated via ui: %s", applied)
@@ -141,20 +141,20 @@ def program(ctx: Ctx):
         )
     with common.state(cfg) as st:
         if action == "pause":
-            n = st.pause_program(prog)
-            st.log_event("automation", detail=f"{prog} paused ({n} wants idle)")
+            n = st.sources.pause_program(prog)
+            st.events.log_event("automation", detail=f"{prog} paused ({n} wants idle)")
             return ctx.json(200, {"paused": n})
         if action == "resume":
-            n = st.resume_program(prog)
-            st.log_event("automation", detail=f"{prog} resumed ({n} wants back)")
+            n = st.sources.resume_program(prog)
+            st.events.log_event("automation", detail=f"{prog} resumed ({n} wants back)")
             return ctx.json(200, {"resumed": n})
         if action == "clear":
             # Clearing ends the program: its links go, and so does a pause, so the next
             # seed starts it afresh.
             with st.transaction():
-                n = st.clear_source(prog)
-                st.resume_program(prog)
-            st.log_event(
+                n = st.sources.clear_source(prog)
+                st.sources.resume_program(prog)
+            st.events.log_event(
                 "automation", detail=f"{prog} CLEARED via ui ({n} wants skipped)"
             )
             return ctx.json(200, {"cleared": n})
@@ -166,8 +166,8 @@ def program(ctx: Ctx):
             new = pipeline.seed_gaps(cfg, st, limit=limit, apply=True)
         else:
             new = pipeline.seed_upgrades(cfg, st, limit=limit, apply=True)
-        st.set_meta("last_reseed", str(time.time()))
-        st.log_event("automation", detail=f"{prog} seeded: {new} new wants via ui")
+        st.events.set_meta("last_reseed", str(time.time()))
+        st.events.log_event("automation", detail=f"{prog} seeded: {new} new wants via ui")
     return ctx.json(200, {"seeded": new})
 
 
@@ -176,9 +176,9 @@ def program(ctx: Ctx):
 @get("/api/peers", role="operator")
 def peers(ctx: Ctx):
     with common.state(ctx.cfg) as st:
-        banned = [dict(r) for r in st.banned_peer_rows()]
-        stats = [dict(r) for r in st.peer_stat_rows()]
-        rep = st.peer_reputation()
+        banned = [dict(r) for r in st.peers.banned_peer_rows()]
+        stats = [dict(r) for r in st.peers.peer_stat_rows()]
+        rep = st.peers.peer_reputation()
     bset = {b["username"] for b in banned}
     for s in stats:
         s["reputation"] = round(rep.get(s["username"], 0.0), 3)
@@ -196,14 +196,14 @@ def ban(ctx: Ctx):
     if not username:
         return ctx.error(400, "username required")
     with common.state(ctx.cfg) as st:
-        added = st.ban_peer(username, ctx.b("reason") or "via ui")
+        added = st.peers.ban_peer(username, ctx.b("reason") or "via ui")
     return ctx.json(200, {"banned": added})
 
 
 @post("/api/unban")
 def unban(ctx: Ctx):
     with common.state(ctx.cfg) as st:
-        removed = st.unban_peer(ctx.b("username"))
+        removed = st.peers.unban_peer(ctx.b("username"))
     return ctx.json(200, {"removed": removed})
 
 

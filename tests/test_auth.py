@@ -9,14 +9,11 @@ from pathlib import Path
 from unittest import mock
 
 from huntarr import throttle
-from huntarr.audit import summarize_body
-from huntarr.auth import (
-    Auth,
-    AuthError,
-    clear_cookie,
-    session_cookie,
-)
-from huntarr.db import reset_schema_cache
+from huntarr.audit import AuditLog, RefusalTally, open_audit_log, summarize_body
+from huntarr.auth import Auth
+from huntarr.db import open_huntarr_db, reset_schema_cache
+from huntarr.refusal import Refusal, Refused
+from huntarr.web.cookies import clear_cookie, session_cookie
 
 
 class AuthTests(unittest.TestCase):
@@ -24,13 +21,10 @@ class AuthTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.db_path = Path(self.tmp.name) / "huntarr.db"
         reset_schema_cache()
-        with throttle._fails_lock:
-            throttle._fails.clear()
+        self.throttle = throttle.Throttle()
 
     def tearDown(self):
         reset_schema_cache()
-        with throttle._fails_lock:
-            throttle._fails.clear()
         self.tmp.cleanup()
 
     def test_create_first_admin_is_atomic_under_concurrency(self):
@@ -45,8 +39,8 @@ class AuthTests(unittest.TestCase):
                 try:
                     a.create_first_admin(f"admin{idx}", "supersecret99")
                     res = "ok"
-                except AuthError as exc:
-                    res = f"err:{exc.code}"
+                except Refused as exc:
+                    res = f"err:{exc.kind.value}"
             with lock:
                 outcomes.append(res)
 
@@ -57,9 +51,23 @@ class AuthTests(unittest.TestCase):
             t.join()
 
         self.assertEqual(outcomes.count("ok"), 1)
-        self.assertEqual(outcomes.count("err:409"), 3)
+        self.assertEqual(outcomes.count("err:conflict"), 3)
         with Auth(self.db_path) as a:
             self.assertEqual(a.user_count(), 1)
+
+    def test_a_refused_duplicate_user_holds_no_write_lock(self):
+        """A refused create_user rolls back, so the request's audit row, on a
+        connection of its own, is written at once, not after the lock times out."""
+        with Auth(self.db_path) as a:
+            a.create_first_admin("alice", "correct-horse-99")
+            with self.assertRaises(Refused):
+                a.create_user("alice", "correct-horse-99", role="viewer")
+            with open_audit_log(self.db_path, RefusalTally(), timeout=0.2) as trail:
+                trail.record(None, "user.create", "alice", ok=False)
+                self.assertEqual(
+                    trail.rows(action="user.create")["total"], 1,
+                    "the refused create left a write lock that cost the audit row",
+                )
 
     def test_authenticate_uniform_error_for_missing_wrong_pw_and_disabled(self):
         with Auth(self.db_path) as a:
@@ -68,49 +76,50 @@ class AuthTests(unittest.TestCase):
             a.update_user(u["id"] + 1, disabled=True)
 
             with mock.patch("huntarr.auth.time.sleep"):
-                with self.assertRaises(AuthError) as e_missing:
-                    a.authenticate("nobody", "pw")
-                with self.assertRaises(AuthError) as e_badpw:
-                    a.authenticate("alice", "wrongpw")
-                with self.assertRaises(AuthError) as e_disabled:
-                    a.authenticate("bob", "correct-horse-99")
+                with self.assertRaises(Refused) as e_missing:
+                    a.authenticate("nobody", "pw", throttle=self.throttle)
+                with self.assertRaises(Refused) as e_badpw:
+                    a.authenticate("alice", "wrongpw", throttle=self.throttle)
+                with self.assertRaises(Refused) as e_disabled:
+                    a.authenticate("bob", "correct-horse-99", throttle=self.throttle)
 
             self.assertEqual(str(e_missing.exception), "invalid credentials")
             self.assertEqual(str(e_badpw.exception), "invalid credentials")
             self.assertEqual(str(e_disabled.exception), "invalid credentials")
             self.assertEqual(
-                (e_missing.exception.code, e_badpw.exception.code, e_disabled.exception.code),
-                (401, 401, 401),
+                (e_missing.exception.kind, e_badpw.exception.kind, e_disabled.exception.kind),
+                (Refusal.UNAUTHENTICATED,) * 3,
             )
 
     def test_bounded_lockout_eviction_and_token_throttle(self):
         # Fill above capacity: must evict oldest entries without wiping recent lockouts
-        # (A-09: UI tokens are checked by throttle.verify_ui_token, lock and compare in one step)
+        # (A-09: UI tokens are checked by Throttle.verify_ui_token, lock and compare in one step)
         token = "t" * 20  # short: its failures also charge the all-clients bucket
         with mock.patch.object(throttle, "_MAX_THROTTLE_ENTRIES", 5):
             for i in range(6):
-                self.assertEqual(throttle.verify_ui_token(f"10.0.0.{i}", "wrong", token), (False, False))
+                self.assertEqual(self.throttle.verify_ui_token(f"10.0.0.{i}", "wrong", token), (False, False))
             for _ in range(throttle.LOCKOUT_AFTER):
-                self.assertEqual(throttle.verify_ui_token("10.0.0.99", "wrong", token), (False, False))
-            self.assertEqual(throttle.verify_ui_token("10.0.0.99", token, token), (False, True))
-            self.assertEqual(len(throttle._fails), 5)
-            self.assertIn(throttle._TOKEN_ALL_CLIENTS, throttle._fails, "the global bucket is pinned")
-            self.assertEqual(throttle.verify_ui_token("10.0.0.7", token, token), (True, False))
+                self.assertEqual(self.throttle.verify_ui_token("10.0.0.99", "wrong", token), (False, False))
+            self.assertEqual(self.throttle.verify_ui_token("10.0.0.99", token, token), (False, True))
+            self.assertEqual(len(self.throttle._fails), 5)
+            self.assertIn(throttle._TOKEN_ALL_CLIENTS, self.throttle._fails, "the global bucket is pinned")
+            self.assertEqual(self.throttle.verify_ui_token("10.0.0.7", token, token), (True, False))
 
     def test_audit_is_best_effort(self):
         """SEC-9: a failing audit insert is logged and leaves no open transaction."""
-        with Auth(self.db_path) as a:
-            a._conn.execute(
-                "CREATE TRIGGER audit_broken BEFORE INSERT ON audit"
-                " BEGIN SELECT RAISE(ABORT, 'audit broken'); END"
-            )
-            a._conn.commit()
-            with self.assertLogs("huntarr.audit", level="ERROR"):
-                try:
-                    a.audit.record(None, "auth.login", "alice", "", "127.0.0.1")
-                except sqlite3.Error as exc:
-                    self.fail(f"SEC-9: audit write failure raised to the caller: {exc!r}")
-            self.assertFalse(a._conn.in_transaction)
+        conn = open_huntarr_db(self.db_path)
+        self.addCleanup(conn.close)
+        conn.execute(
+            "CREATE TRIGGER audit_broken BEFORE INSERT ON audit"
+            " BEGIN SELECT RAISE(ABORT, 'audit broken'); END"
+        )
+        conn.commit()
+        with self.assertLogs("huntarr.audit", level="ERROR"):
+            try:
+                AuditLog(conn, RefusalTally()).record(None, "auth.login", "alice", "", "127.0.0.1")
+            except sqlite3.Error as exc:
+                self.fail(f"SEC-9: audit write failure raised to the caller: {exc!r}")
+        self.assertFalse(conn.in_transaction)
 
     def test_cookies_secure_flag_session_escape_and_audit_redact(self):
         self.assertIn("; Secure", session_cookie("tok", 60, secure=True))
@@ -129,7 +138,7 @@ class AuthTests(unittest.TestCase):
 
         with Auth(self.db_path) as a:
             a.create_first_admin("alice", "correct-horse-99")
-            p, _tok, _ = a.authenticate("alice", "correct-horse-99")
+            p, _tok, _ = a.authenticate("alice", "correct-horse-99", throttle=self.throttle)
             # Underscore/percent wildcard in prefix must not match unrelated sessions
             self.assertEqual(a.revoke_session("________", user_id=p.id), 0)
             self.assertEqual(a.revoke_session(p.session_id[:12], user_id=p.id), 1)

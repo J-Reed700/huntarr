@@ -11,9 +11,11 @@ from pathlib import Path
 from unittest import mock
 
 from huntarr import config
+from huntarr.audit import RefusalTally
 from huntarr.db import reset_schema_cache
 from huntarr.library import OwnedResult
 from huntarr.state import HuntarrState
+from huntarr.throttle import Throttle
 from huntarr.web import common
 from huntarr.web.context import Ctx
 from huntarr.web.routes import wants as wants_routes
@@ -33,16 +35,16 @@ class WantDrawerOwnedByRgidTests(unittest.TestCase):
 
     def test_a_want_keyed_by_spotify_is_looked_up_by_its_release_group(self) -> None:
         with HuntarrState(self.cfg.state_db) as st:
-            st.upsert_want("sp-record", "Band", "Record", 2000, 10, "saved_albums")
+            st.wants.upsert_want("sp-record", "Band", "Record", 2000, 10, "saved_albums", cfg=self.cfg)
             # The same album asked for by release group joins it as an alias.
-            st.upsert_want(f"request:rg:{RGID}", "Band", "Record", 2000, 10, "request")
-            want = st.want_by_key("sp-record")
+            st.wants.upsert_want(f"request:rg:{RGID}", "Band", "Record", 2000, 10, "request", cfg=self.cfg)
+            want = st.wants.want_by_key("sp-record")
         self.assertEqual((want.spotify_album_id, want.rgid), ("sp-record", RGID))
 
         lib = mock.Mock()
         lib.lookup_owned.return_value = OwnedResult(owned=True, album_id=7, item_count=10, coverage=1.0, expected=10)
         with mock.patch.object(common, "library", return_value=lib):
-            resp = wants_routes.want(Ctx(mock.Mock(), self.cfg, "GET", "/api/want", {"id": [str(want.id)]}, {}))
+            resp = wants_routes.want(Ctx(mock.Mock(), self.cfg, "GET", "/api/want", {"id": [str(want.id)]}, {}, throttle=Throttle(), refusals=RefusalTally()))
         self.assertEqual(resp.code, 200, resp.body)
         self.assertEqual(lib.lookup_owned.call_args.kwargs["rgid"], RGID)
         self.assertTrue(json.loads(resp.body)["owned"]["owned"])

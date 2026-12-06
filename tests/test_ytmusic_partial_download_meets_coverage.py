@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import ytmusic
+from huntarr import ytmusic_download, ytmusic_errors, ytmusic_search
 from huntarr.config import HuntarrConfig
 from tests.fake_ytdlp import install_fake_ytdlp
 
@@ -30,8 +30,8 @@ raise SystemExit({exit_code})
 """
 
 
-def _candidate(track_count: int) -> ytmusic.YtAlbumCandidate:
-    return ytmusic.YtAlbumCandidate(
+def _candidate(track_count: int) -> ytmusic_search.YtAlbumCandidate:
+    return ytmusic_search.YtAlbumCandidate(
         browse_id="MPREb_x",
         playlist_id="OLAK5uy_x",
         title="Album",
@@ -65,15 +65,15 @@ class PartialDownloadTest(unittest.TestCase):
 
     def _download(self, tracks: int, exit_code: int, track_count: int):
         with mock.patch.dict(os.environ, install_fake_ytdlp(self.bin, _writes(tracks, exit_code))):
-            return ytmusic.download_album(self.cfg, _candidate(track_count))
+            return ytmusic_download.download_album(self.cfg, _candidate(track_count))
 
     def test_below_owned_coverage_is_refused(self) -> None:
-        with self.assertRaises(ytmusic.YtMusicError):
+        with self.assertRaises(ytmusic_errors.YtMusicError):
             self._download(7, 1, 10)
         self.assertEqual([p for p in self.drop.iterdir() if not p.name.startswith(".")], [])
 
     def test_failed_short_release_with_a_missing_track_is_refused(self) -> None:
-        with self.assertRaises(ytmusic.YtMusicError):
+        with self.assertRaises(ytmusic_errors.YtMusicError):
             self._download(1, 1, 2)
 
     def test_enough_tracks_despite_an_unavailable_one_is_kept(self) -> None:

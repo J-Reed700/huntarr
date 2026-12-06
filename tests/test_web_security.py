@@ -14,9 +14,11 @@ from unittest import mock
 
 from huntarr import audit, throttle
 from huntarr import auth as authmod
+from huntarr.audit import RefusalTally
 from huntarr.auth import Auth
 from huntarr.config import HuntarrConfig, clear_config_cache
 from huntarr.db import reset_schema_cache
+from huntarr.throttle import Throttle
 from huntarr.web import common, router
 from huntarr.web.identity import RequestIdentity
 from huntarr.web.server import STATIC_DIR, Ctx, start_ui
@@ -50,8 +52,6 @@ class WebSecurityTests(unittest.TestCase):
         self.state_dir = Path(self.tmp.name)
         reset_schema_cache()
         clear_config_cache()
-        with throttle._fails_lock:
-            throttle._fails.clear()
 
         self.env_patch = mock.patch.dict(
             os.environ,
@@ -75,8 +75,6 @@ class WebSecurityTests(unittest.TestCase):
         self.env_patch.stop()
         clear_config_cache()
         reset_schema_cache()
-        with throttle._fails_lock:
-            throttle._fails.clear()
         self.tmp.cleanup()
 
     def _setup_token(self) -> str:
@@ -139,8 +137,8 @@ class WebSecurityTests(unittest.TestCase):
             },
         )
         self.assertEqual(status, 401)
-        with Auth(self.cfg.state_db) as a:
-            row = a.audit.rows(action="auth.login", limit=1)["rows"][0]
+        with audit.open_audit_log(self.cfg.state_db, audit.RefusalTally()) as trail:
+            row = trail.rows(action="auth.login", limit=1)["rows"][0]
             self.assertEqual(row["ip"], "203.0.113.55")
 
         # Untrusted peer: clear trusted_proxies so 127.0.0.1 is NOT trusted -> ignores XFF & XFP
@@ -476,7 +474,7 @@ class WebSecurityTests(unittest.TestCase):
             "POST",
             "/",
             {},
-            {"a": "false", "b": "0", "c": "no", "d": "true", "e": True},
+            {"a": "false", "b": "0", "c": "no", "d": "true", "e": True}, throttle=Throttle(), refusals=RefusalTally(),
         )
         self.assertFalse(ctx.bb("a"))
         self.assertFalse(ctx.bb("b"))
