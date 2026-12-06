@@ -290,6 +290,7 @@ class Auth:
                 ),
             )
         except sqlite3.IntegrityError:
+            self._conn.rollback()  # the INSERT opened a write transaction
             raise AuthError("username already exists", 409) from None
         self._conn.commit()
         log.info("user created: %s (%s) by %s", username, role, created_by or "setup")
