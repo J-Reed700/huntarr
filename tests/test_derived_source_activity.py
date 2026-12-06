@@ -296,6 +296,20 @@ class DerivedSourceActivityTest(unittest.TestCase):
         self._toggle_hunt("pl-gym", True)
         self.assertTrue(self._hunted("alb-y"))
 
+    def test_clearing_a_program_unlinks_its_done_wants_too(self) -> None:
+        """ACQ-3 (R3-4): Clear ends the program: a done want stays done, an open one is
+        skipped, and the program's links to both go, so it no longer counts either."""
+        for i, status in ((1, "done"), (2, "wanted")):
+            self.st.upsert_want(f"gapfill:beets:{i}", "G", f"G{i}", 2000, 10, "gapfill")
+            self.st.set_status(self._id(f"gapfill:beets:{i}"), status, "", from_statuses=("wanted",))
+        self._program("gapfill", "clear")
+        self.assertEqual((self._status("gapfill:beets:1"), self._status("gapfill:beets:2")), ("done", "skipped"))
+        links = self.st._conn.execute(
+            "SELECT want_id FROM want_sources WHERE want_id IN (?, ?)",
+            (self._id("gapfill:beets:1"), self._id("gapfill:beets:2")),
+        ).fetchall()
+        self.assertEqual(links, [], "R3-4: Clear left the program linked to one of its wants")
+
     def test_drop_skips_one_want_whatever_its_links(self) -> None:
         """ACQ-3 (R1-E10): /api/drop is the user's explicit skip of one want."""
         self._playlist("pl-road", "Road Trip", ["alb-y"])
