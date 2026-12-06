@@ -13,7 +13,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import config, db, spsync
+from huntarr import config, db, domain, spsync
 from huntarr.db import reset_schema_cache
 from huntarr.state import HuntarrState
 from huntarr.web import common
@@ -299,6 +299,23 @@ class LegacySourceBackfillTest(unittest.TestCase):
         st.upsert_want("manual:taylor swift:lover", "Taylor Swift", "Lover", 2019, 18, "manual")
         self.assertEqual(st.want_id_by_key("manual:taylor swift:lover"), st.want_id_by_key("sp-album"),
                          "R2-1: the album's own listing did not join it")
+
+    def test_legacy_wants_asked_for_by_name_are_keyed_by_their_titles(self) -> None:
+        """ACQ-3 (R2r-1): the old release keyed a want asked for by name without its
+        edition, so an edition held the plain title's key. The upgrade keys each as
+        manual_key reads its title: the plain album asked for after its edition is a want
+        of its own, and a title asked for again is the want it was."""
+        st = self._open_legacy(
+            "INSERT INTO wants (spotify_album_id, artist, album, year, source, status, created_ts, updated_ts) VALUES"
+            " ('manual:taylor swift:fearless', 'Taylor Swift', 'Fearless (Taylor''s Version)', 2021, 'manual', 'done', 1, 1),"
+            " ('manual:x:don t stop', 'X', 'Don''t Stop', 0, 'manual', 'wanted', 1, 1);"
+        )
+        for artist, album, year, new in (("Taylor Swift", "Fearless", 2008, True), ("X", "Don't Stop", 0, False)):
+            with self.subTest(album):
+                key = domain.manual_key(artist, album)
+                self.assertEqual(st.upsert_want(key, artist, album, year, None, "manual", resurrect=True), new,
+                                 "R2r-1: a legacy key answered for another title")
+                self.assertEqual(st.want_by_key(key).album, album)
 
     def test_backfill_keeps_explicit_skips(self) -> None:
         """ACQ-3: a legacy user drop or blocklist skip does not return with its playlist."""
