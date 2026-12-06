@@ -28,10 +28,13 @@ log = logging.getLogger("huntarr.prowlarr")
 _AUDIO_CATEGORY = 3000
 _LOSSLESS_CATEGORY = 3040
 _LOSSY_RE = re.compile(
-    r"\b(?:mp3|aac|ogg|opus|wma|m4a|320\s*k(?:bps)?|256\s*k(?:bps)?|"
+    r"\b(?:mp3|aac|ogg|opus|wma|320\s*k(?:bps)?|256\s*k(?:bps)?|"
     r"192\s*k(?:bps)?|128\s*k(?:bps)?|cbr|vbr|v0|v2|transcode|from\s+flac)\b",
     re.I,
 )
+# m4a is a container: AAC (lossy) unless the title names ALAC.
+_M4A_RE = re.compile(r"\bm4a\b", re.I)
+_ALAC_RE = re.compile(r"\balac\b", re.I)
 _LOSSLESS_RE = re.compile(
     r"\b(flac|alac|ape|wav|aiff|wv|dsf|lossless|24[ -]?bit|16[ -]?bit|dsd)\b", re.I
 )
@@ -145,7 +148,9 @@ def _parse(row: dict) -> Release:
         raise ValueError("missing guid")
     cats = _flatten_categories(row.get("categories"))
     title = str(row.get("title") or "")
-    is_lossy_tag = bool(_LOSSY_RE.search(title))
+    is_lossy_tag = bool(_LOSSY_RE.search(title)) or (
+        bool(_M4A_RE.search(title)) and not _ALAC_RE.search(title)
+    )
     lossless = (not is_lossy_tag) and (
         (_LOSSLESS_CATEGORY in cats) or bool(_LOSSLESS_RE.search(title))
     )
