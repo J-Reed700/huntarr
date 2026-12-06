@@ -41,6 +41,22 @@ test("R2-6: hunting an album whose pass request failed says so instead of claimi
   assert.ok(t.classList.contains("warn"));
 });
 
+test("X3: a playlist's hunt switch says its linked wants went back in the queue or idle, not resurrected or parked", async () => {
+  b.route("/api/spotify/playlists", () => ({ playlists: [{ spotify_id: "pl2", name: "Gym", owner: "", track_count: 3, hunt: 0, mirror: 0, wants: {} }] }));
+  await b.navigate("#/spotify?tab=playlists&x3=1");
+  const hunt = await until(() => b.$("#view .toggle.warn"), { what: "the Gym hunt switch" });
+  const toasts = () => b.$$("#toasts .toast");
+  const flip = async (answer) => {
+    b.route("/api/playlist_toggle", () => answer);
+    const n = toasts().length;
+    hunt.click();
+    return (await until(() => toasts().length > n && toasts().at(-1), { what: "the hunt toast" })).textContent;
+  };
+  assert.equal(await flip({ added: 2, moved: 1, pass_request: "queued" }), "Hunt on: 2 new wants, 1 back in the queue. A pass is queued");
+  assert.equal(await flip({ added: 0, moved: 3, pass_request: "not_needed" }), "Hunt off: 3 wants idle",
+    "X3: hunt off leaves its wants open and idle; nothing is parked");
+});
+
 // The overview head: the status banner, if any, sits above the counts row.
 async function headBanner(ov, tag) {
   overview = ov;
