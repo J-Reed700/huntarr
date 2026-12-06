@@ -65,6 +65,17 @@ class BeetCmdTests(unittest.TestCase):
         _, _, alb = beetcmd.query_of(["fetchart", "artist:Foo"])
         self.assertTrue(alb)
 
+    def test_lyrics_print_still_stores_so_it_is_no_dry_run(self) -> None:
+        """m6: `beet lyrics -p` prints the lyrics and still stores them in the
+        library, so a dry run must refuse it rather than run it as -p."""
+        with self.assertRaises(beetcmd.PolicyError, msg="m6: a lyrics dry run stores lyrics"):
+            beetcmd.build("lyrics", query="artist:Foo", apply=False)
+        argv = ["lyrics", "-p"]
+        cmd, qtoks, _ = beetcmd.query_of(argv)
+        self.assertTrue(beetcmd.needs_confirm(cmd, qtoks, 10, argv),
+                        "m6: an unscoped lyrics -p runs on the whole library unconfirmed")
+        self.assertFalse({c["name"]: c for c in beetcmd.catalogue()}["lyrics"]["can_dry_run"])
+
     def test_rejects_empty_token_and_equals_on_boolean_flag(self) -> None:
         with self.assertRaises(beetcmd.PolicyError):
             beetcmd.build_raw("modify -a '' year=2000", apply=False)

@@ -1,26 +1,138 @@
 """Shared HTTP client infrastructure — typed errors, Retry-After parsing,
 consistent User-Agent, and context-managed paced HttpSession.
 
-Layer 1 — imports stdlib, requests, huntarr.__version__.
+Layer 1 — imports stdlib, requests (and the urllib3 it is built on),
+huntarr.__version__.
 """
 from __future__ import annotations
 
 import email.utils
+import fcntl
+import ipaddress
 import math
 import os
+import re
 import threading
 import time
 import weakref
+from collections.abc import Callable
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
+from urllib.parse import SplitResult, urlsplit
 
 import requests
+from urllib3.exceptions import LocationValueError
 
 from huntarr import __version__
 
+# Absolute URLs inside free text, ending before a colon that follows them (as
+# in "GET <url>: detail"), and urllib3's "... with url: /path?query".
+_URL_IN_TEXT_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9+.-]*://[^\s'\"<>]*[^\s'\"<>:]")
+_SCHEME_RE = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*)://")
+_HOST_LABEL_RE = re.compile(r"[a-z0-9_](?:[a-z0-9_-]*[a-z0-9_])?")  # hostname: lowercased
+_URLLIB3_TARGET_RE = re.compile(r"(\burl: )\S+")
+# Failures whose text is about the proxy rather than the target: a proxy URL
+# urllib3 cannot parse (InvalidURL, which a target URL that fails to parse
+# raises too) and a proxy it cannot use (ProxyError, which wraps urllib3's).
+# A password holding an unencoded "/", "?", "#" or backslash cuts a proxy URL
+# short, so the host and port named there are the user name and the password.
+_PROXY_FAILURES = (requests.exceptions.InvalidURL, requests.exceptions.ProxyError)
+# What requests lets through unwrapped: urllib3 refusing a host label in its
+# own connect, and a URL's credentials or a header value that does not encode
+# as Latin-1. Each quotes the part it choked on.
+_UNWRAPPED_FAILURES = (LocationValueError, UnicodeError)
+# http.client's text for a proxy that answered CONNECT with an error: the
+# status line the proxy sent, which never holds the proxy URL.
+_TUNNEL_REFUSED_RE = re.compile(r"Tunnel connection failed: (\d{3}[ A-Za-z-]{0,60})")
+
+
+def redact_url(url: str) -> str:
+    """Reduce *url* to ``scheme://host[:port]`` for logs and error text.
+
+    Service and webhook secrets ride in every other part: userinfo
+    (``user:pass@``), the path (a Discord token, an ntfy topic) and the query
+    (Gotify ``?token=``, Subsonic ``t``/``s``). Whatever followed the
+    authority becomes ``/…``; a URL without scheme or host becomes ``…``.
+    The authority itself is shown only for http(s) and only when it parses as
+    a plain host[:port], with no ``@`` after it and no ``\\`` in it: other
+    schemes (Apprise-style ``tgram://<bot token>``) and anything else (a
+    password holding an unencoded ``/``, ``?``, ``#`` or ``\\``, which cuts
+    ``user:pass@`` short so that ``user:1234`` looks like host:port) become
+    ``scheme://…``.
+    """
+    try:
+        parts = urlsplit(url)
+    except ValueError:  # e.g. a bracketed host that is no IPv6 address
+        scheme = _SCHEME_RE.match(url.strip())
+        return f"{scheme.group(1).lower()}://…" if scheme else "…"
+    host = parts.netloc.rpartition("@")[2]
+    if not parts.scheme or not host:
+        return "…"
+    if parts.scheme not in ("http", "https") or not _is_plain_authority(parts):
+        return f"{parts.scheme}://…"
+    tail = parts.path not in ("", "/") or parts.query or parts.fragment
+    return f"{parts.scheme}://{host}{'/…' if tail else ''}"
+
+
+def _is_plain_authority(parts: SplitResult) -> bool:
+    """*parts*' host is a DNS name or an IP literal and its port is a number,
+    split where urllib3 splits it too: no ``@`` after it says the userinfo ran
+    on past where the split ended it, and urllib3 ends an authority at ``\\``."""
+    if "\\" in parts.netloc or "@" in parts.path + parts.query + parts.fragment:
+        return False
+    try:
+        _ = parts.port
+    except ValueError:
+        return False
+    name = parts.hostname or ""
+    if parts.netloc.rpartition("@")[2].startswith("["):
+        try:
+            ipaddress.IPv6Address(name)
+        except ValueError:
+            return False
+        return True
+    labels = name.removesuffix(".").split(".")
+    return all(_HOST_LABEL_RE.fullmatch(label) for label in labels)
+
+
+def _cause_of(exc: BaseException) -> BaseException | None:
+    """The exception *exc* wraps, where requests and urllib3 keep it:
+    urllib3's ProxyError ``original_error``, MaxRetryError ``reason``, and
+    the first argument of requests' own exceptions."""
+    for link in (getattr(exc, "original_error", None), getattr(exc, "reason", None), *exc.args[:1]):
+        if isinstance(link, BaseException):
+            return link
+    return None
+
+
+def _type_and_reason(exc: BaseException) -> str:
+    """*exc*'s type, and in brackets what its innermost cause says without
+    quoting anything: a refused tunnel's status (``407 Proxy Authentication
+    Required``), else that cause's type (``NewConnectionError``)."""
+    inner = exc
+    for _ in range(8):  # requests → MaxRetryError → urllib3 ProxyError → cause
+        cause = _cause_of(inner)
+        if cause is None:
+            break
+        inner = cause
+    refused = _TUNNEL_REFUSED_RE.match(str(inner))
+    reason = refused.group(1).rstrip() if refused else type(inner).__name__
+    name = type(exc).__name__
+    return name if reason == name else f"{name} ({reason})"
+
+
+def _redact_text(text: str) -> str:
+    text = _URL_IN_TEXT_RE.sub(lambda m: redact_url(m.group(0)), text)
+    return _URLLIB3_TARGET_RE.sub(r"\1…", text)
+
 
 class HttpError(RuntimeError):
-    """HTTP transport or status error with optional status & Retry-After."""
+    """HTTP transport or status error with optional status & Retry-After.
+
+    The message is redacted on construction (every embedded URL goes through
+    :func:`redact_url`), so no caller can leak URL secrets into logs.
+    """
 
     def __init__(
         self,
@@ -29,7 +141,7 @@ class HttpError(RuntimeError):
         status: int | None = None,
         retry_after: float | None = None,
     ):
-        super().__init__(message)
+        super().__init__(_redact_text(message))
         self.status = status
         self.retry_after = retry_after
 
@@ -112,12 +224,18 @@ class RateLimiter:
         self._lock = threading.Lock()
         self._next_slot = 0.0
 
-    def acquire(self, min_interval: float | None = None) -> None:
-        step = self._min_interval if min_interval is None else max(0.0, float(min_interval))
+    def _advance(self, step: Callable[[float, float], float]) -> tuple[float, float]:
+        """Atomically replace the next free slot with ``step(now, slot)``;
+        return ``(now, slot)`` as they were."""
         with self._lock:
             now = time.monotonic()
-            slot = max(now, self._next_slot)
-            self._next_slot = slot + step
+            slot = self._next_slot
+            self._next_slot = step(now, slot)
+        return now, slot
+
+    def acquire(self, min_interval: float | None = None) -> None:
+        step = self._min_interval if min_interval is None else max(0.0, float(min_interval))
+        now, slot = self._advance(lambda now, nxt: max(now, nxt) + step)
         delay = slot - now
         if delay > 0:
             time.sleep(delay)
@@ -127,12 +245,47 @@ class RateLimiter:
         wait = max(0.0, float(delay))
         if wait <= 0:
             return
-        with self._lock:
-            self._next_slot = max(self._next_slot, time.monotonic() + wait)
+        self._advance(lambda now, nxt: max(nxt, now + wait))
 
     def reset(self) -> None:
-        with self._lock:
-            self._next_slot = 0.0
+        self._advance(lambda _now, _nxt: 0.0)
+
+
+# A shared slot further ahead than this was written before a reboot
+# restarted the monotonic clock; it is discarded. A live slot is at most a
+# Retry-After (capped at 30 s) plus a few queued requests ahead.
+_SHARED_SLOT_MAX_AHEAD_S = 60.0
+
+
+class SharedRateLimiter(RateLimiter):
+    """``RateLimiter`` whose next slot lives in a flock'd file, so every
+    process on the host using that file (web server, pass, jobs) shares one
+    budget. Slots are ``time.monotonic()`` values, which are system-wide.
+    Falls back to the in-process slot while the file cannot be opened."""
+
+    def __init__(self, min_interval: float, slot_file: Path) -> None:
+        super().__init__(min_interval)
+        self._slot_file = slot_file
+
+    def _advance(self, step: Callable[[float, float], float]) -> tuple[float, float]:
+        try:
+            fd = os.open(self._slot_file, os.O_RDWR | os.O_CREAT, 0o600)
+        except OSError:
+            return super()._advance(step)
+        with self._lock, open(fd, "r+", encoding="ascii") as fh:
+            fcntl.flock(fh, fcntl.LOCK_EX)
+            now = time.monotonic()
+            try:
+                slot = float(fh.read() or 0.0)
+            except ValueError:
+                slot = 0.0
+            if slot > now + _SHARED_SLOT_MAX_AHEAD_S:
+                slot = 0.0
+            fh.seek(0)
+            fh.truncate()
+            fh.write(repr(step(now, slot)))
+            fh.flush()
+        return now, slot
 
 
 class PoliteClient:
@@ -238,6 +391,9 @@ class HttpSession:
     ) -> requests.Response:
         eff_timeout = self._timeout if timeout is None else float(timeout)
         attempts = (self._max_retries if retries is None else max(0, int(retries))) + 1
+        # Errors name the URL redacted here: free-text redaction finds a URL
+        # only up to a space or a quote, which a password or a query may hold.
+        shown = redact_url(url)
 
         for attempt in range(attempts):
             self._pace()
@@ -245,11 +401,29 @@ class HttpSession:
                 resp = self._session.request(
                     method, url, timeout=eff_timeout, **kwargs
                 )
-            except requests.RequestException as exc:
+            except (requests.RequestException, *_UNWRAPPED_FAILURES) as exc:
                 if attempt + 1 < attempts:
                     time.sleep(min(2.0 ** min(attempt, 30), retry_cap))
                     continue
-                raise HttpError(f"{method.upper()} {url}: {exc}") from exc
+                # requests echoes a scheme-less URL (MissingSchema), whitespace
+                # trimmed, out of the URL pattern's reach, and an invalid header's
+                # value (an API key?); urllib3 names the host and port it split
+                # from the target URL or a proxy's, which for a malformed one
+                # may be userinfo, so those are told by type and reason only.
+                # The raw exception is not chained.
+                echoed = url.strip()
+                if isinstance(exc, requests.exceptions.InvalidHeader):
+                    detail = "invalid header value"
+                elif (
+                    shown.endswith("://…")
+                    or isinstance(exc, _PROXY_FAILURES + _UNWRAPPED_FAILURES)
+                ):
+                    detail = _type_and_reason(exc)
+                elif echoed:
+                    detail = str(exc).replace(echoed, redact_url(echoed))
+                else:
+                    detail = str(exc)
+                raise HttpError(f"{method.upper()} {shown}: {detail}") from None
 
             if resp.status_code == 429:
                 ra = parse_retry_after(
@@ -262,7 +436,7 @@ class HttpSession:
                 if raise_for_status:
                     resp.close()
                     raise RateLimitError(
-                        f"HTTP 429 on {url}", status=429, retry_after=ra
+                        f"HTTP 429 on {shown}", status=429, retry_after=ra
                     )
                 return resp
 
@@ -287,13 +461,13 @@ class HttpSession:
                 status = resp.status_code
                 resp.close()
                 raise HttpError(
-                    f"HTTP {status} on {url}",
+                    f"HTTP {status} on {shown}",
                     status=status,
                     retry_after=ra,
                 )
             return resp
 
-        raise HttpError(f"{method.upper()} {url}: exhausted attempts")
+        raise HttpError(f"{method.upper()} {shown}: exhausted attempts")
 
     def request_json(self, method: str, url: str, **kwargs: Any) -> Any:
         resp = self.request(method, url, **kwargs)
@@ -301,7 +475,7 @@ class HttpSession:
             return resp.json()
         except ValueError as exc:
             raise HttpError(
-                f"invalid JSON from {url}: {exc}", status=resp.status_code
+                f"invalid JSON from {redact_url(url)}: {exc}", status=resp.status_code
             ) from exc
 
     def get(self, url: str, **kwargs: Any) -> requests.Response:
@@ -360,7 +534,9 @@ __all__ = [
     "PoliteClient",
     "RateLimitError",
     "RateLimiter",
+    "SharedRateLimiter",
     "build_requests_session",
     "default_user_agent",
     "parse_retry_after",
+    "redact_url",
 ]

@@ -1,16 +1,17 @@
-import { api, h, mount, toast, action, busy, sel, setQuery, cover, artUrl, qs, refreshStatusSoon, onCleanup, store, can } from "../app.js";
+import { api, h, mount, toast, action, busy, sel, setQuery, cover, artUrl, qs, refreshStatusSoon, store, can, passToast } from "../app.js";
 import { requestBtn, ownedOrWant, openMbArtist, candidateRow, field } from "./_shared.js";
 
 export default {
-  async render(root, r) {
+  async render(root, r, scope) {
     const op = can("operator");
     const allowedTabs = op ? ["mb", "soulseek", "manual"] : ["mb"];
     const allowedKinds = ["album", "artist", "song"];
     let kind = allowedKinds.includes(r.q.kind) ? r.q.kind : "album";
     let tab = allowedTabs.includes(r.q.tab) ? r.q.tab : "mb";
     let q = r.q.q || "";
-    let results = [], offset = 0, lastHasMore = false, timer = null, retryTimer = null, searchGen = 0, sort = "rel", filt = "all";
-    onCleanup(() => { clearTimeout(timer); clearTimeout(retryTimer); });
+    let results = [], nextOffset = 0, lastHasMore = false, manualForm = null, timer = null, retryTimer = null, searchGen = 0, sort = "rel", filt = "all";
+    const rowKey = (x) => kind === "artist" ? x.id : x.rgid;
+    scope.onCleanup(() => { clearTimeout(timer); clearTimeout(retryTimer); });
     const input = h("input", { class: "input", placeholder: "Album, artist, song — or paste a MusicBrainz / Spotify URL", value: q, type: "search", enterkeyhint: "search", autocomplete: "off", autofocus: matchMedia("(pointer: fine)").matches });
     const segK = h("div", { class: "seg" });
     const segT = h("div", { class: "seg" });
@@ -30,7 +31,7 @@ export default {
     paintSegs();
     input.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(() => { q = input.value.trim(); setQuery({ q }); go(); }, 420); });
     input.addEventListener("keydown", (e) => { if (e.key === "Enter") { clearTimeout(timer); q = input.value.trim(); setQuery({ q }); go(); } });
-    sel.configure("selected", [{ label: "Request selected", role: "operator", onClick: async (items) => { const r = await api("/api/request_bulk", { items }); toast(`${r.added} queued · ${r.skipped_owned} already owned`, "ok"); sel.clear(); refreshStatusSoon(); } }]);
+    sel.configure("selected", [{ label: "Request selected", role: "operator", onClick: async (items) => { const r = await api("/api/request_bulk", { items }); passToast(`${r.added} queued · ${r.skipped_owned} already owned`, r); sel.clear(); refreshStatusSoon(); } }]);
 
     const skel = () => mount(out, h("div", { class: "skel" }, h("div"), h("div"), h("div"), h("div")));
     async function go(more = false) {
@@ -40,20 +41,22 @@ export default {
       if (tab === "soulseek") return paintSoulseek(myGen);
       if (!q || q.length < 2) { mount(out, h("div", { class: "empty" }, h("div", { class: "big" }, "⌕"), "Type at least two characters. ", h("kbd", {}, "⌘K"), " opens this from anywhere.")); return; }
       if (/^https?:\/\//i.test(q)) return resolveUrl(q, myGen);
-      const nextOffset = more ? offset + 20 : 0;
+      const from = more ? nextOffset : 0;
       if (!more) skel();
       try {
-        const r = await api(`/api/search${qs({ kind, q, offset: nextOffset })}`);
-        if (myGen !== searchGen || !out.isConnected) return;
-        offset = nextOffset;
-        results = more ? results.concat(r.results) : r.results;
-        lastHasMore = r.results.length >= 20;
+        const r = await api(`/api/search${qs({ kind, q, offset: from })}`);
+        if (myGen !== searchGen || !scope.alive()) return;
+        nextOffset = r.next_offset;
+        // a later page can repeat an entity (songs collapse onto their album): keep its first row
+        if (more) { const seen = new Set(results.map(rowKey)); results = results.concat(r.results.filter((x) => !seen.has(rowKey(x)))); }
+        else results = r.results;
+        lastHasMore = r.has_more;
         paintResults(lastHasMore);
       } catch (e) {
-        if (myGen !== searchGen || !out.isConnected) return;
+        if (myGen !== searchGen || !scope.alive()) return;
         if (e.status === 503) {
           mount(out, h("div", { class: "notice warn" }, h("div", { class: "body" }, "MusicBrainz is busy — retrying in 3 s…")));
-          retryTimer = setTimeout(() => { if (myGen === searchGen && out.isConnected && tab === "mb") go(more); }, 3000);
+          retryTimer = setTimeout(() => { if (myGen === searchGen && tab === "mb") go(more); }, 3000);
         } else mount(out, h("div", { class: "notice bad" }, e.message));
       }
     }
@@ -70,11 +73,11 @@ export default {
         if (filt === "missing") rows = rows.filter(x => !x.owned && !x.have); else if (filt === "partial") rows = rows.filter(x => !x.owned && x.have); else if (filt === "owned") rows = rows.filter(x => x.owned);
         if (sort === "year") rows.sort((a, b) => (b.year || 0) - (a.year || 0)); else if (sort === "year_asc") rows.sort((a, b) => (a.year || 9999) - (b.year || 9999)); else if (sort === "artist") rows.sort((a, b) => (a.artist || "").localeCompare(b.artist || ""));
       }
-      if (!rows.length) { mount(out, h("div", { class: "empty" }, "No results.")); return; }
       const more = hasMore ? h("button", { class: "btn mt", onClick: (e) => busy(e.currentTarget, go(true)) }, "Load more") : null;
+      if (!rows.length) { mount(out, h("div", { class: "empty" }, hasMore ? "No matches in the results loaded so far." : "No results."), more); return; }
       if (kind === "artist") {
         mount(out, h("div", { class: "list card" }, ...rows.map(a => h("div", { class: "item click", onClick: () => openMbArtist(a.id, a.name) },
-          h("div", { class: "main" }, h("div", { class: "t" }, a.name, a.disambiguation ? h("span", { class: "muted" }, ` · ${a.disambiguation}`) : null), h("div", { class: "s" }, [a.type, a.country, a.begin].filter(Boolean).join(" · "))),
+          h("div", { class: "main" }, h("div", { class: "t" }, a.name), a.extra ? h("div", { class: "s" }, a.extra) : null),
           h("div", { class: "end" }, op ? h("button", { class: "btn sm", onClick: action(null, async (e) => { e.stopPropagation(); const r = await api("/api/follow", { id: a.id, name: a.name }); toast(r.added ? `Following ${a.name}` : "Already following", "ok"); }) }, "Follow") : null, h("button", { class: "btn sm primary", onClick: (e) => { e.stopPropagation(); openMbArtist(a.id, a.name); } }, "Discography"))))), more);
         return;
       }
@@ -82,7 +85,7 @@ export default {
         const key = x.rgid;
         const chk = op ? h("span", { class: "check" + (sel.has(key) ? " on" : ""), onClick: (e) => { e.stopPropagation(); if (x.owned) return toast("owned"); const on = sel.toggle(key, { rgid: x.rgid, artist: x.artist, album: x.album, year: x.year }); chk.classList.toggle("on", on); } }, "✓") : null;
         return h("div", { class: "item" }, chk, cover(artUrl(x.rgid), {}),
-          h("div", { class: "main" }, h("div", { class: "t" }, kind === "song" ? x.title : x.album, kind === "song" ? h("span", { class: "muted" }, ` · ${x.album}`) : null), h("div", { class: "s" }, h("a", { href: "#", onClick: (e) => { e.preventDefault(); if (x.artist_id) openMbArtist(x.artist_id, x.artist); else { input.value = x.artist; kind = "artist"; q = x.artist; paintSegs(); go(); } } }, x.artist), x.year ? ` · ${x.year}` : "", x.type ? ` · ${x.type}` : "", x.tracks ? ` · ${x.tracks} tracks` : "", x.secondary ? ` · ${x.secondary}` : "")),
+          h("div", { class: "main" }, h("div", { class: "t" }, kind === "song" ? x.song : x.album, kind === "song" ? h("span", { class: "muted" }, ` · ${x.album}`) : null), h("div", { class: "s" }, h("a", { href: "#", onClick: (e) => { e.preventDefault(); input.value = x.artist; kind = "artist"; q = x.artist; paintSegs(); go(); } }, x.artist), x.year ? ` · ${x.year}` : "", x.type ? ` · ${x.type}` : "")),
           h("div", { class: "end" }, ownedOrWant(x), requestBtn(x)));
       })), more);
     }
@@ -90,11 +93,12 @@ export default {
       skel();
       try {
         const r = await api("/api/resolve_url", { url });
-        if (myGen !== searchGen || !out.isConnected) return;
+        passToast("", r);   // a want it queued stays queued even if this search is stale
+        if (myGen !== searchGen || !scope.alive()) return;
         if (r.kind === "album") { results = [r.album]; lastHasMore = false; kind = "album"; paintSegs(); paintResults(false); }
         else if (r.kind === "artist") { openMbArtist(r.artist.id, r.artist.name); mount(out, h("div", { class: "empty" }, "Opened ", h("b", {}, r.artist.name))); }
         else mount(out, h("div", { class: "notice info" }, h("div", { class: "body" }, r.detail)));
-      } catch (e) { if (myGen === searchGen && out.isConnected) mount(out, h("div", { class: "notice bad" }, e.message)); }
+      } catch (e) { if (myGen === searchGen && scope.alive()) mount(out, h("div", { class: "notice bad" }, e.message)); }
     }
     // ---- Soulseek browse ----
     async function paintSoulseek(myGen) {
@@ -104,26 +108,32 @@ export default {
       mount(out, h("div", { class: "skel" }, h("div"), h("div"), h("div")), h("div", { class: "hint mt" }, "Searching Soulseek — up to 30 s…"));
       try {
         const r = await api("/api/slskd_search", { q });
-        if (myGen !== searchGen || !out.isConnected) return;
+        if (myGen !== searchGen || !scope.alive()) return;
         const lbl = h("input", { class: "input sm", placeholder: "label for the queue (artist / album)", value: q, style: { maxWidth: "360px" } });
         mount(out, h("div", { class: "row mb" }, h("span", { class: "muted" }, `${r.candidates.length} dirs`), lbl),
           r.candidates.length ? h("div", { class: "list card" }, ...r.candidates.map(c => candidateRow(c, { label: "Download", onGrab: async (btn) => { await busy(btn, api("/api/slskd_download", { username: c.username, dir: c.dir, files: c.files, label: lbl.value.trim() })); toast(`Queued ${c.files.length} files from ${c.username}`, "ok"); refreshStatusSoon(); } }))) : h("div", { class: "empty" }, "Nothing found."));
-      } catch (e) { if (myGen === searchGen && out.isConnected) mount(out, h("div", { class: "notice bad" }, e.message)); }
+      } catch (e) { if (myGen === searchGen && scope.alive()) mount(out, h("div", { class: "notice bad" }, e.message)); }
     }
     // ---- manual ----
+    // Built once per view: a search typed while this tab is showing re-runs
+    // go(), which must not wipe what the user typed into the form.
     function paintManual() {
       mount(tools);
+      manualForm ||= buildManualForm();
+      mount(out, manualForm);
+    }
+    function buildManualForm() {
       const artist = h("input", { class: "input", placeholder: "Artist" }), album = h("input", { class: "input", placeholder: "Album" }), year = h("input", { class: "input", type: "number", placeholder: "Year (opt)" }), tracks = h("input", { class: "input", type: "number", placeholder: "Expected tracks (opt)" });
       let force = false;
       const btn = h("button", { class: "btn primary", onClick: action(null, async () => {
         if (!artist.value.trim() || !album.value.trim()) return toast("artist + album required", "warn");
         const r = await api("/api/add", { artist: artist.value.trim(), album: album.value.trim(), year: +year.value || 0, tracks: +tracks.value || 0, force });
-        if (r.added) { toast("Want queued — pass spawned", "ok"); force = false; btn.textContent = "Add want"; refreshStatusSoon(); }
+        if (r.added) { passToast("Want added", r); force = false; btn.textContent = "Add want"; refreshStatusSoon(); }
         else if (r.owned) { toast(`Already owned (${r.have}/${r.expected}) — click again to force`, "warn"); force = true; btn.textContent = "Force add"; }
         else toast("Already in the queue");
       }) }, "Add want");
-      mount(out, h("div", { class: "card", style: { maxWidth: "640px" } }, h("h3", {}, "Free-text want"), h("div", { class: "hint mb" }, "For things MusicBrainz search can't find. huntarr searches Soulseek by artist + album text; the beets import verifies the result. Owned albums are refused unless forced."),
-        h("div", { class: "grid c2" }, field("Artist", artist), field("Album", album), field("Year", year), field("Expected tracks", tracks)), h("div", { class: "row mt" }, btn)));
+      return h("div", { class: "card", style: { maxWidth: "640px" } }, h("h3", {}, "Free-text want"), h("div", { class: "hint mb" }, "For things MusicBrainz search can't find. huntarr searches Soulseek by artist + album text; the beets import verifies the result. Owned albums are refused unless forced."),
+        h("div", { class: "grid c2" }, field("Artist", artist), field("Album", album), field("Year", year), field("Expected tracks", tracks)), h("div", { class: "row mt" }, btn));
     }
     go();
   },

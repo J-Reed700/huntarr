@@ -1,11 +1,16 @@
 """Portability & standalone-boot tests for Huntarr."""
 from __future__ import annotations
 
+import ast
 import http.client
 import json
 import os
+import re
+import sys
 import tempfile
+import tomllib
 import unittest
+from importlib.metadata import packages_distributions
 from pathlib import Path
 from unittest import mock
 
@@ -15,6 +20,7 @@ from huntarr.config import HuntarrConfig, clear_config_cache
 from huntarr.dockerctl import DockerClient
 from huntarr.jobs import Jobs
 from huntarr.web import server as web_server
+from tests.support.mountinfo import hermetic_from_env
 
 
 def _http_req(
@@ -70,6 +76,7 @@ class PortabilityTests(unittest.TestCase):
         with (
             mock.patch.dict(os.environ, env, clear=True),
             mock.patch.object(Path, "exists", autospec=True, side_effect=_exists_no_quarantine),
+            hermetic_from_env(),
         ):
             cfg = HuntarrConfig.from_env()
 
@@ -111,6 +118,7 @@ class PortabilityTests(unittest.TestCase):
         with (
             mock.patch.dict(os.environ, env, clear=True),
             mock.patch.object(Path, "exists", autospec=True, side_effect=_exists_no_quarantine),
+            hermetic_from_env(),
         ):
             clear_config_cache()
             srv = web_server.start_ui(cfg, host="127.0.0.1", port=0)
@@ -126,7 +134,11 @@ class PortabilityTests(unittest.TestCase):
                     port,
                     "POST",
                     "/api/auth/setup",
-                    body={"username": "admin1", "password": "strong-password-123"},
+                    body={
+                        "username": "admin1",
+                        "password": "strong-password-123",
+                        "setup_token": (cfg.state_dir / "setup-token").read_text(encoding="utf-8").strip(),
+                    },
                     headers={"Origin": f"http://127.0.0.1:{port}"},
                 )
                 self.assertEqual(code_setup, 200, body_setup)
@@ -202,6 +214,7 @@ class PortabilityTests(unittest.TestCase):
                 srv.server_close()
 
     def test_quarantine_enabled_env_and_docker_exec_empty_user(self) -> None:
+        orig_exists = Path.exists
         with mock.patch.dict(
             os.environ,
             {
@@ -210,9 +223,13 @@ class PortabilityTests(unittest.TestCase):
                 "HUNTARR_QUARANTINE_DIR": "",
             },
             clear=True,
+        ), mock.patch.object(
+            Path, "exists", autospec=True,
+            side_effect=lambda p: str(p) != "/quarantine" and orig_exists(p),
         ):
             clear_config_cache()
             cfg = HuntarrConfig.from_env()
+            # Empty means unset (CI-6): disabled because no /quarantine is mounted.
             self.assertFalse(cfg.quarantine_enabled)
 
         q_dir = self.root / "q"
@@ -276,6 +293,53 @@ class PortabilityTests(unittest.TestCase):
                 if token in text:
                     hits.append(f"{path.relative_to(pkg_root)}: {token}")
         self.assertEqual(hits, [], f"Forbidden server/personal strings found: {hits}")
+
+
+def _project_name(requirement: str) -> str:
+    """The normalised project name a requirement line names (PEP 503)."""
+    name = re.split(r"[\s<>=!~;\[@]", requirement.strip(), maxsplit=1)[0]
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+class DeclaredDependencyTests(unittest.TestCase):
+    def test_every_package_huntarr_imports_is_declared(self) -> None:
+        """G3: a package huntarr imports itself is declared in requirements.txt
+        and pyproject.toml, not left to arrive as another one's dependency.
+        helpers/ is exempt: it runs in the beets container, on its Python."""
+        repo = Path(__file__).resolve().parent.parent
+        declared = {
+            "requirements.txt": {
+                _project_name(line)
+                for line in (repo / "requirements.txt").read_text().splitlines()
+                if line.strip() and not line.lstrip().startswith("#")
+            },
+            "pyproject.toml": {
+                _project_name(req)
+                for req in tomllib.loads((repo / "pyproject.toml").read_text())["project"]["dependencies"]
+            },
+        }
+        provided_by = packages_distributions()
+        imported: dict[str, str] = {}
+        for path in sorted((repo / "huntarr").rglob("*.py")):
+            rel = path.relative_to(repo)
+            if "helpers" in rel.parts:
+                continue
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+                if isinstance(node, ast.Import):
+                    modules = [alias.name for alias in node.names]
+                elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                    modules = [node.module]
+                else:
+                    continue
+                for module in modules:
+                    top = module.split(".")[0]
+                    if top != "huntarr" and top not in sys.stdlib_module_names:
+                        for dist in provided_by.get(top, [top]):
+                            imported.setdefault(_project_name(dist), str(rel))
+        self.assertIn("requests", imported)  # the walk found the imports
+        for where, names in declared.items():
+            missing = {name: rel for name, rel in imported.items() if name not in names}
+            self.assertEqual(missing, {}, f"G3: imported but not declared in {where}")
 
 
 if __name__ == "__main__":

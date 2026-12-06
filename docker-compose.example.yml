@@ -7,19 +7,20 @@ services:
     restart: unless-stopped
     env_file:
       - .env
-    # Run as your host user so /state files stay owned by you.
-    # If mounting /var/run/docker.sock for the beets console, also add your
-    # host's docker group GID (getent group docker | cut -d: -f3) via group_add.
-    # user: "1000:1000"
-    # group_add:
-    #   - "999"
+    # The container starts as root only to hand ./state to PUID:PGID (set in .env,
+    # default 1000:1000) and, if the Docker socket is mounted, to join the socket's
+    # group; then Huntarr runs as that unprivileged user. Set PUID/PGID to the host
+    # user that owns ./state. (Alternatively set `user: "1000:1000"` and, for the
+    # socket, `group_add: ["<docker gid>"]`; then you must fix ./state ownership.)
     ports:
       - "8080:8080"
     volumes:
       # Persistent state: huntarr.db (wants, users, sessions, jobs), tokens, logs, backups
       - ./state:/state
 
-      # Music library root (read-only). Huntarr never writes or deletes media files.
+      # Music library root, mounted read-only: Huntarr only reads it here. Library
+      # changes you start from the Web UI (tagging, journaled removal to quarantine,
+      # undo) run inside the beets container, which can write and move media files.
       - /path/to/music:/music:ro
 
       # --- Optional integrations ---
@@ -36,11 +37,15 @@ services:
       # Custom beets automation scripts & blocklist directory (read-only).
       # - /path/to/beets-automation:/beets-automation:ro
 
-      # Docker socket (read-only) to enable container health checks and the Beets web console.
-      # - /var/run/docker.sock:/var/run/docker.sock:ro
+      # Docker socket: enables container health checks and the Beets web console.
+      # Mounting it gives this container root-equivalent control of the host, and a
+      # read-only bind mount does not restrict the API. Prefer a socket proxy that
+      # allows only the calls Huntarr makes (README, "Docker socket").
+      # - /var/run/docker.sock:/var/run/docker.sock
 
-      # Optional: writable incoming downloads folder for YouTube Music Tier-3 fallback
-      # (set HUNTARR_YTMUSIC_DROP_DIR=/incoming in .env; beets watches this folder).
+      # Optional: incoming downloads folder for the YouTube Music Tier-3 fallback.
+      # Huntarr writes downloaded albums here (writable by PUID:PGID); set
+      # HUNTARR_YTMUSIC_DROP_DIR=/incoming in .env; beets watches this folder.
       # - /path/to/downloads/incoming:/incoming
     healthcheck:
       test: ["CMD", "huntarr", "health"]

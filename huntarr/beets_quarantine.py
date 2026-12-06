@@ -8,7 +8,7 @@ import os
 import re
 from pathlib import Path
 
-from huntarr import config as huntarr_config, domain
+from huntarr import domain
 from huntarr.beets_watcher import _safe_seg, _walk_confined, cache
 from huntarr.config import HuntarrConfig
 
@@ -143,7 +143,7 @@ def quarantine_entries(
                 pass
             r["audio"] = audio
             r["reason_txt"] = reason_txt
-    q_root = huntarr_config.beets_quarantine_root_str(cfg)
+    q_root = cfg.effective_beets_quarantine_root
     return {
         "bucket": bucket, "reason": reason, "total": total, "entries": page,
         "container_path": f"{q_root}/music/{bucket}/{reason}",
@@ -175,7 +175,7 @@ def quarantine_entry(
         except OSError:
             sz = 0
         files.append({"name": p.name, "size": sz, "audio": p.suffix.lower() in _AUDIO})
-    q_root = huntarr_config.beets_quarantine_root_str(cfg)
+    q_root = cfg.effective_beets_quarantine_root
     return {
         "bucket": bucket, "reason": reason, "name": name, "is_dir": p.is_dir(),
         "files": files, "reason_txt": reason_txt,

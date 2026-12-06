@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from huntarr import recovery
+from tests.support.mountinfo import ROOT_ONLY_MOUNTINFO
 
 
 class RecoveryTests(unittest.TestCase):
@@ -24,8 +25,12 @@ class RecoveryTests(unittest.TestCase):
         self.cfg = SimpleNamespace(
             music_root=self.music_root,
             quarantine_dir=self.quarantine,
+            quarantine_enabled=True,
             beets_db=self.beets_db,
             storage_fstype=None,
+            mountinfo=ROOT_ONLY_MOUNTINFO,
+            effective_beets_music_root="/merged",
+            effective_beets_quarantine_root="/quarantine",
         )
         recovery._CACHE.clear()
 
@@ -99,8 +104,12 @@ class RecoveryTests(unittest.TestCase):
         bad_cfg = SimpleNamespace(
             music_root=self.music_root,
             quarantine_dir=self.quarantine,
+            quarantine_enabled=True,
             beets_db=Path(self.tmp.name) / "missing_beets.db",
             storage_fstype=None,
+            mountinfo=self.cfg.mountinfo,
+            effective_beets_music_root="/merged",
+            effective_beets_quarantine_root="/quarantine",
         )
         res = recovery.scan(bad_cfg, refresh=True)
         self.assertFalse(res["trusted"])

@@ -14,6 +14,7 @@ from pathlib import Path
 from unittest import mock
 
 from huntarr import (
+    audit,
     auth,
     beetcmd,
     beetsops,
@@ -29,15 +30,18 @@ from huntarr import (
     pipeline,
     recovery,
     state,
+    throttle,
 )
 from huntarr.web import common, start_ui
 from huntarr.web.routes import beets as beets_routes
 from huntarr.web.routes import library as library_routes
+from tests.support.mountinfo import ROOT_ONLY_MOUNTINFO, hermetic_from_env
 
 
 def _cfg(**overrides) -> config.HuntarrConfig:
     with mock.patch.dict(os.environ, {}, clear=True):
         base = config.HuntarrConfig.from_env()
+    overrides.setdefault("mountinfo", ROOT_ONLY_MOUNTINFO)
     if "state_dir" in overrides and "state_db" not in overrides:
         overrides["state_db"] = Path(overrides["state_dir"]) / "huntarr.db"
     return dataclasses.replace(base, **overrides)
@@ -171,12 +175,12 @@ class Layer0And1Regressions(unittest.TestCase):
             finally:
                 a.close()
 
-        self.assertFalse(auth._should_redact("exit_code"))
-        self.assertFalse(auth._should_redact("country_code"))
-        self.assertTrue(auth._should_redact("password"))
-        self.assertTrue(auth._should_redact("sp_dc"))
-        self.assertTrue(auth._should_redact("access_token"))
-        self.assertTrue(auth._should_redact("client_secret"))
+        self.assertFalse(audit._should_redact("exit_code"))
+        self.assertFalse(audit._should_redact("country_code"))
+        self.assertTrue(audit._should_redact("password"))
+        self.assertTrue(audit._should_redact("sp_dc"))
+        self.assertTrue(audit._should_redact("access_token"))
+        self.assertTrue(audit._should_redact("client_secret"))
 
 
 class BeetcmdRegressions(unittest.TestCase):
@@ -523,6 +527,9 @@ class WebSecurityAndRoutesRegressions(unittest.TestCase):
             clear=False,
         )
         self._env_patch.start()
+        hermetic = hermetic_from_env()
+        hermetic.start()
+        self.addCleanup(hermetic.stop)
         self._reset_caches()
 
         self.cfg = config.HuntarrConfig.from_env()
@@ -538,7 +545,7 @@ class WebSecurityAndRoutesRegressions(unittest.TestCase):
         finally:
             a.close()
 
-        self._spawn_patch = mock.patch.object(common, "spawn_pass")
+        self._spawn_patch = mock.patch.object(common, "request_pass")
         self._spawn_patch.start()
 
         self.httpd = start_ui(self.cfg, host="127.0.0.1", port=0)
@@ -564,8 +571,8 @@ class WebSecurityAndRoutesRegressions(unittest.TestCase):
         library.invalidate_library_cache()
         blocklist.invalidate()
         beetsops.cache.drop("watcher_config")
-        with auth._fails_lock:
-            auth._fails.clear()
+        with throttle._fails_lock:
+            throttle._fails.clear()
 
     def _login(self, username: str, password: str) -> str:
         st, hdrs, _ = _http(
@@ -797,8 +804,8 @@ class BundledStandaloneHelpersRegressions(unittest.TestCase):
             )
 
             def run_bundled(extra_args: list[str]) -> tuple[int, dict]:
-                argv, env, is_bundled = libops._removal_exec_spec(cfg, ["--db", str(db_path), *extra_args])
-                self.assertTrue(is_bundled)
+                argv, env = libops._removal_exec_spec(cfg, ["--db", str(db_path), *extra_args])
+                self.assertIn("_HUNTARR_HELPER_B64", env)
                 proc = subprocess.run(
                     argv,
                     env={**os.environ, **(env or {})},

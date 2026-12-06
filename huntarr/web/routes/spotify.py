@@ -4,13 +4,12 @@ from __future__ import annotations
 import json
 import tempfile
 import threading
-import time
 from pathlib import Path
 
 import requests
 
 from huntarr import blocklist, config as config_mod, spotify as spotify_mod
-from huntarr.domain import norm_album, norm_artist
+from huntarr.domain import OPEN_STATUSES, manual_key, norm_artist
 from huntarr.web import common
 from huntarr.web.router import get, post
 from huntarr.web.context import Ctx
@@ -20,7 +19,7 @@ _SYNC_LOCK = threading.Lock()
 
 
 def _want_key(album_id: str, artist: str, album: str) -> str:
-    return album_id or f"manual:{norm_artist(artist)}:{norm_album(album)}"
+    return album_id or manual_key(artist, album)
 
 
 @get("/api/spotify/overview")
@@ -45,7 +44,7 @@ def playlists(ctx: Ctx):
         rows = [dict(r) for r in st.playlists()]
         per = st.playlist_want_counts()
     for r in rows:
-        r["wants"] = per.get(r["name"], {})
+        r["wants"] = per.get(r["spotify_id"], {})
     return ctx.json(200, {"playlists": rows})
 
 
@@ -99,14 +98,14 @@ def playlist_tracks(ctx: Ctx):
         "wanted": sum(
             1
             for t in tracks
-            if (t["want"] or {}).get("status") in ("wanted", "grabbed")
+            if (t["want"] or {}).get("status") in OPEN_STATUSES
         ),
         "albums": len(albums),
         "albums_owned": sum(1 for a in albums.values() if a.get("owned")),
         "albums_wanted": sum(
             1
             for a in albums.values()
-            if (a["want"] or {}).get("status") in ("wanted", "grabbed")
+            if (a["want"] or {}).get("status") in OPEN_STATUSES
         ),
     }
     return ctx.json(
@@ -134,13 +133,13 @@ def _filter_rows(rows: list[dict], filt: str) -> list[dict]:
             r
             for r in rows
             if not r.get("owned")
-            and (r.get("want") or {}).get("status") not in ("wanted", "grabbed")
+            and (r.get("want") or {}).get("status") not in OPEN_STATUSES
         ]
     if filt == "wanted":
         return [
             r
             for r in rows
-            if (r.get("want") or {}).get("status") in ("wanted", "grabbed")
+            if (r.get("want") or {}).get("status") in OPEN_STATUSES
         ]
     if filt == "partial":
         return [r for r in rows if not r.get("owned") and (r.get("have") or 0) > 0]
@@ -256,22 +255,25 @@ def sync(ctx: Ctx):
     from huntarr import spsync
 
     ignore_cd = ctx.bb("ignore_cooldown")
+    reset = ctx.bb("reset")
+    busy_msg = "sync is currently running — wait before resetting"
 
-    with _SYNC_LOCK:
-        locked = spsync.is_sync_busy(cfg)
-        if ctx.bb("reset") and locked:
-            return ctx.error(409, "sync is currently running — wait before resetting")
+    # sp_sync.lock decides whether a sync is running. _SYNC_LOCK is held for
+    # a UI worker's whole life so a second click cannot start another one
+    # before the first has taken sp_sync.lock.
+    if not _SYNC_LOCK.acquire(blocking=False):
+        if reset:
+            return ctx.error(409, busy_msg)
+        return ctx.json(200, {"status": "running", "busy": True})
+    started = False
+    try:
+        busy = spsync.is_sync_busy(cfg)
+        if reset and busy:
+            return ctx.error(409, busy_msg)
         with common.state(cfg) as st:
             cool = spsync.cooldown_remaining(st)
-            job = spsync.get_job(st)
-            busy = locked or bool(
-                job
-                and job.get("status") == "running"
-                and time.time() - job.get("updated_ts", 0) < 900
-            )
-            if ctx.bb("reset") and job:
+            if reset and spsync.get_job(st):
                 st.set_meta(spsync.JOB_META, "")
-                busy = False
         if cool > 0 and not ignore_cd:
             return ctx.json(200, {"status": "cooldown", "cooldown_s": cool})
         if busy:
@@ -289,24 +291,31 @@ def sync(ctx: Ctx):
                 )
             except Exception as exc:                    # noqa: BLE001
                 log.warning("ui-triggered sync run failed: %s", exc)
+            finally:
+                _SYNC_LOCK.release()
 
         threading.Thread(target=_work, daemon=True, name="sp-sync").start()
+        started = True
+    finally:
+        if not started:
+            _SYNC_LOCK.release()
     return ctx.json(200, {"status": "started", "scope": scope})
 
 
 @post("/api/spotify/request")
-def request(ctx: Ctx):
+@common.reports_pass_request
+def request(ctx: Ctx, ask_for_pass: common.PassAsker):
     cfg = ctx.cfg
     items = ctx.body.get("items")
     if not isinstance(items, list) or not items or len(items) > 500:
         return ctx.error(400, "items: 1-500 required")
     force = ctx.bb("force")
     source = ctx.b("source") or "request"
-    if not (
-        source == "request"
-        or source.startswith("playlist:")
-        or source in ("saved_albums", "liked")
-    ):
+    if source.startswith("playlist:"):
+        # A pick from a playlist view is the user's request; the playlist itself wants
+        # only what its sync links by id.
+        source = "request:" + source.removeprefix("playlist:")
+    elif source not in ("saved_albums", "liked"):
         source = "request"
     skipped_rows: list[dict] = []
     added = blocked = 0
@@ -346,7 +355,7 @@ def request(ctx: Ctx):
                 added += 1
                 st.log_event("request", artist, album, "spotify pick via ui")
     if added:
-        common.spawn_pass()
+        ask_for_pass()
     log.info(
         "spotify pick: %d/%d album(s) requested, %d already owned",
         added,
@@ -374,40 +383,42 @@ def sp_drop(ctx: Ctx):
     with common.state(ctx.cfg) as st:
         for k in keys[:500]:
             wid = st.want_id_by_key(str(k))
-            if wid is not None:
-                st.set_status(wid, "skipped", "dropped via spotify tab")
+            if wid is not None and st.set_status(
+                wid, "skipped", "dropped via spotify tab", from_statuses=OPEN_STATUSES
+            ):
                 n += 1
     return ctx.json(200, {"dropped": n})
 
 
 @post("/api/playlist_toggle")
-def playlist_toggle(ctx: Ctx):
+@common.reports_pass_request
+def playlist_toggle(ctx: Ctx, ask_for_pass: common.PassAsker):
     cfg = ctx.cfg
     pid, field, value = ctx.b("id"), ctx.b("field"), ctx.bb("value")
     if not pid or field not in ("hunt", "mirror"):
         return ctx.error(400, "id + field (hunt|mirror) required")
     with common.state(cfg) as st:
-        name = st.set_playlist_flag(pid, field, value)
+        # ``moved``: wants already linked to the playlist that hunt on queues (or hunt
+        # off idles); ``added``: albums its sync then queues (new, or newly linked).
+        with st.transaction():
+            before = st.queued_count("playlist", pid)
+            name = st.set_playlist_flag(pid, field, value)
+            moved = abs(st.queued_count("playlist", pid) - before)
         if name is None:
             return ctx.error(404, "unknown playlist")
-        moved = added = 0
-        if field == "hunt":
-            src = f"playlist:{name}"
-            if value:
-                moved = st.set_source_status(src, "skipped", "wanted")
-                from huntarr import spsync
+        added = 0
+        if field == "hunt" and value:
+            from huntarr import spsync
 
-                added = spsync.ingest_playlist_wants(cfg, st, pid, name)
-                st.log_event(
-                    "automation",
-                    detail=(
-                        f"hunt ON for playlist {name!r}: {added} new want(s),"
-                        f" {moved} resurrected"
-                    ),
-                )
-                common.spawn_pass()
-            else:
-                moved = st.set_source_status(src, "wanted", "skipped")
+            added = spsync.ingest_playlist_wants(cfg, st, pid, name)
+            st.log_event(
+                "automation",
+                detail=(
+                    f"hunt ON for playlist {name!r}: {added} new want(s),"
+                    f" {moved} back in the queue"
+                ),
+            )
+            ask_for_pass()
     log.info(
         "playlist %r %s=%s (%d wants moved, %d new)",
         name,
@@ -428,10 +439,12 @@ def playlist_forget(ctx: Ctx):
         if not meta:
             return ctx.error(404, "unknown playlist")
         name = meta["name"]
-        n = st.set_source_status(f"playlist:{name}", "wanted", "skipped")
-        st.sp_delete_playlist(pid)
+        with st.transaction():
+            before = st.queued_count("playlist", pid)
+            st.sp_delete_playlist(pid)
+            n = before - st.queued_count("playlist", pid)
         st.log_event(
-            "automation", detail=f"playlist {name!r} forgotten via ui ({n} wants parked)"
+            "automation", detail=f"playlist {name!r} forgotten via ui ({n} wants idle)"
         )
     return ctx.json(200, {"forgotten": name, "parked": n})
 
@@ -440,7 +453,8 @@ def playlist_forget(ctx: Ctx):
 
 
 @post("/api/spotify/spdc", audit=False)
-def spdc(ctx: Ctx):
+@common.reports_pass_request
+def spdc(ctx: Ctx, ask_for_pass: common.PassAsker):
     cfg = ctx.cfg
     sp_dc = ctx.b("sp_dc").strip('"')
     if not sp_dc:
@@ -465,10 +479,10 @@ def spdc(ctx: Ctx):
     config_mod.save_spotify_token(cfg, {"sp_dc": sp_dc})
     if ctx.user:
         with ctx.auth() as a:
-            a.audit(ctx.user, "POST /api/spotify/spdc", f"user={name}", "", ctx.ip)
+            a.audit.record(ctx.user, "POST /api/spotify/spdc", f"user={name}", "", ctx.ip)
     log.info("spotify connected via sp_dc cookie (user %s)", name)
-    common.spawn_pass()
-    return ctx.json(200, {"connected": True, "user": name})
+    ask_for_pass()
+    return ctx.json(200, {**cfg.spotify_readiness, "user": name})
 
 
 @post("/api/spotify/creds")
@@ -478,6 +492,15 @@ def creds(ctx: Ctx):
         return ctx.error(400, "client_id and client_secret required")
     config_mod.save_spotify_app(ctx.cfg, cid, secret)
     return ctx.json(200, {"saved": True})
+
+
+@post("/api/spotify/creds/clear")
+def clear_creds(ctx: Ctx):
+    """Forget the app credentials saved in the UI; the env pair, if set,
+    applies. Reports the Spotify readiness flags, as the refresh token goes
+    with the app that obtained it."""
+    config_mod.delete_spotify_app(ctx.cfg)
+    return ctx.json(200, ctx.cfg.spotify_readiness)
 
 
 @get("/api/spotify/auth_url", role="operator")
@@ -491,7 +514,8 @@ def auth_url(ctx: Ctx):
 
 
 @post("/api/spotify/exchange", audit=False)
-def exchange(ctx: Ctx):
+@common.reports_pass_request
+def exchange(ctx: Ctx, ask_for_pass: common.PassAsker):
     cfg = ctx.cfg
     code = spotify_mod.extract_oauth_code(ctx.b("url"))
     if not code:
@@ -511,18 +535,19 @@ def exchange(ctx: Ctx):
     refresh_token = tok.get("refresh_token") if isinstance(tok, dict) else ""
     if not refresh_token:
         return ctx.error(502, "no refresh_token returned")
-    config_mod.save_spotify_token(cfg, {"refresh_token": refresh_token})
+    config_mod.save_spotify_grant(cfg, refresh_token, cfg.spotify_client_id)
     if ctx.user:
         with ctx.auth() as a:
-            a.audit(ctx.user, "POST /api/spotify/exchange", "oauth", "", ctx.ip)
-    common.spawn_pass()
-    return ctx.json(200, {"connected": True})
+            a.audit.record(ctx.user, "POST /api/spotify/exchange", "oauth", "", ctx.ip)
+    ask_for_pass()
+    return ctx.json(200, cfg.spotify_readiness)
 
 
 @post("/api/spotify/disconnect")
 def disconnect(ctx: Ctx):
+    """Remove the sp_dc cookie and the OAuth refresh token (both flags)."""
     config_mod.delete_spotify_token(ctx.cfg)
-    return ctx.json(200, {"connected": False})
+    return ctx.json(200, ctx.cfg.spotify_readiness)
 
 
 # ---- Navidrome playlists / radio ------------------------------------------
