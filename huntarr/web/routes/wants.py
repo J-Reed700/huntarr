@@ -17,7 +17,7 @@ def wants(ctx: Ctx):
     source = ctx.q("source")
     text = ctx.q("q")
     with common.state(ctx.cfg) as st:
-        rows = st.wants_query(
+        rows = st.want_queries.wants_query(
             statuses=statuses,
             source=source,
             text=text,
@@ -25,8 +25,8 @@ def wants(ctx: Ctx):
             limit=ctx.qi("limit", 100, 1, 1000),
             offset=ctx.qi("offset", 0, 0),
         )
-        total = st.wants_count_filtered(statuses=statuses, source=source, text=text)
-        sources = st.want_sources()
+        total = st.want_queries.wants_count_filtered(statuses=statuses, source=source, text=text)
+        sources = st.sources.want_sources()
     return ctx.json(200, {"wants": rows, "total": total, "sources": sources})
 
 
@@ -34,11 +34,11 @@ def wants(ctx: Ctx):
 def want(ctx: Ctx):
     wid = ctx.qi("id")
     with common.state(ctx.cfg) as st:
-        row = st.want_row(wid)
+        row = st.want_queries.want_row(wid)
         if row is None:
             return ctx.error(404, "unknown want")
-        attempts = [dict(r) for r in st.attempt_history(wid)]
-        events = [dict(r) for r in st.want_events(row["artist"], row["album"], 30)]
+        attempts = [dict(r) for r in st.grabs.attempt_history(wid)]
+        events = [dict(r) for r in st.events.want_events(row["artist"], row["album"], 30)]
     lib = common.library(ctx.cfg)
     owned = None
     if lib is not None:
@@ -65,7 +65,7 @@ def want(ctx: Ctx):
 def attempts(ctx: Ctx):
     with common.state(ctx.cfg) as st:
         return ctx.json(
-            200, {"attempts": [dict(r) for r in st.attempt_history(ctx.qi("id"))]}
+            200, {"attempts": [dict(r) for r in st.grabs.attempt_history(ctx.qi("id"))]}
         )
 
 
@@ -193,7 +193,7 @@ def drop(ctx: Ctx):
     else:
         return ctx.error(400, "id or ids required")
     with common.state(ctx.cfg) as st, st.transaction():
-        n = sum(st.drop_want(i, "dropped via ui") for i in ids)
+        n = sum(st.want_status.drop_want(i, "dropped via ui") for i in ids)
     return ctx.json(200, {"dropped": n})
 
 
@@ -205,8 +205,8 @@ def drop_source(ctx: Ctx):
     if not src:
         return ctx.error(400, "source required")
     with common.state(ctx.cfg) as st:
-        n = st.clear_source(src)
-        st.log_event(
+        n = st.sources.clear_source(src)
+        st.events.log_event(
             "automation", detail=f"source {src!r} CLEARED via ui: {n} wants skipped"
         )
     log.info("drop_source via ui: %r -> %d wants skipped", src, n)
@@ -227,7 +227,7 @@ def retry(ctx: Ctx, ask_for_pass: common.PassAsker):
     n = 0
     with common.state(ctx.cfg) as st:
         for i in ids:
-            n += 1 if st.retry_now(i) else 0
+            n += 1 if st.want_status.retry_now(i) else 0
     if n:
         ask_for_pass()
     return ctx.json(200 if n else 404, {"retried": n})
@@ -241,7 +241,7 @@ def priority(ctx: Ctx):
         return ctx.error(400, "id required")
     clamped = domain.clamp_priority(prio)
     with common.state(ctx.cfg) as st:
-        if not st.set_priority_by_id(want_id, clamped):
+        if not st.wants.set_priority_by_id(want_id, clamped):
             return ctx.error(404, "unknown want")
     return ctx.json(200, {"priority": clamped})
 
@@ -270,7 +270,7 @@ def edit(ctx: Ctx):
     if not kwargs:
         return ctx.error(400, "nothing to change")
     with common.state(ctx.cfg) as st:
-        if not st.update_want_fields(want_id, **kwargs):
+        if not st.wants.update_want_fields(want_id, **kwargs):
             return ctx.error(404, "unknown want")
     return ctx.json(200, {"updated": True})
 

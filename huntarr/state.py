@@ -35,12 +35,12 @@ class HuntarrState:
 
     def __init__(self, db_path: Path) -> None:
         self.db = StateDB(db_path)
-        self.events_repo = EventsRepo(self.db)
+        self.events = EventsRepo(self.db)
         self.sources = SourcesRepo(self.db)
-        self.wants = WantsRepo(self.db, self.events_repo, self.sources, owner=self)
-        self.grabs = GrabsRepo(self.db, self.events_repo, self.sources)
+        self.wants = WantsRepo(self.db, self.events, self.sources, owner=self)
+        self.grabs = GrabsRepo(self.db, self.events, self.sources)
         self.hunt_queue = HuntQueueRepo(self.db)
-        self.want_status = WantStatusRepo(self.db, self.events_repo, self.sources)
+        self.want_status = WantStatusRepo(self.db, self.events, self.sources)
         self.want_queries = WantQueriesRepo(self.db)
         self.peers = PeersRepo(self.db)
         self.artists = ArtistsRepo(self.db)
@@ -56,7 +56,7 @@ class HuntarrState:
             self.sources,
             self.peers,
             self.artists,
-            self.events_repo,
+            self.events,
             self.spotify,
         )
 

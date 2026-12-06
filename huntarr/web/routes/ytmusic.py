@@ -63,7 +63,7 @@ def ytmusic_search(ctx: Ctx):
     tracks = ctx.bi("tracks") or None
     if want_id:
         with common.state(ctx.cfg) as st:
-            want = st.get_want(want_id)
+            want = st.wants.get_want(want_id)
         if not want:
             return ctx.error(404, "want not found")
         if want.lossless_only:
@@ -123,7 +123,7 @@ def ytmusic_grab(ctx: Ctx):
         valid_ids: list[int] = []
         skipped_upgrades = 0
         for wid in ids:
-            want = st.get_want(wid)
+            want = st.wants.get_want(wid)
             if not want:
                 continue
             if want.lossless_only:

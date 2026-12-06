@@ -118,12 +118,12 @@ def request_album(
         have = already_have(cfg, ask.artist, ask.album, rgid=ask.rgid, total=ask.tracks)
         if have:
             return RequestResult(Outcome.OWNED, have)
-    if not st.upsert_want(
+    if not st.wants.upsert_want(
         ask.key, ask.artist, ask.album, ask.year, ask.tracks, source, resurrect=True, cfg=cfg
     ):
         return RequestResult(Outcome.KEPT)
     if note:
-        st.log_event("request", ask.artist, ask.album, note)
+        st.events.log_event("request", ask.artist, ask.album, note)
     if count_tracks and ask.rgid:
         count_backfill.submit(cfg, [(ask.key, ask.rgid)])
     return RequestResult(Outcome.ADDED)

@@ -359,7 +359,7 @@ def requeue_albums(cfg: HuntarrConfig, state, still_gone: list[dict]) -> tuple[i
         for alb in albums_of(still_gone):
             key = f"recovery:{alb['key']}"
             track_total = alb.get("album_track_total") or alb.get("tracks") or None
-            if state.upsert_want(
+            if state.wants.upsert_want(
                 key,
                 alb["artist"],
                 alb["album"],
@@ -369,8 +369,8 @@ def requeue_albums(cfg: HuntarrConfig, state, still_gone: list[dict]) -> tuple[i
                 resurrect=True,
                 cfg=cfg,
             ):
-                state.set_priority(key, domain.PRIORITY_OPERATOR)
-                state.log_event(
+                state.wants.set_priority(key, domain.PRIORITY_OPERATOR)
+                state.events.log_event(
                     "request",
                     alb["artist"],
                     alb["album"],

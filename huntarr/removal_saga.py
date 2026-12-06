@@ -87,7 +87,7 @@ def start_removal(cfg: HuntarrConfig, jobs: Jobs, plan: dict, *, block: bool,
     parked = 0
     if drop_wants:
         with HuntarrState(cfg.state_db) as st:
-            parked = st.park_wants(t.artists, park_keys, _park_note(job_id))
+            parked = st.want_status.park_wants(t.artists, park_keys, _park_note(job_id))
 
     try:
         res = jobs.start_beets(
@@ -102,16 +102,16 @@ def start_removal(cfg: HuntarrConfig, jobs: Jobs, plan: dict, *, block: bool,
     except BaseException:
         if drop_wants and parked:
             with HuntarrState(cfg.state_db) as st:
-                st.restore_parked(_park_note(job_id))
+                st.want_status.restore_parked(_park_note(job_id))
         raise
     if not res["ok"]:
         if drop_wants and parked:
             with HuntarrState(cfg.state_db) as st:
-                st.restore_parked(_park_note(job_id))
+                st.want_status.restore_parked(_park_note(job_id))
         return res
 
     with HuntarrState(cfg.state_db) as st:
-        st.log_event("removal", label, "",
+        st.events.log_event("removal", label, "",
                      f"started by {requested_by or 'ui'} · {plan['tracks']} tracks"
                      f" · {plan['album_rows']} albums{' · block' if block else ''}"
                      f"{' · ' + reason if reason else ''} · job {job_id}")
@@ -191,17 +191,17 @@ def _unfollow(st: HuntarrState, side: dict) -> list[str]:
     if not (side.get("unfollow") and side.get("artists")):
         return []
     low = {n.casefold() for n in side["artists"]}
-    return [row["name"] for row in st.followed_artists()
-            if row["name"].casefold() in low and st.unfollow_artist(row["mbid"])]
+    return [row["name"] for row in st.artists.followed_artists()
+            if row["name"].casefold() in low and st.artists.unfollow_artist(row["mbid"])]
 
 
 def _confirm(st: HuntarrState, job: dict, side: dict, result: dict, blocked: bool) -> None:
     label = _job_label(job, side)
     detail = _removal_detail(result, blocked, _unfollow(st, side), side)
     for name in side.get("artists") or [None]:
-        st.log_event("removed", name or "", "" if name else label, detail)
+        st.events.log_event("removed", name or "", "" if name else label, detail)
     if job["status"] != "ok" or result.get(Result.OK) is False:
-        st.log_event("removal_incomplete", label, "",
+        st.events.log_event("removal_incomplete", label, "",
                      f"job {job['id']} ended {job['status']} after moving files"
                      " — wants stay parked; check Library → Removed")
     log.info("removal %s confirmed: %s", job["id"], detail)
@@ -209,11 +209,11 @@ def _confirm(st: HuntarrState, job: dict, side: dict, result: dict, blocked: boo
 
 def _compensate(st: HuntarrState, job: dict, side: dict, result: dict) -> None:
     label = _job_label(job, side)
-    restored = st.restore_parked(_park_note(job["id"])) if side.get("drop_wants") else 0
+    restored = st.want_status.restore_parked(_park_note(job["id"])) if side.get("drop_wants") else 0
     why = result.get(Result.ERROR) or (_counts(result) if result else (
         f"job {job['status']}"
         + (f" (exit {job.get('exit_code')})" if job.get("exit_code") is not None else "")))
-    st.log_event("removal_failed", label, "",
+    st.events.log_event("removal_failed", label, "",
                  f"{why} · {restored} parked want(s) restored · by {side.get('requested_by') or 'ui'}")
     log.warning("removal %s failed: %s (%d wants restored)", job["id"], why, restored)
 
@@ -246,7 +246,7 @@ def _put_back(jobs: Jobs, job: dict, run_id: str) -> None:
         return
     log.warning("removal %s: could not undo run %s: %s", job["id"], run_id, res.get("error"))
     with HuntarrState(jobs.cfg.state_db) as st:
-        st.log_event("removal_incomplete", run_id, "",
+        st.events.log_event("removal_incomplete", run_id, "",
                      f"job {job['id']} was killed after moving files; they may be in quarantine"
                      f" — undo run {run_id} in Library → Removed ({res.get('error')})")
 
@@ -260,12 +260,12 @@ def _finish_undo(jobs: Jobs, job: dict, meta: dict) -> None:
     with jobs.complete(job) as st:
         if job["status"] == "ok" and result.get(Result.OK):
             for name in names:
-                st.log_event("restored", name, "",
+                st.events.log_event("restored", name, "",
                              f"undo of {run_id} · {result.get(Result.FILES, '?')} files"
                              f" · {result.get(Result.ITEMS_RESTORED, '?')} tracks"
                              f" · {result.get(Result.ALBUMS_RESTORED, '?')} albums · by {who}")
         else:
-            st.log_event("undo_failed", names[0] if names else run_id, "",
+            st.events.log_event("undo_failed", names[0] if names else run_id, "",
                          f"undo of {run_id}: {result.get(Result.ERROR) or job['status']} · by {who}")
 
 
@@ -302,7 +302,7 @@ def start_undo(cfg: HuntarrConfig, jobs: Jobs, run_id: str, requested_by: str) -
     if res["ok"]:
         # "restored" is logged by the finalizer once the files are back.
         with HuntarrState(cfg.state_db) as st:
-            st.log_event("undo", ", ".join(s["artists"][:3]) or run_id, "",
+            st.events.log_event("undo", ", ".join(s["artists"][:3]) or run_id, "",
                          f"undo of {run_id} started by {requested_by or 'ui'} · job {res['job']['id']}")
     return res
 

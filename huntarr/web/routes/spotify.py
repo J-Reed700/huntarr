@@ -22,8 +22,8 @@ def overview(ctx: Ctx):
 @get("/api/spotify/playlists")
 def playlists(ctx: Ctx):
     with common.state(ctx.cfg) as st:
-        rows = [dict(r) for r in st.playlists()]
-        per = st.playlist_want_counts()
+        rows = [dict(r) for r in st.spotify.playlists()]
+        per = st.sources.playlist_want_counts()
     for r in rows:
         r["wants"] = per.get(r["spotify_id"], {})
     return ctx.json(200, {"playlists": rows})
@@ -167,8 +167,8 @@ def sp_drop(ctx: Ctx):
     n = 0
     with common.state(ctx.cfg) as st:
         for k in keys[:500]:
-            wid = st.want_id_by_key(str(k))
-            if wid is not None and st.drop_want(wid, "dropped via spotify tab"):
+            wid = st.wants.want_id_by_key(str(k))
+            if wid is not None and st.want_status.drop_want(wid, "dropped via spotify tab"):
                 n += 1
     return ctx.json(200, {"dropped": n})
 
