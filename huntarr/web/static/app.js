@@ -1,7 +1,7 @@
 /* huntarr — app core: API client, DOM builder, hash router, view lifecycle,
    polling, overlays (drawer / modal / toast / palette), selection bar. */
 import { createScope } from "./core/scope.js";
-import { overlayOpen, overlayClose, topOverlay, closeAllOverlays, focusables, trapFocus } from "./core/overlay.js";
+import { overlayOpen, overlayClose, topOverlay, closeAllOverlays, leaveSheets, focusables, trapFocus } from "./core/overlay.js";
 
 // ---------- API + session ----------
 // Who am I. Filled by boot() from /api/auth/me; every 401 re-opens the gate.
@@ -401,7 +401,8 @@ export function route() {
   const q = Object.fromEntries(new URLSearchParams(queryPart || ""));
   return { name, path: segs.slice(1).map(safeDecode), q };
 }
-export function navigate(hash) { if (location.hash === hash) render(); else location.hash = hash; }
+// From inside a sheet, the new view's entry takes the sheets' place (see leaveSheets).
+export function navigate(hash) { leaveSheets(() => { if (location.hash === hash) render(); else location.hash = hash; }); }
 export function link(name, params, ...path) { return "#/" + [name, ...path.map(encodeURIComponent)].join("/") + qs(params); }
 export function setQuery(params, replace = true) {
   const r = route(); const merged = { ...r.q, ...params };
@@ -473,7 +474,6 @@ export function loadError(err, retry, lead = "") {
 }
 
 // ---------- nav ----------
-let navBound = false;
 function buildNav() {
   const nav = $("#nav"); clear(nav);
   let group = "";
@@ -489,19 +489,9 @@ function buildNav() {
     tabs.appendChild(h("a", { href: "#/" + name, dataset: { view: name } }, h("span", { class: "ico" }, d.ico), d.title));
   }
   tabs.appendChild(h("button", { class: "more", type: "button", "aria-label": "More pages", onClick: openMenu }, h("span", { class: "ico" }, "☰"), "More"));
-  if (!navBound) {
-    navBound = true;
-    // with the phone menu open, pop its history entry before following the link
-    nav.addEventListener("click", (e) => {
-      const a = e.target.closest(".nav-item");
-      if (!a || !menuCtl) return;
-      e.preventDefault();
-      const href = a.getAttribute("href");
-      overlayClose(menuCtl).then(() => { if (location.hash !== href) location.hash = href; });   // the page shown already stays as it is
-    });
-  }
 }
-// the sidebar as a sheet on small screens — Back / scrim / picking a page all close it
+// the sidebar as a sheet on small screens — Back / scrim / picking a page all
+// close it (picking a page as any link in a sheet does: see core/overlay.js)
 let menuCtl = null;
 function openMenu() {
   if (menuCtl) return;
@@ -630,9 +620,9 @@ function openPalette() {
     }
     if (palCtl) renderOpts();
   };
-  // the palette's history entry goes before the jump, and only the first pick counts
+  // only the first pick counts; navigate() takes the palette's entry off first
   let picked = false;
-  const opt = (ico, t, s, go) => h("div", { class: "opt", onClick: () => { if (picked) return; picked = true; overlayClose(palCtl).then(go); } }, h("span", { class: "ico" }, ico), h("span", { class: "t" }, t), h("span", { class: "s" }, s));
+  const opt = (ico, t, s, go) => h("div", { class: "opt", onClick: () => { if (picked) return; picked = true; go(); } }, h("span", { class: "ico" }, ico), h("span", { class: "t" }, t), h("span", { class: "s" }, s));
   inp.addEventListener("input", () => { clearTimeout(palTimer); palTimer = setTimeout(run, 220); });
   inp.addEventListener("keydown", (e) => {
     const opts = [...res.querySelectorAll(".opt")];
