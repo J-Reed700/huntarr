@@ -361,7 +361,7 @@ const VIEWS = {
 };
 const MOBILE_TABS = ["dashboard", "discover", "queue", "library"];   // + "More" → full menu sheet
 // the view shown, and the open statuses it was drawn with
-let current = { name: "", mod: null, open: "" };
+let current = { name: "", mod: null, open: "", renders: 0 };
 // each render() gets a fresh scope for the view it shows and disposes the last one
 let viewScope = createScope();
 // Work the user started that must outlive the view or sheet it came from (a
@@ -411,7 +411,20 @@ export function setQuery(params, replace = true) {
 export function setCrumbs(parts) { mount($("#crumbs"), parts.flatMap((p, i) => [i ? h("span", { class: "sep" }, "›") : null, typeof p === "string" ? h("span", { class: i === parts.length - 1 ? "cur" : "muted" }, p) : p])); }
 export function setTopActions(...els) { mount($("#top-actions"), els); }
 
+// A view drawn before a status answer named the open statuses (or named
+// others) left out or guessed what depends on them: draw it again. Not under
+// an open sheet, which the redraw would close: once the sheet is gone, unless
+// a render since has drawn the view afresh.
+function redrawIfStale() {
+  if (!current.name || String(openStatuses()) === current.open) return;
+  const top = topOverlay();
+  if (!top) return void render();
+  const at = current.renders;
+  top.closed.then(() => { if (current.renders === at) redrawIfStale(); });
+}
+
 async function render() {
+  current.renders++;
   const r = route();
   const def = VIEWS[r.name] || VIEWS.dashboard;
   const name = VIEWS[r.name] ? r.name : "dashboard";
@@ -662,9 +675,7 @@ async function boot(afterGate = false) {
     setInterval(() => { if (!document.hidden && !gateEl && !session.me?.must_change_pw) refreshStatus(); }, 20000);
     document.addEventListener("visibilitychange", () => { if (!document.hidden && !gateEl && !session.me?.must_change_pw) refreshStatus(); });
     window.addEventListener("hashchange", render);
-    // a view drawn before a status answer named the open statuses (or named
-    // others) left out or guessed what depends on them: draw it again
-    store.on(() => { if (current.name && String(openStatuses()) !== current.open) render(); });
+    store.on(redrawIfStale);
   }
   if (afterGate || !store.status) store.resetReady();
   refreshStatus();
