@@ -20,7 +20,6 @@ from typing import TYPE_CHECKING
 
 from huntarr import (
     beetcmd,
-    blocklist,
     blocklist_admin,
     removal_helper,
     removal_plan,
@@ -235,7 +234,6 @@ def _finish_removal(jobs: Jobs, job: dict, meta: dict) -> str | None:
             _confirm(st, job, side, result, blocked)
         else:
             _compensate(st, job, side, result)
-    blocklist.invalidate()
     return run["id"] if run and not confirmed and run.get("unconfirmed_moves") else None
 
 
@@ -269,7 +267,6 @@ def _finish_undo(jobs: Jobs, job: dict, meta: dict) -> None:
         else:
             st.log_event("undo_failed", names[0] if names else run_id, "",
                          f"undo of {run_id}: {result.get(Result.ERROR) or job['status']} · by {who}")
-    blocklist.invalidate()
 
 
 def on_library_job(jobs: Jobs, job: dict) -> None:
