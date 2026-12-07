@@ -1,7 +1,7 @@
-import { api, h, mount, fmt, action, link, cover, artUrl, setTopActions, refreshStatusSoon, can } from "../app.js";
+import { api, h, mount, fmt, action, link, setTopActions, refreshStatusSoon, can } from "../app.js";
 import { openCount } from "../core/status.js";
 import { passToast } from "../core/pass.js";
-import { openWant, openJob, statusBadge, statCard } from "./_shared.js";
+import { openWant, openJob, statusBadge, statCard, coverArt, qualityBadge } from "./_shared.js";
 
 export default {
   async render(root, r, scope) {
@@ -43,8 +43,11 @@ export default {
       // recent done
       const doneCard = h("div", { class: "card" }, h("h3", {}, "Recently landed", h("a", { class: "right", href: "#/queue?status=done" }, "all →")),
         p.recent_done.length ? h("div", { class: "list" }, ...p.recent_done.map(w => {
-          const rg = w.spotify_album_id?.startsWith?.("request:rg:") || w.spotify_album_id?.startsWith?.("release:rg:") ? w.spotify_album_id.slice(11) : "";
-          return h("div", { class: "item click", onClick: () => openWant(w.id) }, cover(rg ? artUrl(rg) : "", { size: "" }), h("div", { class: "main" }, h("div", { class: "t" }, `${w.artist} — ${w.album}`), h("div", { class: "s" }, w.source ? `${w.source} · ` : "", fmt.agoStr(w.upd))), h("div", { class: "end" }, h("span", { class: "badge ok" }, "done")));
+          const rg = w.rgid || (w.spotify_album_id?.startsWith?.("request:rg:") || w.spotify_album_id?.startsWith?.("release:rg:") ? w.spotify_album_id.slice(11) : "");
+          return h("div", { class: "item click", onClick: () => openWant(w.id) },
+            coverArt({ album_id: w.album_id, has_art: w.has_art, rgid: rg }, { size: "" }),
+            h("div", { class: "main" }, h("div", { class: "t" }, `${w.artist} — ${w.album}`), h("div", { class: "s" }, w.source ? `${w.source} · ` : "", fmt.agoStr(w.upd))),
+            h("div", { class: "end row gap-xs" }, w.formats ? qualityBadge(w) : null, h("span", { class: "badge ok" }, "done")));
         })) : h("div", { class: "empty small" }, "Nothing yet."));
 
       // activity

@@ -1,11 +1,22 @@
 /* Shared UI primitives, badges, tabs, inputs, and job-waiter helper. */
-import { api, h, clear, mount, fmt, confirm, artUrl, libArtUrl, sel, setQuery, loadError, sessionScope } from "../app.js";
+import { api, h, clear, mount, fmt, confirm, cover, artUrl, libArtUrl, sel, setQuery, loadError, sessionScope } from "../app.js";
 import { isOpen } from "../core/status.js";
 import { toast } from "../core/toast.js";
 import { invalidateFacetCache } from "./_filters.js";
 
 export const quoteArg = (a) => (a === "" || /[\s"'\\]/.test(a)) ? JSON.stringify(a) : a;
-export const coverArtUrl = (a) => (a.has_art && (a.id || a.album_id)) ? libArtUrl(a.id || a.album_id) : (a.rgid ? artUrl(a.rgid) : "");
+export const coverArtUrl = (a) => {
+  const id = a?.album_id || a?.id;
+  if (a?.has_art && id) return libArtUrl(id);
+  if (a?.rgid) return artUrl(a.rgid);
+  return id ? libArtUrl(id) : "";
+};
+export function coverArt(a, opts = {}) {
+  const id = a?.album_id || a?.id;
+  const rg = a?.rgid || "";
+  if (id) return cover(libArtUrl(id), { ...opts, fallbackSrc: rg ? artUrl(rg) : "" });
+  return cover(rg ? artUrl(rg) : "", opts);
+}
 
 export function statCard(k, v, d, hrefOrClick, cls = "") {
   const attrs = typeof hrefOrClick === "function" ? { class: "stat " + cls, onClick: hrefOrClick } : { class: "stat " + cls, href: hrefOrClick };
