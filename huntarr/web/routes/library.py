@@ -1,10 +1,16 @@
 """Library manager — the beets DB as a browsable, actionable catalogue."""
 from __future__ import annotations
 
+import base64
+import sqlite3
+from pathlib import Path
+from typing import Any
+
 from huntarr import (
     beet_actions,
     blocklist,
     blocklist_admin,
+    domain,
     libquery,
     library_catalogue,
     removal_helper,
@@ -14,11 +20,101 @@ from huntarr import (
     seeding,
 )
 from huntarr.helpers.library_remove import HUGE
+from huntarr.ports import LibraryBackendError
 from huntarr.web import common
-from huntarr.web.context import Ctx
+from huntarr.web.context import Ctx, Response
 from huntarr.web.router import get, post
 
 log = common.log
+_EMBEDDED_ART_MAX_BYTES = 5 * 1024 * 1024
+_EMBEDDED_ART_TYPES = frozenset({"image/jpeg", "image/jpg", "image/png", "image/webp", "image/gif"})
+
+
+def _sniff_image_type(data: bytes) -> str:
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return ""
+
+
+def _extract_embedded_art_from_file(path: Path) -> tuple[bytes, str] | None:
+    """Return ``(bytes, content_type)`` for embedded cover art in an audio file, or None."""
+    try:
+        import mutagen
+        from mutagen.flac import Picture
+    except ImportError:
+        return None
+    try:
+        audio: Any = mutagen.File(str(path))
+    except Exception:  # noqa: BLE001
+        return None
+    if audio is None:
+        return None
+
+    candidates: list[tuple[bytes, str]] = []
+    # FLAC native PICTURE metadata blocks
+    for pic in getattr(audio, "pictures", None) or ():
+        data = bytes(getattr(pic, "data", b"") or b"")
+        mime = str(getattr(pic, "mime", "") or "").lower()
+        if data:
+            candidates.append((data, mime))
+
+    tags = getattr(audio, "tags", None)
+    if tags is not None:
+        # MP4 / M4A (AAC, ALAC): covr atom
+        if "covr" in tags:
+            for item in tags["covr"]:
+                data = bytes(item)
+                fmt = getattr(item, "imageformat", None)
+                mime = "image/png" if fmt == 14 else "image/jpeg" if fmt == 13 else ""
+                if data:
+                    candidates.append((data, mime))
+        # ID3 (MP3 / AIFF): APIC frames
+        if hasattr(tags, "getall"):
+            for frame in tags.getall("APIC"):
+                data = bytes(getattr(frame, "data", b"") or b"")
+                mime = str(getattr(frame, "mime", "") or "").lower()
+                if data:
+                    candidates.append((data, mime))
+        # Vorbis / Opus: METADATA_BLOCK_PICTURE (base64-encoded FLAC Picture)
+        for key in ("metadata_block_picture", "METADATA_BLOCK_PICTURE"):
+            if key in tags:
+                for raw in tags[key]:
+                    try:
+                        pic = Picture(base64.b64decode(raw))
+                        if pic.data:
+                            candidates.append((bytes(pic.data), str(pic.mime or "").lower()))
+                    except Exception:  # noqa: BLE001
+                        continue
+
+    for data, mime in candidates:
+        if not data or len(data) > _EMBEDDED_ART_MAX_BYTES:
+            continue
+        sniffed = _sniff_image_type(data)
+        ctype = sniffed or (mime if mime in _EMBEDDED_ART_TYPES else "")
+        if ctype in _EMBEDDED_ART_TYPES:
+            return data, ("image/jpeg" if ctype == "image/jpg" else ctype)
+    return None
+
+
+def _embedded_album_art(ctx: Ctx, album_id: int) -> tuple[bytes, str] | None:
+    try:
+        paths = libquery.album_item_paths(ctx.cfg, album_id)
+    except (LibraryBackendError, sqlite3.Error, OSError):
+        return None
+    for raw in paths[:3]:
+        hp = domain.container_to_host_path(ctx.cfg, raw)
+        if hp is None or not hp.is_file():
+            continue
+        hit = _extract_embedded_art_from_file(hp)
+        if hit is not None:
+            return hit
+    return None
 
 
 def _is_operator(ctx: Ctx) -> bool:
@@ -114,10 +210,15 @@ def album(ctx: Ctx):
 
 @get("/api/library/album_art")
 def album_art(ctx: Ctx):
-    p = libquery.album_art_path(ctx.cfg, ctx.qi("id"))
-    if p is None:
-        return ctx.error(404, "no art")
-    return ctx.file(p, cache="private, max-age=86400")
+    aid = ctx.qi("id")
+    p = libquery.album_art_path(ctx.cfg, aid)
+    if p is not None:
+        return ctx.file(p, cache="private, max-age=86400")
+    embedded = _embedded_album_art(ctx, aid)
+    if embedded is not None:
+        data, ctype = embedded
+        return Response(200, data, ctype, {"Cache-Control": "private, max-age=86400"})
+    return ctx.error(404, "no art")
 
 
 def _artist_filters(ctx: Ctx) -> dict:

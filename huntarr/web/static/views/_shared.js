@@ -1,6 +1,7 @@
 /* Barrel module re-exporting shared drawers, pickers, and UI primitives. */
 export {
   quoteArg,
+  coverArt,
   coverArtUrl,
   statCard,
   debouncedInput,
