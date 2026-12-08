@@ -273,6 +273,16 @@ def _ui_pass_job_running(cfg: HuntarrConfig) -> bool:
         return False
 
 
+def _ui_pass_job_queued(cfg: HuntarrConfig) -> bool:
+    """Whether a queued UI pass job already waits for dispatch."""
+    from huntarr.jobs import PASS_EXCLUSIVE, Jobs
+
+    try:
+        return Jobs(cfg).has_queued_exclusive(PASS_EXCLUSIVE) is True
+    except (OSError, sqlite3.Error):
+        return False
+
+
 def run_forever() -> int:
     stdout = logging.StreamHandler(sys.stdout)
     stdout.addFilter(RedactingLogFilter())
@@ -314,6 +324,8 @@ def run_forever() -> int:
         supervisor.housekeeping_done()
 
     housekeeper = _Housekeeper(JOB_REFRESH_EVERY, housekeep)
+    from huntarr import job_queue
+    job_queue.register_wake(housekeeper.wake)
 
     log.info(
         "huntarr %s starting | interval=%ss apply=%s spotify=%s slskd=%s",
@@ -342,6 +354,10 @@ def run_forever() -> int:
                 # The lock's holder is known and alive: a pass would only
                 # exit 3, and nothing is wedged. Spawn none, count nothing.
                 log.info("a UI pass job holds the pass lock — no pass this cycle")
+                rc = 3
+            elif not busy and _ui_pass_job_queued(cfg):
+                log.info("a queued UI pass job is waiting — letting housekeeper dispatch it")
+                housekeeper.wake()
                 rc = 3
             else:
                 # This pass serves any pending request, unless the pass lock is
@@ -423,6 +439,7 @@ def run_forever() -> int:
                     break
                 _stop_event.wait(min(REQUEST_POLL_S, rem))
     finally:
+        job_queue.register_wake(None)
         housekeeper.stop(HOUSEKEEPING_STOP_GRACE)
         if http_server is not None:
             try:

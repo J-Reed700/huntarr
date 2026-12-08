@@ -278,9 +278,13 @@ CREATE TABLE IF NOT EXISTS jobs (
     finalize_state TEXT NOT NULL DEFAULT 'pending',
     finalize_attempts INTEGER NOT NULL DEFAULT 0,
     finalize_next_ts INTEGER NOT NULL DEFAULT 0,
-    finalize_error TEXT NOT NULL DEFAULT ''
+    finalize_error TEXT NOT NULL DEFAULT '',
+    queued_ts INTEGER NOT NULL DEFAULT 0,
+    queue_seq INTEGER NOT NULL DEFAULT 0,
+    env TEXT NOT NULL DEFAULT '{}'
 );
 CREATE INDEX IF NOT EXISTS idx_jobs_started ON jobs(started_ts DESC);
+CREATE INDEX IF NOT EXISTS idx_jobs_status_queue ON jobs(status, queue_seq);
 """
 
 _CREATE = re.compile(r"CREATE (TABLE|INDEX) IF NOT EXISTS (\w+)")
@@ -336,6 +340,9 @@ _COLUMN_MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("jobs", "finalize_attempts", "INTEGER NOT NULL DEFAULT 0"),
     ("jobs", "finalize_next_ts", "INTEGER NOT NULL DEFAULT 0"),
     ("jobs", "finalize_error", "TEXT NOT NULL DEFAULT ''"),
+    ("jobs", "queued_ts", "INTEGER NOT NULL DEFAULT 0"),
+    ("jobs", "queue_seq", "INTEGER NOT NULL DEFAULT 0"),
+    ("jobs", "env", "TEXT NOT NULL DEFAULT '{}'"),
 )
 
 # One-time data fixes that run only in the step that adds the column, and commit with it.

@@ -54,6 +54,7 @@ def status(ctx: Ctx):
     }
     jobs = common.jobs(cfg)
     running = jobs.running()
+    queued = jobs.list_queued()
     return ctx.json(
         200,
         {
@@ -66,14 +67,28 @@ def status(ctx: Ctx):
             "interval": cfg.interval,
             "version": __version__,
             "jobs_running": len(running),
+            "jobs_queued": len(queued),
             "jobs": [
                 {
                     "id": j["id"],
                     "title": j["title"],
                     "kind": j["kind"],
+                    "status": j["status"],
                     "started_ts": j["started_ts"],
                 }
                 for j in running[:8]
+            ] if is_op else [],
+            "queued_jobs": [
+                {
+                    "id": j["id"],
+                    "title": j["title"],
+                    "kind": j["kind"],
+                    "status": j["status"],
+                    "started_ts": j["started_ts"],
+                    "queued_ts": j["queued_ts"],
+                    "queue_position": j["queue_position"],
+                }
+                for j in queued[:8]
             ] if is_op else [],
             "console": cfg.beets_console_available if is_op else False,
             "storage": storage.summary(cfg),
@@ -360,6 +375,8 @@ def run_pass(ctx: Ctx, ask_for_pass: common.PassAsker):
         if not res["ok"]:
             return ctx.json(409, {"error": res["error"], "detail": res["error"]})
         ask_for_pass.started()
+        if res["job"].get("status") == "queued":
+            return ctx.json(200, {"detail": "pass queued", "job": res["job"], "queued": True})
         return ctx.json(200, {"detail": "pass started", "job": res["job"]})
     if ask_for_pass() is common.PassRequest.FAILED:
         return ctx.error(503, "pass request could not be recorded")

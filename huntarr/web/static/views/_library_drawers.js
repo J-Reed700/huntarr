@@ -3,7 +3,7 @@ import { api, h, mount, fmt, busy, action, drawer, modal, confirm, cover, artUrl
 import { store, requestable } from "../core/status.js";
 import { toast } from "../core/toast.js";
 import { passToast } from "../core/pass.js";
-import { statusBadge, covBar, qualityBadge, queueDownload, libraryJobDone, startLibraryJob, coverArt } from "./_primitives.js";
+import { statusBadge, covBar, qualityBadge, queueDownload, libraryJobDone, startLibraryJob, coverArt, jobStartLabel, toastJobStart, jobWhenText } from "./_primitives.js";
 import { openJob } from "./_jobs_drawer.js";
 import { wantBadge } from "./_want_drawer.js";
 
@@ -13,7 +13,7 @@ export async function openAlbum(albumId) {
   const d = drawer({ title: "Album", wide: true, body: h("div", { class: "skel" }, h("div"), h("div"), h("div")) });
   let a;
   const load = async () => { a = await api(`/api/library/album?id=${encodeURIComponent(albumId)}`); if (d.scope.alive()) render(); };
-  const beet = async (btn, act, extra = {}) => { const r = await busy(btn, startLibraryJob("/api/library/beet", { action: act, album_id: albumId, ...extra })); if (r.ok) { toast(`${act} started`, "ok"); openJob(r.job.id); } else toast(r.error, "bad"); };
+  const beet = async (btn, act, extra = {}) => { const r = await busy(btn, startLibraryJob("/api/library/beet", { action: act, album_id: albumId, ...extra })); if (r.ok) { toast(`${act} ${jobStartLabel(r.job)}`, r.job?.status === "queued" ? "info" : "ok"); openJob(r.job.id); } else toast(r.error, "bad"); };
   const op = can("operator");
   const render = () => {
     d.setTitle(`${a.artist} — ${a.album}`);
@@ -53,7 +53,7 @@ export async function openAlbum(albumId) {
         h("button", { class: "btn sm ghost", onClick: () => navigate(link("beets", { tab: "console", cmd: "list", query: `album_id:${albumId}` })) }, "Console"),
         h("span", { class: "ml-auto" }),
         h("button", { class: "btn sm danger", onClick: () => removeDialog({ scope: d.scope, albumIds: [albumId], title: `${a.artist} — ${a.album}`, after: () => d.close() }) }, "Remove album…")) : null,
-      a.jobs?.length ? h("div", { class: "list card mb" }, ...a.jobs.map(j => h("div", { class: op ? "item click" : "item", onClick: op ? () => openJob(j.id) : null }, h("div", { class: "main" }, h("div", { class: "t small" }, j.title), h("div", { class: "s" }, fmt.datetime(j.started_ts), " · ", fmt.dur(j.duration))), h("div", { class: "end" }, statusBadge(j.status))))) : null,
+      a.jobs?.length ? h("div", { class: "list card mb" }, ...a.jobs.map(j => h("div", { class: op ? "item click" : "item", onClick: op ? () => openJob(j.id) : null }, h("div", { class: "main" }, h("div", { class: "t small" }, j.title), h("div", { class: "s" }, jobWhenText(j))), h("div", { class: "end" }, statusBadge(j.status))))) : null,
       h("div", { class: "section-title" }, `Tracks (${a.items.length}${a.tracktotal ? " of " + a.tracktotal : ""})`, a.missing_tracks?.length ? h("span", { class: "right warn" }, "missing #", a.missing_tracks.join(", ")) : null),
       h("div", { class: "table-wrap" }, h("table", { class: "table" },
         h("thead", {}, h("tr", {}, h("th", { class: "num" }, "#"), h("th", {}, "Title"), h("th", {}, "Artist"), h("th", {}, "Format"), h("th", { class: "num" }, "kbps"), h("th", { class: "num" }, "Time"), h("th", { class: "num" }, "BPM"), h("th", {}, ""))),
@@ -125,7 +125,7 @@ export function modifyDialog({ scope, albumId = null, itemIds = null, query = ""
       } else throw e;
     }
     if (!r.ok) throw new Error(r.error);
-    toast(apply ? "modify running — check the job log" : "dry-run started — review the log, then Run for real", apply ? "ok" : "");
+    toast(r.job?.status === "queued" ? `modify ${jobStartLabel(r.job)} — check the job log` : (apply ? "modify running — check the job log" : "dry-run started — review the log, then Run for real"), r.job?.status === "queued" ? "info" : (apply ? "ok" : ""));
     // the outcome outlives this modal and the sheet it came from; only `after` belongs to the caller
     if (apply) libraryJobDone(r.job.id).then((res) => { if (res && after && scope.alive()) after(r, res); });
     return r.job.id;
@@ -158,14 +158,19 @@ export function removeDialog({ scope, artists = [], albumIds = [], itemIds = [],
       if (!r.ok) throw new Error(r.error);
       await close();   // the job drawer must open after this modal's history entry is gone
       const side = r.side || {};
-      toast(`Removal started${side.wants_parked ? ` · ${side.wants_parked} wants parked until it finishes` : ""}`, "ok");
+      const queued = r.job?.status === "queued";
+      toast(`Removal ${jobStartLabel(r.job)}${side.wants_parked ? ` · ${side.wants_parked} wants parked until it finishes` : ""}`, queued ? "info" : "ok");
       refreshStatusSoon(); openJob(r.job.id);
       // the outcome outlives this modal and the sheet it came from; only `after` belongs to the caller
       libraryJobDone(r.job.id).then((res) => {
         if (!res) return;
         const j = res.job || {}, out = res.result || {};
-        const good = out.ok === true || j.exit_code === 0 || j.status === "ok" || j.status === "done";
-        toast(good ? `Removal finished · ${fmt.num(out.moved ?? 0)} files → quarantine · ${fmt.num(out.albums_removed ?? 0)} albums${out.errors ? ` · ${out.errors} errors` : ""}` : `Removal ended: ${j.status || "unknown"} — check the job log`, good && !out.errors ? "ok" : "warn", 7000);
+        if (j.status === "cancelled") {
+          toast("Removal cancelled", "warn", 5000);
+        } else {
+          const good = out.ok === true || j.exit_code === 0 || j.status === "ok" || j.status === "done";
+          toast(good ? `Removal finished · ${fmt.num(out.moved ?? 0)} files → quarantine · ${fmt.num(out.albums_removed ?? 0)} albums${out.errors ? ` · ${out.errors} errors` : ""}` : `Removal ended: ${j.status || "unknown"} — check the job log`, good && !out.errors ? "ok" : "warn", 7000);
+        }
         refreshStatusSoon();
         if (after && scope.alive()) after(r, res);
       });
@@ -234,7 +239,7 @@ export function confirmUndoRemoval(tracks) {
 // Starts undoing a removal and resolves its job id.
 export async function undoRemoval(id) {
   const j = await startLibraryJob("/api/library/removal/undo", { id }); if (!j.ok) throw new Error(j.error);
-  toast("Undo started", "ok");
+  toastJobStart(j.job, "Undo");
   return j.job.id;
 }
 
@@ -255,7 +260,7 @@ export async function openRemoval(id) {
     h("div", { class: "plan-stats mb" }, h("div", { class: "stat" }, h("div", { class: "k" }, "Files"), h("div", { class: "v" }, fmt.num(r.tracks))), h("div", { class: "stat" }, h("div", { class: "k" }, "Album rows"), h("div", { class: "v" }, fmt.num(r.albums))), h("div", { class: "stat" }, h("div", { class: "k" }, "Size"), h("div", { class: "v" }, fmt.bytes(r.bytes))), h("div", { class: "stat" }, h("div", { class: "k" }, "Extras"), h("div", { class: "v" }, fmt.num(r.extras)))),
     h("div", { class: "mono xs muted mb wrap-anywhere" }, r.run_dir),
     r.errors_detail?.length ? h("div", { class: "notice bad mb" }, h("div", { class: "body" }, ...r.errors_detail.slice(0, 5).map(e => h("div", {}, e.error || JSON.stringify(e))))) : null,
-    r.jobs?.length ? h("div", { class: "list card mb" }, ...r.jobs.map(j => h("div", { class: op ? "item click" : "item", onClick: op ? () => openJob(j.id) : null }, h("div", { class: "main" }, h("div", { class: "t small" }, j.title), h("div", { class: "s" }, fmt.datetime(j.started_ts))), h("div", { class: "end" }, statusBadge(j.status))))) : null,
+    r.jobs?.length ? h("div", { class: "list card mb" }, ...r.jobs.map(j => h("div", { class: op ? "item click" : "item", onClick: op ? () => openJob(j.id) : null }, h("div", { class: "main" }, h("div", { class: "t small" }, j.title), h("div", { class: "s" }, jobWhenText(j))), h("div", { class: "end" }, statusBadge(j.status))))) : null,
     r.album_rows.length ? h("div", { class: "section-title" }, `Albums (${r.album_rows.length})`) : null,
     r.album_rows.length ? h("div", { class: "list card mb" }, ...r.album_rows.map(a => h("div", { class: "item" }, h("div", { class: "main" }, h("div", { class: "t small" }, `${a.artist} — ${a.album}`), h("div", { class: "s" }, a.year || "", a.art ? " · art moved" : ""))))) : null,
     h("div", { class: "section-title" }, `Files (${r.items.length})`),

@@ -151,11 +151,11 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .badge { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 6px; font-size: 11.5px; font-weight: 600; line-height: 1.4;
          background: var(--panel3); color: var(--txt2); white-space: nowrap; }
 .badge.ok, .badge.good, .badge.done { background: var(--good-dim); color: var(--good); }
-.badge.warn, .badge.grabbed, .badge.running { background: var(--warn-dim); color: var(--warn); }
+.badge.warn, .badge.grabbed, .badge.running, .badge.starting { background: var(--warn-dim); color: var(--warn); }
 .badge.bad, .badge.failed, .badge.exhausted, .badge.killed { background: var(--bad-dim); color: var(--bad); }
-.badge.info, .badge.wanted { background: var(--info-dim); color: var(--info); }
+.badge.info, .badge.wanted, .badge.queued { background: var(--info-dim); color: var(--info); }
 .badge.acc { background: var(--acc-dim); color: var(--acc2); }
-.badge.dim, .badge.skipped, .badge.lost { background: var(--panel2); color: var(--dim); }
+.badge.dim, .badge.skipped, .badge.lost, .badge.cancelled { background: var(--panel2); color: var(--dim); }
 .badge.mono { font-family: var(--mono); font-weight: 500; }
 .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--dim2); flex: none; }
 .dot.ok { background: var(--good); box-shadow: 0 0 0 3px var(--good-dim); }

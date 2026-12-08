@@ -3,9 +3,9 @@ from __future__ import annotations
 
 from typing import NotRequired, TypedDict
 
-from huntarr import beetsops
+from huntarr import beetsops, job_finalizers
 from huntarr.dockerctl import DockerClient
-from huntarr.jobs import PASS_EXCLUSIVE, huntarr_args, huntarr_argv
+from huntarr.jobs import PASS_EXCLUSIVE, Jobs, huntarr_args, huntarr_argv
 from huntarr.web import common
 from huntarr.web.context import Ctx
 from huntarr.web.router import get, post
@@ -24,7 +24,7 @@ def jobs(ctx: Ctx):
     for r in running:
         t = j.tail(r["id"], lines=30)
         r["progress"] = t["progress"] if t else None
-    return ctx.json(200, {"jobs": rows, "running": j.running_count()})
+    return ctx.json(200, {"jobs": rows, "running": j.running_count(), "queued": j.queued_count()})
 
 
 # What a finished job can be started again as: a script or huntarr job here
@@ -46,7 +46,9 @@ def tail(ctx: Ctx):
 
 @post("/api/jobs/cancel")
 def cancel(ctx: Ctx):
-    res = common.jobs(ctx.cfg).cancel(ctx.b("id"), force=ctx.bb("force"))
+    res = Jobs(ctx.cfg, finalizers=job_finalizers.REGISTRY).cancel(
+        ctx.b("id"), force=ctx.bb("force")
+    )
     return ctx.json(200 if res["ok"] else 409, res)
 
 

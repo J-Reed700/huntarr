@@ -37,9 +37,9 @@ class FinishedHoldersDoNotBlock(unittest.TestCase):
         self.state: dict[str, dict] = {}
         self.jobs.docker.exec_inspect.side_effect = lambda exec_id: self.state[exec_id]
 
-    def _start(self, title: str, exclusive: str | None = None) -> dict:
+    def _start(self, title: str, exclusive: str | None = None, *, allow_queue: bool = True) -> dict:
         return self.jobs.start_beets(kind="beet", title=title, argv=["beet", "modify"],
-                                     exclusive=exclusive)
+                                     exclusive=exclusive, allow_queue=allow_queue)
 
     def test_an_exited_exclusive_holder_does_not_block(self) -> None:
         """R1 MINOR-3: the exclusive key frees as soon as the holder has exited."""
@@ -59,13 +59,18 @@ class FinishedHoldersDoNotBlock(unittest.TestCase):
         extra = self._start("one more")
         self.assertTrue(extra["ok"], f"R1 MINOR-3: blocked by finished jobs: {extra}")
 
-    def test_a_live_holder_still_blocks(self) -> None:
-        """The probe frees only finished holders."""
+    def test_a_live_holder_queues_or_blocks_when_queue_disabled(self) -> None:
+        """The probe frees only finished holders; live ones queue FIFO or fail when allow_queue=False."""
         self._start("modify", exclusive="library:mutate")
         self.state["e1"] = _LIVE
-        second = self._start("modify2", exclusive="library:mutate")
-        self.assertFalse(second["ok"])
-        self.assertIn("already running", second["error"])
+        rejected = self._start("modify2", exclusive="library:mutate", allow_queue=False)
+        self.assertFalse(rejected["ok"])
+        self.assertIn("already running", rejected["error"])
+        queued = self._start("modify2", exclusive="library:mutate")
+        self.assertTrue(queued["ok"], queued)
+        self.assertTrue(queued["queued"])
+        self.assertEqual(queued["job"]["status"], "queued")
+        self.assertEqual(queued["job"]["queue_position"], 1)
 
 
 if __name__ == "__main__":

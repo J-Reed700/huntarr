@@ -252,3 +252,72 @@ test("an album whose wants are closed offers Complete and Upgrade again", async 
   assert.ok(b.button("Upgrade to lossless", host), "a skipped upgrade want hid Upgrade");
   b.route("/api/library/album", () => ALBUM);
 });
+
+test("waitForJob keeps polling through queued -> starting -> running until terminal status", async () => {
+  const { waitForJob } = await b.import("_primitives.js");
+  const states = ["queued", "starting", "running", "ok"];
+  let idx = 0;
+  b.route("/api/library/job_result", () => {
+    const status = states[Math.min(idx++, states.length - 1)];
+    return { job: { id: "jq1", status, queue_position: status === "queued" ? 1 : null, exit_code: status === "ok" ? 0 : null }, result: status === "ok" ? { ok: true } : null };
+  });
+  const live = new Set();
+  const scope = { onCleanup: (fn) => { live.add(fn); return () => live.delete(fn); } };
+  let res = null;
+  waitForJob(scope, "jq1", { every: 5 }).then((r) => { res = r; });
+  await until(() => res, { what: "waitForJob polling across queued/starting/running" });
+  assert.equal(res.job.status, "ok", "waitForJob must not stop on queued or starting");
+  assert.equal(idx, 4);
+  assert.equal(live.size, 0);
+});
+
+test("removeDialog allows consecutive queued submissions and surfaces queued/cancelled toasts", async () => {
+  let seq = 0;
+  b.route("/api/library/remove", () => {
+    seq += 1;
+    return { ok: true, queued: true, job: { id: `qr${seq}`, status: "queued", queue_position: seq, mode: "apply" }, side: {} };
+  });
+  b.route("/api/jobs/tail", (url) => ({ job: { id: url.searchParams.get("id"), title: "Remove", status: "queued", queue_position: 1, queued_ts: 1_700_000_000, argv: [] }, text: "", progress: {} }));
+  const waiters = [];
+  b.route("/api/library/job_result", () => {
+    const d = deferred();
+    waiters.push(d);
+    return d.promise;
+  });
+
+  await removeFromAlbum();
+  await until(() => /Removal queued \(#1\)/.test(b.$("#toasts").textContent) && !modals().length, { what: "first queued removal toast" });
+  b.overlay.closeAllOverlays();
+  await tick(5);
+
+  await removeFromAlbum();
+  await until(() => /Removal queued \(#2\)/.test(b.$("#toasts").textContent) && !modals().length, { what: "second queued removal toast" });
+  b.overlay.closeAllOverlays();
+  await tick(5);
+
+  waiters[0].resolve({ job: { status: "cancelled", exit_code: null }, result: null });
+  await until(() => /Removal cancelled/.test(b.$("#toasts").textContent), { what: "cancelled removal toast" });
+  waiters[1]?.resolve({ job: { status: "ok", exit_code: 0 }, result: { ok: true, moved: 1, albums_removed: 1 } });
+  await tick(10);
+});
+
+test("undoRemoval announces queued status and openRemoval shows queued_ts when started_ts is 0", async () => {
+  b.route("/api/library/removal/undo", () => ({ ok: true, queued: true, job: { id: "uq1", status: "queued", queue_position: 3, mode: "apply" } }));
+  b.route("/api/library/job_result", () => new Promise(() => {}));
+  const id = await drawers.undoRemoval("rem1");
+  assert.equal(id, "uq1");
+  await until(() => /Undo queued \(#3\)/.test(b.$("#toasts").textContent), { what: "queued undo toast" });
+
+  b.route("/api/library/removal", () => ({
+    id: "rem1", ts: 1_700_000_000, artists: ["Air"], tracks: 2, albums: 1, bytes: 100, extras: 0,
+    requested_by: "me", reason: "", run_dir: "/q/rem1", errors: 0, undone_ts: 0,
+    album_rows: [], items: [],
+    jobs: [{ id: "uq1", title: "Undo removal", status: "cancelled", started_ts: 0, queued_ts: 1_700_000_050 }],
+  }));
+  drawers.openRemoval("rem1");
+  const drawer = await until(() => b.$("#drawer-host .drawer")?.textContent.includes("Undo removal") && b.$("#drawer-host .drawer"), { what: "openRemoval drawer" });
+  assert.ok(!drawer.textContent.includes("never"), "queued_ts fallback must replace 'never'");
+  assert.ok(drawer.textContent.includes("queued "));
+  b.overlay.closeAllOverlays();
+  await tick(5);
+});

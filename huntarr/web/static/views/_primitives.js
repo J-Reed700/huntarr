@@ -136,6 +136,24 @@ export async function queueDownload({ title, item_ids = [], album_ids = [], arti
 }
 
 export const statusBadge = (s) => h("span", { class: "badge " + s }, s);
+export const isJobActive = (s) => s === "queued" || s === "starting" || s === "running";
+export const jobStartLabel = (job, fallback = "started") => (
+  job?.status === "queued" ? `queued${job.queue_position ? ` (#${job.queue_position})` : ""}` : fallback
+);
+export const toastJobStart = (job, label, fallback = "started") => toast(
+  `${label} ${jobStartLabel(job, fallback)}`,
+  job?.status === "queued" ? "info" : "ok"
+);
+export const jobWhenText = (job) => {
+  if (job?.started_ts) {
+    return `started ${fmt.datetime(job.started_ts)} · ${fmt.dur(job.duration)}${job.exit_code !== null && job.exit_code !== undefined ? " · exit " + job.exit_code : ""}`;
+  }
+  if (job?.queued_ts) return `queued ${fmt.datetime(job.queued_ts)}${job.status === "cancelled" ? " · cancelled" : ""}`;
+  return job?.status || "";
+};
+export const jobAgoText = (job) => (
+  job?.started_ts ? `${fmt.ago(job.started_ts)} · ${fmt.dur(job.duration)}` : (job?.queued_ts ? `queued ${fmt.ago(job.queued_ts)}` : (job?.status || ""))
+);
 // An open want that no source wanting it is hunting right now: each is
 // paused, hunt-off or gone. The server says so in `active`; nothing here
 // works it out from the status.
@@ -209,7 +227,7 @@ export function waitForJob(scope, id, { every = 2000, maxMs = 3_600_000 } = {}) 
         }
       }
       if (stopped) return;
-      if (r && r.job && r.job.status !== "running") return finish(r);
+      if (r && r.job && !isJobActive(r.job.status)) return finish(r);
       if (Date.now() - t0 > maxMs) return finish(r || { job: {}, result: null });
       timer = setTimeout(tick, document.hidden ? every * 3 : every);
     };
