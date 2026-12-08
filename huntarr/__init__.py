@@ -27,7 +27,7 @@ Strict 6-layer DAG architecture (enforced by tests/test_architecture.py):
              ytdlp.py, ytmusic_account.py, ytmusic_search.py, ytmusic_download.py
     Layer 4  spsync.py, playlist_sync.py, seeding.py, reconcile.py, hunting.py,
              pipeline.py, beetcmd.py, beets_watcher.py, beets_quarantine.py,
-             beets_scripts.py, beetsops.py, jobs.py, job_finalizers.py, removal_saga.py,
+             beets_scripts.py, beetsops.py, job_queue.py, jobs.py, job_finalizers.py, removal_saga.py,
              beet_actions.py, downloads.py, recovery.py, count_backfill.py,
              album_requests.py, link_resolver.py, spotify_views.py
     Layer 5  __main__.py, cli.py, scheduler.py,
@@ -131,6 +131,7 @@ LAYER_MAP: dict[str, int] = {
     "huntarr.beets_quarantine": 4,
     "huntarr.beets_scripts": 4,
     "huntarr.beetsops": 4,
+    "huntarr.job_queue": 4,
     "huntarr.jobs": 4,
     "huntarr.job_finalizers": 4,
     "huntarr.removal_saga": 4,

@@ -524,12 +524,17 @@ async function refreshStatus() {
   const c = s.counts || {};
   const open = openCount(c);
   document.querySelectorAll('[data-count="open"]').forEach(el => el.textContent = open ? fmt.num(open) : "");
-  document.querySelectorAll('[data-count="jobs"]').forEach(el => { el.textContent = s.jobs_running ? String(s.jobs_running) : ""; el.classList.toggle("acc", !!s.jobs_running); });
+  const jobsRunning = s.jobs_running || 0;
+  const jobsQueued = s.jobs_queued || 0;
+  const jobsTotal = jobsRunning + jobsQueued;
+  document.querySelectorAll('[data-count="jobs"]').forEach(el => { el.textContent = jobsTotal ? String(jobsTotal) : ""; el.classList.toggle("acc", !!jobsTotal); });
   const hb = s.heartbeat;
   const next = hb?.ts ? hb.ts + s.interval : null;
+  const jobLabel = jobsQueued ? [jobsRunning ? `${jobsRunning} running` : "", `${jobsQueued} queued`].filter(Boolean).join(" · ") : (jobsRunning ? `${jobsRunning} job${jobsRunning > 1 ? "s" : ""}` : "");
+  const jobTitles = [...(s.jobs || []), ...(s.queued_jobs || [])].map(j => j.title).join("\n");
   const pill = h("button", { class: "pill-status " + (s.apply ? "live" : "shadow"), title: "Toggle shadow/live", onClick: toggleApply }, h("span", { class: "dot " + (s.apply ? "ok" : "warn") }), s.apply ? "LIVE" : "SHADOW");
   mount($("#top-status"), can("operator") ? pill : h("span", { class: "pill-status shadow", title: "your account is read-only" }, h("span", { class: "dot" }), "READ-ONLY"),
-    s.jobs_running ? (can("operator") ? h("a", { class: "badge acc", href: "#/jobs", title: s.jobs.map(j => j.title).join("\n") }, h("span", { class: "dot ok pulse" }), `${s.jobs_running} job${s.jobs_running > 1 ? "s" : ""}`) : h("span", { class: "badge acc" }, h("span", { class: "dot ok pulse" }), `${s.jobs_running} job${s.jobs_running > 1 ? "s" : ""}`)) : null,
+    jobsTotal ? (can("operator") ? h("a", { class: "badge acc", href: "#/jobs", title: jobTitles }, h("span", { class: `dot ${jobsRunning ? "ok" : "warn"} pulse` }), jobLabel) : h("span", { class: "badge acc" }, h("span", { class: `dot ${jobsRunning ? "ok" : "warn"} pulse` }), jobLabel)) : null,
     s.spotify?.error && can("operator") ? h("a", { class: "badge bad", href: "#/settings?tab=spotify", title: s.spotify.error }, "Spotify") : null,
     s.storage && !s.storage.ok ? h("a", { class: "badge bad", href: "#/", title: s.storage.error }, "Storage") : null);
   mount($("#side-status"),

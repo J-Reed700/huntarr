@@ -165,3 +165,23 @@ test("a toast with no message shows no text, not \"undefined\"", async () => {
   toast(undefined, "bad");
   assert.equal(b.$$("#toasts .toast").at(-1).textContent, "", "an answer without an error field was toasted as \"undefined\"");
 });
+
+test("status pill and nav job count combine jobs_running and jobs_queued", async () => {
+  b.route("/api/status", () => ({
+    counts: {}, open_statuses: ["wanted", "grabbed", "exhausted"], heartbeat: null, interval: 60, apply: false,
+    jobs_running: 1, jobs_queued: 2, jobs: [{ id: "r1", title: "Running job" }], queued_jobs: [{ id: "q1", title: "Queued 1" }, { id: "q2", title: "Queued 2" }],
+    console: true, storage: null, spotify: null,
+  }));
+  b.app.refreshStatusSoon();
+  await until(() => b.$("#top-status").textContent.includes("1 running · 2 queued"), { what: "combined running+queued status pill" });
+  assert.equal(b.$('[data-count="jobs"]').textContent, "3");
+
+  b.route("/api/status", () => ({
+    counts: {}, open_statuses: ["wanted", "grabbed", "exhausted"], heartbeat: null, interval: 60, apply: false,
+    jobs_running: 0, jobs_queued: 2, jobs: [], queued_jobs: [{ id: "q1", title: "Queued 1" }, { id: "q2", title: "Queued 2" }],
+    console: true, storage: null, spotify: null,
+  }));
+  b.app.refreshStatusSoon();
+  await until(() => !b.$("#top-status").textContent.includes("running") && b.$("#top-status").textContent.includes("2 queued"), { what: "queued-only status pill" });
+  assert.equal(b.$('[data-count="jobs"]').textContent, "2");
+});

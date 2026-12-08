@@ -134,3 +134,31 @@ test("R3-8: a beets run refreshes the facets when the server says it applies, no
     assert.equal(n.after, n.during + (refreshed ? 1 : 0), `R3-8: a ${mode} job ${refreshed ? "must" : "must not"} refresh the facets`);
   }
 });
+
+test("beets pipeline/scripts fall back to queued_ts and toast queued status on Merge/Maintenance", async () => {
+  const recentQueued = { id: "rq1", title: "Queued Maintenance", status: "queued", mode: "apply", started_ts: 0, queued_ts: Math.floor(Date.now() / 1000) - 30, duration: 0 };
+  b.route("/api/beets/pipeline", () => ({ ...PIPELINE, jobs: [recentQueued] }));
+  b.route("/api/jobs/tail", (url) => ({ job: { id: url.searchParams.get("id"), title: "job", status: "queued", queue_position: 2, queued_ts: 1_700_000_000, argv: [] }, text: "", progress: {} }));
+  b.route("/api/beets/smart_merge", () => ({ ok: true, queued: true, job: { id: "smq1", status: "queued", queue_position: 2, mode: "dry-run" } }));
+  b.route("/api/beets/maintenance", () => ({ ok: true, queued: true, job: { id: "mtq1", status: "queued", queue_position: 3, mode: "apply" } }));
+
+  await b.navigate("#/beets?tab=pipeline&q3b=1", () => /Queued Maintenance/.test(b.$("#view").textContent));
+  assert.ok(!b.$("#view").textContent.includes("never · 0s"), "Recent jobs must not render 'never · 0s' for queued jobs");
+
+  b.button("Merge…", b.$("#view")).click();
+  await until(() => /Merge dry-run queued \(#2\)/.test(b.$("#toasts").textContent), { what: "queued merge toast" });
+  b.overlay.closeAllOverlays();
+  await tick(5);
+
+  b.button("Run now", b.$("#view")).click();
+  await confirmed("Run");
+  await until(() => /Maintenance queued \(#3\)/.test(b.$("#toasts").textContent), { what: "queued maintenance toast" });
+  b.overlay.closeAllOverlays();
+  await tick(5);
+
+  const scriptQueued = { ...SCRIPT, last: { id: "sq1", status: "cancelled", started_ts: 0, queued_ts: Math.floor(Date.now() / 1000) - 10 } };
+  b.route("/api/beets/scripts", () => ({ scripts: [scriptQueued] }));
+  b.route("/api/huntarr/commands", () => ({ commands: [] }));
+  await b.navigate("#/beets?tab=scripts&q3b=2", () => /Prune orphan rows/.test(b.$("#view").textContent));
+  assert.ok(!b.$("#view").textContent.includes("never"), "Scripts last run must fall back to queued_ts when started_ts is 0");
+});

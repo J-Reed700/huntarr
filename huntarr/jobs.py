@@ -50,12 +50,12 @@ import sys
 import threading
 import time
 import uuid
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from huntarr import db as huntarr_db
-from huntarr import proc_identity, proc_registry
+from huntarr import job_queue, proc_identity, proc_registry
 from huntarr.config import HuntarrConfig
 from huntarr.dockerctl import DockerClient, DockerError
 from huntarr.domain import tail_file
@@ -72,7 +72,7 @@ PASS_EXCLUSIVE = "huntarr-pass"
 
 _KEEP_ROWS = 400
 _LOG_KEEP_DAYS = 14
-_MAX_CONCURRENT = {"beets": 3, "local": 2}
+_MAX_CONCURRENT = dict(job_queue.DEFAULT_MAX_CONCURRENT)
 _FINALIZE_MAX_ATTEMPTS = 8
 _FINALIZE_BACKOFF_S = 30
 _FINALIZE_BACKOFF_CAP_S = 3600
@@ -130,8 +130,9 @@ def _conn(db: Path) -> sqlite3.Connection:
     return huntarr_db.open_huntarr_db(db, timeout=15.0)
 
 
-def _row(r: sqlite3.Row) -> dict:
+def _row(r: sqlite3.Row, *, queue_position: int | None = None) -> dict:
     d = dict(r)
+    d.pop("env", None)
     try:
         d["argv"] = json.loads(d["argv"])
     except (TypeError, ValueError):
@@ -140,7 +141,12 @@ def _row(r: sqlite3.Row) -> dict:
         d["meta"] = json.loads(d["meta"])
     except (TypeError, ValueError):
         d["meta"] = {}
-    d["duration"] = ((d["finished_ts"] or int(time.time())) - d["started_ts"])
+    d["queued_ts"] = int(d.get("queued_ts") or 0)
+    d["queue_position"] = queue_position if d.get("status") == "queued" else None
+    if d.get("status") == "queued" or not d.get("started_ts"):
+        d["duration"] = 0
+    else:
+        d["duration"] = (d["finished_ts"] or int(time.time())) - d["started_ts"]
     d["command"] = shlex.join(d["argv"]) if d["argv"] else ""
     return d
 
@@ -190,6 +196,7 @@ class Jobs:
         self.beets_log_dir = cfg.beets_automation_dir / "logs" / "jobs"
         self._finalizers = dict(finalizers) if finalizers is not None else None
         self._pid_identity = pid_identity
+        self._queue = job_queue.JobQueue(self.db, lock=_START_LOCK, conn_fn=lambda p: _conn(p))
 
     def _beets_job_dirs(self) -> tuple[str, str]:
         base = self.cfg.beets_automation_container_dir
@@ -203,7 +210,10 @@ class Jobs:
         c = _conn(self.db)
         try:
             r = c.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
-            return _row(r) if r else None
+            if r is None:
+                return None
+            pos = job_queue.queue_position_for(c, job_id) if r["status"] == "queued" else None
+            return _row(r, queue_position=pos)
         finally:
             c.close()
 
@@ -217,18 +227,29 @@ class Jobs:
         if status == "running":
             where.append("status='running'")
         elif status == "finished":
-            where.append("status NOT IN ('running', 'starting')")
+            where.append("status NOT IN ('running', 'starting', 'queued')")
         elif status:
             where.append("status=?")
             args.append(status)
         sql = "SELECT * FROM jobs"
         if where:
             sql += " WHERE " + " AND ".join(where)
-        sql += " ORDER BY started_ts DESC LIMIT ? OFFSET ?"
+        order = (
+            "queue_seq ASC, rowid ASC"
+            if status == "queued"
+            else "COALESCE(NULLIF(started_ts, 0), queued_ts) DESC, rowid DESC"
+        )
+        sql += f" ORDER BY {order} LIMIT ? OFFSET ?"
         args += [limit, offset]
         c = _conn(self.db)
         try:
-            return [_row(r) for r in c.execute(sql, args).fetchall()]
+            rows = c.execute(sql, args).fetchall()
+            pos_map = (
+                job_queue.queue_positions(c)
+                if any(r["status"] == "queued" for r in rows)
+                else {}
+            )
+            return [_row(r, queue_position=pos_map.get(r["id"])) for r in rows]
         finally:
             c.close()
 
@@ -239,6 +260,15 @@ class Jobs:
 
     def running_count(self) -> int:
         return len(self.running())
+
+    def list_queued(self, limit: int = 50) -> builtins.list[dict]:
+        return self.list(limit=limit, status="queued")
+
+    def queued_count(self) -> int:
+        return self._queue.count_queued()
+
+    def has_queued_exclusive(self, key: str) -> bool:
+        return self._queue.has_queued_exclusive(key)
 
     def exclusive_running(self, key: str, *, started_after: int) -> bool:
         """Whether a job holding the exclusive *key*, started at or after
@@ -256,18 +286,18 @@ class Jobs:
         job = self.get(job_id)
         if not job:
             return None
-        text = tail_file(job["log"], lines=lines)
+        text = "" if job["status"] == "queued" else tail_file(job["log"], lines=lines)
         return {"job": job, "text": text, "progress": parse_progress(text)}
 
     # ---- lifecycle -----------------------------------------------------------
 
     def refresh(self) -> None:
-        """Reconcile every running row with reality; finished rows freeze.
-        With a finalizer registry, then drain the finalization outbox."""
+        """Reconcile every running row with reality; drain pending finalizers;
+        then dispatch any eligible FIFO queued jobs."""
         now = int(time.time())
         c = _conn(self.db)
         try:
-            _update_if_any(c, "status='failed', finished_ts=?", (now,),
+            _update_if_any(c, "status='failed', exit_code=1, finished_ts=?, env='{}'", (now,),
                            "status='starting' AND started_ts < ?", (now - 120,))
             rows = c.execute(
                 "SELECT * FROM jobs WHERE status='running'").fetchall()
@@ -279,6 +309,8 @@ class Jobs:
             c.close()
         if self._finalizers is not None:
             self._finalize_due(self._finalizers, now)
+        if self._dispatch_queued() and self._finalizers is not None:
+            self._finalize_due(self._finalizers, int(time.time()))
 
     @staticmethod
     def _settle(c: sqlite3.Connection, job_id: str, status: str,
@@ -299,11 +331,11 @@ class Jobs:
         c = _conn(self.db)
         try:
             _update_if_any(c, "finalize_state='done'", (),
-                           "finalize_state='pending' AND status NOT IN ('starting', 'running')"
+                           "finalize_state='pending' AND status NOT IN ('starting', 'running', 'queued')"
                            f" AND kind NOT IN ({qmarks})", tuple(kinds))
             due = c.execute(
                 "SELECT * FROM jobs WHERE finalize_state='pending'"
-                " AND status NOT IN ('starting', 'running') AND finalize_next_ts <= ?"
+                " AND status NOT IN ('starting', 'running', 'queued') AND finalize_next_ts <= ?"
                 f" AND kind IN ({qmarks}) ORDER BY started_ts",
                 (now, *kinds),
             ).fetchall()
@@ -311,6 +343,30 @@ class Jobs:
             c.close()
         for r in due:
             self._finalize(_row(r), now)
+
+    def _finalize_single(self, job_id: str, now: int) -> None:
+        """Synchronously finalize a single settled/cancelled job (without touching others)."""
+        if self._finalizers is None:
+            return
+        c = _conn(self.db)
+        try:
+            row = c.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+            if (
+                row is None
+                or row["finalize_state"] != "pending"
+                or row["status"] in ("starting", "running", "queued")
+            ):
+                return
+            if row["kind"] not in self._finalizers:
+                _update_if_any(
+                    c, "finalize_state='done'", (),
+                    "id=? AND finalize_state='pending'", (job_id,),
+                )
+                return
+            job = _row(row)
+        finally:
+            c.close()
+        self._finalize(job, now)
 
     def _finalize(self, job: dict, now: int) -> None:
         """One attempt. The claim bumps the attempt count and books the next
@@ -448,77 +504,28 @@ class Jobs:
     @staticmethod
     def _prune_history(c: sqlite3.Connection) -> None:
         """Bounded history: keep the newest ``_KEEP_ROWS`` finished rows. An
-        active row, or one whose finalizer is still owed, is never dropped."""
+        active row, queued row, or one whose finalizer is still owed, is never dropped."""
         c.execute("DELETE FROM jobs WHERE id IN (SELECT id FROM jobs"
-                  " WHERE status NOT IN ('running', 'starting')"
-                  " AND finalize_state!='pending' ORDER BY started_ts DESC"
+                  " WHERE status NOT IN ('running', 'starting', 'queued')"
+                  " AND finalize_state!='pending'"
+                  " ORDER BY COALESCE(NULLIF(started_ts, 0), queued_ts) DESC"
                   " LIMIT -1 OFFSET ?)", (_KEEP_ROWS,))
 
     def new_id(self, kind: str) -> str:
         return f"{time.strftime('%Y%m%d_%H%M%S')}_{kind}_{uuid.uuid4().hex[:6]}"
 
-    def _guard_and_reserve(self, rec: dict, runner: str, exclusive_key: str | None) -> str | None:
-        """Check the active-job limits and the exclusive key, and insert a
-        'starting' reservation row, atomically. Returns why the start is
-        refused, or None. Reads never reconcile, so a job whose process has
-        finished can still be 'running' here. After a refusal, the rows that
-        blocked it are probed outside every lock. The probe is the
-        reconciler's own and is read-only, and the rows are left for the
-        reconciler to settle. The guard is then retried once without the
-        finished ones."""
-        with _START_LOCK:
-            why, blockers = self._try_reserve(rec, runner, exclusive_key, frozenset())
-        if why is None:
-            return None
-        finished = frozenset(r["id"] for r in blockers
-                             if r["status"] == "running" and self._probe(r)[0])
-        if not finished:
-            return why
-        with _START_LOCK:
-            return self._try_reserve(rec, runner, exclusive_key, finished)[0]
+    def _finished_from_blockers(self, blockers: Sequence[sqlite3.Row]) -> frozenset[str]:
+        return frozenset(
+            r["id"] for r in blockers if r["status"] == "running" and self._probe(r)[0]
+        )
 
-    def _try_reserve(self, rec: dict, runner: str, exclusive_key: str | None,
-                     finished: frozenset[str]) -> tuple[str | None, builtins.list[sqlite3.Row]]:
-        """One guarded insert under BEGIN IMMEDIATE that does not count the
-        ``finished`` rows. On refusal it also returns every row that could
-        block this start."""
-        now = int(time.time())
-        c = _conn(self.db)
-        try:
-            c.execute("BEGIN IMMEDIATE")
-            rows = [r for r in c.execute(
-                "SELECT * FROM jobs"
-                " WHERE status='running' OR (status='starting' AND started_ts >= ?)",
-                (now - 120,),
-            ).fetchall() if r["id"] not in finished]
-            same_runner = [r for r in rows if r["runner"] == runner]
-            rivals = [r for r in rows
-                      if exclusive_key and _exclusive_key(r) == exclusive_key]
-            why = None
-            if len(same_runner) >= _MAX_CONCURRENT[runner]:
-                why = f"{_MAX_CONCURRENT[runner]} {runner} jobs already running — wait for one to finish"
-            elif rivals:
-                why = f"already running: {rivals[0]['title']} ({rivals[0]['id']})"
-            if why:
-                c.rollback()
-                return why, list({r["id"]: r for r in same_runner + rivals}.values())
-            c.execute(
-                "INSERT INTO jobs (id, kind, title, argv, mode, runner, exec_id,"
-                " pid, log, status, exit_code, started_ts, finished_ts, meta,"
-                " origin) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (rec["id"], rec["kind"], rec["title"], json.dumps(rec["argv"]),
-                 rec["mode"], rec["runner"], rec.get("exec_id"), rec.get("pid"),
-                 rec["log"], "starting", None, rec["started_ts"], None,
-                 json.dumps(rec.get("meta") or {}), rec.get("origin", "ui")),
-            )
-            c.commit()
-            return None, []
-        except Exception:
-            with suppress(sqlite3.Error):
-                c.rollback()
-            raise
-        finally:
-            c.close()
+    def _guard_and_reserve(self, rec: dict, runner: str, exclusive_key: str | None) -> str | None:
+        """Reserve an immediate 'starting' row without enqueueing (legacy test helper)."""
+        res = self._queue.reserve_or_enqueue(
+            rec, runner, exclusive_key, allow_queue=False,
+            live_filter=self._finished_from_blockers,
+        )
+        return None if res.ok else res.error
 
     def _activate_reservation(self, job_id: str, *, exec_id: str | None = None,
                               pid: int | None = None,
@@ -527,7 +534,8 @@ class Jobs:
         try:
             c.execute(
                 "UPDATE jobs SET status='running', exec_id=COALESCE(?, exec_id),"
-                " pid=COALESCE(?, pid), pid_identity=COALESCE(?, pid_identity) WHERE id=?",
+                " pid=COALESCE(?, pid), pid_identity=COALESCE(?, pid_identity),"
+                " env='{}' WHERE id=?",
                 (exec_id, pid, pid_identity, job_id),
             )
             self._prune_history(c)
@@ -547,34 +555,11 @@ class Jobs:
         finally:
             c.close()
 
-    # ---- beets runner ------------------------------------------------------
+    # ---- shared runners & queue dispatcher --------------------------------
 
-    def start_beets(self, *, kind: str, title: str, argv: builtins.list[str],
-                    mode: str = "run", meta: dict | None = None,
-                    env: dict[str, str] | None = None,
-                    exclusive: str | None = None,
-                    origin: str = "ui",
-                    job_id: str | None = None) -> dict:
-        """Detached exec in the beets container. `argv` is executed verbatim
-        (no shell interpretation of its elements)."""
-        if not argv:
-            return {"ok": False, "error": "empty argv"}
-        if not self.docker.available:
-            return {"ok": False, "error": "docker socket not mounted — "
-                    "beets jobs need /var/run/docker.sock"}
-        meta = dict(meta or {})
-        if exclusive:
-            meta["exclusive"] = exclusive
-
-        jid = job_id or self.new_id(kind)
-        rec = {"id": jid, "kind": kind, "title": title, "argv": argv,
-               "mode": mode, "runner": "beets", "exec_id": None,
-               "log": str(self.beets_log_dir / f"{jid}.log"),
-               "started_ts": int(time.time()), "meta": meta, "origin": origin}
-        why = self._guard_and_reserve(rec, "beets", exclusive)
-        if why:
-            return {"ok": False, "error": why}
-
+    def _launch_beets(self, jid: str, kind: str, title: str,
+                      argv: builtins.list[str], mode: str,
+                      env: dict[str, str] | None) -> dict:
         c_log_dir, c_pid_dir = self._beets_job_dirs()
         c_log = f"{c_log_dir}/{jid}.log"
         c_pid = f"{c_pid_dir}/{jid}.pid"
@@ -591,44 +576,17 @@ class Jobs:
             f"echo \"# finished $(date '+%F %T')\"; echo \"exit=$rc\"; "
             f"rm -f {shlex.quote(c_pid)}; exit $rc"
         )
-        try:
-            res = self.docker.exec_run(
-                self.cfg.beets_container, ["sh", "-c", script],
-                user=self.cfg.beets_exec_user, detach=True, timeout=30,
-                env=env or None)
-            job = self._activate_reservation(jid, exec_id=res["exec_id"])
-        except DockerError as exc:
-            self._release_reservation(jid)
-            return {"ok": False, "error": str(exc)}
-        except BaseException:
-            self._release_reservation(jid)
-            raise
+        res = self.docker.exec_run(
+            self.cfg.beets_container, ["sh", "-c", script],
+            user=self.cfg.beets_exec_user, detach=True, timeout=30,
+            env=env or None)
+        job = self._activate_reservation(jid, exec_id=res["exec_id"])
         log.info("job started [%s] %s: %s", jid, title, shlex.join(argv))
-        return {"ok": True, "job": job}
+        return job
 
-    # ---- local runner ------------------------------------------------------
-
-    def start_local(self, *, kind: str, title: str, argv: builtins.list[str],
-                    mode: str = "run", meta: dict | None = None,
-                    exclusive: str | None = None,
-                    origin: str = "ui") -> dict:
-        if not argv:
-            return {"ok": False, "error": "empty argv"}
-        meta = dict(meta or {})
-        if exclusive:
-            meta["exclusive"] = exclusive
-
-        job_id = self.new_id(kind)
+    def _launch_local(self, job_id: str, kind: str, title: str,
+                      argv: builtins.list[str], mode: str, log_path: Path) -> dict:
         self.local_log_dir.mkdir(parents=True, exist_ok=True)
-        log_path = self.local_log_dir / f"{job_id}.log"
-        rec = {"id": job_id, "kind": kind, "title": title, "argv": argv,
-               "mode": mode, "runner": "local", "pid": None,
-               "log": str(log_path), "started_ts": int(time.time()),
-               "meta": meta, "origin": origin}
-        why = self._guard_and_reserve(rec, "local", exclusive)
-        if why:
-            return {"ok": False, "error": why}
-
         fh = None
         proc = None
         try:
@@ -641,14 +599,13 @@ class Jobs:
                                              stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
             job = self._activate_reservation(job_id, pid=proc.pid,
                                              pid_identity=self._pid_identity(proc.pid))
-        except OSError as exc:
+        except OSError:
             if fh is not None:
                 with suppress(OSError):
                     fh.close()
             if proc is not None:
                 proc_registry.unregister(proc)
-            self._release_reservation(job_id)
-            return {"ok": False, "error": f"spawn failed: {exc}"}
+            raise
         except BaseException:
             if proc is not None:
                 with suppress(OSError):
@@ -666,7 +623,6 @@ class Jobs:
             if fh is not None:
                 with suppress(OSError):
                     fh.close()
-            self._release_reservation(job_id)
             raise
 
         def reap() -> None:
@@ -688,9 +644,133 @@ class Jobs:
             finally:
                 c.close()
             proc_registry.unregister(proc)
+            job_queue.wake_dispatcher()
         threading.Thread(target=reap, daemon=True, name=f"job-{job_id}").start()
         log.info("job started [%s] %s: %s", job_id, title, shlex.join(argv))
-        return {"ok": True, "job": job}
+        return job
+
+    def _dispatch_queued(self) -> bool:
+        """Promote eligible queued jobs in HoL-free FIFO order.
+
+        Returns True if any claimed queued job failed to spawn (so the caller
+        can immediately drain finalizers for its failure/compensation).
+        """
+        any_failed = False
+        while (claimed := self._queue.claim_next_eligible(live_filter=self._finished_from_blockers)) is not None:
+            row, env = claimed
+            jid = str(row["id"])
+            runner = str(row["runner"])
+            kind = str(row["kind"])
+            title = str(row["title"])
+            mode = str(row["mode"])
+            try:
+                argv = json.loads(row["argv"] or "[]")
+            except ValueError:
+                argv = []
+            try:
+                if not argv:
+                    raise RuntimeError("empty argv")
+                if runner == "beets":
+                    if not self.docker.available:
+                        raise DockerError("docker socket not mounted — beets jobs need /var/run/docker.sock")
+                    self._launch_beets(jid, kind, title, argv, mode, env or None)
+                elif runner == "local":
+                    self._launch_local(jid, kind, title, argv, mode, Path(row["log"]))
+                else:
+                    raise RuntimeError(f"unknown runner {runner!r}")
+            except (DockerError, OSError, RuntimeError) as exc:
+                log.warning("queued job [%s] %s failed to dispatch: %s", jid, title, exc)
+                self._queue.fail_starting(jid, error=str(exc))
+                any_failed = True
+        return any_failed
+
+    # ---- beets runner ------------------------------------------------------
+
+    def start_beets(self, *, kind: str, title: str, argv: builtins.list[str],
+                    mode: str = "run", meta: dict | None = None,
+                    env: dict[str, str] | None = None,
+                    exclusive: str | None = None,
+                    origin: str = "ui",
+                    job_id: str | None = None,
+                    allow_queue: bool = True) -> dict:
+        """Detached exec in the beets container. `argv` is executed verbatim
+        (no shell interpretation of its elements)."""
+        if not argv:
+            return {"ok": False, "error": "empty argv"}
+        if not self.docker.available:
+            return {"ok": False, "error": "docker socket not mounted — "
+                    "beets jobs need /var/run/docker.sock"}
+        meta = dict(meta or {})
+        if exclusive:
+            meta["exclusive"] = exclusive
+
+        jid = job_id or self.new_id(kind)
+        now = int(time.time())
+        rec = {"id": jid, "kind": kind, "title": title, "argv": argv,
+               "mode": mode, "runner": "beets", "exec_id": None,
+               "log": str(self.beets_log_dir / f"{jid}.log"),
+               "started_ts": now, "queued_ts": now, "meta": meta, "origin": origin}
+        res = self._queue.reserve_or_enqueue(
+            rec, "beets", exclusive, env=env, allow_queue=allow_queue,
+            live_filter=self._finished_from_blockers,
+        )
+        if not res.ok:
+            return {"ok": False, "error": res.error}
+        if res.queued:
+            job = self.get(jid)
+            log.info("job queued [%s] %s (pos=%s)", jid, title, job["queue_position"] if job else None)
+            return {"ok": True, "queued": True, "job": job}
+
+        try:
+            job = self._launch_beets(jid, kind, title, argv, mode, env)
+        except DockerError as exc:
+            self._release_reservation(jid)
+            return {"ok": False, "error": str(exc)}
+        except BaseException:
+            self._release_reservation(jid)
+            raise
+        return {"ok": True, "queued": False, "job": job}
+
+    # ---- local runner ------------------------------------------------------
+
+    def start_local(self, *, kind: str, title: str, argv: builtins.list[str],
+                    mode: str = "run", meta: dict | None = None,
+                    exclusive: str | None = None,
+                    origin: str = "ui",
+                    allow_queue: bool = True) -> dict:
+        if not argv:
+            return {"ok": False, "error": "empty argv"}
+        meta = dict(meta or {})
+        if exclusive:
+            meta["exclusive"] = exclusive
+
+        job_id = self.new_id(kind)
+        log_path = self.local_log_dir / f"{job_id}.log"
+        now = int(time.time())
+        rec = {"id": job_id, "kind": kind, "title": title, "argv": argv,
+               "mode": mode, "runner": "local", "pid": None,
+               "log": str(log_path), "started_ts": now, "queued_ts": now,
+               "meta": meta, "origin": origin}
+        res = self._queue.reserve_or_enqueue(
+            rec, "local", exclusive, allow_queue=allow_queue,
+            live_filter=self._finished_from_blockers,
+        )
+        if not res.ok:
+            return {"ok": False, "error": res.error}
+        if res.queued:
+            job = self.get(job_id)
+            log.info("job queued [%s] %s (pos=%s)", job_id, title, job["queue_position"] if job else None)
+            return {"ok": True, "queued": True, "job": job}
+
+        try:
+            job = self._launch_local(job_id, kind, title, argv, mode, log_path)
+        except OSError as exc:
+            self._release_reservation(job_id)
+            return {"ok": False, "error": f"spawn failed: {exc}"}
+        except BaseException:
+            self._release_reservation(job_id)
+            raise
+        return {"ok": True, "queued": False, "job": job}
 
     # ---- cancel ------------------------------------------------------------
 
@@ -700,6 +780,12 @@ class Jobs:
         return bool(r["pid"] and recorded and self._pid_identity(int(r["pid"])) == recorded)
 
     def cancel(self, job_id: str, force: bool = False) -> dict:
+        now = int(time.time())
+        if self._queue.cancel_queued(job_id, now=now):
+            if self._finalizers is not None:
+                self._finalize_single(job_id, now)
+            job_queue.wake_dispatcher()
+            return {"ok": True, "cancelled": True, "signal": None, "job": self.get(job_id)}
         job = self.get(job_id)
         if not job:
             return {"ok": False, "error": "unknown job"}
@@ -721,6 +807,7 @@ class Jobs:
                 return {"ok": False, "error": f"process group {pid} not found"}
             except OSError as exc:
                 return {"ok": False, "error": str(exc)}
+            job_queue.wake_dispatcher()
             return {"ok": True, "signal": sig}
 
         c_log_dir, c_pid_dir = self._beets_job_dirs()
@@ -746,6 +833,7 @@ class Jobs:
         if res.get("exit_code") != 0 or "killed " not in out:
             return {"ok": False, "error": out or f"cancel failed (rc={res.get('exit_code')})",
                     "signal": sig, "output": out}
+        job_queue.wake_dispatcher()
         return {"ok": True, "signal": sig, "output": out}
 
     # ---- housekeeping ------------------------------------------------------

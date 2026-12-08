@@ -45,6 +45,7 @@ def _the_want(j: Any) -> dict:
 # (field, JS files that read it, GET route answering it ({id}: the want), where in the answer)
 _READS: list[tuple[str, list[str], str, Locate]] = [
     ("open_statuses", ["core/status.js"], "/api/status", _whole),
+    ("jobs_queued", ["app.js"], "/api/status", _whole),
     ("active", ["views/_primitives.js"], "/api/wants?status=wanted", _first_want),
     ("lossless_only", ["views/queue.js"], "/api/wants?status=wanted", _first_want),
     ("active", ["views/_primitives.js"], "/api/want?id={id}", _the_want),

@@ -116,8 +116,10 @@ class FinalizerTests(unittest.TestCase):
             for t in threads:
                 t.join()
 
-        ok_count = sum(1 for r in results if r["ok"])
-        self.assertEqual(ok_count, 1)
+        running_count = sum(1 for r in results if r["ok"] and r["job"]["status"] == "running")
+        queued_count = sum(1 for r in results if r["ok"] and r["job"]["status"] == "queued")
+        self.assertEqual(running_count, 1)
+        self.assertEqual(queued_count, 3)
 
     def test_prune_logs_ignores_ro_beets_logs_and_cancel_checks_kill(self):
         ro_dir = self.cfg.beets_automation_dir / "logs" / "jobs"
@@ -190,9 +192,14 @@ class FinalizerTests(unittest.TestCase):
             "beets", "maint",
         )
         self.assertIsNone(err)
-        r2 = j2.start_beets(kind="script", title="m2", argv=["/bin/true"], exclusive="maint")
+        r2 = j2.start_beets(kind="script", title="m2", argv=["/bin/true"],
+                            exclusive="maint", allow_queue=False)
         self.assertFalse(r2["ok"])
         self.assertIn("already running", r2["error"])
+        r2_q = j2.start_beets(kind="script", title="m2", argv=["/bin/true"], exclusive="maint")
+        self.assertTrue(r2_q["ok"], r2_q)
+        self.assertEqual(r2_q["job"]["status"], "queued")
+        self.assertTrue(j2.cancel(r2_q["job"]["id"])["ok"])
         j1._release_reservation("res-1")
         with mock.patch.object(j2.docker, "exec_run", side_effect=jobs_mod.DockerError("boom")):
             r3 = j2.start_beets(kind="script", title="m3", argv=["/bin/true"], exclusive="maint")

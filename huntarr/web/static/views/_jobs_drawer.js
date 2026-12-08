@@ -1,7 +1,7 @@
 /* Job log viewer drawer with live tail polling and re-run support. */
 import { api, h, mount, fmt, action, drawer, confirm } from "../app.js";
 import { toast } from "../core/toast.js";
-import { statusBadge, modeBadge, setLog, quoteArg, confirmBeetsRun, startLibraryJob } from "./_primitives.js";
+import { statusBadge, modeBadge, setLog, quoteArg, confirmBeetsRun, startLibraryJob, isJobActive, jobWhenText } from "./_primitives.js";
 
 function stripBeetWrapper(argv, cmdName) {
   const list = argv || [];
@@ -37,20 +37,27 @@ export async function openJob(id) {
     job = r.job;
     d.setTitle(job.title);
     const p = r.progress || {};
+    const active = isJobActive(job.status);
+    const queued = job.status === "queued";
+    const running = job.status === "running";
     mount(head,
-      h("div", { class: "row mb" }, statusBadge(job.status), modeBadge(job.mode), h("span", { class: "badge dim" }, job.kind), h("span", { class: "badge dim" }, job.runner),
-        h("span", { class: "muted small" }, `started ${fmt.datetime(job.started_ts)} · ${fmt.dur(job.duration)}${job.exit_code !== null && job.exit_code !== undefined ? " · exit " + job.exit_code : ""}`),
+      h("div", { class: "row mb" }, statusBadge(job.status),
+        queued && job.queue_position ? h("span", { class: "badge info mono" }, `#${job.queue_position}`) : null,
+        modeBadge(job.mode), h("span", { class: "badge dim" }, job.kind), h("span", { class: "badge dim" }, job.runner),
+        h("span", { class: "muted small" }, jobWhenText(job)),
         h("span", { class: "ml-auto" }),
-        job.status === "running" ? h("button", { class: "btn sm danger", onClick: action(null, async () => { const c = await api("/api/jobs/cancel", { id }); toast("Sent SIG" + c.signal); }) }, "Cancel") : null,
-        job.status === "running" ? h("button", { class: "btn sm ghost danger", title: "SIGKILL", onClick: action(null, async () => { if (await confirm({ title: "Force kill?", body: "SIGKILL leaves no chance to clean up.", ok: "Kill", danger: true })) { await api("/api/jobs/cancel", { id, force: true }); toast("Killed"); } }) }, "Kill") : null,
-        job.rerun && job.status !== "running" && job.mode === "dry-run" && job.kind !== "huntarr" ? h("button", { class: "btn sm primary", onClick: action(null, () => rerun(job, true)) }, "Run for real") : null,
-        job.rerun && job.status !== "running" ? h("button", { class: "btn sm", onClick: action(null, () => rerun(job, job.mode === "apply")) }, "Re-run") : null),
+        (queued || running) ? h("button", { class: "btn sm danger", onClick: action(null, async () => { const c = await api("/api/jobs/cancel", { id }); toast(c.signal ? "Sent SIG" + c.signal : "Cancelled"); tick(); }) }, "Cancel") : null,
+        running ? h("button", { class: "btn sm ghost danger", title: "SIGKILL", onClick: action(null, async () => { if (await confirm({ title: "Force kill?", body: "SIGKILL leaves no chance to clean up.", ok: "Kill", danger: true })) { await api("/api/jobs/cancel", { id, force: true }); toast("Killed"); tick(); } }) }, "Kill") : null,
+        job.rerun && !active && job.mode === "dry-run" && job.kind !== "huntarr" ? h("button", { class: "btn sm primary", onClick: action(null, () => rerun(job, true)) }, "Run for real") : null,
+        job.rerun && !active ? h("button", { class: "btn sm", onClick: action(null, () => rerun(job, job.mode === "apply")) }, "Re-run") : null),
       h("div", { class: "mono xs muted mb wrap-anywhere" }, job.command),
-      job.status === "running" ? h("div", { class: "mb" }, h("div", { class: "progress lg striped" }, h("div", { style: { width: (p.pct ?? 100) + "%", opacity: p.pct === null ? ".35" : "1" } })), h("div", { class: "xs muted mt-xs" }, p.pct !== null ? `${p.pct}%${p.total ? ` · ${p.done}/${p.total}` : ""}` : "running…", p.last ? " · " + p.last : "")) : null,
+      queued ? h("div", { class: "notice info mb" }, h("div", { class: "body" }, job.queue_position ? `Waiting in queue (position #${job.queue_position}) — starts automatically when its slot opens.` : "Waiting in queue — starts automatically when its slot opens.")) : null,
+      job.status === "starting" ? h("div", { class: "mb" }, h("div", { class: "progress lg striped" }, h("div", { style: { width: "100%", opacity: ".35" } })), h("div", { class: "xs muted mt-xs" }, "starting…")) : null,
+      running ? h("div", { class: "mb" }, h("div", { class: "progress lg striped" }, h("div", { style: { width: (p.pct ?? 100) + "%", opacity: p.pct === null ? ".35" : "1" } })), h("div", { class: "xs muted mt-xs" }, p.pct !== null ? `${p.pct}%${p.total ? ` · ${p.done}/${p.total}` : ""}` : "running…", p.last ? " · " + p.last : "")) : null,
       job.meta?.query ? h("div", { class: "hint mb" }, "query: ", h("code", { class: "mono" }, job.meta.query)) : null);
-    setLog(logEl, r.text || "(no output yet)");
+    setLog(logEl, r.text || (queued ? "(waiting in queue — no output yet)" : "(no output yet)"));
     if (follow) logEl.scrollTop = logEl.scrollHeight;
-    if (job.status === "running") timer = setTimeout(tick, 2000);
+    if (active) timer = setTimeout(tick, 2000);
   };
   // A beet command goes back through the console, which confirms what it
   // touches; the server runs every other job again from what it recorded.

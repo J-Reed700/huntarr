@@ -110,12 +110,14 @@ def start_removal(cfg: HuntarrConfig, jobs: Jobs, plan: dict, *, block: bool,
                 st.want_status.restore_parked(_park_note(job_id))
         return res
 
+    verb = "queued" if res["job"].get("status") == "queued" else "started"
     with HuntarrState(cfg.state_db) as st:
         st.events.log_event("removal", label, "",
-                     f"started by {requested_by or 'ui'} · {plan['tracks']} tracks"
+                     f"{verb} by {requested_by or 'ui'} · {plan['tracks']} tracks"
                      f" · {plan['album_rows']} albums{' · block' if block else ''}"
                      f"{' · ' + reason if reason else ''} · job {job_id}")
     res["side"] = {"wants_parked": parked, "unfollowed": [],
+                   "queued": res["job"].get("status") == "queued",
                    "deferred": "unfollow and the event feed land when the job finishes"}
     return res
 
@@ -123,6 +125,8 @@ def start_removal(cfg: HuntarrConfig, jobs: Jobs, plan: dict, *, block: bool,
 def _run_for_job(cfg: HuntarrConfig, job: dict, side: dict) -> dict | None:
     """When a job died without a RESULT line (killed / lost), look for the
     manifest it may have written: exact job_id first, then legacy fallback."""
+    if not job.get("started_ts"):
+        return None
     runs = removal_runs.removals(cfg, limit=30)
     for s in runs:
         if s.get("broken"):
@@ -301,9 +305,10 @@ def start_undo(cfg: HuntarrConfig, jobs: Jobs, run_id: str, requested_by: str) -
         exclusive=beetcmd.LIBRARY_MUTATE)
     if res["ok"]:
         # "restored" is logged by the finalizer once the files are back.
+        verb = "queued" if res["job"].get("status") == "queued" else "started"
         with HuntarrState(cfg.state_db) as st:
             st.events.log_event("undo", ", ".join(s["artists"][:3]) or run_id, "",
-                         f"undo of {run_id} started by {requested_by or 'ui'} · job {res['job']['id']}")
+                         f"undo of {run_id} {verb} by {requested_by or 'ui'} · job {res['job']['id']}")
     return res
 
 

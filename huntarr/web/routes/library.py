@@ -502,8 +502,9 @@ def remove(ctx: Ctx):
         unfollow=ctx.body.get("unfollow", True) is not False,
     )
     if res["ok"]:
+        verb = "queued" if res["job"].get("status") == "queued" else "started"
         log.info(
-            "library removal started by %s: %s", ctx.username, res["job"]["title"]
+            "library removal %s by %s: %s", verb, ctx.username, res["job"]["title"]
         )
     return ctx.json(200 if res["ok"] else 409, res)
 

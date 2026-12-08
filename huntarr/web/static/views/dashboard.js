@@ -1,7 +1,7 @@
 import { api, h, mount, fmt, action, link, setTopActions, refreshStatusSoon, can } from "../app.js";
 import { openCount } from "../core/status.js";
 import { passToast } from "../core/pass.js";
-import { openWant, openJob, statusBadge, statCard, coverArt, qualityBadge } from "./_shared.js";
+import { openWant, openJob, statusBadge, statCard, coverArt, qualityBadge, jobAgoText } from "./_shared.js";
 
 export default {
   async render(root, r, scope) {
@@ -56,7 +56,7 @@ export default {
 
       // jobs + services
       const jobsCard = h("div", { class: "card" }, h("h3", {}, "Jobs", op ? h("a", { class: "right", href: "#/jobs" }, "all →") : null),
-        p.jobs.length ? h("div", { class: "list" }, ...p.jobs.map(j => h("div", { class: op ? "item click" : "item", onClick: op ? () => openJob(j.id) : null }, h("div", { class: "main" }, h("div", { class: "t small" }, j.title), h("div", { class: "s" }, fmt.ago(j.started_ts), " · ", fmt.dur(j.duration), " · ", j.mode)), h("div", { class: "end" }, statusBadge(j.status))))) : h("div", { class: "empty small" }, "No jobs yet — try Beets → Scripts."));
+        p.jobs.length ? h("div", { class: "list" }, ...p.jobs.map(j => h("div", { class: op ? "item click" : "item", onClick: op ? () => openJob(j.id) : null }, h("div", { class: "main" }, h("div", { class: "t small" }, j.title), h("div", { class: "s" }, jobAgoText(j), " · ", j.mode)), h("div", { class: "end" }, statusBadge(j.status))))) : h("div", { class: "empty small" }, "No jobs yet — try Beets → Scripts."));
       const svcCard = !op ? null : (svc?.available ? h("div", { class: "card" }, h("h3", {}, "Services"), ...(svc.services?.length ? svc.services.map(s => h("div", { class: "svc" }, h("span", { class: "dot " + (!s.exists ? "" : s.running ? (s.health === "unhealthy" ? "warn" : "ok") : "bad") }), h("span", { class: "nm" }, s.name), h("span", { class: "st" }, s.exists ? (s.health || s.status) : "absent"))) : [h("div", { class: "hint" }, "No monitored containers found (set HUNTARR_SERVICES to customize).")])) : h("div", { class: "card warn" }, h("h3", {}, "Console offline"), h("div", { class: "hint" }, "The docker socket isn't mounted, so beets jobs and container health are unavailable. Mount /var/run/docker.sock (read-only) to enable container health and beets jobs.")));
 
       // sources breakdown
