@@ -345,10 +345,65 @@ def run_pass(
                             summary["reconcile"] = reconcile(
                                 cfg, state, lib, slskd_cm, notifier=notifier
                             )
+                            if slskd_cm is not None and eff_apply:
+                                try:
+                                    from huntarr.slskd_client import norm_dir
+
+                                    active_dirs = {
+                                        (
+                                            str(r["grabbed_username"] or ""),
+                                            norm_dir(str(r["grabbed_dir"] or "")),
+                                        )
+                                        for r in state.want_queries.wants_query(
+                                            statuses=["grabbed"],
+                                            source="",
+                                            text="",
+                                            sort="updated",
+                                            limit=2000,
+                                            offset=0,
+                                        )
+                                    }
+                                    pruned = slskd_cm.prune_completed(active_dirs=active_dirs)
+                                    if isinstance(pruned, dict) and (
+                                        pruned.get("searches") or pruned.get("transfers")
+                                    ):
+                                        summary["slskd_pruned"] = pruned
+                                except Exception as exc:  # noqa: BLE001
+                                    log.debug("slskd periodic cleanup skipped: %s", exc)
                         else:
                             summary["reconcile"] = {"error": "beets db unavailable"}
 
                         apply_play_weights(cfg, state)
+
+                        need_sync = not skip_spotify and cfg.spotify_configured
+                        need_artists = not skip_artists
+                        need_mirror = (
+                            not skip_playlists
+                            and cfg.spotify_configured
+                            and cfg.sync_playlists
+                            and bool(cfg.navidrome_user)
+                        )
+                        mirror_reserve = (
+                            min(60.0, max(30.0, cfg.pass_deadline * 0.15))
+                            if need_mirror
+                            else 0.0
+                        )
+                        if any((need_sync, need_artists, need_mirror)):
+                            base_reserve = (
+                                min(240.0, max(60.0, cfg.pass_deadline * 0.20))
+                                if cfg.pass_deadline >= 120
+                                else cfg.pass_deadline * 0.35
+                            )
+                            if need_sync and need_mirror and cfg.pass_deadline >= 120:
+                                tail_reserve = min(
+                                    cfg.pass_deadline * 0.45,
+                                    max(base_reserve, 60.0 + mirror_reserve),
+                                )
+                            else:
+                                tail_reserve = base_reserve
+                            hunt_deadline = max(time.time(), deadline - tail_reserve)
+                        else:
+                            hunt_deadline = deadline
 
                         if lib is None:
                             # Reconcile is what marks owned wants as owned, so
@@ -363,7 +418,7 @@ def run_pass(
                                 prowlarr_cm,
                                 eff_apply,
                                 eff_limit,
-                                deadline,
+                                hunt_deadline,
                             )
                             hunt_summary: dict[str, int | str] = dict(hunt_stats)
                             if hunt_stats.get("transport_error", 0) >= 3:
@@ -386,7 +441,15 @@ def run_pass(
                                 "error",
                             )
                             if active or spsync.needs_sync(state):
-                                budget = min(600.0, max(0.0, deadline - time.time()))
+                                step_mirror_reserve = (
+                                    min(mirror_reserve, max(0.0, deadline - time.time()) * 0.35)
+                                    if need_mirror
+                                    else 0.0
+                                )
+                                budget = min(
+                                    600.0,
+                                    max(0.0, deadline - step_mirror_reserve - time.time()),
+                                )
                                 if budget >= 60:
                                     job = spsync.run_sync_job(
                                         cfg, budget_s=budget, max_requests=40
@@ -403,7 +466,12 @@ def run_pass(
                         summary["sync"] = "unconfigured"
 
                     if not skip_artists and time.time() < deadline:
-                        summary["artists"] = watch_artists(cfg, state, lib, deadline)
+                        artists_deadline = (
+                            max(time.time(), deadline - mirror_reserve)
+                            if need_mirror
+                            else deadline
+                        )
+                        summary["artists"] = watch_artists(cfg, state, lib, artists_deadline)
 
                     if (
                         not skip_playlists
@@ -417,7 +485,7 @@ def run_pass(
                         try:
                             summary["mirror"] = mirror(
                                 cfg,
-                                spsync.CachedSpotify(state),
+                                spsync.CachedSpotify(state, prefix=cfg.playlist_prefix),
                                 state,
                                 eff_apply,
                                 deadline,

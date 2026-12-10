@@ -505,7 +505,7 @@ class HuntarrConfig:
                 "HUNTARR_GRAB_STALE_SECONDS", 172_800, 3600, 2_592_000
             ),
             sync_playlists=envparse.env_bool("HUNTARR_SYNC_PLAYLISTS", True),
-            playlist_match_cap=envparse.env_int("HUNTARR_PLAYLIST_MATCH_CAP", 400, 10, 5000),
+            playlist_match_cap=envparse.env_int("HUNTARR_PLAYLIST_MATCH_CAP", 1200, 10, 5000),
             playlist_prefix=envparse.env_str("HUNTARR_PLAYLIST_PREFIX", ""),
             navidrome_url=envparse.env_str("NAVIDROME_URL", "http://navidrome:4533").rstrip("/"),
             navidrome_user=envparse.env_str("NAVIDROME_USER", ""),

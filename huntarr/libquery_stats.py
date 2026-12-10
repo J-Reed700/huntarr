@@ -5,6 +5,7 @@ Layer 2 — strictly read-only SQLite access via ``huntarr.libquery_common``.
 from __future__ import annotations
 
 import time
+from pathlib import Path
 from typing import Any
 
 from huntarr.config import HuntarrConfig
@@ -13,9 +14,31 @@ from huntarr.libquery_common import (
     album_total_subquery,
     connect,
 )
+from huntarr.ttl_cache import TTLCache
+
+_STATS_CACHE = TTLCache(max_keys=16)
+_STATS_CACHE_TTL = 120.0
+_CACHE_SIZE_THRESHOLD = 1_000_000
+
+
+def _db_fingerprint(cfg: HuntarrConfig) -> tuple[str, int, int] | None:
+    try:
+        st = Path(cfg.beets_db).stat()
+    except OSError:
+        return None
+    if st.st_size < _CACHE_SIZE_THRESHOLD:
+        return None
+    return (str(cfg.beets_db), st.st_mtime_ns, st.st_size)
 
 
 def overview(cfg: HuntarrConfig) -> dict[str, Any]:
+    fp = _db_fingerprint(cfg)
+    if fp is not None:
+        return _STATS_CACHE.get(("overview", *fp), _STATS_CACHE_TTL, lambda: _compute_overview(cfg))
+    return _compute_overview(cfg)
+
+
+def _compute_overview(cfg: HuntarrConfig) -> dict[str, Any]:
     conn = connect(cfg)
     try:
         subq = album_total_subquery(conn)
@@ -204,6 +227,13 @@ def lossy_rows(
 
 def pulse_counts(cfg: HuntarrConfig) -> dict[str, Any]:
     """Lightweight library counters for the Dashboard pulse endpoint."""
+    fp = _db_fingerprint(cfg)
+    if fp is not None:
+        return _STATS_CACHE.get(("pulse", *fp), _STATS_CACHE_TTL, lambda: _compute_pulse_counts(cfg))
+    return _compute_pulse_counts(cfg)
+
+
+def _compute_pulse_counts(cfg: HuntarrConfig) -> dict[str, Any]:
     conn = connect(cfg)
     try:
         conn.execute("BEGIN")

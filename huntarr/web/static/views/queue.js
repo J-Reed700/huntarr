@@ -77,7 +77,7 @@ export default {
         h("td", { class: "num" }, w.track_count || ""), h("td", { class: "num", title: `${w.search_misses || 0} search misses` }, w.attempts, w.search_misses ? h("span", { class: "dim2" }, `/${w.search_misses}`) : null),
         h("td", { class: "muted small nowrap" }, fmt.agoStr(w.upd)),
         h("td", {}, op ? h("div", { class: "actions" },
-          isOpen(w.status) ? h("button", { class: "btn xs", title: "retry now", onClick: action(null, async (e) => { e.stopPropagation(); passToast("Retrying", await api("/api/retry", { id: w.id })); }) }, "↻") : null,
+          isOpen(w.status) ? h("button", { class: "btn xs", title: "retry now", onClick: action(null, async (e) => { e.stopPropagation(); passToast("Retrying", await api("/api/retry", { id: w.id })); refreshStatusSoon(); load(); }) }, "↻") : null,
           h("button", { class: "btn xs", title: "pick a source", onClick: (e) => { e.stopPropagation(); pickCandidates(w.id, { title: `${w.artist} — ${w.album}`, tracks: w.track_count, onChange: load }); } }, "Pick"),
           w.lossless_only === false && isOpen(w.status) && w.status !== "grabbed" ? h("button", { class: "btn xs", title: "search YouTube Music", onClick: (e) => { e.stopPropagation(); pickYtMusic(w.id, { title: `${w.artist} — ${w.album}`, artist: w.artist, album: w.album }); } }, "YT") : null,
           isOpen(w.status) ? h("button", { class: "btn xs danger", title: "drop", onClick: action(null, async (e) => { e.stopPropagation(); const r = await api("/api/drop", { id: w.id }); if (!r.dropped) { load(); return; } sel.set(w.id, w, false); rows = rows.filter(x => x.id !== w.id); total = Math.max(0, total - 1); paint(); refreshStatusSoon(); }) }, "✕") : null) : null));

@@ -196,3 +196,48 @@ test("Partial sync banner shows progress and Continue button sends reset=false",
   await until(() => toggleCalled, { what: "playlist_toggle POST" });
   await until(() => b.calls("/api/spotify/overview").length > ovBefore, { what: "immediate overview poll on sync_started" });
 });
+
+test("Add playlist by URL refreshes list and tracks sync_started; Mirror toggle toasts; Artists shows total", async () => {
+  let job = { status: "done", scope: "all", gen: 20, updated_ts: 200, plan: [], requests: 0, new_wants: 0 };
+  let plList = [{ spotify_id: "pl_1", name: "Existing", owner: "me", track_count: 10, tracks_state: "ok", hunt: 0, mirror: 0, wants: {} }];
+  b.route("/api/spotify/overview", () => ({
+    sync_ready: true,
+    api_ready: true,
+    counts: { playlists: plList.length, artists: 450 },
+    playlists: { total: plList.length, hunting: 0, mirroring: 0 },
+    wants_from_spotify: {},
+    job,
+  }));
+  b.route("/api/spotify/playlists", () => ({ playlists: plList }));
+  b.route("/api/resolve_url", (_url, body) => {
+    plList = [...plList, { spotify_id: "pl_url", name: "Added URL Playlist", owner: "me", track_count: 0, tracks_state: "pending", hunt: 0, mirror: 0, wants: {} }];
+    job = { status: "running", scope: "playlist", gen: 21, updated_ts: 201, plan: ["one_playlist"], requests: 0, new_wants: 0 };
+    return { ok: true, kind: "playlist", detail: `registered ${body.url}`, sync_started: true, pass_request: "not_needed" };
+  });
+  b.route("/api/playlist_toggle", () => ({ added: 0, moved: 0, pass_request: "not_needed", sync_started: false, mirror_started: true }));
+  b.route("/api/spotify/artists", () => ({
+    artists: [{ name: "Artist 1", genres: "electronic", library_albums: 2, huntarr_followed: false }],
+    total: 450,
+  }));
+
+  await b.navigate("#/spotify?tab=playlists&url_mirror=1", () => /Existing/.test(b.$("#view").textContent));
+  const ovBefore = b.calls("/api/spotify/overview").length;
+  b.button("+ Add playlist by URL", b.$("#view")).click();
+  const modal = await until(() => b.$("#modal-host .modal"), { what: "Add playlist modal" });
+  b.input(modal.querySelector("input"), "https://open.spotify.com/playlist/pl_url");
+  b.button("Add", modal).click();
+
+  await until(() => b.calls("/api/resolve_url").length === 1, { what: "resolve_url call" });
+  await until(() => /Added URL Playlist/.test(b.$("#view").textContent), { what: "playlists refreshed after resolve_url" });
+  await until(() => b.calls("/api/spotify/overview").length > ovBefore && /Syncing/.test(b.$("#view").textContent), { what: "immediate Syncing head after sync_started" });
+
+  // Mirror toggle feedback when mirror_started=true and !sync_started
+  const mirrorBtn = b.$("#view .toggle.good");
+  mirrorBtn.click();
+  await until(() => /Mirroring to Navidrome…/.test(b.$("#toasts").textContent), { what: "mirror toast" });
+
+  // Followed Artists shows "Showing X of Y" when total > artists.length
+  const artistsTab = b.$$("#view .tabs button").find((t) => t.textContent.includes("Followed artists"));
+  artistsTab.click();
+  await until(() => /Showing 1 of 450/.test(b.$("#view").textContent), { what: "artists cap summary" });
+});

@@ -69,7 +69,11 @@ def album_totals_cte(has_disctotal: bool) -> str:
     )
 
 
-def album_total_subquery(conn_or_has_dt: sqlite3.Connection | bool) -> str:
+def album_total_subquery(
+    conn_or_has_dt: sqlite3.Connection | bool,
+    *,
+    album_id: int | None = None,
+) -> str:
     """Schema-safe ``LEFT JOIN (...) _at ON _at.album_id = a.id`` subquery
     exposing ``_at.expected_tracks`` for each album.
 
@@ -81,6 +85,9 @@ def album_total_subquery(conn_or_has_dt: sqlite3.Connection | bool) -> str:
         if isinstance(conn_or_has_dt, bool)
         else has_items_column(conn_or_has_dt, "disctotal")
     )
+    where_clause = (
+        f"album_id = {int(album_id)}" if album_id is not None else "album_id IS NOT NULL"
+    )
     if not has_dt:
         return (
             "LEFT JOIN ("
@@ -90,7 +97,7 @@ def album_total_subquery(conn_or_has_dt: sqlite3.Connection | bool) -> str:
             "           COALESCE(NULLIF(disc, 0), 1) AS d,"
             "           COALESCE(MAX(tracktotal), 0) AS disc_total"
             "    FROM items"
-            "    WHERE album_id IS NOT NULL"
+            f"    WHERE {where_clause}"
             "    GROUP BY album_id, COALESCE(NULLIF(disc, 0), 1)"
             "  )"
             "  GROUP BY album_id"
@@ -118,7 +125,7 @@ def album_total_subquery(conn_or_has_dt: sqlite3.Connection | bool) -> str:
         "             COALESCE(MAX(tracktotal), 0) AS disc_total,"
         "             COALESCE(MAX(disctotal), 0) AS max_dt"
         "      FROM items"
-        "      WHERE album_id IS NOT NULL"
+        f"      WHERE {where_clause}"
         "      GROUP BY album_id, COALESCE(NULLIF(disc, 0), 1)"
         "    )"
         "    GROUP BY album_id"
@@ -175,9 +182,14 @@ def disctotal_expr(has_disctotal: bool, alias: str = "i") -> str:
     return f"COALESCE(MAX(NULLIF({alias}.disc, 0)), 1)"
 
 
-def album_select(has_disctotal: bool, extra_album_cols: str = "") -> str:
+def album_select(
+    has_disctotal: bool,
+    extra_album_cols: str = "",
+    *,
+    album_id: int | None = None,
+) -> str:
     """Build the canonical album SELECT + JOIN using a schema-safe total subquery."""
-    subq = album_total_subquery(has_disctotal)
+    subq = album_total_subquery(has_disctotal, album_id=album_id)
     dt_expr = disctotal_expr(has_disctotal)
     extra = f" {extra_album_cols.strip().rstrip(',')}," if extra_album_cols.strip() else ""
     return (

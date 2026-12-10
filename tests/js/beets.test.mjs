@@ -162,3 +162,21 @@ test("beets pipeline/scripts fall back to queued_ts and toast queued status on M
   await b.navigate("#/beets?tab=scripts&q3b=2", () => /Prune orphan rows/.test(b.$("#view").textContent));
   assert.ok(!b.$("#view").textContent.includes("never"), "Scripts last run must fall back to queued_ts when started_ts is 0");
 });
+
+test("Quarantine reason pane shows inline error with Retry when entries fetch fails", async () => {
+  let failEntries = true;
+  b.route("/api/beets/quarantine", () => ({ ok: true, total: 2, buckets: [{ name: "2026-12-10", total: 2, reasons: [{ name: "unverified", count: 2 }] }] }));
+  b.route("/api/beets/quarantine/entries", () => (failEntries ? reply(504, { error: "quarantine timed out" }) : { total: 1, container_path: "/merged/quarantine/2026-12-10/unverified", entries: [{ name: "Album A", is_dir: true, audio: 10, mtime: 1700000000, reason_txt: "no match" }] }));
+
+  await b.navigate("#/beets?tab=quarantine&qerr=1", () => /unverified/.test(b.$("#view").textContent));
+  const reasonNode = b.$$("#view .tree .kids .node").find((n) => n.textContent.includes("unverified"));
+  reasonNode.click();
+
+  await until(() => b.$("#view .notice.bad"), { what: "quarantine entries error notice" });
+  assert.match(b.$("#view .notice.bad").textContent, /quarantine timed out/);
+  assert.equal(b.$$("#view .spread .skel").length, 0, "error must clear the loading skeleton");
+
+  failEntries = false;
+  b.button("Retry", b.$("#view .notice.bad")).click();
+  await until(() => /Album A/.test(b.$("#view").textContent), { what: "quarantine entries after retry" });
+});

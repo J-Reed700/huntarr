@@ -286,6 +286,76 @@ class SlskdClient:
                 log.debug("cancel failed for %s: %s", f.get("filename"), exc)
         return removed
 
+    def searches(self) -> list[dict]:
+        """All tracked searches on slskd."""
+        data = self._req_json("GET", "/searches")
+        if data is None:
+            return []
+        if not isinstance(data, list):
+            raise SlskdError("GET /searches: expected list")
+        return [s for s in data if isinstance(s, dict)]
+
+    def prune_completed(
+        self,
+        *,
+        active_dirs: set[tuple[str, str]] | None = None,
+        limit: int = 200,
+    ) -> dict[str, int]:
+        """Delete completed searches and finished non-active download transfers.
+
+        Never touches ``InProgress`` searches or non-completed/still-grabbed
+        transfers so active hunts and pending imports remain intact.
+        """
+        cap = max(1, int(limit))
+        pruned_searches = 0
+        pruned_transfers = 0
+        try:
+            searches = self.searches()
+        except SlskdError as exc:
+            log.debug("prune_completed searches skipped: %s", exc)
+            searches = []
+        for s in searches:
+            if pruned_searches >= cap:
+                break
+            state = str(s.get("state") or "")
+            if not (s.get("isComplete") or "Completed" in state):
+                continue
+            sid = s.get("id")
+            if sid is None or str(sid) == "":
+                continue
+            sid_q = urllib.parse.quote(str(sid), safe="")
+            try:
+                self._req("DELETE", f"/searches/{sid_q}")
+                pruned_searches += 1
+            except SlskdError as exc:
+                log.debug("prune search %s failed: %s", sid, exc)
+
+        keep = active_dirs or set()
+        try:
+            dl_files = list(self._iter_download_files())
+        except SlskdError as exc:
+            log.debug("prune_completed downloads skipped: %s", exc)
+            dl_files = []
+        for username, fdir, f in dl_files:
+            if pruned_transfers >= cap:
+                break
+            state = str(f.get("state") or "")
+            if "Completed" not in state:
+                continue
+            if (username, fdir) in keep:
+                continue
+            tid = f.get("id")
+            if tid is None or str(tid) == "":
+                continue
+            user_q = urllib.parse.quote(username, safe="")
+            tid_q = urllib.parse.quote(str(tid), safe="")
+            try:
+                self._req("DELETE", f"/transfers/downloads/{user_q}/{tid_q}?remove=true")
+                pruned_transfers += 1
+            except SlskdError as exc:
+                log.debug("prune download %s/%s failed: %s", username, tid, exc)
+        return {"searches": pruned_searches, "transfers": pruned_transfers}
+
     def downloads(self) -> list[dict]:
         """All current downloads, slskd's per-user nested shape."""
         data = self._req_json("GET", "/transfers/downloads")

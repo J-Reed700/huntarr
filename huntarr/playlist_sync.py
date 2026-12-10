@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import threading
 import time
 from dataclasses import dataclass
 from typing import Any, Protocol
@@ -463,6 +464,112 @@ def mirror_playlists(
     return stats
 
 
+_MIRROR_LOCK = threading.Lock()
+_MIRRORING_IDS: set[str] = set()
+
+
+def mirror_one_playlist(
+    cfg: HuntarrConfig,
+    playlist_id: str,
+    *,
+    spotify: SpotifySource | None = None,
+    state: HuntarrState | None = None,
+    apply: bool = True,
+    budget_s: float = 180.0,
+) -> MirrorStats:
+    """Mirror a single Spotify playlist to Navidrome on demand."""
+    if not (cfg.navidrome_user and cfg.sync_playlists):
+        return MirrorStats()
+    deadline = time.time() + max(1.0, float(budget_s))
+    cap = max(cfg.playlist_match_cap, 1000)
+    if state is not None and spotify is not None:
+        with SubsonicClient(
+            cfg.navidrome_url, cfg.navidrome_user, cfg.navidrome_pass, cfg=cfg
+        ) as subsonic:
+            return mirror_playlists(
+                spotify,
+                subsonic,
+                state,
+                exclude_re=cfg.playlist_exclude,
+                prefix=cfg.playlist_prefix,
+                lookup_cap=cap,
+                apply=apply,
+                deadline=deadline,
+                allowed_ids={playlist_id},
+                miss_retry_s=cfg.miss_retry_seconds,
+            )
+    with HuntarrState(cfg.state_db) as st:
+        pls = {
+            r["spotify_id"]: SpPlaylist(
+                id=r["spotify_id"], name=r["name"], track_count=r["track_count"]
+            )
+            for r in st.spotify.sp_cached_playlists()
+        }
+        pl = pls.get(playlist_id)
+        if pl is None:
+            return MirrorStats()
+
+        class _SingleSource:
+            def playlists(self) -> list[SpPlaylist]:
+                return [pl]
+
+            def playlist_tracks(self, pid: str) -> list[SpTrack]:
+                return [
+                    SpTrack(
+                        id=r["track_id"],
+                        title=r["title"],
+                        artist=r["artist"],
+                        duration_s=r["duration_s"],
+                        album=SpAlbum(
+                            id=r["album_id"],
+                            artist=r["album_artist"] or r["artist"],
+                            name=r["album"],
+                            year=r["year"],
+                            total_tracks=r["album_total"],
+                        ),
+                    )
+                    for r in st.spotify.sp_playlist_track_rows(pid)
+                ]
+
+        with SubsonicClient(
+            cfg.navidrome_url, cfg.navidrome_user, cfg.navidrome_pass, cfg=cfg
+        ) as subsonic:
+            return mirror_playlists(
+                _SingleSource(),
+                subsonic,
+                st,
+                exclude_re=cfg.playlist_exclude,
+                prefix=cfg.playlist_prefix,
+                lookup_cap=cap,
+                apply=apply,
+                deadline=deadline,
+                allowed_ids={playlist_id},
+                miss_retry_s=cfg.miss_retry_seconds,
+            )
+
+
+def start_mirror_playlist(cfg: HuntarrConfig, playlist_id: str) -> bool:
+    """Kick off a deduplicated background mirror for *playlist_id*."""
+    if not (playlist_id and cfg.navidrome_user and cfg.sync_playlists):
+        return False
+    with _MIRROR_LOCK:
+        if playlist_id in _MIRRORING_IDS:
+            return False
+        _MIRRORING_IDS.add(playlist_id)
+
+    def _work() -> None:
+        try:
+            mirror_one_playlist(cfg, playlist_id, apply=cfg.apply)
+        except Exception as exc:                    # noqa: BLE001
+            log.warning("on-demand playlist mirror %s failed: %s", playlist_id, exc)
+        finally:
+            with _MIRROR_LOCK:
+                _MIRRORING_IDS.discard(playlist_id)
+
+    threading.Thread(target=_work, daemon=True, name=f"sp-mirror-{playlist_id[:8]}").start()
+    return True
+
+
 def create_radio_playlist(cfg: HuntarrConfig, title: str, artist: str) -> dict[str, Any]:
     """A Navidrome playlist of a track's sonic neighbours, as AudioMuse finds them, as
     ``create_navidrome_playlist`` answers. Raises ``Refused`` (``UPSTREAM_FAILED``)
@@ -501,6 +608,8 @@ __all__ = [
     "create_navidrome_playlist",
     "create_radio_playlist",
     "match_song",
+    "mirror_one_playlist",
     "mirror_playlists",
     "resolve_track",
+    "start_mirror_playlist",
 ]

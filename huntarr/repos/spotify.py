@@ -22,8 +22,10 @@ class SpotifyRepo:
     _SP_ALBUM_SORTS: ClassVar[Mapping[str, str]] = {
         "artist": "artist COLLATE NOCASE, name COLLATE NOCASE",
         "name": "name COLLATE NOCASE",
+        "year": "year DESC, name COLLATE NOCASE",
         "newest": "year DESC, name COLLATE NOCASE",
         "oldest": "year, name COLLATE NOCASE",
+        "added": "(CASE WHEN saved_pos > 0 THEN 0 ELSE 1 END), saved_pos ASC, rowid DESC, name COLLATE NOCASE",
     }
 
     def __init__(self, db: StateDB) -> None:
@@ -32,16 +34,19 @@ class SpotifyRepo:
     # --- playlists metadata ------------------------------------------------
 
     def upsert_playlist(
-        self, spotify_id: str, name: str, track_count: int
+        self, spotify_id: str, name: str, track_count: int, *, manual: bool = False
     ) -> None:
         now = int(time.time())
+        manual_val = 1 if manual else 0
+        mirror_val = 0 if manual else 1
         self._db.execute(
-            "INSERT INTO playlists (spotify_id, name, track_count, last_seen_ts)"
-            " VALUES (?,?,?,?)"
+            "INSERT INTO playlists (spotify_id, name, track_count, last_seen_ts, manual, mirror)"
+            " VALUES (?,?,?,?,?,?)"
             " ON CONFLICT(spotify_id) DO UPDATE SET"
             " name=excluded.name, track_count=excluded.track_count,"
-            " last_seen_ts=excluded.last_seen_ts",
-            (spotify_id, name, track_count, now),
+            " last_seen_ts=excluded.last_seen_ts"
+            + (", manual=1" if manual else ""),
+            (spotify_id, name, track_count, now, manual_val, mirror_val),
         )
 
     def playlists(self) -> list[sqlite3.Row]:
@@ -92,7 +97,7 @@ class SpotifyRepo:
 
     def sp_mark_playlist(self, spotify_id: str, gen: int, owner: str) -> None:
         self._db.execute(
-            "UPDATE playlists SET gen=?, owner=? WHERE spotify_id=?",
+            "UPDATE playlists SET gen=?, owner=?, manual=0 WHERE spotify_id=?",
             (gen, owner, spotify_id),
         )
 
@@ -104,7 +109,10 @@ class SpotifyRepo:
 
     def sp_sweep_playlists(self, gen: int) -> int:
         with self._db.transaction():
-            cur = self._db.execute("DELETE FROM playlists WHERE gen != ?", (gen,))
+            cur = self._db.execute(
+                "DELETE FROM playlists WHERE gen != ? AND COALESCE(manual, 0) = 0",
+                (gen,),
+            )
             self._db.execute(
                 "DELETE FROM sp_playlist_tracks WHERE playlist_id NOT IN"
                 " (SELECT spotify_id FROM playlists)"
@@ -252,14 +260,17 @@ class SpotifyRepo:
         year: int,
         total_tracks: int,
         gen: int,
+        *,
+        saved_pos: int = 0,
     ) -> None:
         self._db.execute(
             "INSERT INTO sp_saved_albums (album_id, artist, name, year,"
-            " total_tracks, gen) VALUES (?,?,?,?,?,?)"
+            " total_tracks, gen, saved_pos) VALUES (?,?,?,?,?,?,?)"
             " ON CONFLICT(album_id) DO UPDATE SET artist=excluded.artist,"
             " name=excluded.name, year=excluded.year,"
-            " total_tracks=excluded.total_tracks, gen=excluded.gen",
-            (album_id, artist, name, year, total_tracks, gen),
+            " total_tracks=excluded.total_tracks, gen=excluded.gen,"
+            " saved_pos=excluded.saved_pos",
+            (album_id, artist, name, year, total_tracks, gen, saved_pos),
         )
 
     def sp_sweep_saved_albums(self, gen: int) -> int:
@@ -341,18 +352,34 @@ class SpotifyRepo:
         ).fetchall()
         return rows, total
 
-    def sp_artist_rows(self, q: str) -> list[sqlite3.Row]:
+    def sp_artist_count(self, q: str) -> int:
+        if q:
+            pat = f"%{domain.escape_like(q)}%"
+            return int(
+                self._db.execute(
+                    "SELECT COUNT(*) FROM sp_artists WHERE name LIKE ? ESCAPE '\\'",
+                    (pat,),
+                ).fetchone()[0]
+            )
+        return int(self._db.execute("SELECT COUNT(*) FROM sp_artists").fetchone()[0])
+
+    def sp_artist_rows(
+        self, q: str, limit: int = 2000, offset: int = 0
+    ) -> list[sqlite3.Row]:
+        lim = max(1, int(limit))
+        off = max(0, int(offset))
         if q:
             pat = f"%{domain.escape_like(q)}%"
             return self._db.execute(
                 "SELECT artist_id, name, genres FROM sp_artists"
                 " WHERE name LIKE ? ESCAPE '\\'"
-                " ORDER BY name COLLATE NOCASE LIMIT 300",
-                (pat,),
+                " ORDER BY name COLLATE NOCASE LIMIT ? OFFSET ?",
+                (pat, lim, off),
             ).fetchall()
         return self._db.execute(
             "SELECT artist_id, name, genres FROM sp_artists"
-            " ORDER BY name COLLATE NOCASE LIMIT 300"
+            " ORDER BY name COLLATE NOCASE LIMIT ? OFFSET ?",
+            (lim, off),
         ).fetchall()
 
     def sp_counts(self) -> dict[str, int]:

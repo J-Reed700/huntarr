@@ -34,6 +34,7 @@ class Resolution:
     album: dict[str, Any] | None = None
     artist: dict[str, str] | None = None
     detail: str = ""
+    playlist_id: str | None = None
 
 
 def resolve(cfg: HuntarrConfig, url: str) -> Resolution:
@@ -94,13 +95,17 @@ def _register_playlist(cfg: HuntarrConfig, playlist_id: str) -> Resolution:
         with _spotify_client(cfg) as client:
             pl = client.playlist_info(playlist_id)
         with HuntarrState(cfg.state_db) as st:
-            st.spotify.upsert_playlist(pl.id, pl.name, pl.track_count)
+            st.spotify.upsert_playlist(pl.id, pl.name, pl.track_count, manual=True)
     except spotify.SpotifyError as exc:
         raise _spotify_failed(exc) from exc
-    return Resolution("playlist", detail=(
-        f"Playlist “{pl.name}” ({pl.track_count} tracks)"
-        " registered — flip Hunt/Mirror in Spotify → Playlists."
-    ))
+    return Resolution(
+        "playlist",
+        playlist_id=pl.id,
+        detail=(
+            f"Playlist “{pl.name}” ({pl.track_count} tracks)"
+            " registered — flip Hunt/Mirror in Spotify → Playlists."
+        ),
+    )
 
 
 def _resolve_spotify_album(cfg: HuntarrConfig, sp_kind: str, sp_id: str) -> Resolution:
