@@ -72,13 +72,13 @@ class TTLCache:
         now = time.monotonic()
         with self._lock:
             hit = self._d.get(key)
-            if hit is not None and (now - hit[0]) < ttl_f:
+            if hit is not None and (now - hit[0]) < min(ttl_f, float(hit[1])):
                 return hit[2]
         with self._lock_for(key):
             now = time.monotonic()
             with self._lock:
                 hit = self._d.get(key)
-                if hit is not None and (now - hit[0]) < ttl_f:
+                if hit is not None and (now - hit[0]) < min(ttl_f, float(hit[1])):
                     return hit[2]
             value = producer()
             if self._is_failed(value):

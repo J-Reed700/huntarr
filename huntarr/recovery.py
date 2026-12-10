@@ -22,6 +22,7 @@ import os
 import sqlite3
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from huntarr import domain, libquery, storage
@@ -32,8 +33,10 @@ log = logging.getLogger(__name__)
 
 _CACHE: dict[tuple[Any, ...], tuple[float, dict]] = {}
 _CACHE_TTL = 300.0
+_STALE_TTL = 3600.0
 _LOCK = threading.Lock()
 _INFLIGHT: dict[tuple[Any, ...], tuple[threading.Event, dict[str, dict | None]]] = {}
+_BG_REFRESHING: set[tuple[Any, ...]] = set()
 
 # Above this share of the library missing we assume a broken mount, not a
 # deletion. A real accident takes a slice; an unmounted disk takes everything.
@@ -87,6 +90,16 @@ def _storage_ok(cfg: HuntarrConfig) -> tuple[bool, str]:
     return True, ""
 
 
+def _stat_path(hp: Any) -> tuple[bool, str]:
+    try:
+        os.stat(hp)
+        return True, ""
+    except FileNotFoundError:
+        return False, ""
+    except OSError as exc:
+        return False, f"mount error reading {hp}: {exc}"
+
+
 def _run_scan(cfg: HuntarrConfig) -> dict:
     ok, why = _storage_ok(cfg)
     tracks: list[dict] = []
@@ -98,10 +111,12 @@ def _run_scan(cfg: HuntarrConfig) -> dict:
     mount_err = ""
 
     if ok:
+        pool: ThreadPoolExecutor | None = None
         try:
             for batch in libquery.iter_recovery_items(
                 cfg, batch_size=_BATCH_SIZE, connect_fn=libquery.connect
             ):
+                to_check: list[tuple[Any, Any]] = []
                 for r in batch:
                     total += 1
                     aid = r[2] or 0
@@ -111,15 +126,23 @@ def _run_scan(cfg: HuntarrConfig) -> dict:
                     if hp is None:
                         unmapped += 1
                         continue
-                    try:
-                        os.stat(hp)
+                    to_check.append((r, hp))
+
+                if len(to_check) >= 64:
+                    if pool is None:
+                        pool = ThreadPoolExecutor(max_workers=16)
+                    results = list(pool.map(lambda item: _stat_path(item[1]), to_check))
+                else:
+                    results = [_stat_path(hp) for _r, hp in to_check]
+
+                for (r, _hp), (present, err) in zip(to_check, results, strict=True):
+                    if err:
+                        mount_err = err
+                        break
+                    if present:
                         alive += 1
                         continue
-                    except FileNotFoundError:
-                        pass
-                    except OSError as exc:
-                        mount_err = f"mount error reading {hp}: {exc}"
-                        break
+                    aid = r[2] or 0
                     fmt = libquery.text(r[10])
                     tracks.append({
                         "id": r[0],
@@ -145,6 +168,9 @@ def _run_scan(cfg: HuntarrConfig) -> dict:
         except (LibraryBackendError, sqlite3.Error) as exc:
             db_error = str(exc)
             log.warning("recovery: library read failed: %s", exc)
+        finally:
+            if pool is not None:
+                pool.shutdown(wait=True)
 
     mappable = total - unmapped
     if ok and not db_error and not mount_err and total > 0:
@@ -196,20 +222,55 @@ def _run_scan(cfg: HuntarrConfig) -> dict:
     }
 
 
+def _schedule_bg_scan(cfg: HuntarrConfig, ck: tuple[Any, ...]) -> None:
+    with _LOCK:
+        if ck in _BG_REFRESHING or ck in _INFLIGHT:
+            return
+        _BG_REFRESHING.add(ck)
+
+    def _work() -> None:
+        try:
+            scan(cfg, refresh=True)
+        except Exception as exc:  # noqa: BLE001
+            log.debug("background recovery refresh failed: %s", exc)
+        finally:
+            with _LOCK:
+                _BG_REFRESHING.discard(ck)
+
+    threading.Thread(target=_work, daemon=True, name="recovery-refresh").start()
+
+
 def scan(cfg: HuntarrConfig, *, refresh: bool = False) -> dict:
     """Stat every item in the library without holding _LOCK across the scan."""
     ck = _cache_key(cfg)
     while True:
         with _LOCK:
             hit = _CACHE.get(ck)
-            if hit and not refresh and time.monotonic() - hit[0] < _CACHE_TTL:
-                return hit[1]
-            inflight = _INFLIGHT.get(ck)
-            if inflight is None:
-                evt = threading.Event()
-                holder: dict[str, dict | None] = {"res": None}
-                _INFLIGHT[ck] = (evt, holder)
-                break
+            if hit and not refresh:
+                age = time.monotonic() - hit[0]
+                if age < _CACHE_TTL:
+                    return hit[1]
+                if age < _STALE_TTL:
+                    stale = hit[1]
+                    break_to_stale = True
+                else:
+                    stale = None
+                    break_to_stale = False
+            else:
+                stale = None
+                break_to_stale = False
+            if break_to_stale and stale is not None:
+                pass
+            else:
+                inflight = _INFLIGHT.get(ck)
+                if inflight is None:
+                    evt = threading.Event()
+                    holder: dict[str, dict | None] = {"res": None}
+                    _INFLIGHT[ck] = (evt, holder)
+                    break
+        if break_to_stale and stale is not None:
+            _schedule_bg_scan(cfg, ck)
+            return stale
         evt_wait, holder_wait = inflight
         evt_wait.wait()
         if holder_wait["res"] is not None:

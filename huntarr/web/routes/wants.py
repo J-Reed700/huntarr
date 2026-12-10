@@ -341,4 +341,14 @@ def resolve_url(ctx: Ctx, ask_for_pass: common.PassAsker):
         return ctx.json(200, {"kind": "artist", "artist": res.artist})
     if res.kind == "queued":
         ask_for_pass()
-    return ctx.json(200, {"kind": res.kind, "detail": res.detail})
+    payload: dict[str, object] = {"kind": res.kind, "detail": res.detail}
+    if res.kind == "playlist" and res.playlist_id:
+        from huntarr import spsync
+
+        sync_started = False
+        if cfg.spotify_configured:
+            started, _cool = spsync.start_ui_sync(cfg, "playlist", res.playlist_id, reset=True)
+            sync_started = started is spsync.SyncStart.STARTED
+        payload["playlist_id"] = res.playlist_id
+        payload["sync_started"] = sync_started
+    return ctx.json(200, payload)

@@ -123,11 +123,11 @@ export default {
       paint();
     }
     function toggle(p, field, cls) {
-      return h("button", { class: `toggle ${cls}` + (p[field] ? " on" : ""), disabled: !op, onClick: op ? action(null, async (e) => { e.stopPropagation(); const btn = e.currentTarget; /* null after the await — capture first */ const on = !btn.classList.contains("on"); const baseline = lastSyncKey; const r = await api("/api/playlist_toggle", { id: p.spotify_id, field, value: on }); p[field] = on ? 1 : 0; btn.classList.toggle("on", on); passToast(field !== "hunt" ? (r.sync_started ? "Crawling playlist tracks…" : "") : on ? `Hunt on: ${r.added} new wants, ${r.moved} back in the queue` : `Hunt off: ${r.moved} wants idle`, r, on ? "ok" : ""); if (r.sync_started) { syncRequested = true; syncBaselineKey = baseline; paintHead(); } refreshStatusSoon(); }) : (e) => e.stopPropagation() });
+      return h("button", { class: `toggle ${cls}` + (p[field] ? " on" : ""), disabled: !op, onClick: op ? action(null, async (e) => { e.stopPropagation(); const btn = e.currentTarget; /* null after the await — capture first */ const on = !btn.classList.contains("on"); const baseline = lastSyncKey; const r = await api("/api/playlist_toggle", { id: p.spotify_id, field, value: on }); p[field] = on ? 1 : 0; btn.classList.toggle("on", on); passToast(field !== "hunt" ? (r.sync_started ? "Crawling playlist tracks…" : on && r.mirror_started ? "Mirroring to Navidrome…" : "") : on ? `Hunt on: ${r.added} new wants, ${r.moved} back in the queue` : `Hunt off: ${r.moved} wants idle`, r, on ? "ok" : ""); if (r.sync_started) { syncRequested = true; syncBaselineKey = baseline; paintHead(); } refreshStatusSoon(); }) : (e) => e.stopPropagation() });
     }
     function pasteUrl(reload) {
       const inp = h("input", { class: "input", placeholder: "https://open.spotify.com/playlist/…" });
-      modal({ title: "Register a playlist", body: h("div", { class: "stack" }, h("p", { class: "hint" }, "Any playlist — yours or public. It appears in the roster with Hunt/Mirror off."), inp), actions: [{ label: "Add", cls: "primary", onClick: async () => { const r = await api("/api/resolve_url", { url: inp.value.trim() }); passToast(r.detail || "added", r); reload(); } }] });
+      modal({ title: "Register a playlist", body: h("div", { class: "stack" }, h("p", { class: "hint" }, "Any playlist — yours or public. It appears in the roster with Hunt/Mirror off."), inp), actions: [{ label: "Add", cls: "primary", onClick: async () => { const baseline = lastSyncKey; const r = await api("/api/resolve_url", { url: inp.value.trim() }); passToast(r.detail || "added", r); if (r.sync_started) { syncRequested = true; syncBaselineKey = baseline; paintHead(); } reload(); } }] });
     }
 
     async function playlistDetail(scope, out, pid, reload) {
@@ -249,7 +249,10 @@ export default {
         let r;
         try { r = await api(`/api/spotify/artists?q=${encodeURIComponent(q)}`); } catch (e) { if (myGen === loadGen && scope.alive()) mount(list, h("div", { class: "notice bad" }, e.message)); return; }
         if (myGen !== loadGen || !scope.alive()) return;
-        mount(list, h("div", { class: "table-wrap" }, h("table", { class: "table" }, h("thead", {}, h("tr", {}, h("th", {}, "Artist"), h("th", {}, "Genres"), h("th", { class: "num" }, "Library albums"), h("th", {}, "huntarr"), h("th", {}))),
+        const total = r.total ?? r.artists.length;
+        mount(list,
+          total > r.artists.length ? h("div", { class: "muted small mb" }, `Showing ${fmt.num(r.artists.length)} of ${fmt.num(total)}`) : null,
+          h("div", { class: "table-wrap" }, h("table", { class: "table" }, h("thead", {}, h("tr", {}, h("th", {}, "Artist"), h("th", {}, "Genres"), h("th", { class: "num" }, "Library albums"), h("th", {}, "huntarr"), h("th", {}))),
           h("tbody", {}, ...r.artists.map(a => h("tr", {}, h("td", { class: "b" }, a.name), h("td", { class: "muted small" }, (a.genres || "").split(",").slice(0, 3).join(", ")), h("td", { class: "num" }, a.library_albums ?? ""), h("td", {}, a.huntarr_followed ? h("span", { class: "badge ok" }, "following") : h("span", { class: "badge dim" }, "—")),
             h("td", {}, h("div", { class: "actions" }, op && !a.huntarr_followed ? h("button", { class: "btn xs primary", onClick: action(null, async () => { const r = await api("/api/follow_by_name", { name: a.name }); toast(r.added ? `Following ${r.name}` : "Already following", "ok"); load(); }) }, "Follow in huntarr") : null,
               h("button", { class: "btn xs", onClick: () => navigate(link("discover", { q: a.name, kind: "artist" })) }, "Discography"),

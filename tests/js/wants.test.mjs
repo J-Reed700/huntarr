@@ -258,3 +258,15 @@ test("X6: grabbing again clears the last refusal, and a grab that lands reloads 
   await tick(10);
   assert.ok(b.calls("/api/wants").length > loads, "X6: a grab that lands must reload the view that opened the picker");
 });
+
+test("Queue single-row Retry refreshes status and reloads the queue", async () => {
+  b.route("/api/retry", () => ({ retried: 1, pass_request: "queued" }));
+  await showQueue([want(31, "exhausted")], "row_retry", "status=exhausted");
+  const wantsBefore = b.calls("/api/wants").length;
+  const statusBefore = b.calls("/api/status").length;
+  rows = [want(31, "wanted")];
+  buttonTitled(rowOf(31), "retry now").click();
+  await until(() => b.calls("/api/retry").length && b.calls("/api/wants").length > wantsBefore, { what: "single-row retry reload" });
+  await until(() => b.calls("/api/status").length > statusBefore, { what: "status refresh after single-row retry" });
+  assert.deepEqual(b.calls("/api/retry").at(-1).body, { id: 31 });
+});

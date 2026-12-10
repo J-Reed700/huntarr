@@ -214,7 +214,14 @@ export default {
       async function showReason(bucket, reason, offset = 0) {
         const myR = ++reasonGen;
         mount(pane, h("div", { class: "skel" }, h("div"), h("div")));
-        const d = await api(`/api/beets/quarantine/entries${qs({ bucket, reason, offset })}`);
+        let d;
+        try {
+          d = await api(`/api/beets/quarantine/entries${qs({ bucket, reason, offset })}`);
+        } catch (e) {
+          if (!scope.alive() || myR !== reasonGen) return;
+          mount(pane, h("div", { class: "notice bad" }, e?.message || "Failed to load entries", " ", h("button", { class: "btn xs", onClick: () => showReason(bucket, reason, offset) }, "Retry")));
+          return;
+        }
         if (!scope.alive() || myR !== reasonGen) return;
         const isDate = /^\d{4}-\d{2}-\d{2}$/.test(bucket);
         mount(pane, h("div", { class: "row mb" }, h("h3", { style: { fontSize: "15px" } }, `${bucket} / ${reason}`), h("span", { class: "muted small" }, `${fmt.num(d.total)} entries`), h("span", { class: "ml-auto" }),

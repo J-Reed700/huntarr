@@ -62,8 +62,11 @@ def liked(ctx: Ctx):
 
 @get("/api/spotify/artists")
 def sp_artists(ctx: Ctx):
+    limit = ctx.qi("limit", 2000, 1, 5000)
+    offset = ctx.qi("offset", 0, 0)
     with common.state(ctx.cfg) as st:
-        return ctx.json(200, {"artists": spotify_views.artists(ctx.cfg, st, ctx.q("q"))})
+        rows, total = spotify_views.artists_page(ctx.cfg, st, ctx.q("q"), limit=limit, offset=offset)
+        return ctx.json(200, {"artists": rows, "total": total})
 
 
 @get("/api/spotify/album_tracks")
@@ -190,12 +193,11 @@ def playlist_toggle(ctx: Ctx, ask_for_pass: common.PassAsker):
         return ctx.error(404, "unknown playlist")
     name, moved, added = toggled.name, toggled.moved, toggled.added
     sync_status: str | None = None
-    if (
-        value
-        and cfg.spotify_configured
-        and meta is not None
-        and (meta["tracks_state"] != "ok" or not meta["tracks_synced_ts"])
-    ):
+    mirror_started = False
+    needs_track_sync = meta is not None and (
+        meta["tracks_state"] != "ok" or not meta["tracks_synced_ts"]
+    )
+    if value and cfg.spotify_configured and needs_track_sync:
         started, _cool = spsync.start_ui_sync(cfg, "playlist", pid, reset=True)
         if started is spsync.SyncStart.STARTED:
             sync_status = "started"
@@ -203,6 +205,19 @@ def playlist_toggle(ctx: Ctx, ask_for_pass: common.PassAsker):
             sync_status = "running"
         elif started is spsync.SyncStart.COOLDOWN:
             sync_status = "cooldown"
+    elif (
+        field == "mirror"
+        and value
+        and not needs_track_sync
+        and cfg.navidrome_user
+        and cfg.sync_playlists
+    ):
+        from huntarr import playlist_sync
+
+        try:
+            mirror_started = playlist_sync.start_mirror_playlist(cfg, pid)
+        except Exception as exc:                    # noqa: BLE001
+            log.warning("on-demand playlist mirror trigger failed for %s: %s", pid, exc)
     if field == "hunt" and value:
         ask_for_pass()
     log.info(
@@ -221,6 +236,7 @@ def playlist_toggle(ctx: Ctx, ask_for_pass: common.PassAsker):
             "added": added,
             "sync": sync_status,
             "sync_started": sync_status == "started",
+            "mirror_started": mirror_started,
         },
     )
 

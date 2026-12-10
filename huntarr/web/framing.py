@@ -157,11 +157,44 @@ def read_body(reader: RequestReader, length: int) -> bytes:
     return raw
 
 
+MAX_JSON_DEPTH = 64
+
+
+def _check_json_depth(text: str, max_depth: int = MAX_JSON_DEPTH) -> None:
+    """Iterative O(n) nesting check so deep JSON never hits C ``_json`` stack overflow."""
+    if text.count("[") + text.count("{") <= max_depth:
+        return
+    depth = 0
+    in_string = False
+    escaped = False
+    for ch in text:
+        if escaped:
+            escaped = False
+        elif in_string:
+            if ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+        elif ch == '"':
+            in_string = True
+        elif ch in "[{":
+            depth += 1
+            if depth > max_depth:
+                raise BodyError(400, "invalid JSON body")
+        elif ch in "]}" and depth > 0:
+            depth -= 1
+
+
 def parse_json(raw: bytes) -> dict[str, Any]:
     """A JSON request body as a dict (a non-object is wrapped as ``{"_": …}``)."""
     try:
-        data = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise BodyError(400, "invalid JSON body") from exc
+    _check_json_depth(text)
+    try:
+        data = json.loads(text)
+    except (json.JSONDecodeError, RecursionError) as exc:
         raise BodyError(400, "invalid JSON body") from exc
     return data if isinstance(data, dict) else {"_": data}
 
@@ -179,6 +212,7 @@ __all__ = [
     "DRAIN_CHUNK",
     "MAX_HEADER_BYTES",
     "MAX_HEADER_FIELDS",
+    "MAX_JSON_DEPTH",
     "MAX_LINE",
     "BodyError",
     "DeadlineReader",

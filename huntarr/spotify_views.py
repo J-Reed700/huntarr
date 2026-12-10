@@ -174,10 +174,17 @@ def liked(
     return _page(tracks, filt, offset) if filt else (tracks, total)
 
 
-def artists(cfg: HuntarrConfig, st: HuntarrState, q: str) -> list[Row]:
-    """Followed Spotify artists, with whether huntarr follows each (and its MBID) and,
-    with the library available, how many albums of theirs it has."""
-    rows = st.spotify.sp_artist_rows(q)
+def artists_page(
+    cfg: HuntarrConfig,
+    st: HuntarrState,
+    q: str,
+    *,
+    limit: int = 2000,
+    offset: int = 0,
+) -> tuple[list[Row], int]:
+    """Followed Spotify artists page and total matching count."""
+    total = st.spotify.sp_artist_count(q)
+    rows = st.spotify.sp_artist_rows(q, limit=limit, offset=offset)
     followed = {norm_artist(r["name"]): r["mbid"] for r in st.artists.followed_artists()}
     out = []
     for r in rows:
@@ -196,7 +203,14 @@ def artists(cfg: HuntarrConfig, st: HuntarrState, q: str) -> list[Row]:
         counts = lib.artist_album_counts()
         for o in out:
             o["library_albums"] = counts.get(norm_artist(o["name"]), 0)
-    return out
+    return out, total
+
+
+def artists(cfg: HuntarrConfig, st: HuntarrState, q: str) -> list[Row]:
+    """Followed Spotify artists, with whether huntarr follows each (and its MBID) and,
+    with the library available, how many albums of theirs it has."""
+    rows, _total = artists_page(cfg, st, q)
+    return rows
 
 
 def album_tracks(st: HuntarrState, album_id: str) -> list[Row]:
@@ -208,6 +222,7 @@ __all__ = [
     "album_tracks",
     "annotate_sp_owned",
     "artists",
+    "artists_page",
     "filter_rows",
     "liked",
     "playlist_tracks",

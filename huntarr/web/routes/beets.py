@@ -120,9 +120,10 @@ def maintenance(ctx: Ctx):
 
 @get("/api/beets/quarantine", role="operator")
 def quarantine(ctx: Ctx):
-    if ctx.q("refresh") == "1":
+    force = ctx.q("refresh") == "1"
+    if force:
         beetsops.cache.drop("quarantine_tree")
-    return ctx.json(200, beetsops.quarantine_tree(ctx.cfg))
+    return ctx.json(200, beetsops.quarantine_tree(ctx.cfg, force=force))
 
 
 @get("/api/beets/quarantine/entries", role="operator")

@@ -364,6 +364,7 @@ def album(cfg: HuntarrConfig, album_id: int) -> dict[str, Any] | None:
                     "a.artpath, a.albumartist_sort, a.albumstatus,"
                     " a.albumdisambig, a.catalognum, a.original_year"
                 ),
+                album_id=album_id,
             )
             + " WHERE a.id = ? GROUP BY a.id",
             (album_id,),

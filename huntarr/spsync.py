@@ -440,6 +440,26 @@ def _stage_one_playlist(ctx: _Ctx) -> None:
         return
     _sync_one_playlist(ctx, pid, row["name"])
     job["stages"]["one_playlist"] = {"ts": int(time.time()), "id": pid}
+    refreshed = ctx.state.spotify.playlist_meta(pid)
+    if (
+        refreshed
+        and refreshed["mirror"]
+        and ctx.cfg.sync_playlists
+        and ctx.cfg.navidrome_user
+    ):
+        from huntarr import playlist_sync
+
+        try:
+            playlist_sync.mirror_one_playlist(
+                ctx.cfg,
+                pid,
+                spotify=CachedSpotify(ctx.state, prefix=ctx.cfg.playlist_prefix),
+                state=ctx.state,
+                apply=ctx.cfg.apply,
+                budget_s=max(30.0, ctx.deadline - time.monotonic()),
+            )
+        except Exception as exc:                    # noqa: BLE001
+            log.warning("post-sync mirror for playlist %s failed: %s", pid, exc)
 
 
 def _stage_saved_albums(ctx: _Ctx) -> None:
@@ -450,6 +470,8 @@ def _stage_saved_albums(ctx: _Ctx) -> None:
         # Warm beets snapshot outside state.db write transaction.
         library.get_cached_library(cfg)
 
+    seen_pos = [int(job["cursor"].get("offset", 0))]
+
     def _apply(items: list) -> None:
         for item in items:
             if not isinstance(item, dict):
@@ -457,8 +479,11 @@ def _stage_saved_albums(ctx: _Ctx) -> None:
             parsed = spgql.parse_library_album(item)
             if not parsed:
                 continue
+            seen_pos[0] += 1
             aid, artist, name, year = parsed
-            state.spotify.sp_upsert_saved_album(aid, artist, name, year, 0, gen)
+            state.spotify.sp_upsert_saved_album(
+                aid, artist, name, year, 0, gen, saved_pos=seen_pos[0]
+            )
             if want_saved and name and not _have(cfg, artist, name):
                 job["new_wants"] += state.wants.upsert_want(
                     aid, artist, name, year, None, "saved_albums", cfg=cfg
@@ -863,17 +888,32 @@ class CachedSpotify:
     """The slice of SpotifyClient that playlist_sync.mirror_playlists uses,
     served entirely from the sync cache via public HuntarrState methods."""
 
-    def __init__(self, state: HuntarrState):
+    def __init__(self, state: HuntarrState, *, prefix: str = ""):
         self._state = state
+        self._prefix = prefix
 
     def playlists(self) -> list[SpPlaylist]:
+        try:
+            raw = json.loads(self._state.events.get_meta("nd_playlists", "{}"))
+            mirrored = set(raw) if isinstance(raw, dict) else set()
+        except ValueError:
+            mirrored = set()
+        rows = sorted(
+            self._state.spotify.sp_cached_playlists(),
+            key=lambda r: (
+                0
+                if (self._prefix + r["name"]) not in mirrored
+                and r["name"] not in mirrored
+                else 1
+            ),
+        )
         return [
             SpPlaylist(
                 id=r["spotify_id"],
                 name=r["name"],
                 track_count=r["track_count"],
             )
-            for r in self._state.spotify.sp_cached_playlists()
+            for r in rows
         ]
 
     def playlist_tracks(self, playlist_id: str) -> list[SpTrack]:

@@ -109,7 +109,8 @@ CREATE TABLE IF NOT EXISTS playlists (
     tracks_synced_ts INTEGER NOT NULL DEFAULT 0,
     owner TEXT NOT NULL DEFAULT '',
     gen INTEGER NOT NULL DEFAULT 0,
-    tracks_gen INTEGER NOT NULL DEFAULT 0
+    tracks_gen INTEGER NOT NULL DEFAULT 0,
+    manual INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS events (
@@ -202,7 +203,8 @@ CREATE TABLE IF NOT EXISTS sp_saved_albums (
     name TEXT NOT NULL,
     year INTEGER NOT NULL DEFAULT 0,
     total_tracks INTEGER NOT NULL DEFAULT 0,
-    gen INTEGER NOT NULL DEFAULT 0
+    gen INTEGER NOT NULL DEFAULT 0,
+    saved_pos INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS sp_artists (
@@ -334,7 +336,9 @@ _COLUMN_MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("playlists", "owner", "TEXT NOT NULL DEFAULT ''"),
     ("playlists", "gen", "INTEGER NOT NULL DEFAULT 0"),
     ("playlists", "tracks_gen", "INTEGER NOT NULL DEFAULT 0"),
+    ("playlists", "manual", "INTEGER NOT NULL DEFAULT 0"),
     ("sp_tracks", "album_artist", "TEXT NOT NULL DEFAULT ''"),
+    ("sp_saved_albums", "saved_pos", "INTEGER NOT NULL DEFAULT 0"),
     ("jobs", "pid_identity", "TEXT"),
     ("jobs", "finalize_state", "TEXT NOT NULL DEFAULT 'pending'"),
     ("jobs", "finalize_attempts", "INTEGER NOT NULL DEFAULT 0"),
