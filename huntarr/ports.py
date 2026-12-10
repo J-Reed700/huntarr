@@ -75,6 +75,14 @@ class TransferClient(Protocol):
     def search(self, text: str, timeout: int) -> list[dict[str, Any]]: ...
     def enqueue(self, username: str, files: list[dict[str, Any]]) -> None: ...
     def cancel_dir(self, username: str, dir_: str) -> int: ...
+
+    def prune_completed(
+        self,
+        *,
+        active_dirs: set[tuple[str, str]] | None = None,
+        limit: int = 200,
+    ) -> dict[str, int]: ...
+
     def download_states(self) -> dict[tuple[str, str], dict[str, Any]]: ...
     def downloads(self) -> list[dict[str, Any]]: ...
     def close(self) -> None: ...
@@ -87,6 +95,56 @@ class IndexerClient(Protocol):
     def search(self, query: str, timeout: int) -> list[Any]: ...
     def grab(self, release: Any) -> None: ...
     def close(self) -> None: ...
+
+
+@runtime_checkable
+class SubsonicPort(Protocol):
+    """Subsonic / Navidrome playlist & catalog HTTP port (e.g. ``SubsonicClient``)."""
+
+    def search_songs(self, query: str, count: int = 20) -> list[dict[str, Any]]: ...
+    def playlists_multi(self) -> dict[str, list[str]]: ...
+    def playlists(self) -> dict[str, str]: ...
+
+    def create_or_replace(
+        self,
+        name: str,
+        song_ids: list[str],
+        existing_id: str | None = None,
+    ) -> str | None: ...
+
+    def close(self) -> None: ...
+
+
+@runtime_checkable
+class DockerPort(Protocol):
+    """Container inspection & exec port (e.g. ``DockerClient``)."""
+
+    def available(self) -> bool: ...
+    def inspect(self, name: str) -> dict[str, Any] | None: ...
+    def state(self, name: str) -> dict[str, Any]: ...
+    def env_of(self, name: str) -> dict[str, str]: ...
+    def logs(self, name: str, lines: int = 200, max_bytes: int = ...) -> str: ...
+
+    def exec_run(
+        self,
+        name: str,
+        cmd: list[str],
+        user: str | None = None,
+        detach: bool = False,
+        timeout: int = 120,
+        env: dict[str, str] | None = None,
+        workdir: str | None = None,
+        max_bytes: int = ...,
+    ) -> dict[str, Any]: ...
+
+    def exec_inspect(self, exec_id: str, timeout: int | None = None) -> dict[str, Any]: ...
+
+
+@runtime_checkable
+class PlayCountReader(Protocol):
+    """Read-only album play-count lookup port used for backlog weighting."""
+
+    def album_play_counts(self, cfg: Any) -> dict[tuple[str, str], int]: ...
 
 
 @runtime_checkable
@@ -143,10 +201,9 @@ class LibraryOracle(Protocol):
 
 
 @runtime_checkable
-class LibraryCatalog(Protocol):
-    """Read-only music library catalog query contract implemented by backends."""
+class LibraryBrowseCatalog(Protocol):
+    """Segregated catalog port for read-only browse and facet queries."""
 
-    # --- Browse & facets ---------------------------------------------------
     def albums(
         self,
         cfg: Any,
@@ -240,7 +297,11 @@ class LibraryCatalog(Protocol):
 
     def albumtypes(self, cfg: Any) -> list[dict[str, Any]]: ...
 
-    # --- Hygiene -----------------------------------------------------------
+
+@runtime_checkable
+class LibraryHygieneCatalog(Protocol):
+    """Segregated catalog port for duplicate and library hygiene queries."""
+
     def duplicates(
         self,
         cfg: Any,
@@ -254,7 +315,11 @@ class LibraryCatalog(Protocol):
 
     def junk(self, cfg: Any) -> dict[str, Any]: ...
 
-    # --- Stats & seeding ---------------------------------------------------
+
+@runtime_checkable
+class LibraryStatsCatalog(Protocol):
+    """Segregated catalog port for overview statistics and want seeding rows."""
+
     def overview(self, cfg: Any) -> dict[str, Any]: ...
 
     def pulse_counts(self, cfg: Any) -> dict[str, Any]: ...
@@ -276,7 +341,11 @@ class LibraryCatalog(Protocol):
         min_tracks: int = 4,
     ) -> list[tuple[int, str, str, int, int]]: ...
 
-    # --- Operational reads (reconcile, removal planning, recovery, downloads)
+
+@runtime_checkable
+class LibraryOpsCatalog(Protocol):
+    """Segregated catalog port for operational reads (recovery, removal, downloads)."""
+
     def album_item_paths(self, cfg: Any, album_id: int) -> list[Any]: ...
 
     def removal_targets(
@@ -320,13 +389,22 @@ class LibraryCatalog(Protocol):
 
 
 @runtime_checkable
+class LibraryCatalog(
+    LibraryBrowseCatalog,
+    LibraryHygieneCatalog,
+    LibraryStatsCatalog,
+    LibraryOpsCatalog,
+    Protocol,
+):
+    """Composite read-only music library catalog query contract."""
+
+
+@runtime_checkable
 class LibraryBackend(LibraryCatalog, Protocol):
-    """Pluggable music-library data backend contract.
+    """Pluggable read-only music-library data backend contract.
 
     Concrete backends (e.g. ``BeetsLibraryBackend``, ``NavidromeLibraryBackend``,
     or future SongKong / Subsonic / filesystem backends) implement this interface.
-    Huntarr's Layer 2 data facades (``huntarr.library`` and ``huntarr.libquery``)
-    reference only this contract via ``huntarr.library_backends.get_backend``.
     """
 
     name: str
@@ -337,15 +415,30 @@ class LibraryBackend(LibraryCatalog, Protocol):
     def db_size_bytes(self, cfg: Any) -> int | None: ...
 
 
+@runtime_checkable
+class MutableLibraryBackend(LibraryBackend, Protocol):
+    """Extension contract for library backends supporting in-place mutations."""
+
+    def can_mutate(self, cfg: Any) -> bool: ...
+
+
 __all__ = [
     "AlbumSnapshotRecord",
+    "DockerPort",
     "IndexerClient",
     "LibraryBackend",
     "LibraryBackendError",
+    "LibraryBrowseCatalog",
     "LibraryCapabilities",
     "LibraryCatalog",
+    "LibraryHygieneCatalog",
+    "LibraryOpsCatalog",
     "LibraryOracle",
+    "LibraryStatsCatalog",
+    "MutableLibraryBackend",
     "OwnedResult",
+    "PlayCountReader",
+    "SubsonicPort",
     "TransferClient",
     "UnknownLibraryBackendError",
 ]

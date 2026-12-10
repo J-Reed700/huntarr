@@ -7,7 +7,6 @@ from __future__ import annotations
 import contextlib
 import os
 import re
-import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -19,10 +18,9 @@ from huntarr.config import HuntarrConfig
 
 _Q_CAP = 500
 _AUDIO = domain.AUDIO_EXTENSIONS
-_STALE_LOCK = threading.Lock()
-_STALE_TREES: dict[str, dict[str, Any]] = {}
-_REFRESHING_TREES: set[str] = set()
 _SYNC_SCAN_BUDGET_S = 3.5
+_STALE_TTL_S = 3600.0
+_PARTIAL_TTL_S = 5.0
 
 
 def quarantine_root(cfg: HuntarrConfig) -> Path:
@@ -106,7 +104,7 @@ def _build_quarantine_tree(cfg: HuntarrConfig, *, deadline: float | None = None)
                 rem = None if deadline is None else max(0.05, deadline - time.monotonic())
                 try:
                     b = fut.result(timeout=rem)
-                except Exception:  # noqa: BLE001
+                except (TimeoutError, OSError):
                     partial = True
                     timed_out = True
                     break
@@ -135,66 +133,42 @@ def _build_quarantine_tree(cfg: HuntarrConfig, *, deadline: float | None = None)
     }
 
 
-def _trigger_bg_tree_refresh(cfg: HuntarrConfig, cache_key: str, ttl: int) -> None:
-    root_key = str(quarantine_root(cfg))
-    with _STALE_LOCK:
-        if root_key in _REFRESHING_TREES:
-            return
-        _REFRESHING_TREES.add(root_key)
+def _tree_cache_key(cfg: HuntarrConfig) -> str:
+    return f"quarantine_tree:{quarantine_root(cfg)}"
 
-    def _work() -> None:
-        try:
-            full = _build_quarantine_tree(cfg, deadline=None)
-            if full.get("ok"):
-                with _STALE_LOCK:
-                    _STALE_TREES[root_key] = full
-                now_m = time.monotonic()
-                with cache._lock:
-                    cache._d[cache_key] = (now_m, float(ttl), full)
-                    cache._evict_locked(now_m)
-        finally:
-            with _STALE_LOCK:
-                _REFRESHING_TREES.discard(root_key)
 
-    threading.Thread(target=_work, daemon=True, name="beets-quarantine-refresh").start()
+def _trigger_bg_tree_refresh(cfg: HuntarrConfig, cache_key: str, ttl: int) -> bool:
+    return cache.start_refresh(
+        cache_key,
+        float(ttl),
+        lambda: _build_quarantine_tree(cfg, deadline=None),
+        ttl_for_value=lambda r: _PARTIAL_TTL_S if r.get("partial") else float(ttl),
+        refresh_name="beets-quarantine-refresh",
+    )
 
 
 def quarantine_tree(cfg: HuntarrConfig, ttl: int = 120, *, force: bool = False) -> dict:
-    root_key = str(quarantine_root(cfg))
+    cache_key = _tree_cache_key(cfg)
     ttl_f = max(0.0, float(ttl))
-    if not force:
-        now = time.monotonic()
-        with cache._lock:
-            hit = cache._d.get("quarantine_tree")
-            if hit is not None:
-                effective_ttl = min(ttl_f, float(hit[1]))
-                if (now - hit[0]) < effective_ttl:
-                    return hit[2]
-        if ttl > 0:
-            with _STALE_LOCK:
-                stale = _STALE_TREES.get(root_key)
-            if stale is not None and stale.get("ok"):
-                _trigger_bg_tree_refresh(cfg, "quarantine_tree", ttl)
-                return stale
+    stale_f = _STALE_TTL_S if ttl_f > 0 else 0.0
+    ran_sync = False
 
     def produce() -> dict[str, Any]:
-        res = _build_quarantine_tree(cfg, deadline=time.monotonic() + _SYNC_SCAN_BUDGET_S)
-        if res.get("ok"):
-            if res.get("partial"):
-                _trigger_bg_tree_refresh(cfg, "quarantine_tree", ttl)
-            else:
-                with _STALE_LOCK:
-                    _STALE_TREES[root_key] = res
-        return res
+        nonlocal ran_sync
+        ran_sync = True
+        return _build_quarantine_tree(cfg, deadline=time.monotonic() + _SYNC_SCAN_BUDGET_S)
 
-    if force:
-        cache.drop("quarantine_tree")
-    res = cache.get("quarantine_tree", ttl, produce)
-    if res.get("partial"):
-        with cache._lock:
-            entry = cache._d.get("quarantine_tree")
-            if entry is not None:
-                cache._d["quarantine_tree"] = (entry[0], 5.0, entry[2])
+    res = cache.get(
+        cache_key,
+        ttl_f,
+        produce,
+        stale_ttl=stale_f,
+        force=force,
+        ttl_for_value=lambda r: _PARTIAL_TTL_S if r.get("partial") else ttl_f,
+        refresh_name="beets-quarantine-refresh",
+    )
+    if ran_sync and res.get("partial") and ttl_f > 0:
+        _trigger_bg_tree_refresh(cfg, cache_key, int(ttl_f))
     return res
 
 

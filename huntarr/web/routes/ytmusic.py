@@ -1,17 +1,14 @@
 """YouTube Music Tier-3 fallback routes: auth cookies, Premium probe, search, and grab jobs."""
 from __future__ import annotations
 
-import re
-
-from huntarr import ytdlp, ytmusic_account, ytmusic_cookies
+from huntarr import ytmusic_account, ytmusic_cookies, ytmusic_service
 from huntarr import ytmusic_search as yt_search
-from huntarr.jobs import huntarr_argv
 from huntarr.web import common
 from huntarr.web.context import Ctx
 from huntarr.web.router import get, post
+from huntarr.ytmusic_service import YTMusicPreconditionError, YTMusicValidationError
 
 log = common.log
-_PLAYLIST_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,80}$")
 
 
 @get("/api/ytmusic/status", role="operator")
@@ -94,66 +91,19 @@ def ytmusic_search(ctx: Ctx):
 
 @post("/api/ytmusic/grab")
 def ytmusic_grab(ctx: Ctx):
-    cfg = ctx.cfg
-    if not cfg.ytmusic_configured:
-        return ctx.error(
-            409,
-            "HUNTARR_YTMUSIC_DROP_DIR is not configured or not mounted in this container",
-        )
-    if not ytdlp.ytdlp_available():
-        return ctx.error(503, "yt-dlp is not available in this container")
-
     ids = ctx.blist("ids", int, limit=50)
     single_id = ctx.bi("id")
     if single_id and single_id not in ids:
         ids.insert(0, single_id)
-    ids = [i for i in ids if i > 0]
-    if not ids:
-        return ctx.error(400, "want id or ids[] required")
-
-    playlist_id = ctx.b("playlist_id")
-    if playlist_id:
-        if len(ids) > 1:
-            return ctx.error(400, "playlist_id can only be passed for a single want")
-        if not _PLAYLIST_ID_RE.match(playlist_id):
-            return ctx.error(400, "invalid playlist_id")
-
-    # Refuse lossless upgrades upfront so the job isn't wasted
-    with common.state(cfg) as st:
-        valid_ids: list[int] = []
-        skipped_upgrades = 0
-        for wid in ids:
-            want = st.wants.get_want(wid)
-            if not want:
-                continue
-            if want.lossless_only:
-                skipped_upgrades += 1
-                continue
-            valid_ids.append(wid)
-    if not valid_ids:
-        msg = (
-            "lossless upgrade wants cannot use YouTube Music"
-            if skipped_upgrades
-            else "no matching wants found"
+    try:
+        res, status = ytmusic_service.ytmusic_grab(
+            ctx.cfg,
+            ids=ids,
+            playlist_id=ctx.b("playlist_id"),
+            jobs_runner=common.jobs(ctx.cfg),
         )
-        return ctx.error(400, msg)
-
-    argv = ["yt-grab", *[str(i) for i in valid_ids]]
-    if playlist_id:
-        argv += ["--playlist-id", playlist_id]
-    title = (
-        f"YouTube Music grab · want #{valid_ids[0]}"
-        if len(valid_ids) == 1
-        else f"YouTube Music grab · {len(valid_ids)} wants"
-    )
-    res = common.jobs(cfg).start_local(
-        kind="huntarr",
-        title=title,
-        argv=huntarr_argv(*argv),
-        mode="run",
-        exclusive="ytmusic-grab",
-    )
-    if res.get("ok"):
-        res["queued"] = len(valid_ids)
-        res["skipped_upgrades"] = skipped_upgrades
-    return ctx.json(200 if res["ok"] else 409, res)
+    except YTMusicPreconditionError as exc:
+        return ctx.error(exc.status, str(exc))
+    except YTMusicValidationError as exc:
+        return ctx.error(400, str(exc))
+    return ctx.json(status, res)

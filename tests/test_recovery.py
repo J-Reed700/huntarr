@@ -30,7 +30,7 @@ class RecoveryTests(unittest.TestCase):
             beets_music_root="/merged",
             beets_quarantine_root="/quarantine",
         )
-        recovery._CACHE.clear()
+        recovery._SCAN_CACHE.clear()
 
         self.present = self.music_root / "Music" / "Artist" / "01.flac"
         self.present.write_bytes(b"ok")
@@ -76,7 +76,7 @@ class RecoveryTests(unittest.TestCase):
             res = recovery.scan(self.cfg, refresh=True)
             self.assertFalse(res["trusted"])
             self.assertIn("not connected", res["untrusted_reason"])
-            self.assertNotIn("scan", recovery._CACHE)
+            self.assertNotIn(recovery._cache_key(self.cfg), recovery._SCAN_CACHE._d)
 
             verified = recovery.verify(self.cfg, [2])
             self.assertEqual(verified, [])
@@ -87,7 +87,7 @@ class RecoveryTests(unittest.TestCase):
             res = recovery.scan(self.cfg, refresh=True)
         self.assertFalse(res["trusted"])
         self.assertIn("locked", res["untrusted_reason"])
-        self.assertNotIn("scan", recovery._CACHE)
+        self.assertNotIn(recovery._cache_key(self.cfg), recovery._SCAN_CACHE._d)
 
     def test_verify_rechecks_storage_summary_and_returns_album_track_total(self) -> None:
         got = recovery.verify(self.cfg, [1, 2])
@@ -117,7 +117,7 @@ class RecoveryTests(unittest.TestCase):
                     "tracks": [], "trusted": False, "untrusted_reason": "down", "music_root": ""}
 
         import time
-        recovery._CACHE.clear()
+        recovery._SCAN_CACHE.clear()
         out: list[dict] = []
         with mock.patch("huntarr.recovery._run_scan", side_effect=slow_untrusted):
             threads = [threading.Thread(target=lambda: out.append(recovery.scan(self.cfg))) for _ in range(4)]

@@ -7,17 +7,20 @@ create-or-replace an owned Navidrome playlist via ``SubsonicClient``.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import re
 import threading
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Protocol
 
 from huntarr.config import HuntarrConfig
 from huntarr.domain import compile_playlist_exclude, norm_artist, normalize
 from huntarr.http_client import HttpError, HttpSession, default_user_agent
+from huntarr.lock import hold
 from huntarr.refusal import Refusal, Refused
 from huntarr.spotify import SpAlbum, SpPlaylist, SpTrack
 from huntarr.state import HuntarrState
@@ -333,6 +336,47 @@ def create_navidrome_playlist(
     }
 
 
+class _DbPlaylistSource:
+    """SpotifySource backed by HuntarrState's cached Spotify tables."""
+
+    def __init__(self, state: HuntarrState, *, only_id: str | None = None) -> None:
+        self._state = state
+        self._only_id = only_id
+
+    def playlists(self) -> list[SpPlaylist]:
+        rows = self._state.spotify.sp_cached_playlists()
+        out: list[SpPlaylist] = []
+        for r in rows:
+            if self._only_id is not None and r["spotify_id"] != self._only_id:
+                continue
+            out.append(
+                SpPlaylist(
+                    id=r["spotify_id"],
+                    name=r["name"],
+                    track_count=r["track_count"],
+                )
+            )
+        return out
+
+    def playlist_tracks(self, playlist_id: str) -> list[SpTrack]:
+        return [
+            SpTrack(
+                id=r["track_id"],
+                title=r["title"],
+                artist=r["artist"],
+                duration_s=r["duration_s"],
+                album=SpAlbum(
+                    id=r["album_id"],
+                    artist=r["album_artist"] or r["artist"],
+                    name=r["album"],
+                    year=r["year"],
+                    total_tracks=r["album_total"],
+                ),
+            )
+            for r in self._state.spotify.sp_playlist_track_rows(playlist_id)
+        ]
+
+
 def mirror_playlists(
     spotify: SpotifySource,
     subsonic: SubsonicClient,
@@ -345,6 +389,43 @@ def mirror_playlists(
     deadline: float,
     allowed_ids: set[str] | None = None,
     miss_retry_s: int = 259_200,
+    prioritize_unmirrored: bool = False,
+    lock_path: Path | None = None,
+) -> MirrorStats:
+    lock_ctx = (
+        hold(lock_path, blocking=True)
+        if lock_path is not None
+        else contextlib.nullcontext()
+    )
+    with lock_ctx:
+        return _mirror_playlists_unlocked(
+            spotify,
+            subsonic,
+            state,
+            exclude_re=exclude_re,
+            prefix=prefix,
+            lookup_cap=lookup_cap,
+            apply=apply,
+            deadline=deadline,
+            allowed_ids=allowed_ids,
+            miss_retry_s=miss_retry_s,
+            prioritize_unmirrored=prioritize_unmirrored,
+        )
+
+
+def _mirror_playlists_unlocked(
+    spotify: SpotifySource,
+    subsonic: SubsonicClient,
+    state: HuntarrState,
+    *,
+    exclude_re: str,
+    prefix: str,
+    lookup_cap: int,
+    apply: bool,
+    deadline: float,
+    allowed_ids: set[str] | None = None,
+    miss_retry_s: int = 259_200,
+    prioritize_unmirrored: bool = False,
 ) -> MirrorStats:
     stats = MirrorStats()
     exclude = compile_playlist_exclude(exclude_re)
@@ -352,7 +433,18 @@ def mirror_playlists(
     owned_pls = _load_owned_playlists(state)
     seen_target_names: set[str] = set()
 
-    for playlist in spotify.playlists():
+    playlists = list(spotify.playlists())
+    if prioritize_unmirrored:
+        mirrored = set(owned_pls)
+        playlists.sort(
+            key=lambda pl: (
+                0
+                if (prefix + pl.name) not in mirrored and pl.name not in mirrored
+                else 1
+            )
+        )
+
+    for playlist in playlists:
         if time.time() > deadline:
             log.warning("pass deadline hit — stopping playlist mirror early")
             break
@@ -482,60 +574,15 @@ def mirror_one_playlist(
         return MirrorStats()
     deadline = time.time() + max(1.0, float(budget_s))
     cap = max(cfg.playlist_match_cap, 1000)
-    if state is not None and spotify is not None:
+    state_dir = getattr(cfg, "state_dir", None)
+    lock_path = (state_dir / "mirror.lock") if state_dir else None
+
+    def _run(src: SpotifySource, st: HuntarrState) -> MirrorStats:
         with SubsonicClient(
             cfg.navidrome_url, cfg.navidrome_user, cfg.navidrome_pass, cfg=cfg
         ) as subsonic:
             return mirror_playlists(
-                spotify,
-                subsonic,
-                state,
-                exclude_re=cfg.playlist_exclude,
-                prefix=cfg.playlist_prefix,
-                lookup_cap=cap,
-                apply=apply,
-                deadline=deadline,
-                allowed_ids={playlist_id},
-                miss_retry_s=cfg.miss_retry_seconds,
-            )
-    with HuntarrState(cfg.state_db) as st:
-        pls = {
-            r["spotify_id"]: SpPlaylist(
-                id=r["spotify_id"], name=r["name"], track_count=r["track_count"]
-            )
-            for r in st.spotify.sp_cached_playlists()
-        }
-        pl = pls.get(playlist_id)
-        if pl is None:
-            return MirrorStats()
-
-        class _SingleSource:
-            def playlists(self) -> list[SpPlaylist]:
-                return [pl]
-
-            def playlist_tracks(self, pid: str) -> list[SpTrack]:
-                return [
-                    SpTrack(
-                        id=r["track_id"],
-                        title=r["title"],
-                        artist=r["artist"],
-                        duration_s=r["duration_s"],
-                        album=SpAlbum(
-                            id=r["album_id"],
-                            artist=r["album_artist"] or r["artist"],
-                            name=r["album"],
-                            year=r["year"],
-                            total_tracks=r["album_total"],
-                        ),
-                    )
-                    for r in st.spotify.sp_playlist_track_rows(pid)
-                ]
-
-        with SubsonicClient(
-            cfg.navidrome_url, cfg.navidrome_user, cfg.navidrome_pass, cfg=cfg
-        ) as subsonic:
-            return mirror_playlists(
-                _SingleSource(),
+                src,
                 subsonic,
                 st,
                 exclude_re=cfg.playlist_exclude,
@@ -545,7 +592,16 @@ def mirror_one_playlist(
                 deadline=deadline,
                 allowed_ids={playlist_id},
                 miss_retry_s=cfg.miss_retry_seconds,
+                lock_path=lock_path,
             )
+
+    if state is not None and spotify is not None:
+        return _run(spotify, state)
+    with HuntarrState(cfg.state_db) as st:
+        source = _DbPlaylistSource(st, only_id=playlist_id)
+        if not source.playlists():
+            return MirrorStats()
+        return _run(source, st)
 
 
 def start_mirror_playlist(cfg: HuntarrConfig, playlist_id: str) -> bool:

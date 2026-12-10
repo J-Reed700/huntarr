@@ -21,8 +21,11 @@ from huntarr.libquery_common import (
     disctotal_expr,
     has_items_column,
     host_path,
+    letter_clause,
+    like_pattern,
     split_filters,
     text,
+    year_decade_clauses,
 )
 
 ALBUM_SORTS = {
@@ -67,7 +70,7 @@ def _album_clauses(
     hargs: list[Any] = []
 
     if q:
-        pat = f"%{escape_like(q)}%"
+        pat = like_pattern(q)
         where.append("(a.album LIKE ? ESCAPE '\\' OR a.albumartist LIKE ? ESCAPE '\\')")
         args.extend([pat, pat])
     if artist:
@@ -85,18 +88,11 @@ def _album_clauses(
         else:
             where.append("a.label = ?")
             args.append(label)
-    if year:
-        where.append("a.year = ?")
-        args.append(year)
-    if decade:
-        where.append("a.year >= ? AND a.year < ?")
-        args.extend([decade, decade + 10])
-    if year_from:
-        where.append("a.year >= ?")
-        args.append(year_from)
-    if year_to:
-        where.append("a.year <= ?")
-        args.append(year_to)
+    yr_where, yr_args = year_decade_clauses(
+        "a.year", year=year, decade=decade, year_from=year_from, year_to=year_to
+    )
+    where.extend(yr_where)
+    args.extend(yr_args)
     if albumtype:
         if albumtype == "__none__":
             where.append("(a.albumtype IS NULL OR a.albumtype = '')")
@@ -104,11 +100,9 @@ def _album_clauses(
             where.append("a.albumtype = ?")
             args.append(albumtype)
     if letter:
-        if letter == "#":
-            where.append("NOT (UPPER(SUBSTR(a.albumartist,1,1)) BETWEEN 'A' AND 'Z')")
-        else:
-            where.append("UPPER(SUBSTR(a.albumartist,1,1)) = ?")
-            args.append(letter.upper()[:1])
+        lc, largs = letter_clause("a.albumartist", letter)
+        where.append(lc)
+        args.extend(largs)
     if added in ADDED_WINDOWS:
         where.append("a.added > ?")
         args.append(time.time() - ADDED_WINDOWS[added])

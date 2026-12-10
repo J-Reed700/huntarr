@@ -9,12 +9,13 @@ import json
 import logging
 import sqlite3
 import time
+from collections.abc import Callable
 from contextlib import ExitStack
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from huntarr import db, domain, storage
+from huntarr import db, domain, playlist_sync, spotify_service, spsync, storage
 from huntarr.config import HuntarrConfig
 from huntarr.http_client import default_user_agent, redact_text
 from huntarr.hunting import (
@@ -25,6 +26,12 @@ from huntarr.hunting import (
 from huntarr.library import open_library
 from huntarr.lock import LockBusy, hold, is_locked
 from huntarr.notify import Notifier
+from huntarr.pass_budget import (
+    SYNC_MAX_REQUESTS,
+    SYNC_MIN_BUDGET_S,
+    PassBudget,
+    plan_pass_budget,
+)
 from huntarr.ports import LibraryBackendError, LibraryOracle
 from huntarr.prowlarr import ProwlarrClient
 from huntarr.reconcile import reconcile
@@ -36,12 +43,16 @@ from huntarr.seeding import (
     seed_gaps,
     seed_upgrades,
 )
-from huntarr.slskd_client import SlskdClient
+from huntarr.slskd_client import SlskdClient, norm_dir
 from huntarr.state import HuntarrState
 
 log = logging.getLogger("huntarr.pipeline")
 
 FAILURE_ALERT_AFTER = 3
+
+
+_mirror_after_playlist_sync = spotify_service.mirror_after_playlist_sync
+spsync.register_playlist_synced_hook(_mirror_after_playlist_sync)
 
 
 def _date_minus_days(days: int) -> str:
@@ -209,17 +220,22 @@ def mirror(
     state: HuntarrState,
     apply: bool,
     deadline: float,
+    *,
+    subsonic_factory: Callable[..., Any] | None = None,
 ) -> dict[str, int]:
     """Rebuild Navidrome playlists from Spotify cache."""
-    from huntarr.playlist_sync import SubsonicClient, mirror_playlists
-
     allowed = {
         pid
         for pid, (_hunt, mirror_on) in state.spotify.playlist_flags().items()
         if mirror_on
     }
-    with SubsonicClient(cfg.navidrome_url, cfg.navidrome_user, cfg.navidrome_pass, cfg=cfg) as subsonic:
-        stats = mirror_playlists(
+    make_subsonic = subsonic_factory or playlist_sync.SubsonicClient
+    state_dir = getattr(cfg, "state_dir", None)
+    lock_path = (state_dir / "mirror.lock") if state_dir else None
+    with make_subsonic(
+        cfg.navidrome_url, cfg.navidrome_user, cfg.navidrome_pass, cfg=cfg
+    ) as subsonic:
+        stats = playlist_sync.mirror_playlists(
             spotify,
             subsonic,
             state,
@@ -230,6 +246,8 @@ def mirror(
             deadline=deadline,
             allowed_ids=allowed,
             miss_retry_s=cfg.miss_retry_seconds,
+            prioritize_unmirrored=True,
+            lock_path=lock_path,
         )
     return {
         "playlists": stats.playlists,
@@ -289,6 +307,203 @@ def is_pass_busy(cfg: HuntarrConfig) -> bool:
     return is_locked(_pass_lock(cfg))
 
 
+def _open_library_safe(
+    cfg: HuntarrConfig,
+    opener: Callable[[HuntarrConfig], LibraryOracle],
+) -> LibraryOracle | None:
+    try:
+        return opener(cfg)
+    except (LibraryBackendError, sqlite3.Error, OSError) as exc:
+        log.warning("library backend unavailable (%s)", exc)
+        return None
+
+
+def _prune_slskd_grabbed(state: HuntarrState, slskd_cm: Any) -> dict[str, Any] | None:
+    try:
+        active_dirs = {
+            (
+                str(r["grabbed_username"] or ""),
+                norm_dir(str(r["grabbed_dir"] or "")),
+            )
+            for r in state.want_queries.wants_query(
+                statuses=["grabbed"],
+                source="",
+                text="",
+                sort="updated",
+                limit=2000,
+                offset=0,
+            )
+        }
+        pruned = slskd_cm.prune_completed(active_dirs=active_dirs)
+        if isinstance(pruned, dict) and (pruned.get("searches") or pruned.get("transfers")):
+            return pruned
+    except Exception as exc:  # noqa: BLE001
+        log.debug("slskd periodic cleanup skipped: %s", exc)
+    return None
+
+
+def _phase_reconcile_and_hunt(
+    cfg: HuntarrConfig,
+    state: HuntarrState,
+    lib: LibraryOracle | None,
+    notifier: Notifier,
+    budget: PassBudget,
+    eff_apply: bool,
+    eff_limit: int,
+    skip_hunt: bool,
+    make_slskd: Callable[..., Any],
+    make_prowlarr: Callable[..., Any],
+    summary: dict[str, Any],
+) -> None:
+    with ExitStack() as stack:
+        slskd_cm = (
+            stack.enter_context(make_slskd(cfg.slskd_url, cfg.slskd_api_key, cfg=cfg))
+            if cfg.slskd_configured
+            else None
+        )
+        prowlarr_cm = (
+            stack.enter_context(make_prowlarr(cfg.prowlarr_url, cfg.prowlarr_api_key, cfg=cfg))
+            if cfg.prowlarr_configured and cfg.prowlarr_fallback
+            else None
+        )
+
+        if lib is not None:
+            summary["reconcile"] = reconcile(cfg, state, lib, slskd_cm, notifier=notifier)
+            if slskd_cm is not None and eff_apply:
+                pruned = _prune_slskd_grabbed(state, slskd_cm)
+                if pruned is not None:
+                    summary["slskd_pruned"] = pruned
+        else:
+            summary["reconcile"] = {"error": "beets db unavailable"}
+
+        apply_play_weights(cfg, state)
+
+        if lib is None:
+            # Reconcile marks owned wants as owned; hunting without it would
+            # re-request items already present in the library.
+            log.warning("beets db unavailable — hunt skipped")
+        elif not skip_hunt and slskd_cm is not None:
+            hunt_stats = hunt(
+                cfg,
+                state,
+                slskd_cm,
+                prowlarr_cm,
+                eff_apply,
+                eff_limit,
+                budget.hunt_deadline,
+            )
+            hunt_summary: dict[str, int | str] = dict(hunt_stats)
+            if hunt_stats.get("transport_error", 0) >= 3:
+                hunt_summary["error"] = "slskd unreachable"
+            summary["hunt"] = hunt_summary
+        elif not cfg.slskd_configured:
+            log.warning("slskd not configured — hunt skipped")
+
+
+def _phase_spotify_sync(
+    cfg: HuntarrConfig,
+    state: HuntarrState,
+    budget: PassBudget,
+) -> dict[str, Any]:
+    cool = spsync.cooldown_remaining(state)
+    if cool > 0:
+        return {"status": "cooldown", "cooldown_min": cool // 60}
+    job = spsync.get_job(state)
+    active = job is not None and job.get("status") in ("running", "partial", "error")
+    if not (active or spsync.needs_sync(state)):
+        return {"status": "fresh", "requests": (job or {}).get("requests", 0)}
+    step_budget = budget.sync_budget_s(time.time())
+    if step_budget < SYNC_MIN_BUDGET_S:
+        return {"status": "deferred — deadline near"}
+    job = spsync.run_sync_job(cfg, budget_s=step_budget, max_requests=SYNC_MAX_REQUESTS)
+    return spsync.job_summary(job)
+
+
+def _phase_mirror_playlists(
+    cfg: HuntarrConfig,
+    state: HuntarrState,
+    eff_apply: bool,
+    budget: PassBudget,
+    subsonic_factory: Callable[..., Any] | None,
+) -> dict[str, Any]:
+    try:
+        extra = {"subsonic_factory": subsonic_factory} if subsonic_factory is not None else {}
+        return mirror(cfg, spsync.CachedSpotify(state), state, eff_apply, budget.deadline, **extra)
+    except Exception as exc:  # noqa: BLE001
+        msg = redact_text(str(exc))
+        log.error("playlist mirror failed: %s", msg)
+        return {"error": msg}
+
+
+def _finish_pass(
+    cfg: HuntarrConfig,
+    state: HuntarrState,
+    notifier: Notifier,
+    summary: dict[str, Any],
+    lib_available: bool,
+    started_ts: float,
+    eff_apply: bool,
+) -> int:
+    summary["counts"] = state.want_queries.counts()
+    log.info("=== pass done: %s ===", json.dumps(summary, default=str))
+    degraded = any(
+        isinstance(v, dict) and ("error" in v or v.get("ok") is False)
+        for v in summary.values()
+    )
+    _write_heartbeat(cfg, "degraded" if degraded else "ok", summary)
+    state.events.record_pass(
+        int(started_ts),
+        time.time() - started_ts,
+        eff_apply,
+        not degraded,
+        json.dumps(summary, default=str),
+    )
+
+    hunt_s = _section(summary, "hunt")
+    slskd_grabs = int(hunt_s.get("grabbed") or 0)
+    prowlarr_grabs = int(hunt_s.get("prowlarr") or 0)
+    ytmusic_grabs = int(hunt_s.get("ytmusic") or 0)
+    total_grabs = slskd_grabs + prowlarr_grabs + ytmusic_grabs
+    if eff_apply and total_grabs > 0:
+        target = _grab_target_label(slskd_grabs, prowlarr_grabs, ytmusic_grabs)
+        sync_s = _section(summary, "sync")
+        new_wants = int(sync_s.get("new") or 0)
+        notifier.send(
+            f"huntarr: {new_wants} new want(s), {total_grabs} grabbed -> {target}",
+            tags=["huntarr"],
+        )
+    hard_fail = (
+        not summary["storage"]["ok"]
+        or not lib_available
+        or int(hunt_s.get("transport_error") or 0) >= 3
+    )
+    return 1 if hard_fail else 0
+
+
+def _record_crash(
+    cfg: HuntarrConfig,
+    started_ts: float,
+    eff_apply: bool,
+    exc: Exception,
+    make_state: Callable[[Path], HuntarrState],
+) -> int:
+    log.exception("pass crashed (apply=%s): %s", eff_apply, exc)
+    error = redact_text(str(exc))
+    _write_heartbeat(cfg, "crashed", {"apply": eff_apply, "error": error})
+    try:
+        with make_state(cfg.state_db) as st:
+            st.events.record_pass(
+                int(started_ts),
+                time.time() - started_ts,
+                eff_apply,
+                False,
+                json.dumps({"apply": eff_apply, "error": error[:300]}),
+            )
+    except Exception as rec_exc:  # noqa: BLE001
+        log.warning("failed to record crashed pass: %s", rec_exc)
+    return 1
+
+
 def run_pass(
     cfg: HuntarrConfig,
     apply: bool | None = None,
@@ -299,20 +514,32 @@ def run_pass(
     skip_hunt: bool = False,
     skip_playlists: bool = False,
     skip_artists: bool = False,
+    state_factory: Callable[[Path], HuntarrState] | None = None,
+    library_opener: Callable[[HuntarrConfig], LibraryOracle] | None = None,
+    slskd_factory: Callable[..., Any] | None = None,
+    prowlarr_factory: Callable[..., Any] | None = None,
+    subsonic_factory: Callable[..., Any] | None = None,
 ) -> int:
     """Execute one full bounded Huntarr pass under ``huntarr.lock``."""
     del verbose  # logging level configured by caller (CLI/test)
     eff_apply = cfg.apply if apply is None else bool(apply)
     eff_limit = limit if (limit is not None and limit > 0) else cfg.max_grabs_per_pass
     started_ts = time.time()
-    deadline = started_ts + cfg.pass_deadline
+    make_state = state_factory or HuntarrState
+    open_lib = library_opener or open_library
+    make_slskd = slskd_factory or SlskdClient
+    make_prowlarr = prowlarr_factory or ProwlarrClient
 
     try:
         with hold(_pass_lock(cfg)):
             try:
                 _daily_backup(cfg)
-                notifier = Notifier(cfg.webhook_url, cfg.notify_min_interval, cfg.state_dir,
-                                    user_agent=default_user_agent(cfg))
+                notifier = Notifier(
+                    cfg.webhook_url,
+                    cfg.notify_min_interval,
+                    cfg.state_dir,
+                    user_agent=default_user_agent(cfg),
+                )
                 summary: dict[str, Any] = {"apply": eff_apply}
                 log.info("=== huntarr pass start (apply=%s) ===", eff_apply)
 
@@ -320,235 +547,49 @@ def run_pass(
                 if not summary["storage"]["ok"]:
                     log.warning("storage degraded: %s", summary["storage"]["error"])
 
-                with HuntarrState(cfg.state_db) as state:
-                    lib: LibraryOracle | None = None
-                    try:
-                        lib = open_library(cfg)
-                    except (LibraryBackendError, sqlite3.Error, OSError) as exc:
-                        log.warning("library backend unavailable (%s)", exc)
+                need_sync = not skip_spotify and cfg.spotify_configured
+                need_mirror = (
+                    not skip_playlists
+                    and cfg.spotify_configured
+                    and cfg.sync_playlists
+                    and bool(cfg.navidrome_user)
+                )
+                budget = plan_pass_budget(
+                    started_ts=started_ts,
+                    pass_deadline_s=cfg.pass_deadline,
+                    need_sync=need_sync,
+                    need_artists=not skip_artists,
+                    need_mirror=need_mirror,
+                )
 
-                    with ExitStack() as stack:
-                        slskd_cm = (
-                            stack.enter_context(SlskdClient(cfg.slskd_url, cfg.slskd_api_key, cfg=cfg))
-                            if cfg.slskd_configured
-                            else None
-                        )
-                        prowlarr_cm = (
-                            stack.enter_context(
-                                ProwlarrClient(cfg.prowlarr_url, cfg.prowlarr_api_key, cfg=cfg)
-                            )
-                            if cfg.prowlarr_configured and cfg.prowlarr_fallback
-                            else None
-                        )
-
-                        if lib is not None:
-                            summary["reconcile"] = reconcile(
-                                cfg, state, lib, slskd_cm, notifier=notifier
-                            )
-                            if slskd_cm is not None and eff_apply:
-                                try:
-                                    from huntarr.slskd_client import norm_dir
-
-                                    active_dirs = {
-                                        (
-                                            str(r["grabbed_username"] or ""),
-                                            norm_dir(str(r["grabbed_dir"] or "")),
-                                        )
-                                        for r in state.want_queries.wants_query(
-                                            statuses=["grabbed"],
-                                            source="",
-                                            text="",
-                                            sort="updated",
-                                            limit=2000,
-                                            offset=0,
-                                        )
-                                    }
-                                    pruned = slskd_cm.prune_completed(active_dirs=active_dirs)
-                                    if isinstance(pruned, dict) and (
-                                        pruned.get("searches") or pruned.get("transfers")
-                                    ):
-                                        summary["slskd_pruned"] = pruned
-                                except Exception as exc:  # noqa: BLE001
-                                    log.debug("slskd periodic cleanup skipped: %s", exc)
-                        else:
-                            summary["reconcile"] = {"error": "beets db unavailable"}
-
-                        apply_play_weights(cfg, state)
-
-                        need_sync = not skip_spotify and cfg.spotify_configured
-                        need_artists = not skip_artists
-                        need_mirror = (
-                            not skip_playlists
-                            and cfg.spotify_configured
-                            and cfg.sync_playlists
-                            and bool(cfg.navidrome_user)
-                        )
-                        mirror_reserve = (
-                            min(60.0, max(30.0, cfg.pass_deadline * 0.15))
-                            if need_mirror
-                            else 0.0
-                        )
-                        if any((need_sync, need_artists, need_mirror)):
-                            base_reserve = (
-                                min(240.0, max(60.0, cfg.pass_deadline * 0.20))
-                                if cfg.pass_deadline >= 120
-                                else cfg.pass_deadline * 0.35
-                            )
-                            if need_sync and need_mirror and cfg.pass_deadline >= 120:
-                                tail_reserve = min(
-                                    cfg.pass_deadline * 0.45,
-                                    max(base_reserve, 60.0 + mirror_reserve),
-                                )
-                            else:
-                                tail_reserve = base_reserve
-                            hunt_deadline = max(time.time(), deadline - tail_reserve)
-                        else:
-                            hunt_deadline = deadline
-
-                        if lib is None:
-                            # Reconcile is what marks owned wants as owned, so
-                            # hunting without it would grab what is already in
-                            # the library.
-                            log.warning("beets db unavailable — hunt skipped")
-                        elif not skip_hunt and slskd_cm is not None:
-                            hunt_stats = hunt(
-                                cfg,
-                                state,
-                                slskd_cm,
-                                prowlarr_cm,
-                                eff_apply,
-                                eff_limit,
-                                hunt_deadline,
-                            )
-                            hunt_summary: dict[str, int | str] = dict(hunt_stats)
-                            if hunt_stats.get("transport_error", 0) >= 3:
-                                hunt_summary["error"] = "slskd unreachable"
-                            summary["hunt"] = hunt_summary
-                        elif not cfg.slskd_configured:
-                            log.warning("slskd not configured — hunt skipped")
-
-                    if not skip_spotify and cfg.spotify_configured and time.time() < deadline:
-                        from huntarr import spsync
-
-                        cool = spsync.cooldown_remaining(state)
-                        if cool > 0:
-                            summary["sync"] = {"status": "cooldown", "cooldown_min": cool // 60}
-                        else:
-                            job = spsync.get_job(state)
-                            active = job is not None and job.get("status") in (
-                                "running",
-                                "partial",
-                                "error",
-                            )
-                            if active or spsync.needs_sync(state):
-                                step_mirror_reserve = (
-                                    min(mirror_reserve, max(0.0, deadline - time.time()) * 0.35)
-                                    if need_mirror
-                                    else 0.0
-                                )
-                                budget = min(
-                                    600.0,
-                                    max(0.0, deadline - step_mirror_reserve - time.time()),
-                                )
-                                if budget >= 60:
-                                    job = spsync.run_sync_job(
-                                        cfg, budget_s=budget, max_requests=40
-                                    )
-                                    summary["sync"] = spsync.job_summary(job)
-                                else:
-                                    summary["sync"] = {"status": "deferred — deadline near"}
-                            else:
-                                summary["sync"] = {
-                                    "status": "fresh",
-                                    "requests": (job or {}).get("requests", 0),
-                                }
+                with make_state(cfg.state_db) as state:
+                    lib = _open_library_safe(cfg, open_lib)
+                    _phase_reconcile_and_hunt(
+                        cfg, state, lib, notifier, budget, eff_apply, eff_limit,
+                        skip_hunt, make_slskd, make_prowlarr, summary,
+                    )
+                    if need_sync and time.time() < budget.deadline:
+                        summary["sync"] = _phase_spotify_sync(cfg, state, budget)
                     elif not cfg.spotify_configured:
                         summary["sync"] = "unconfigured"
 
-                    if not skip_artists and time.time() < deadline:
-                        artists_deadline = (
-                            max(time.time(), deadline - mirror_reserve)
-                            if need_mirror
-                            else deadline
+                    if not skip_artists and time.time() < budget.deadline:
+                        summary["artists"] = watch_artists(
+                            cfg, state, lib, budget.artists_deadline(time.time())
                         )
-                        summary["artists"] = watch_artists(cfg, state, lib, artists_deadline)
-
-                    if (
-                        not skip_playlists
-                        and cfg.spotify_configured
-                        and cfg.sync_playlists
-                        and cfg.navidrome_user
-                        and time.time() < deadline
-                    ):
-                        from huntarr import spsync
-
-                        try:
-                            summary["mirror"] = mirror(
-                                cfg,
-                                spsync.CachedSpotify(state, prefix=cfg.playlist_prefix),
-                                state,
-                                eff_apply,
-                                deadline,
-                            )
-                        except Exception as exc:           # noqa: BLE001
-                            msg = redact_text(str(exc))
-                            log.error("playlist mirror failed: %s", msg)
-                            summary["mirror"] = {"error": msg}
+                    if need_mirror and time.time() < budget.deadline:
+                        summary["mirror"] = _phase_mirror_playlists(
+                            cfg, state, eff_apply, budget, subsonic_factory
+                        )
 
                     reseeded = auto_reseed(cfg, state)
                     if reseeded:
                         summary["reseed"] = reseeded
-
-                    summary["counts"] = state.want_queries.counts()
-                    log.info("=== pass done: %s ===", json.dumps(summary, default=str))
-                    degraded = any(
-                        isinstance(v, dict) and ("error" in v or v.get("ok") is False)
-                        for v in summary.values()
+                    return _finish_pass(
+                        cfg, state, notifier, summary, lib is not None, started_ts, eff_apply
                     )
-                    _write_heartbeat(cfg, "degraded" if degraded else "ok", summary)
-                    state.events.record_pass(
-                        int(started_ts),
-                        time.time() - started_ts,
-                        eff_apply,
-                        not degraded,
-                        json.dumps(summary, default=str),
-                    )
-
-                    hunt_s = _section(summary, "hunt")
-                    slskd_grabs = int(hunt_s.get("grabbed") or 0)
-                    prowlarr_grabs = int(hunt_s.get("prowlarr") or 0)
-                    ytmusic_grabs = int(hunt_s.get("ytmusic") or 0)
-                    total_grabs = slskd_grabs + prowlarr_grabs + ytmusic_grabs
-                    if eff_apply and total_grabs > 0:
-                        target = _grab_target_label(slskd_grabs, prowlarr_grabs, ytmusic_grabs)
-                        sync_s = _section(summary, "sync")
-                        new_wants = int(sync_s.get("new") or 0)
-                        notifier.send(
-                            f"huntarr: {new_wants} new want(s), {total_grabs} grabbed -> {target}",
-                            tags=["huntarr"],
-                        )
-                    hard_fail = (
-                        not summary["storage"]["ok"]
-                        or lib is None
-                        or int(hunt_s.get("transport_error") or 0) >= 3
-                    )
-                    return 1 if hard_fail else 0
             except Exception as exc:
-                log.exception("pass crashed (apply=%s): %s", eff_apply, exc)
-                error = redact_text(str(exc))
-                _write_heartbeat(cfg, "crashed", {"apply": eff_apply, "error": error})
-                try:
-                    with HuntarrState(cfg.state_db) as st:
-                        st.events.record_pass(
-                            int(started_ts),
-                            time.time() - started_ts,
-                            eff_apply,
-                            False,
-                            json.dumps({"apply": eff_apply, "error": error[:300]}),
-                        )
-                except Exception as rec_exc:              # noqa: BLE001
-                    log.warning("failed to record crashed pass: %s", rec_exc)
-                return 1
+                return _record_crash(cfg, started_ts, eff_apply, exc, make_state)
     except LockBusy:
         log.info("another huntarr pass is running — exiting cleanly")
         return 3

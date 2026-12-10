@@ -9,15 +9,16 @@ import time
 from typing import Any
 
 from huntarr.config import HuntarrConfig
-from huntarr.domain import escape_like
 from huntarr.libquery_common import (
     ADDED_WINDOWS,
     LOSSLESS_EXPR,
     TRACK_FROM,
     connect,
     host_path,
+    like_pattern,
     split_filters,
     text,
+    year_decade_clauses,
 )
 
 _TRACK_SORTS = {
@@ -52,7 +53,7 @@ def _track_clauses(
     where: list[str] = []
     args: list[Any] = []
     if q:
-        pat = f"%{escape_like(q)}%"
+        pat = like_pattern(q)
         where.append(
             "(i.artist LIKE ? ESCAPE '\\' OR i.title LIKE ? ESCAPE '\\'"
             " OR a.album LIKE ? ESCAPE '\\')"
@@ -70,12 +71,9 @@ def _track_clauses(
     if artist:
         where.append("(i.albumartist = ? OR i.artist = ?)")
         args.extend([artist, artist])
-    if year:
-        where.append("a.year = ?")
-        args.append(year)
-    if decade:
-        where.append("a.year >= ? AND a.year < ?")
-        args.extend([decade, decade + 10])
+    yr_where, yr_args = year_decade_clauses("a.year", year=year, decade=decade)
+    where.extend(yr_where)
+    args.extend(yr_args)
     if added in ADDED_WINDOWS:
         where.append("i.added > ?")
         args.append(time.time() - ADDED_WINDOWS[added])

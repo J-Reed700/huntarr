@@ -4,7 +4,6 @@ from __future__ import annotations
 from typing import NotRequired, TypedDict
 
 from huntarr import beetsops, job_finalizers
-from huntarr.dockerctl import DockerClient
 from huntarr.jobs import PASS_EXCLUSIVE, Jobs, huntarr_args, huntarr_argv
 from huntarr.web import common
 from huntarr.web.context import Ctx
@@ -64,7 +63,7 @@ def rerun(ctx: Ctx):
         return ctx.error(404, "unknown job")
     if job["kind"] == "script":
         res = beetsops.rerun_script(
-            ctx.cfg, DockerClient(ctx.cfg.docker_sock), j, job["meta"], apply=ctx.bb("apply")
+            ctx.cfg, None, j, job["meta"], apply=ctx.bb("apply")
         )
     elif job["kind"] == "huntarr":
         res = j.start_local(

@@ -11,6 +11,7 @@ from typing import ClassVar
 from unittest import mock
 
 from huntarr import auth as authmod
+from huntarr.repos.auth import AuthRepo
 from tests.test_web_request_gating import _http_req, _WithUsers
 
 _DAY = 86_400
@@ -24,7 +25,7 @@ class SessionClampFailureTests(unittest.TestCase):
         locked = sqlite3.OperationalError("database is locked")
         with (
             mock.patch.object(authmod, "open_huntarr_db", return_value=conn),
-            mock.patch.object(authmod.Auth, "_clamp_session_expiry", side_effect=locked),
+            mock.patch.object(AuthRepo, "clamp_session_expiry", side_effect=locked),
             self.assertRaises(sqlite3.OperationalError),
         ):
             authmod.Auth(Path("unused.db"), session_lifetime=_DAY)

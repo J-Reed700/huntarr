@@ -20,6 +20,23 @@ from huntarr.state import HuntarrState
 _HUNTARR_ARTIST_FLAGS = {"followed", "unfollowed", "blocked", "unblocked"}
 
 
+def backend_info(cfg: HuntarrConfig) -> dict[str, Any]:
+    caps = libquery.capabilities(cfg)
+    return {
+        "active": caps.to_dict(),
+        "available": list(libquery.available_backends()),
+    }
+
+
+def supports_mutations(cfg: HuntarrConfig) -> tuple[bool, str]:
+    caps = libquery.capabilities(cfg)
+    return bool(caps.supports_mutations), caps.name
+
+
+def overview(cfg: HuntarrConfig) -> dict[str, Any]:
+    return libquery.overview(cfg)
+
+
 def _attach_wants(cfg: HuntarrConfig, rows: list[dict]) -> None:
     keys = []
     for r in rows:
@@ -48,6 +65,14 @@ def albums(cfg: HuntarrConfig, **query: Any) -> dict[str, Any]:
     res = libquery.albums(cfg, **query)
     _attach_wants(cfg, res["albums"])
     return res
+
+
+def album_ids(cfg: HuntarrConfig, *, cap: int, **filters: Any) -> dict[str, Any]:
+    return libquery.album_ids(cfg, cap=cap, **filters)
+
+
+def album_groups(cfg: HuntarrConfig, *, by: str, limit: int, **filters: Any) -> dict[str, Any]:
+    return libquery.album_groups(cfg, by=by, limit=limit, **filters)
 
 
 def album(cfg: HuntarrConfig, album_id: int) -> dict[str, Any] | None:
@@ -140,4 +165,56 @@ def artist(cfg: HuntarrConfig, name: str) -> dict[str, Any] | None:
     return res
 
 
-__all__ = ["album", "albums", "artist", "artist_groups", "artist_names", "artists"]
+def tracks(cfg: HuntarrConfig, *, sort: str, offset: int, limit: int, **filters: Any) -> dict[str, Any]:
+    return libquery.tracks(cfg, sort=sort, offset=offset, limit=limit, **filters)
+
+
+def track_ids(cfg: HuntarrConfig, *, cap: int, **filters: Any) -> dict[str, Any]:
+    return libquery.track_ids(cfg, cap=cap, **filters)
+
+
+def track_groups(cfg: HuntarrConfig, *, by: str, limit: int, **filters: Any) -> dict[str, Any]:
+    return libquery.track_groups(cfg, by=by, limit=limit, **filters)
+
+
+def duplicates(
+    cfg: HuntarrConfig, *, q: str, scope: str, offset: int, limit: int, sort: str
+) -> dict[str, Any]:
+    return libquery.duplicates(cfg, q=q, scope=scope, offset=offset, limit=limit, sort=sort)
+
+
+def junk(cfg: HuntarrConfig) -> dict[str, Any]:
+    return libquery.junk(cfg)
+
+
+def track(cfg: HuntarrConfig, track_id: int) -> dict[str, Any] | None:
+    return libquery.track(cfg, track_id)
+
+
+def genres_and_types(cfg: HuntarrConfig, *, limit: int) -> dict[str, Any]:
+    return {
+        "genres": libquery.genres(cfg, limit),
+        "types": libquery.albumtypes(cfg),
+    }
+
+
+__all__ = [
+    "album",
+    "album_groups",
+    "album_ids",
+    "albums",
+    "artist",
+    "artist_groups",
+    "artist_names",
+    "artists",
+    "backend_info",
+    "duplicates",
+    "genres_and_types",
+    "junk",
+    "overview",
+    "supports_mutations",
+    "track",
+    "track_groups",
+    "track_ids",
+    "tracks",
+]

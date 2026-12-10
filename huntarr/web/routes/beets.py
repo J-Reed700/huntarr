@@ -1,81 +1,56 @@
-"""The beets console: pipeline, curated scripts, and `beet` command desk."""
+"""The beets console: thin HTTP adapter over ``beetsops`` and ``beetcmd``."""
 from __future__ import annotations
 
-import os
 import shlex
 
 from huntarr import beetcmd, beetsops
-from huntarr.dockerctl import DockerClient
 from huntarr.web import common
 from huntarr.web.context import Ctx
 from huntarr.web.router import get, post
-
-
-def _docker(ctx: Ctx) -> DockerClient:
-    return DockerClient(ctx.cfg.docker_sock)
 
 
 # ---- pipeline ---------------------------------------------------------------
 
 @get("/api/beets/pipeline", role="operator")
 def pipeline(ctx: Ctx):
-    cfg = ctx.cfg
-    d = _docker(ctx)
-    out = {
-        "console": d.available,
-        "watcher": beetsops.watcher_status(cfg, d) if d.available else None,
-        "sources": beetsops.source_dirs(cfg, d)["sources"] if d.available else [],
-        "maintenance": beetsops.maintenance_status(cfg),
-        "quarantine": beetsops.quarantine_tree(cfg),
-        "schedule": beetsops.load_schedule(cfg),
-        "reports": beetsops.maintenance_reports(cfg),
-        "jobs": common.jobs(cfg).list(limit=8),
-    }
-    return ctx.json(200, out)
+    return ctx.json(200, beetsops.pipeline_snapshot(ctx.cfg, common.jobs(ctx.cfg)))
 
 
 @get("/api/beets/watcher", role="operator")
 def watcher(ctx: Ctx):
-    d = _docker(ctx)
-    if not d.available:
+    res = beetsops.watcher_view(ctx.cfg, ttl=5)
+    if res is None:
         return ctx.error(503, "docker socket not mounted")
-    return ctx.json(200, beetsops.watcher_status(ctx.cfg, d, ttl=5))
+    return ctx.json(200, res)
 
 
 @post("/api/beets/watcher/restart")
 def watcher_restart(ctx: Ctx):
-    d = _docker(ctx)
-    if not d.available:
+    res = beetsops.restart_watcher_cmd(ctx.cfg)
+    if res is None:
         return ctx.error(503, "docker socket not mounted")
-    res = beetsops.restart_watcher(ctx.cfg, d)
-    if res.get("ok"):
-        with common.state(ctx.cfg) as st:
-            st.events.log_event("automation", detail="beets watcher bounced via ui")
     return ctx.json(200 if res["ok"] else 502, res)
 
 
 @get("/api/beets/config", role="operator")
 def config(ctx: Ctx):
-    d = _docker(ctx)
-    if not d.available:
+    res = beetsops.watcher_config_view(ctx.cfg)
+    if res is None:
         return ctx.error(503, "docker socket not mounted")
-    return ctx.json(200, beetsops.watcher_config(ctx.cfg, d))
+    return ctx.json(200, res)
 
 
 @get("/api/beets/sources", role="operator")
 def sources(ctx: Ctx):
-    d = _docker(ctx)
-    if not d.available:
+    res = beetsops.refresh_source_dirs(ctx.cfg, per_source=ctx.qi("n", 60, 1, 500))
+    if res is None:
         return ctx.error(503, "docker socket not mounted")
-    per_source = ctx.qi("n", 60, 1, 500)
-    beetsops.cache.drop(f"source_dirs:{int(per_source)}")
-    return ctx.json(200, beetsops.source_dirs(ctx.cfg, d, ttl=0, per_source=per_source))
+    return ctx.json(200, res)
 
 
 @get("/api/beets/source_dir", role="operator")
 def source_dir(ctx: Ctx):
-    d = _docker(ctx)
-    res = beetsops.source_dir_files(ctx.cfg, d, ctx.q("source"), ctx.q("dir"))
+    res = beetsops.source_dir_view(ctx.cfg, ctx.q("source"), ctx.q("dir"))
     if res is None:
         return ctx.error(404, "unknown source/dir")
     return ctx.json(200, res)
@@ -83,36 +58,33 @@ def source_dir(ctx: Ctx):
 
 @post("/api/beets/import")
 def import_dir(ctx: Ctx):
-    d = _docker(ctx)
-    if not d.available:
-        return ctx.error(503, "docker socket not mounted")
-    res = beetsops.import_dir(
-        ctx.cfg, d, common.jobs(ctx.cfg), ctx.b("source"), ctx.b("dir")
+    res = beetsops.import_dir_cmd(
+        ctx.cfg, common.jobs(ctx.cfg), ctx.b("source"), ctx.b("dir")
     )
+    if res is None:
+        return ctx.error(503, "docker socket not mounted")
     return ctx.json(200 if res["ok"] else 409, res)
 
 
 @post("/api/beets/smart_merge")
 def smart_merge(ctx: Ctx):
-    res = beetsops.smart_merge(
-        ctx.cfg, _docker(ctx), common.jobs(ctx.cfg), ctx.b("source"), ctx.b("dir"), ctx.bb("apply")
+    res = beetsops.smart_merge_cmd(
+        ctx.cfg, common.jobs(ctx.cfg), ctx.b("source"), ctx.b("dir"), ctx.bb("apply")
     )
     return ctx.json(200 if res["ok"] else 409, res)
 
 
 @post("/api/beets/rescan")
 def rescan(ctx: Ctx):
-    d = _docker(ctx)
-    if not d.available:
+    res = beetsops.trigger_rescan_cmd(ctx.cfg, ctx.b("app") or "all")
+    if res is None:
         return ctx.error(503, "docker socket not mounted")
-    res = beetsops.trigger_rescan(ctx.cfg, d, ctx.b("app") or "all")
     return ctx.json(200 if res["ok"] else 502, res)
 
 
 @post("/api/beets/maintenance")
 def maintenance(ctx: Ctx):
-    res = beetsops.start_script(common.jobs(ctx.cfg), "maintenance")
-    beetsops.cache.drop("maintenance_status")
+    res = beetsops.start_maintenance_cmd(common.jobs(ctx.cfg))
     return ctx.json(200 if res["ok"] else 409, res)
 
 
@@ -120,10 +92,9 @@ def maintenance(ctx: Ctx):
 
 @get("/api/beets/quarantine", role="operator")
 def quarantine(ctx: Ctx):
-    force = ctx.q("refresh") == "1"
-    if force:
-        beetsops.cache.drop("quarantine_tree")
-    return ctx.json(200, beetsops.quarantine_tree(ctx.cfg, force=force))
+    return ctx.json(
+        200, beetsops.quarantine_view(ctx.cfg, refresh=ctx.q("refresh") == "1")
+    )
 
 
 @get("/api/beets/quarantine/entries", role="operator")
@@ -158,9 +129,7 @@ def logs(ctx: Ctx):
     name = ctx.q("name")
     if not name:
         return ctx.json(200, {"sources": list(beetsops.log_sources(ctx.cfg))})
-    text = beetsops.read_log(
-        ctx.cfg, _docker(ctx), name, ctx.qi("lines", 200, 10, 2000)
-    )
+    text = beetsops.read_log_view(ctx.cfg, name, ctx.qi("lines", 200, 10, 2000))
     if text is None:
         return ctx.error(404, "unknown log")
     return ctx.json(200, {"name": name, "text": text})
@@ -233,20 +202,6 @@ def _build(ctx: Ctx, apply: bool, for_preview: bool = False) -> list[str]:
     )
 
 
-def _quick(ctx: Ctx, argv: list[str], timeout: int = 45) -> dict:
-    d = _docker(ctx)
-    res = d.exec_run(
-        ctx.cfg.beets_container,
-        beetcmd.beet_argv(ctx.cfg) + argv,
-        user=ctx.cfg.beets_exec_user,
-        timeout=timeout,
-    )
-    out = res["output"]
-    if len(out) > 200_000:
-        out = out[:200_000] + "\n… (truncated)"
-    return {"exit_code": res["exit_code"], "output": out}
-
-
 @post("/api/beets/preview")
 def preview(ctx: Ctx):
     """Blast radius for a command: what `beet ls` matches its query."""
@@ -271,7 +226,7 @@ def preview(ctx: Ctx):
     }
     if cmd.query == "none":
         return ctx.json(200, out)
-    count, sample, rc = beetsops.count_matches(ctx.cfg, _docker(ctx), qtoks, album)
+    count, sample, rc = beetsops.count_matches_cmd(ctx.cfg, qtoks, album)
     out["count"] = count
     out["sample"] = sample
     out["exit_code"] = rc
@@ -297,15 +252,14 @@ def run(ctx: Ctx):
     if cmd is None:
         return ctx.error(400, "unknown command")
     if cmd.cls == "mutate" and apply:
-        beetsops.guard_mutation(
+        beetsops.guard_mutation_cmd(
             cfg,
-            _docker(ctx),
             argv,
             allow_all=ctx.bb("allow_all"),
             confirm_count=ctx.bi("confirm_count", -1),
         )
     if ctx.bb("quick") and cmd.quick:
-        res = _quick(ctx, argv)
+        res = beetsops.quick_beet_cmd(cfg, argv)
         return ctx.json(200, {"quick": True, "argv": argv, **res})
     mode = "apply" if apply else ("dry-run" if cmd.cls == "mutate" else "run")
     title = f"beet {shlex.join(argv)}"
@@ -328,17 +282,4 @@ def run(ctx: Ctx):
 
 @get("/api/beets/db_stats", role="operator")
 def db_stats(ctx: Ctx):
-    cfg = ctx.cfg
-    out: dict = {}
-    for suffix, key in (("", "db"), ("-wal", "wal"), ("-shm", "shm")):
-        p = str(cfg.beets_db) + suffix
-        try:
-            out[key] = os.path.getsize(p)
-        except OSError:
-            out[key] = None
-    try:
-        out["import_log"] = os.path.getsize(cfg.beets_db.parent / "import.log")
-        out["import_log_mtime"] = os.path.getmtime(cfg.beets_db.parent / "import.log")
-    except OSError:
-        pass
-    return ctx.json(200, out)
+    return ctx.json(200, beetsops.db_stats(ctx.cfg))

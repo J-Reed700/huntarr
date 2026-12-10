@@ -1,0 +1,276 @@
+"""Tests for Wave B Track B2 L4 domain services and thin L5 routes."""
+from __future__ import annotations
+
+import ast
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from huntarr import (
+    artist_service,
+    backup_service,
+    discover_service,
+    spotify_service,
+    ytmusic_service,
+)
+from huntarr.domain import library_want_key, request_key
+from huntarr.ports import OwnedResult
+from huntarr.state import HuntarrState
+from tests.support.configs import make_cfg
+
+PKG_ROOT = Path(__file__).resolve().parent.parent / "huntarr"
+THIN_ROUTES = ("spotify", "wants", "artists", "discover", "automation", "ytmusic")
+FORBIDDEN_IN_ROUTES = frozenset(
+    {"libquery", "db", "dockerctl", "mutagen", "sqlite3", "BeetsLibrary"}
+)
+FORBIDDEN_L5_TARGETS = (
+    "huntarr.pipeline",
+    "huntarr.scheduler",
+    "huntarr.cli",
+    "huntarr.web",
+)
+
+
+class RouteAndServiceArchitectureTests(unittest.TestCase):
+    def test_thinned_routes_have_no_forbidden_data_imports(self) -> None:
+        for name in THIN_ROUTES:
+            path = PKG_ROOT / "web" / "routes" / f"{name}.py"
+            tree = ast.parse(
+                path.read_text(encoding="utf-8"),
+                filename=str(path),
+                feature_version=(3, 11),
+            )
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        top = alias.name.split(".")[0]
+                        self.assertNotIn(
+                            top, FORBIDDEN_IN_ROUTES, f"{name}.py imports {alias.name}"
+                        )
+                        self.assertNotIn(
+                            alias.name,
+                            {f"huntarr.{m}" for m in FORBIDDEN_IN_ROUTES},
+                            f"{name}.py imports {alias.name}",
+                        )
+                elif isinstance(node, ast.ImportFrom):
+                    mod = node.module or ""
+                    for bad in FORBIDDEN_IN_ROUTES:
+                        self.assertNotEqual(mod, bad, f"{name}.py imports from {mod}")
+                        self.assertNotEqual(
+                            mod, f"huntarr.{bad}", f"{name}.py imports from {mod}"
+                        )
+                    for alias in node.names:
+                        self.assertNotIn(
+                            alias.name,
+                            FORBIDDEN_IN_ROUTES,
+                            f"{name}.py imports {alias.name} from {mod}",
+                        )
+
+    def test_l4_services_never_import_l5_or_break_311_syntax(self) -> None:
+        for svc in (
+            "spotify_service",
+            "artist_service",
+            "discover_service",
+            "backup_service",
+            "ytmusic_service",
+        ):
+            path = PKG_ROOT / f"{svc}.py"
+            tree = ast.parse(
+                path.read_text(encoding="utf-8"),
+                filename=str(path),
+                feature_version=(3, 11),
+            )
+            for node in ast.walk(tree):
+                mods: list[str] = []
+                if isinstance(node, ast.Import):
+                    mods = [a.name for a in node.names]
+                elif isinstance(node, ast.ImportFrom):
+                    mods = [node.module or ""]
+                for m in mods:
+                    for bad in FORBIDDEN_L5_TARGETS:
+                        self.assertFalse(
+                            m == bad or m.startswith(bad + "."),
+                            f"{svc}.py imports L5 module {m}",
+                        )
+
+
+class DomainServicesBehaviorTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.cfg = make_cfg(
+            state_dir=self.root,
+            state_db=self.root / "huntarr.db",
+            music_root=self.root / "music",
+            slskd_url="http://slskd:5030",
+            slskd_api_key="key",
+            spotify_client_id="cid",
+            spotify_client_secret="csec",
+            navidrome_url="http://nd:4533",
+            navidrome_user="admin",
+            navidrome_pass="pw",
+            sync_playlists=True,
+            ytmusic_drop_dir=self.root / "ytdrop",
+        )
+        (self.root / "music").mkdir()
+        (self.root / "ytdrop").mkdir()
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_spotify_service_toggle_request_and_resolve(self) -> None:
+        with HuntarrState(self.cfg.state_db) as st, st.transaction():
+            st.spotify.upsert_playlist("pl1", "Mix 1", 2)
+            st.spotify.sp_upsert_track("t1", "Song 1", "Artist 1", "Alb 1", "a1", 2024, 180)
+            st.spotify.sp_link_track("pl1", "t1", 0, 1)
+            st.spotify.sp_playlist_done("pl1", gen=1, track_count=1)
+
+        self.assertIsNone(
+            spotify_service.toggle_playlist_and_sync(self.cfg, "missing", "hunt", True)
+        )
+        with mock.patch("huntarr.playlist_sync.start_mirror_playlist", return_value=True) as mock_m:
+            res = spotify_service.toggle_playlist_and_sync(self.cfg, "pl1", "mirror", True)
+        self.assertIsNotNone(res)
+        self.assertTrue(res["mirror_started"])
+        self.assertFalse(res["request_pass"])
+        mock_m.assert_called_once_with(self.cfg, "pl1")
+
+        fake_lib = mock.MagicMock()
+        fake_lib.lookup_owned.return_value = OwnedResult(
+            owned=False, item_count=0, album_id=None, coverage=0.0, expected=0
+        )
+        with mock.patch("huntarr.library.open_library", return_value=fake_lib):
+            req_res = spotify_service.request_spotify_items(
+                self.cfg,
+                [{"artist": "Artist 2", "album": "Album 2", "album_id": "alb2", "year": 2024}],
+                source_raw="liked",
+            )
+        self.assertEqual(req_res["added"], 1)
+
+        from huntarr.spsync import SyncStart
+
+        fake_resolved = mock.MagicMock(
+            album=None, artist=None, kind="playlist", detail="ok", playlist_id="pl9"
+        )
+        with (
+            mock.patch.object(
+                type(self.cfg),
+                "spotify_configured",
+                new_callable=mock.PropertyMock,
+                return_value=True,
+            ),
+            mock.patch("huntarr.link_resolver.resolve", return_value=fake_resolved),
+            mock.patch("huntarr.spsync.start_ui_sync", return_value=(SyncStart.STARTED, 0)),
+        ):
+            rres = spotify_service.resolve_and_sync_url(
+                self.cfg, "https://open.spotify.com/playlist/pl9"
+            )
+        self.assertEqual(rres["playlist_id"], "pl9")
+        self.assertTrue(rres["sync_started"])
+
+    def test_artist_service_canon_refresh_and_ownership(self) -> None:
+        fake_lib = mock.MagicMock()
+        fake_lib.lookup_owned.return_value = OwnedResult(
+            owned=True, item_count=10, album_id=42, coverage=1.0, expected=10
+        )
+        with HuntarrState(self.cfg.state_db) as st, st.transaction():
+            st.wants.upsert_want(request_key("rg-1"), "Artist A", "Canon Alb", 2020, 10, "ui", cfg=self.cfg)
+
+        with (
+            mock.patch("huntarr.mb.search", return_value=[{"id": "mbid-1", "name": "Artist A"}]),
+            mock.patch("huntarr.mb.artist_release_groups", return_value=[{"id": "rg-1", "title": "Canon Alb"}]),
+            mock.patch(
+                "huntarr.listenbrainz.canon_scores_checked",
+                return_value=([{"rgid": "rg-1", "name": "Canon Alb", "year": 2020, "score": 95.0}], True),
+            ),
+        ):
+            out = artist_service.canon(self.cfg, name="Artist A", allow_refresh=True, lib=fake_lib)
+
+        self.assertEqual(out["mbid"], "mbid-1")
+        self.assertEqual(out["owned"], 1)
+        self.assertEqual(out["total"], 1)
+        self.assertEqual(out["canon"][0]["album_id"], 42)
+        self.assertIsNotNone(out["canon"][0]["want"])
+
+    def test_discover_service_slskd_download_and_conflict(self) -> None:
+        slskd_cm = mock.MagicMock()
+        slskd_cm.__enter__.return_value = slskd_cm
+        files = [{"filename": "01.flac", "size": 1234}]
+        with mock.patch("huntarr.slskd_client.SlskdClient", return_value=slskd_cm):
+            res = discover_service.slskd_download(
+                self.cfg, username="peer1", dir_="/music/Alb", label="Artist", files=files
+            )
+            self.assertEqual(res, {"queued": 1})
+            slskd_cm.enqueue.assert_called_once_with("peer1", files)
+
+            with self.assertRaises(discover_service.DiscoverConflictError):
+                discover_service.slskd_download(
+                    self.cfg, username="peer1", dir_="/music/Alb", label="Artist", files=files
+                )
+
+    def test_backup_service_cooldown_listing_and_candidates(self) -> None:
+        backup_service._LAST_BACKUP_MONO = 0.0
+        with HuntarrState(self.cfg.state_db):
+            pass
+        name = backup_service.create_huntarr_backup(self.cfg)
+        self.assertTrue(name.startswith("huntarr.db."))
+        with self.assertRaises(backup_service.BackupCooldownError):
+            backup_service.create_huntarr_backup(self.cfg)
+
+        listing = backup_service.list_backups(self.cfg)
+        self.assertEqual(len(listing["huntarr"]), 1)
+        self.assertGreater(listing["state_db_size"], 0)
+
+        with (
+            mock.patch("huntarr.seeding.lossy_rows", side_effect=sqlite3.OperationalError("down")),
+            mock.patch("huntarr.seeding.gap_rows", return_value=[(1,)]),
+        ):
+            upg, gap = backup_service.candidate_counts(
+                self.cfg, need_upgrade=True, need_gapfill=True
+            )
+        self.assertIsNone(upg)
+        self.assertEqual(gap, 1)
+
+    def test_ytmusic_service_validates_and_enqueues(self) -> None:
+        upg_key = library_want_key("upgrade", self.cfg.library_backend, 77)
+        with HuntarrState(self.cfg.state_db) as st, st.transaction():
+            st.wants.upsert_want("k_lossy", "Art", "Alb", 2022, 10, "ui", cfg=self.cfg)
+            st.wants.upsert_want(upg_key, "Art", "Upg", 2022, 10, "upgrade", cfg=self.cfg)
+            w_ok = st.wants.want_by_key("k_lossy").id
+            w_upg = st.wants.want_by_key(upg_key).id
+
+        with mock.patch("huntarr.ytdlp.ytdlp_available", return_value=False):
+            with self.assertRaises(ytmusic_service.YTMusicPreconditionError) as ctx:
+                ytmusic_service.ytmusic_grab(self.cfg, ids=[w_ok])
+            self.assertEqual(ctx.exception.status, 503)
+
+        with mock.patch("huntarr.ytdlp.ytdlp_available", return_value=True):
+            with self.assertRaises(ytmusic_service.YTMusicValidationError):
+                ytmusic_service.ytmusic_grab(self.cfg, ids=[w_upg])
+
+            fake_jobs = mock.MagicMock()
+            fake_jobs.start_local.return_value = {"ok": True, "job": {"id": 9}}
+            res, status = ytmusic_service.ytmusic_grab(
+                self.cfg,
+                ids=[w_ok, w_upg],
+                jobs_runner=fake_jobs,
+            )
+        self.assertEqual(status, 200)
+        self.assertEqual(res["queued"], 1)
+        self.assertEqual(res["skipped_upgrades"], 1)
+        fake_jobs.start_local.assert_called_once()
+
+    def test_spotify_service_registers_post_sync_hook_without_pipeline(self) -> None:
+        import importlib
+        from huntarr import spsync
+
+        spsync.register_playlist_synced_hook(None)
+        self.assertIsNone(spsync._PLAYLIST_SYNCED_HOOK)
+        importlib.reload(spotify_service)
+        self.assertIs(spsync._PLAYLIST_SYNCED_HOOK, spotify_service.mirror_after_playlist_sync)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,25 +1,4 @@
-"""Download bundles — take music out of the library as files.
-
-A *bundle* is a ZIP built in the background from a selection (track ids,
-album ids, artist names — any mix). The registry is the state DB's
-``download_bundles`` table, edited in write transactions so no process loses
-another's change; the archives are in ``<state_dir>/downloads/<id>.zip``.
-The UI's Downloads view polls the registry for progress and serves the
-finished archive with HTTP Range support (server.py), so a 20 GB discography
-resumes after a dropped connection.
-
-Rules:
-* Audio is already compressed — archives are STORED (no deflate), so build
-  speed is disk-read speed and the zip is exactly the sum of its files.
-* Never read the beets DB rw, never touch media. Paths come from
-  ``libquery`` (ro) and are mapped through ``host_path`` onto the ro mount.
-* Bounded: per-bundle size cap, total on-disk cap (oldest ready bundles are
-  evicted), expiry (default 24 h), file-count cap. One builder thread; the
-  scheduler's housekeeping runs ``sweep``, and so does ``create``.
-  A refused request raises ``refusal.Refused`` whose ``code`` detail, a
-  ``DownloadErrorCode``, says why. An expired bundle is never served, swept or not.
-* Single tracks are not bundled — ``/api/dl/track`` streams the file itself.
-"""
+"""Download bundles — take music out of the library as files (Layer 4)."""
 from __future__ import annotations
 
 import enum
@@ -47,17 +26,12 @@ MAX_ACTIVE_PER_USER = 2
 VIEWER_MAX_PENDING_BYTES = 10 * (1 << 30)
 VIEWER_MAX_TOTAL_BYTES = 20 * (1 << 30)
 
-_lock = threading.RLock()
-_worker: threading.Thread | None = None
-_wake = threading.Event()
-_cancel: set[str] = set()
-_cfg: HuntarrConfig | None = None
-
 _SAFE = re.compile(r"[\\/:*?\"<>|\x00-\x1f]")
 
 
 class DownloadErrorCode(enum.Enum):
     """Why a bundle request was refused."""
+
     NOTHING_TO_DOWNLOAD = "nothing_to_download"
     TOO_LARGE = "too_large"
     TOO_MANY_FILES = "too_many_files"
@@ -68,7 +42,6 @@ class DownloadErrorCode(enum.Enum):
 
 
 def _refused(kind: Refusal, code: DownloadErrorCode, message: str) -> Refused:
-    """A refused bundle request: *kind* for the caller, *code* for the user's page."""
     return Refused(kind, message, ok=False, code=code.value)
 
 
@@ -83,43 +56,20 @@ def _bundles(cfg: HuntarrConfig) -> list[dict]:
         return st.bundles.all()
 
 
-@contextmanager
-def _registry(cfg: HuntarrConfig) -> Iterator[list[dict]]:
-    """The bundles, for the caller to change in place, written back in the same
-    write transaction: another process's edit waits for this one, and this one
-    for it. A raise writes nothing."""
-    with _lock, HuntarrState(cfg.state_db) as st, st.transaction():
-        items = st.bundles.all()
-        before = {b["id"]: json.dumps(b, sort_keys=True) for b in items}
-        yield items
-        for bid in before.keys() - {b["id"] for b in items}:
-            st.bundles.delete(bid)
-        for b in items:
-            if before.get(b["id"]) != json.dumps(b, sort_keys=True):
-                st.bundles.put(b)
+def _unlink_artifacts(
+    cfg: HuntarrConfig,
+    bid: str,
+    suffixes: tuple[str, ...] = (".zip", ".zip.part", ".files.json"),
+) -> None:
+    base = _dir(cfg)
+    for suffix in suffixes:
+        with suppress(OSError):
+            os.remove(base / f"{bid}{suffix}")
 
 
-def _import_legacy_index(cfg: HuntarrConfig) -> None:
-    """Move bundles from the pre-SQLite ``downloads/index.json`` into the registry once."""
-    legacy = _dir(cfg) / "index.json"
-    try:
-        data = json.loads(legacy.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return
-    except OSError as exc:
-        log.warning("download registry: cannot read %s, left for the next start: %s", legacy, exc)
-        return
-    except ValueError:
-        log.warning("download registry: %s is not JSON; its bundles are dropped", legacy)
-        data = []
-    with HuntarrState(cfg.state_db) as st, st.transaction():
-        for b in data if isinstance(data, list) else []:
-            if isinstance(b, dict) and isinstance(b.get("id"), str) and b["id"]:
-                st.bundles.add_missing(b)
-    try:
-        legacy.unlink()
-    except OSError as exc:
-        log.warning("download registry: imported %s but cannot remove it: %s", legacy, exc)
+def _expired(bundle: dict, now: float) -> bool:
+    exp = bundle.get("expires_ts") or 0
+    return bundle.get("status") == "ready" and exp > 0 and now > exp
 
 
 def _safe(name: str) -> str:
@@ -143,14 +93,259 @@ def _unique_arc(arc: str, used: set[str]) -> str:
         n += 1
 
 
-# --------------------------------------------------------------------------
-# selection → files
-# --------------------------------------------------------------------------
+class _Cancelled(Exception):
+    pass
 
-def resolve(cfg: HuntarrConfig, *, item_ids: Sequence[int] = (), album_ids: Sequence[int] = (),
-            artists: Sequence[str] = ()) -> dict:
-    """Files for a selection, with the archive path each should get
-    (``Artist/Album (Year)/NN - Title.ext``, mirroring beets' layout)."""
+
+class DownloadBundleWorker:
+    """Bounded background ZIP builder lifecycle for download bundles."""
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self._worker: threading.Thread | None = None
+        self._wake = threading.Event()
+        self._stop = threading.Event()
+        self._cancel: set[str] = set()
+        self._cfg: HuntarrConfig | None = None
+
+    @contextmanager
+    def registry(self, cfg: HuntarrConfig) -> Iterator[list[dict]]:
+        with self._lock, HuntarrState(cfg.state_db) as st, st.transaction():
+            items = st.bundles.all()
+            before = {b["id"]: json.dumps(b, sort_keys=True) for b in items}
+            yield items
+            for bid in before.keys() - {b["id"] for b in items}:
+                st.bundles.delete(bid)
+            for b in items:
+                if before.get(b["id"]) != json.dumps(b, sort_keys=True):
+                    st.bundles.put(b)
+
+    def update(
+        self,
+        cfg: HuntarrConfig,
+        bid: str,
+        change: Callable[[dict], dict] | None = None,
+        **fields,
+    ) -> None:
+        with self._lock, HuntarrState(cfg.state_db) as st, st.transaction():
+            b = st.bundles.get(bid)
+            if b is None:
+                return
+            b.update(fields)
+            if change is not None:
+                b.update(change(b))
+            st.bundles.put(b)
+
+    def ensure(self, cfg: HuntarrConfig) -> None:
+        with self._lock:
+            self._cfg = cfg
+            self._stop.clear()
+            if self._worker and self._worker.is_alive():
+                return
+            self._worker = threading.Thread(
+                target=self._loop, name="dl-builder", daemon=True
+            )
+            self._worker.start()
+
+    def start(self, cfg: HuntarrConfig) -> None:
+        self.ensure(cfg)
+        self.wake()
+
+    def wake(self) -> None:
+        self._wake.set()
+
+    def stop(self, timeout: float = 2.0) -> None:
+        self._stop.set()
+        self._wake.set()
+        with self._lock:
+            t = self._worker
+        if t is not None and t.is_alive():
+            t.join(timeout=timeout)
+        self._stop.clear()
+        self._wake.clear()
+
+    def cancel(self, bid: str) -> None:
+        with self._lock:
+            self._cancel.add(bid)
+
+    def clear_cancel(self, bid: str) -> None:
+        with self._lock:
+            self._cancel.discard(bid)
+
+    def is_cancelled(self, bid: str) -> bool:
+        with self._lock:
+            return bid in self._cancel
+
+    def _loop(self) -> None:
+        while not self._stop.is_set():
+            self._wake.wait(timeout=30)
+            self._wake.clear()
+            if self._stop.is_set():
+                return
+            cfg = self._cfg
+            if cfg is None:
+                continue
+            while not self._stop.is_set():
+                with self.registry(cfg) as items:
+                    b = next((x for x in items if x["status"] == "queued"), None)
+                    if b:
+                        b["status"] = "building"
+                        b["started_ts"] = int(time.time())
+                if not b:
+                    break
+                self.build(cfg, b["id"])
+
+    def build(self, cfg: HuntarrConfig, bid: str) -> None:
+        ttl_s = cfg.dl_ttl_seconds
+        final = _dir(cfg) / f"{bid}.zip"
+        part = _dir(cfg) / f"{bid}.zip.part"
+        done_b = done_n = skipped_n = 0
+        last = 0.0
+        used_arcs: set[str] = set()
+        try:
+            try:
+                with open(_dir(cfg) / f"{bid}.files.json", encoding="utf-8") as f:
+                    files = json.load(f)
+            except (OSError, json.JSONDecodeError) as exc:
+                self.update(cfg, bid, status="failed", error=f"manifest: {exc}")
+                return
+            with zipfile.ZipFile(
+                part, "w", compression=zipfile.ZIP_STORED, allowZip64=True
+            ) as z:
+                for fe in files:
+                    if self.is_cancelled(bid):
+                        raise _Cancelled()
+                    src = fe["src"]
+                    try:
+                        st = os.stat(src)
+                        fin = open(src, "rb")  # noqa: SIM115
+                    except OSError:
+                        skipped_n += 1
+                        continue
+                    with fin:
+                        dt = time.localtime(st.st_mtime)[:6]
+                        if dt[0] < 1980:
+                            dt = (1980, 1, 1, 0, 0, 0)
+                        arc = _unique_arc(fe["arc"], used_arcs)
+                        info = zipfile.ZipInfo(arc, date_time=dt)
+                        info.compress_type = zipfile.ZIP_STORED
+                        info.file_size = st.st_size
+                        with z.open(info, "w", force_zip64=True) as out:
+                            while True:
+                                if self.is_cancelled(bid):
+                                    raise _Cancelled()
+                                buf = fin.read(1 << 20)
+                                if not buf:
+                                    break
+                                out.write(buf)
+                                done_b += len(buf)
+                                if time.time() - last > 1.0:
+                                    self.update(
+                                        cfg,
+                                        bid,
+                                        bytes_done=done_b,
+                                        files_done=done_n,
+                                        files_skipped=skipped_n,
+                                    )
+                                    last = time.time()
+                    done_n += 1
+            with self.registry(cfg) as items:
+                exists = any(b["id"] == bid for b in items)
+                if not exists or bid in self._cancel:
+                    raise _Cancelled()
+                os.replace(part, final)
+                now = int(time.time())
+                for b in items:
+                    if b["id"] == bid:
+                        b.update(
+                            status="ready",
+                            bytes_done=done_b,
+                            files_done=done_n,
+                            files_skipped=skipped_n,
+                            finished_ts=now,
+                            expires_ts=now + ttl_s,
+                            bytes_total=max(done_b, 1),
+                        )
+            log.info(
+                "download bundle %s ready: %d files (%d skipped), %.1f MB",
+                bid,
+                done_n,
+                skipped_n,
+                done_b / 1e6,
+            )
+        except _Cancelled:
+            self.update(
+                cfg,
+                bid,
+                status="cancelled",
+                bytes_done=done_b,
+                files_done=done_n,
+                files_skipped=skipped_n,
+            )
+        except Exception as exc:  # noqa: BLE001
+            log.error("download bundle %s failed: %s", bid, exc)
+            self.update(
+                cfg,
+                bid,
+                status="failed",
+                error=f"{type(exc).__name__}: {exc}",
+                bytes_done=done_b,
+                files_done=done_n,
+                files_skipped=skipped_n,
+            )
+        finally:
+            self.clear_cancel(bid)
+            _unlink_artifacts(cfg, bid, (".zip.part", ".files.json"))
+
+
+_DEFAULT_WORKER = DownloadBundleWorker()
+_lock = _DEFAULT_WORKER._lock
+_wake = _DEFAULT_WORKER._wake
+_cancel = _DEFAULT_WORKER._cancel
+
+
+@contextmanager
+def _registry(cfg: HuntarrConfig) -> Iterator[list[dict]]:
+    with _DEFAULT_WORKER.registry(cfg) as items:
+        yield items
+
+
+def _import_legacy_index(cfg: HuntarrConfig) -> None:
+    legacy = _dir(cfg) / "index.json"
+    try:
+        data = json.loads(legacy.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        log.warning(
+            "download registry: cannot read %s, left for the next start: %s",
+            legacy,
+            exc,
+        )
+        return
+    except ValueError:
+        log.warning("download registry: %s is not JSON; its bundles are dropped", legacy)
+        data = []
+    with HuntarrState(cfg.state_db) as st, st.transaction():
+        for b in data if isinstance(data, list) else []:
+            if isinstance(b, dict) and isinstance(b.get("id"), str) and b["id"]:
+                st.bundles.add_missing(b)
+    try:
+        legacy.unlink()
+    except OSError as exc:
+        log.warning(
+            "download registry: imported %s but cannot remove it: %s", legacy, exc
+        )
+
+
+def resolve(
+    cfg: HuntarrConfig,
+    *,
+    item_ids: Sequence[int] = (),
+    album_ids: Sequence[int] = (),
+    artists: Sequence[str] = (),
+) -> dict:
+    """Files for a selection, with archive path mirroring beets' layout."""
     max_files = cfg.dl_max_files
     chunks = libquery.download_selection_rows(
         cfg,
@@ -170,10 +365,16 @@ def resolve(cfg: HuntarrConfig, *, item_ids: Sequence[int] = (), album_ids: Sequ
         if not hp:
             continue
         artist = _safe(r["albumartist"] or r["artist"] or "Unknown Artist")
-        album = _safe((r["album"] or "Unknown Album") + (f" ({r['year']})" if r["year"] else ""))
+        album = _safe(
+            (r["album"] or "Unknown Album") + (f" ({r['year']})" if r["year"] else "")
+        )
         ext = hp.suffix or ("." + (r["format"] or "bin").lower())
         track_num = int(r["track"] or 0)
-        num = f"{int(r['disc']):d}-{track_num:02d}" if (r["disctotal"] or 1) > 1 and r["disc"] else f"{track_num:02d}"
+        num = (
+            f"{int(r['disc']):d}-{track_num:02d}"
+            if (r["disctotal"] or 1) > 1 and r["disc"]
+            else f"{track_num:02d}"
+        )
         arc = f"{artist}/{album}/{num} - {_safe(r['title'] or hp.stem)}{ext}"
         files[r["id"]] = {"id": r["id"], "src": str(hp), "arc": arc}
         if r["artpath"] and r["album_id"] not in arts:
@@ -192,20 +393,32 @@ def resolve(cfg: HuntarrConfig, *, item_ids: Sequence[int] = (), album_ids: Sequ
         except OSError:
             f["bytes"] = 0
             missing += 1
-    return {"files": out, "bytes": total, "count": len(out) - missing, "missing": missing}
+    return {
+        "files": out,
+        "bytes": total,
+        "count": len(out) - missing,
+        "missing": missing,
+    }
 
-
-# --------------------------------------------------------------------------
-# registry
-# --------------------------------------------------------------------------
 
 def summary(cfg: HuntarrConfig) -> dict:
     items = _bundles(cfg)
-    used = sum(b.get("bytes_done", 0) for b in items if b.get("status") in ("ready", "building"))
-    return {"total": len(items), "building": sum(1 for b in items if b.get("status") in ("queued", "building")),
-            "ready": sum(1 for b in items if b.get("status") == "ready"), "used_bytes": used,
-            "keep_bytes": cfg.dl_keep_bytes, "ttl_hours": cfg.dl_ttl_seconds // 3600,
-            "max_bundle_bytes": cfg.dl_max_bundle_bytes}
+    used = sum(
+        b.get("bytes_done", 0)
+        for b in items
+        if b.get("status") in ("ready", "building")
+    )
+    return {
+        "total": len(items),
+        "building": sum(
+            1 for b in items if b.get("status") in ("queued", "building")
+        ),
+        "ready": sum(1 for b in items if b.get("status") == "ready"),
+        "used_bytes": used,
+        "keep_bytes": cfg.dl_keep_bytes,
+        "ttl_hours": cfg.dl_ttl_seconds // 3600,
+        "max_bundle_bytes": cfg.dl_max_bundle_bytes,
+    }
 
 
 def list_bundles(cfg: HuntarrConfig) -> list[dict]:
@@ -217,21 +430,7 @@ def get(cfg: HuntarrConfig, bid: str) -> dict | None:
         return st.bundles.get(bid)
 
 
-def _unlink_artifacts(cfg: HuntarrConfig, bid: str, suffixes: tuple[str, ...] = (".zip", ".zip.part", ".files.json")) -> None:
-    base = _dir(cfg)
-    for suffix in suffixes:
-        with suppress(OSError):
-            os.remove(base / f"{bid}{suffix}")
-
-
-def _expired(bundle: dict, now: float) -> bool:
-    exp = bundle.get("expires_ts") or 0
-    return bundle.get("status") == "ready" and exp > 0 and now > exp
-
-
 def bundle_file_info(cfg: HuntarrConfig, bundle: dict) -> tuple[Path, str] | None:
-    """Return ``(confined_zip_path, safe_download_filename)`` for a ready,
-    unexpired bundle."""
     bid = bundle.get("id")
     if not bid or bundle.get("status") != "ready" or _expired(bundle, time.time()):
         return None
@@ -245,33 +444,63 @@ def bundle_file_info(cfg: HuntarrConfig, bundle: dict) -> tuple[Path, str] | Non
     return p, fname
 
 
-def create(cfg: HuntarrConfig, *, title: str, requested_by: str, item_ids=(), album_ids=(),
-           artists=(), role: str = "") -> dict:
+def create(
+    cfg: HuntarrConfig,
+    *,
+    title: str,
+    requested_by: str,
+    item_ids=(),
+    album_ids=(),
+    artists=(),
+    role: str = "",
+) -> dict:
     """Queue a bundle and return it; raise ``Refused`` if refused."""
-    # Reclaim expired bundles BEFORE enforcing disk headroom and viewer quotas
-    # so restarts with only expired bundles never lock out new downloads.
     sweep(cfg)
     sel = resolve(cfg, item_ids=item_ids, album_ids=album_ids, artists=artists)
     if not sel["count"]:
-        raise _refused(Refusal.INVALID, DownloadErrorCode.NOTHING_TO_DOWNLOAD,
-                       "nothing to download (no files found on disk)")
+        raise _refused(
+            Refusal.INVALID,
+            DownloadErrorCode.NOTHING_TO_DOWNLOAD,
+            "nothing to download (no files found on disk)",
+        )
     if sel["bytes"] > cfg.dl_max_bundle_bytes:
-        raise _refused(Refusal.TOO_LARGE, DownloadErrorCode.TOO_LARGE,
-                       f"bundle would be {sel['bytes'] / (1 << 30):.1f} GB — cap is "
-                       f"{cfg.dl_max_bundle_bytes / (1 << 30):.0f} GB; split the selection")
+        raise _refused(
+            Refusal.TOO_LARGE,
+            DownloadErrorCode.TOO_LARGE,
+            f"bundle would be {sel['bytes'] / (1 << 30):.1f} GB — cap is "
+            f"{cfg.dl_max_bundle_bytes / (1 << 30):.0f} GB; split the selection",
+        )
     if len(sel["files"]) > cfg.dl_max_files:
-        raise _refused(Refusal.TOO_LARGE, DownloadErrorCode.TOO_MANY_FILES,
-                       f"too many files ({len(sel['files'])} > {cfg.dl_max_files})")
+        raise _refused(
+            Refusal.TOO_LARGE,
+            DownloadErrorCode.TOO_MANY_FILES,
+            f"too many files ({len(sel['files'])} > {cfg.dl_max_files})",
+        )
     dl_dir = _dir(cfg)
     bid = time.strftime("%Y%m%d_%H%M%S") + "_" + uuid.uuid4().hex[:6]
     now = int(time.time())
-    b = {"id": bid, "title": (title or "download")[:160], "requested_by": requested_by,
-         "created_ts": now, "status": "queued", "files": len(sel["files"]),
-         "missing": sel["missing"], "bytes_total": sel["bytes"], "bytes_done": 0,
-         "files_done": 0, "files_skipped": 0,
-         "path": str(dl_dir / f"{bid}.zip"), "error": "", "expires_ts": now + cfg.dl_ttl_seconds,
-         "served": 0, "selection": {"item_ids": list(item_ids)[:200], "album_ids": list(album_ids)[:200],
-                                    "artists": list(artists)[:50]}}
+    b = {
+        "id": bid,
+        "title": (title or "download")[:160],
+        "requested_by": requested_by,
+        "created_ts": now,
+        "status": "queued",
+        "files": len(sel["files"]),
+        "missing": sel["missing"],
+        "bytes_total": sel["bytes"],
+        "bytes_done": 0,
+        "files_done": 0,
+        "files_skipped": 0,
+        "path": str(dl_dir / f"{bid}.zip"),
+        "error": "",
+        "expires_ts": now + cfg.dl_ttl_seconds,
+        "served": 0,
+        "selection": {
+            "item_ids": list(item_ids)[:200],
+            "album_ids": list(album_ids)[:200],
+            "artists": list(artists)[:50],
+        },
+    }
     with _registry(cfg) as items:
         try:
             stv = os.statvfs(dl_dir)
@@ -280,40 +509,62 @@ def create(cfg: HuntarrConfig, *, title: str, requested_by: str, item_ids=(), al
             free_bytes = None
         if free_bytes is not None:
             pending_remaining = sum(
-                max(0, int(x.get("bytes_total", 0) or 0) - int(x.get("bytes_done", 0) or 0))
+                max(
+                    0,
+                    int(x.get("bytes_total", 0) or 0) - int(x.get("bytes_done", 0) or 0),
+                )
                 for x in items
                 if x.get("status") in ("queued", "building")
             )
             if free_bytes - pending_remaining - sel["bytes"] < MIN_FREE_HEADROOM_BYTES:
-                raise _refused(Refusal.NO_SPACE, DownloadErrorCode.INSUFFICIENT_SPACE,
-                               "insufficient free space in state directory"
-                               " (need 2 GB headroom after pending bundles)")
-
-        user_active = [x for x in items
-                       if x.get("requested_by") == requested_by
-                       and x.get("status") in ("queued", "building")]
+                raise _refused(
+                    Refusal.NO_SPACE,
+                    DownloadErrorCode.INSUFFICIENT_SPACE,
+                    "insufficient free space in state directory"
+                    " (need 2 GB headroom after pending bundles)",
+                )
+        user_active = [
+            x
+            for x in items
+            if x.get("requested_by") == requested_by
+            and x.get("status") in ("queued", "building")
+        ]
         if len(user_active) >= MAX_ACTIVE_PER_USER:
-            raise _refused(Refusal.OVER_QUOTA, DownloadErrorCode.TOO_MANY_ACTIVE,
-                           f"too many active bundles ({len(user_active)} >= {MAX_ACTIVE_PER_USER})")
+            raise _refused(
+                Refusal.OVER_QUOTA,
+                DownloadErrorCode.TOO_MANY_ACTIVE,
+                f"too many active bundles ({len(user_active)} >= {MAX_ACTIVE_PER_USER})",
+            )
         if role == "viewer":
-            pending_bytes = sum(int(x.get("bytes_total", 0) or 0) for x in user_active) + sel["bytes"]
+            pending_bytes = (
+                sum(int(x.get("bytes_total", 0) or 0) for x in user_active)
+                + sel["bytes"]
+            )
             if pending_bytes > VIEWER_MAX_PENDING_BYTES:
-                raise _refused(Refusal.OVER_QUOTA, DownloadErrorCode.VIEWER_PENDING_QUOTA,
-                               "viewer pending bundle quota exceeded (10 GB max)")
-            viewer_total = sum(
-                int(x.get("bytes_total", 0) or 0)
-                for x in items
-                if x.get("requested_by") == requested_by
-                and x.get("status") in ("queued", "building", "ready")
-            ) + sel["bytes"]
+                raise _refused(
+                    Refusal.OVER_QUOTA,
+                    DownloadErrorCode.VIEWER_PENDING_QUOTA,
+                    "viewer pending bundle quota exceeded (10 GB max)",
+                )
+            viewer_total = (
+                sum(
+                    int(x.get("bytes_total", 0) or 0)
+                    for x in items
+                    if x.get("requested_by") == requested_by
+                    and x.get("status") in ("queued", "building", "ready")
+                )
+                + sel["bytes"]
+            )
             if viewer_total > VIEWER_MAX_TOTAL_BYTES:
-                raise _refused(Refusal.OVER_QUOTA, DownloadErrorCode.VIEWER_TOTAL_QUOTA,
-                               "viewer total bundle disk quota exceeded (20 GB max)")
-        # Write manifest BEFORE saving registry row so a disk-full failure leaves no orphan row.
+                raise _refused(
+                    Refusal.OVER_QUOTA,
+                    DownloadErrorCode.VIEWER_TOTAL_QUOTA,
+                    "viewer total bundle disk quota exceeded (20 GB max)",
+                )
         _write_manifest(cfg, bid, sel["files"])
         items.append(b)
     _ensure_worker(cfg)
-    _wake.set()
+    _DEFAULT_WORKER.wake()
     return b
 
 
@@ -321,49 +572,53 @@ def _write_manifest(cfg: HuntarrConfig, bid: str, files: list[dict]) -> None:
     domain.atomic_write_json(_dir(cfg) / f"{bid}.files.json", files, indent=None)
 
 
-def recover_on_startup(cfg: HuntarrConfig) -> dict:
+def recover_on_startup(
+    cfg: HuntarrConfig, *, worker: DownloadBundleWorker | None = None
+) -> dict:
     """Recover bundle registry & temp files after an unclean shutdown."""
+    target = worker if worker is not None else _DEFAULT_WORKER
     dl_dir = _dir(cfg)
     recovered_failed = 0
     removed_files = 0
     _import_legacy_index(cfg)
-    with _lock:
-        with _registry(cfg) as items:
+    with target._lock:
+        with target.registry(cfg) as items:
             for b in items:
                 if b.get("status") == "building":
                     b["status"] = "failed"
                     b["error"] = "interrupted by restart"
                     recovered_failed += 1
             known_ids = {b["id"] for b in items if b.get("id")}
-            queued_ids = {b["id"] for b in items if b.get("status") == "queued" and b.get("id")}
+            queued_ids = {
+                b["id"] for b in items if b.get("status") == "queued" and b.get("id")
+            }
         for p in list(dl_dir.iterdir()):
             name = p.name
             if name.endswith(".zip.part"):
-                try:
+                with suppress(OSError):
                     p.unlink()
                     removed_files += 1
-                except OSError:
-                    pass
             elif name.endswith(".zip"):
-                bid = name[:-4]
-                if bid not in known_ids:
-                    try:
+                if name[:-4] not in known_ids:
+                    with suppress(OSError):
                         p.unlink()
                         removed_files += 1
-                    except OSError:
-                        pass
             elif name.endswith(".files.json"):
-                bid = name[:-11]
-                if bid not in queued_ids:
-                    try:
+                if name[:-11] not in queued_ids:
+                    with suppress(OSError):
                         p.unlink()
                         removed_files += 1
-                    except OSError:
-                        pass
         if queued_ids:
-            _ensure_worker(cfg)
-            _wake.set()
-    return {"failed": recovered_failed, "removed": removed_files, "queued": len(queued_ids)}
+            if worker is None:
+                _ensure_worker(cfg)
+                target.wake()
+            else:
+                target.start(cfg)
+    return {
+        "failed": recovered_failed,
+        "removed": removed_files,
+        "queued": len(queued_ids),
+    }
 
 
 def cancel(cfg: HuntarrConfig, bid: str) -> dict:
@@ -373,7 +628,7 @@ def cancel(cfg: HuntarrConfig, bid: str) -> dict:
         if not b:
             return {"ok": False, "error": "unknown bundle"}
         if b["status"] == "building":
-            _cancel.add(bid)
+            _DEFAULT_WORKER.cancel(bid)
         elif b["status"] == "queued":
             b["status"] = "cancelled"
             unlink_manifest = True
@@ -389,18 +644,21 @@ def delete(cfg: HuntarrConfig, bid: str) -> dict:
         if not b:
             return {"ok": False, "error": "unknown bundle"}
         if b["status"] == "building":
-            _cancel.add(bid)
+            _DEFAULT_WORKER.cancel(bid)
         items[:] = [x for x in items if x["id"] != bid]
     _unlink_artifacts(cfg, bid)
     return {"ok": True}
 
 
 def mark_served(cfg: HuntarrConfig, bid: str) -> None:
-    _update(cfg, bid, lambda b: {"served": b.get("served", 0) + 1, "last_served_ts": int(time.time())})
+    _update(
+        cfg,
+        bid,
+        lambda b: {"served": b.get("served", 0) + 1, "last_served_ts": int(time.time())},
+    )
 
 
 def sweep(cfg: HuntarrConfig) -> dict:
-    """Expire old bundles and enforce the on-disk cap (oldest ready first)."""
     keep_bytes = cfg.dl_keep_bytes
     now = time.time()
     removed = 0
@@ -411,12 +669,23 @@ def sweep(cfg: HuntarrConfig) -> dict:
                 removed += 1
                 continue
             created = b.get("created_ts") or 0
-            if b.get("status") in ("failed", "cancelled") and created > 0 and now - created > 3600:
+            if (
+                b.get("status") in ("failed", "cancelled")
+                and created > 0
+                and now - created > 3600
+            ):
                 removed += 1
                 continue
             keep.append(b)
-        ready = sorted([b for b in keep if b.get("status") == "ready"], key=lambda b: b.get("created_ts", 0))
-        used = sum(b.get("bytes_done", 0) for b in keep if b.get("status") in ("ready", "building"))
+        ready = sorted(
+            [b for b in keep if b.get("status") == "ready"],
+            key=lambda b: b.get("created_ts", 0),
+        )
+        used = sum(
+            b.get("bytes_done", 0)
+            for b in keep
+            if b.get("status") in ("ready", "building")
+        )
         while used > keep_bytes and ready:
             victim = ready.pop(0)
             keep = [b for b in keep if b["id"] != victim["id"]]
@@ -429,139 +698,44 @@ def sweep(cfg: HuntarrConfig) -> dict:
     return {"removed": removed}
 
 
-# --------------------------------------------------------------------------
-# builder thread
-# --------------------------------------------------------------------------
-
 def _ensure_worker(cfg: HuntarrConfig) -> None:
-    global _worker, _cfg
-    _cfg = cfg
-    if _worker and _worker.is_alive():
-        return
-    _worker = threading.Thread(target=_loop, name="dl-builder", daemon=True)
-    _worker.start()
+    _DEFAULT_WORKER.ensure(cfg)
 
 
-def _loop() -> None:
-    while True:
-        _wake.wait(timeout=30)
-        _wake.clear()
-        cfg = _cfg
-        if cfg is None:
-            continue
-        while True:
-            with _registry(cfg) as items:
-                b = next((x for x in items if x["status"] == "queued"), None)
-                if b:
-                    b["status"] = "building"
-                    b["started_ts"] = int(time.time())
-            if not b:
-                break
-            _build(cfg, b["id"])
+def start_worker(cfg: HuntarrConfig) -> None:
+    _DEFAULT_WORKER.start(cfg)
 
 
-def _update(cfg: HuntarrConfig, bid: str, change: Callable[[dict], dict] | None = None, **fields) -> None:
-    """Set *fields* on one bundle, plus what ``change(bundle)`` returns, in one write
-    transaction. An unknown bundle is left alone."""
-    with _lock, HuntarrState(cfg.state_db) as st, st.transaction():
-        b = st.bundles.get(bid)
-        if b is None:
-            return
-        b.update(fields)
-        if change is not None:
-            b.update(change(b))
-        st.bundles.put(b)
+def stop_worker(timeout: float = 2.0) -> None:
+    _DEFAULT_WORKER.stop(timeout=timeout)
+
+
+def _update(
+    cfg: HuntarrConfig,
+    bid: str,
+    change: Callable[[dict], dict] | None = None,
+    **fields,
+) -> None:
+    _DEFAULT_WORKER.update(cfg, bid, change, **fields)
 
 
 def _is_cancelled(bid: str) -> bool:
-    with _lock:
-        return bid in _cancel
+    return _DEFAULT_WORKER.is_cancelled(bid)
 
 
 def _build(cfg: HuntarrConfig, bid: str) -> None:
-    ttl_s = cfg.dl_ttl_seconds
-    final = _dir(cfg) / f"{bid}.zip"
-    part = _dir(cfg) / f"{bid}.zip.part"
-    done_b = done_n = skipped_n = 0
-    last = 0.0
-    used_arcs: set[str] = set()
-    try:
-        try:
-            with open(_dir(cfg) / f"{bid}.files.json", encoding="utf-8") as f:
-                files = json.load(f)
-        except (OSError, json.JSONDecodeError) as exc:
-            _update(cfg, bid, status="failed", error=f"manifest: {exc}")
-            return
-        with zipfile.ZipFile(part, "w", compression=zipfile.ZIP_STORED, allowZip64=True) as z:
-            for fe in files:
-                if _is_cancelled(bid):
-                    raise _Cancelled()
-                src = fe["src"]
-                try:
-                    st = os.stat(src)
-                    fin = open(src, "rb")  # noqa: SIM115 - opened apart so a missing file is skipped, then closed by `with fin`
-                except OSError:
-                    skipped_n += 1
-                    continue
-                with fin:
-                    dt = time.localtime(st.st_mtime)[:6]
-                    if dt[0] < 1980:
-                        dt = (1980, 1, 1, 0, 0, 0)
-                    arc = _unique_arc(fe["arc"], used_arcs)
-                    info = zipfile.ZipInfo(arc, date_time=dt)
-                    info.compress_type = zipfile.ZIP_STORED
-                    info.file_size = st.st_size
-                    with z.open(info, "w", force_zip64=True) as out:
-                        while True:
-                            if _is_cancelled(bid):
-                                raise _Cancelled()
-                            buf = fin.read(1 << 20)
-                            if not buf:
-                                break
-                            out.write(buf)
-                            done_b += len(buf)
-                            if time.time() - last > 1.0:
-                                _update(cfg, bid, bytes_done=done_b, files_done=done_n,
-                                        files_skipped=skipped_n)
-                                last = time.time()
-                done_n += 1
-        with _registry(cfg) as items:
-            exists = any(b["id"] == bid for b in items)
-            if not exists or bid in _cancel:
-                raise _Cancelled()
-            os.replace(part, final)
-            now = int(time.time())
-            for b in items:
-                if b["id"] == bid:
-                    b.update(status="ready", bytes_done=done_b, files_done=done_n,
-                             files_skipped=skipped_n, finished_ts=now,
-                             expires_ts=now + ttl_s, bytes_total=max(done_b, 1))
-        log.info("download bundle %s ready: %d files (%d skipped), %.1f MB",
-                 bid, done_n, skipped_n, done_b / 1e6)
-    except _Cancelled:
-        _update(cfg, bid, status="cancelled", bytes_done=done_b, files_done=done_n,
-                files_skipped=skipped_n)
-    except Exception as exc:                   # noqa: BLE001
-        log.error("download bundle %s failed: %s", bid, exc)
-        _update(cfg, bid, status="failed", error=f"{type(exc).__name__}: {exc}",
-                bytes_done=done_b, files_done=done_n, files_skipped=skipped_n)
-    finally:
-        with _lock:
-            _cancel.discard(bid)
-        _unlink_artifacts(cfg, bid, (".zip.part", ".files.json"))
-
-
-class _Cancelled(Exception):
-    pass
+    _DEFAULT_WORKER.build(cfg, bid)
 
 
 def track_file(cfg: HuntarrConfig, item_id: int) -> tuple[Path, str] | None:
-    """(host path, download filename) for one track — the no-bundle path."""
     r = libquery.track_file_row(cfg, item_id)
     if not r:
         return None
     hp = domain.container_to_host_path(cfg, r["path"])
     if not hp or not hp.is_file():
         return None
-    name = f"{_safe(r['artist'] or '')} - {(r['track'] or 0):02d} {_safe(r['title'] or hp.stem)}{hp.suffix}".strip(" -")
+    name = (
+        f"{_safe(r['artist'] or '')} - {(r['track'] or 0):02d} "
+        f"{_safe(r['title'] or hp.stem)}{hp.suffix}"
+    ).strip(" -")
     return hp, name

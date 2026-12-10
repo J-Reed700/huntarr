@@ -20,7 +20,6 @@ from __future__ import annotations
 import logging
 import os
 import sqlite3
-import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
@@ -28,15 +27,15 @@ from typing import Any
 from huntarr import domain, libquery, storage
 from huntarr.config import HuntarrConfig
 from huntarr.ports import LibraryBackendError
+from huntarr.ttl_cache import TTLCache
 
 log = logging.getLogger(__name__)
 
-_CACHE: dict[tuple[Any, ...], tuple[float, dict]] = {}
+_SCAN_CACHE = TTLCache(max_keys=16)
+_CACHE = _SCAN_CACHE  # alias for external tests calling _CACHE.clear()
 _CACHE_TTL = 300.0
 _STALE_TTL = 3600.0
-_LOCK = threading.Lock()
-_INFLIGHT: dict[tuple[Any, ...], tuple[threading.Event, dict[str, dict | None]]] = {}
-_BG_REFRESHING: set[tuple[Any, ...]] = set()
+_COLD_WAIT_S = 2.0
 
 # Above this share of the library missing we assume a broken mount, not a
 # deletion. A real accident takes a slice; an unmounted disk takes everything.
@@ -222,74 +221,58 @@ def _run_scan(cfg: HuntarrConfig) -> dict:
     }
 
 
-def _schedule_bg_scan(cfg: HuntarrConfig, ck: tuple[Any, ...]) -> None:
-    with _LOCK:
-        if ck in _BG_REFRESHING or ck in _INFLIGHT:
-            return
-        _BG_REFRESHING.add(ck)
-
-    def _work() -> None:
-        try:
-            scan(cfg, refresh=True)
-        except Exception as exc:  # noqa: BLE001
-            log.debug("background recovery refresh failed: %s", exc)
-        finally:
-            with _LOCK:
-                _BG_REFRESHING.discard(ck)
-
-    threading.Thread(target=_work, daemon=True, name="recovery-refresh").start()
+def _scanning_payload(cfg: HuntarrConfig) -> dict[str, Any]:
+    return {
+        "scanned_ts": 0.0,
+        "items": 0,
+        "unmapped": 0,
+        "missing": 0,
+        "bytes": 0,
+        "tracks": [],
+        "trusted": True,
+        "untrusted_reason": "",
+        "music_root": str(cfg.music_root),
+        "scanning": True,
+    }
 
 
-def scan(cfg: HuntarrConfig, *, refresh: bool = False) -> dict:
-    """Stat every item in the library without holding _LOCK across the scan."""
+def scan(
+    cfg: HuntarrConfig,
+    *,
+    refresh: bool = False,
+    wait: bool = True,
+    wait_s: float = _COLD_WAIT_S,
+) -> dict[str, Any]:
+    """Stat every item in the library with bounded single-flight caching."""
     ck = _cache_key(cfg)
-    while True:
-        with _LOCK:
-            hit = _CACHE.get(ck)
-            if hit and not refresh:
-                age = time.monotonic() - hit[0]
-                if age < _CACHE_TTL:
-                    return hit[1]
-                if age < _STALE_TTL:
-                    stale = hit[1]
-                    break_to_stale = True
-                else:
-                    stale = None
-                    break_to_stale = False
-            else:
-                stale = None
-                break_to_stale = False
-            if break_to_stale and stale is not None:
-                pass
-            else:
-                inflight = _INFLIGHT.get(ck)
-                if inflight is None:
-                    evt = threading.Event()
-                    holder: dict[str, dict | None] = {"res": None}
-                    _INFLIGHT[ck] = (evt, holder)
-                    break
-        if break_to_stale and stale is not None:
-            _schedule_bg_scan(cfg, ck)
-            return stale
-        evt_wait, holder_wait = inflight
-        evt_wait.wait()
-        if holder_wait["res"] is not None:
-            return holder_wait["res"]
-        refresh = False
 
-    res: dict | None = None
-    try:
+    def _produce() -> dict[str, Any]:
         res = _run_scan(cfg)
-    finally:
-        with _LOCK:
-            holder["res"] = res
-            if res is not None and res.get("trusted"):
-                _CACHE[ck] = (time.monotonic(), res)
-            else:
-                _CACHE.pop(ck, None)
-            _INFLIGHT.pop(ck, None)
-            evt.set()
-    return res
+        if not res.get("trusted"):
+            _SCAN_CACHE.drop(ck)
+        return res
+
+    if wait:
+        return _SCAN_CACHE.get(
+            ck,
+            _CACHE_TTL,
+            _produce,
+            stale_ttl=_STALE_TTL,
+            force=refresh,
+            refresh_name="recovery-refresh",
+        )
+    ready, res = _SCAN_CACHE.get_or_start_async(
+        ck,
+        _CACHE_TTL,
+        _produce,
+        wait_s=wait_s,
+        stale_ttl=_STALE_TTL,
+        force=refresh,
+        refresh_name="recovery-refresh",
+    )
+    if ready:
+        return res
+    return _scanning_payload(cfg)
 
 
 def albums_of(tracks: list[dict]) -> list[dict]:
@@ -325,9 +308,10 @@ def _match(t: dict, q: str) -> bool:
 
 def query(cfg: HuntarrConfig, *, q: str = "", sort: str = "artist", album_id: int = 0,
           artist: str = "", fmt: str = "", offset: int = 0, limit: int = 100,
-          refresh: bool = False) -> dict:
+          refresh: bool = False, wait: bool = False,
+          wait_s: float = _COLD_WAIT_S) -> dict:
     """Paged view of the missing tracks, plus their album rollup."""
-    res = scan(cfg, refresh=refresh)
+    res = scan(cfg, refresh=refresh, wait=wait, wait_s=wait_s)
     ql, al = q.strip().lower(), artist.strip().lower()
     hits = [t for t in res["tracks"]
             if _match(t, ql)
@@ -350,13 +334,15 @@ def query(cfg: HuntarrConfig, *, q: str = "", sort: str = "artist", album_id: in
         "untrusted_reason": res["untrusted_reason"],
         "music_root": res["music_root"],
         "formats": sorted({t["format"] for t in res["tracks"] if t["format"]}),
+        "scanning": bool(res.get("scanning")),
     }
 
 
 def keys(cfg: HuntarrConfig, cap: int = 20000, **kw) -> dict:
     """Every matching item id, for 'select all N matching'."""
     kw.pop("offset", None), kw.pop("limit", None)
-    hits = query(cfg, offset=0, limit=10 ** 9, **kw)
+    wait = bool(kw.pop("wait", True))
+    hits = query(cfg, offset=0, limit=10 ** 9, wait=wait, **kw)
     ids = [t["id"] for t in hits["tracks"]]
     return {"item_ids": ids[:cap], "total": len(ids), "capped": len(ids) > cap}
 
@@ -370,8 +356,7 @@ def verify(cfg: HuntarrConfig, item_ids: list[int]) -> list[dict]:
     ok, why = _storage_ok(cfg)
     if not ok:
         log.warning("recovery verify aborted — mount check failed: %s", why)
-        with _LOCK:
-            _CACHE.pop(ck, None)
+        _SCAN_CACHE.drop(ck)
         return []
 
     try:
@@ -394,8 +379,7 @@ def verify(cfg: HuntarrConfig, item_ids: list[int]) -> list[dict]:
             pass
         except OSError as exc:
             log.warning("recovery verify aborted — stat error on %s: %s", hp, exc)
-            with _LOCK:
-                _CACHE.pop(ck, None)
+            _SCAN_CACHE.drop(ck)
             return []
         aid = r[2] or 0
         out.append({

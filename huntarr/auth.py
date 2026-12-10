@@ -1,8 +1,7 @@
 """Authentication + authorization for the huntarr console: users and
 sessions, and the first-run setup token.
 
-Layer 2 — uses ``huntarr.db.open_huntarr_db``, ``huntarr.domain``,
-``huntarr.passwords`` and ``huntarr.throttle``.
+Layer 2 — delegates all SQLite persistence to ``huntarr.repos.auth.AuthRepo``.
 """
 from __future__ import annotations
 
@@ -17,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from huntarr import domain
-from huntarr.db import inserted_id, open_huntarr_db
+from huntarr.db import open_huntarr_db
 from huntarr.passwords import (
     check_password_policy,
     hash_password,
@@ -25,6 +24,7 @@ from huntarr.passwords import (
     verify_attempt,
 )
 from huntarr.refusal import Refusal, Refused
+from huntarr.repos.auth import AuthRepo
 from huntarr.throttle import Throttle
 
 log = logging.getLogger("huntarr.auth")
@@ -42,6 +42,7 @@ FAIL_DELAY = 0.3
 @dataclass(frozen=True)
 class Principal:
     """Who is making the request. ``via`` is cookie | token."""
+
     id: int
     username: str
     display: str
@@ -79,18 +80,8 @@ def _tok_hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
-# --------------------------------------------------------------------------
-# first-run setup token
-# --------------------------------------------------------------------------
-
-
 class SetupToken:
-    """One-time secret required to create the first admin.
-
-    Defeats DNS rebinding during first run: a hostile page can reach the port
-    but can read neither the server log nor this 0600 file. The file is the
-    single source of truth for whoever issues or checks the token.
-    """
+    """One-time secret required to create the first admin."""
 
     FILENAME = "setup-token"
 
@@ -118,47 +109,37 @@ class SetupToken:
             log.warning("could not remove %s: %s", self.path, exc)
 
 
-# --------------------------------------------------------------------------
-# the store
-# --------------------------------------------------------------------------
-
-
 class Auth:
-    def __init__(self, db_path: Path, *, session_lifetime: int | None = None):
-        """*session_lifetime*: the absolute session lifetime in seconds
-        (HUNTARR_SESSION_LIFETIME_DAYS). When given, every stored expiry is
-        held to ``created + lifetime`` on open, and new and renewed sessions
-        never outlive it, so the stored expiry alone says when a session ends.
-        None (tools that mint no sessions) leaves stored expiries as they are.
-        """
-        self._conn = open_huntarr_db(db_path, timeout=15.0)
+    def __init__(
+        self,
+        db_path: Path,
+        *,
+        session_lifetime: int | None = None,
+        repo: AuthRepo | None = None,
+    ):
+        self._repo = (
+            repo
+            if repo is not None
+            else AuthRepo(db_path, timeout=15.0, open_fn=open_huntarr_db)
+        )
         self._lifetime = session_lifetime
         if session_lifetime is not None:
             try:
-                self._clamp_session_expiry()
-            except BaseException:  # e.g. "database is locked": no caller holds it to close
-                self._conn.close()
+                self._repo.clamp_session_expiry(session_lifetime)
+            except BaseException:
+                self._repo.close()
                 raise
 
-    def _clamp_session_expiry(self) -> None:
-        """Hold stored expiries to the lifetime, which may have been lowered
-        since the sessions were made. Writes only when one needs it."""
-        over = "expires_ts > created_ts + ?"
-        if self._conn.execute(
-            f"SELECT 1 FROM sessions WHERE {over} LIMIT 1", (self._lifetime,)
-        ).fetchone():
-            self._conn.execute(
-                f"UPDATE sessions SET expires_ts = created_ts + ? WHERE {over}",
-                (self._lifetime, self._lifetime),
-            )
-            self._conn.commit()
+    @property
+    def _conn(self) -> sqlite3.Connection:
+        return self._repo.conn
 
     def _session_ttl(self, remember: bool) -> int:
         ttl = _SESSION_TTL_REMEMBER if remember else _SESSION_TTL
         return ttl if self._lifetime is None else min(ttl, self._lifetime)
 
     def close(self) -> None:
-        self._conn.close()
+        self._repo.close()
 
     def __enter__(self) -> Auth:
         return self
@@ -166,16 +147,12 @@ class Auth:
     def __exit__(self, *_exc: object) -> None:
         self.close()
 
-    # ---- state ---------------------------------------------------------------
-
     def user_count(self) -> int:
-        return self._conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+        return self._repo.user_count()
 
     @property
     def setup_required(self) -> bool:
         return self.user_count() == 0
-
-    # ---- users ---------------------------------------------------------------
 
     @staticmethod
     def _pub(r: sqlite3.Row) -> dict[str, Any]:
@@ -193,36 +170,25 @@ class Auth:
         }
 
     def users(self) -> list[dict[str, Any]]:
-        rows = self._conn.execute(
-            "SELECT u.*, (SELECT COUNT(*) FROM sessions s WHERE s.user_id=u.id"
-            " AND s.expires_ts > ?) AS sessions FROM users u"
-            " ORDER BY CASE u.role WHEN 'admin' THEN 0 WHEN 'operator' THEN 1"
-            " ELSE 2 END, u.username COLLATE NOCASE",
-            (int(time.time()),),
-        ).fetchall()
         out = []
-        for r in rows:
+        for r in self._repo.list_users_with_sessions(int(time.time())):
             d = self._pub(r)
             d["sessions"] = r["sessions"]
             out.append(d)
         return out
 
     def user(self, user_id: int) -> dict[str, Any] | None:
-        r = self._conn.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
+        r = self._repo.get_user(user_id)
         return self._pub(r) if r else None
 
     def _written_user(self, user_id: int) -> dict[str, Any]:
-        """The user this connection just wrote, read back; gone only if
-        another connection deleted it in between."""
         u = self.user(user_id)
         if u is None:
             raise Refused(Refusal.NOT_FOUND, "unknown user")
         return u
 
     def user_by_name(self, username: str) -> dict[str, Any] | None:
-        r = self._conn.execute(
-            "SELECT * FROM users WHERE username=?", (username.strip(),)
-        ).fetchone()
+        r = self._repo.get_user_by_username(username.strip())
         return self._pub(r) if r else None
 
     def create_first_admin(
@@ -231,41 +197,18 @@ class Auth:
         """Atomically create the initial admin user under BEGIN IMMEDIATE."""
         username = _check_username(username)
         check_password_policy(password)
-        if not self.setup_required:  # cheap refusal before the costly hash
+        if not self.setup_required:
             raise Refused(Refusal.CONFLICT, "setup already completed")
-        pw_hash = hash_password(password)
-        now = int(time.time())
-
-        self._conn.execute("BEGIN IMMEDIATE")
-        try:
-            if self._conn.execute("SELECT COUNT(*) FROM users").fetchone()[0] > 0:
-                self._conn.rollback()
-                raise Refused(Refusal.CONFLICT, "setup already completed")
-            cur = self._conn.execute(
-                "INSERT INTO users (username, display, role, pw, created_ts,"
-                " updated_ts, must_change_pw, created_by)"
-                " VALUES (?,?,?,?,?,?,?,?)",
-                (
-                    username,
-                    (display or "").strip()[:64],
-                    "admin",
-                    pw_hash,
-                    now,
-                    now,
-                    0,
-                    "setup",
-                ),
-            )
-            self._conn.commit()
-        except sqlite3.IntegrityError:
-            self._conn.rollback()
-            raise Refused(Refusal.CONFLICT, "setup already completed") from None
-        except Exception:
-            if self._conn.in_transaction:
-                self._conn.rollback()
-            raise
+        new_id = self._repo.insert_first_admin(
+            username=username,
+            display=(display or "").strip()[:64],
+            pw_hash=hash_password(password),
+            now=int(time.time()),
+        )
+        if new_id is None:
+            raise Refused(Refusal.CONFLICT, "setup already completed")
         log.info("first admin created: %s", username)
-        return self._written_user(inserted_id(cur))
+        return self._written_user(new_id)
 
     def create_user(
         self,
@@ -280,29 +223,19 @@ class Auth:
         check_password_policy(password)
         if role not in ROLES:
             raise Refused(Refusal.INVALID, f"role must be one of {', '.join(ROLES)}")
-        now = int(time.time())
-        pw_hash = hash_password(password)
-        try:
-            cur = self._conn.execute(
-                "INSERT INTO users (username, display, role, pw, created_ts,"
-                " updated_ts, must_change_pw, created_by) VALUES (?,?,?,?,?,?,?,?)",
-                (
-                    username,
-                    (display or "").strip()[:64],
-                    role,
-                    pw_hash,
-                    now,
-                    now,
-                    int(must_change_pw),
-                    created_by,
-                ),
-            )
-        except sqlite3.IntegrityError:
-            self._conn.rollback()  # the INSERT opened a write transaction
-            raise Refused(Refusal.CONFLICT, "username already exists") from None
-        self._conn.commit()
+        new_id = self._repo.insert_user(
+            username=username,
+            display=(display or "").strip()[:64],
+            role=role,
+            pw_hash=hash_password(password),
+            now=int(time.time()),
+            must_change_pw=must_change_pw,
+            created_by=created_by,
+        )
+        if new_id is None:
+            raise Refused(Refusal.CONFLICT, "username already exists")
         log.info("user created: %s (%s) by %s", username, role, created_by or "setup")
-        return self._written_user(inserted_id(cur))
+        return self._written_user(new_id)
 
     def update_user(
         self,
@@ -314,65 +247,37 @@ class Auth:
     ) -> dict[str, Any]:
         if role is not None and role not in ROLES:
             raise Refused(Refusal.INVALID, "bad role")
-        self._conn.execute("BEGIN IMMEDIATE")
-        try:
+        with self._repo.transaction():
             u = self.user(user_id)
             if not u:
                 raise Refused(Refusal.NOT_FOUND, "unknown user")
-            sets: list[str] = []
-            args: list[Any] = []
-            if role is not None:
-                if u["role"] == "admin" and role != "admin":
-                    self._ensure_not_last_admin(user_id)
-                sets.append("role=?")
-                args.append(role)
-            if display is not None:
-                sets.append("display=?")
-                args.append(display.strip()[:64])
-            if disabled is not None:
-                if disabled and u["role"] == "admin":
-                    self._ensure_not_last_admin(user_id)
-                sets.append("disabled=?")
-                args.append(int(disabled))
-            if not sets:
-                self._conn.rollback()
+            if role is not None and u["role"] == "admin" and role != "admin":
+                self._ensure_not_last_admin(user_id)
+            if disabled and u["role"] == "admin":
+                self._ensure_not_last_admin(user_id)
+            if role is None and display is None and disabled is None:
                 return u
-            sets.append("updated_ts=?")
-            args.append(int(time.time()))
-            args.append(user_id)
-            self._conn.execute(f"UPDATE users SET {', '.join(sets)} WHERE id=?", args)
-            if disabled:
-                self._conn.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
-            self._conn.commit()
-        except Exception:
-            if self._conn.in_transaction:
-                self._conn.rollback()
-            raise
+            self._repo.apply_user_update(
+                user_id,
+                role=role,
+                display=display.strip()[:64] if display is not None else None,
+                disabled=disabled,
+                now=int(time.time()),
+            )
         return self._written_user(user_id)
 
     def delete_user(self, user_id: int) -> None:
-        self._conn.execute("BEGIN IMMEDIATE")
-        try:
+        with self._repo.transaction():
             u = self.user(user_id)
             if not u:
                 raise Refused(Refusal.NOT_FOUND, "unknown user")
             if u["role"] == "admin":
                 self._ensure_not_last_admin(user_id)
-            self._conn.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
-            self._conn.execute("DELETE FROM users WHERE id=?", (user_id,))
-            self._conn.commit()
-        except Exception:
-            if self._conn.in_transaction:
-                self._conn.rollback()
-            raise
+            self._repo.delete_user_and_sessions(user_id)
         log.info("user deleted: %s", u["username"])
 
     def _ensure_not_last_admin(self, user_id: int) -> None:
-        n = self._conn.execute(
-            "SELECT COUNT(*) FROM users WHERE role='admin' AND disabled=0 AND id!=?",
-            (user_id,),
-        ).fetchone()[0]
-        if n == 0:
+        if self._repo.count_other_active_admins(user_id) == 0:
             raise Refused(Refusal.CONFLICT, "that would leave no active admin")
 
     def set_password(
@@ -386,23 +291,13 @@ class Auth:
         check_password_policy(new)
         if not self.user(user_id):
             raise Refused(Refusal.NOT_FOUND, "unknown user")
-        try:
-            self._conn.execute(
-                "UPDATE users SET pw=?, must_change_pw=?, updated_ts=? WHERE id=?",
-                (hash_password(new), int(must_change), int(time.time()), user_id),
-            )
-            if keep_session:
-                self._conn.execute(
-                    "DELETE FROM sessions WHERE user_id=? AND id!=?",
-                    (user_id, keep_session),
-                )
-            else:
-                self._conn.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
-            self._conn.commit()
-        except Exception:
-            if self._conn.in_transaction:
-                self._conn.rollback()
-            raise
+        self._repo.set_password_and_sessions(
+            user_id,
+            pw_hash=hash_password(new),
+            must_change=must_change,
+            now=int(time.time()),
+            keep_session=keep_session,
+        )
 
     def change_own_password(
         self,
@@ -415,19 +310,15 @@ class Auth:
         ip: str = "",
     ) -> None:
         subject = f"__pw__:{user_id}"
-        r = self._conn.execute(
-            "SELECT pw FROM users WHERE id=?", (user_id,)
-        ).fetchone()
-        pw_ok = verify_attempt(throttle, ip, subject, current or "", r["pw"] if r else None)
-        if not r or not pw_ok:
+        stored_pw = self._repo.get_password_hash(user_id)
+        pw_ok = verify_attempt(throttle, ip, subject, current or "", stored_pw)
+        if stored_pw is None or not pw_ok:
             time.sleep(FAIL_DELAY)
             raise Refused(Refusal.DENIED, "current password is wrong")
         throttle.attempt_succeeded(ip, subject)
         if current == new:
             raise Refused(Refusal.INVALID, "new password must differ")
         self.set_password(user_id, new, keep_session=keep_session)
-
-    # ---- login / sessions --------------------------------------------------
 
     def authenticate(
         self,
@@ -439,11 +330,9 @@ class Auth:
         ua: str = "",
         remember: bool = False,
     ) -> tuple[Principal, str, int | None]:
-        """Timing- and oracle-resistant login. Returns ``(principal, raw_token, max_age)``."""
+        """Timing- and oracle-resistant login."""
         username = (username or "").strip()
-        r = self._conn.execute(
-            "SELECT * FROM users WHERE username=?", (username,)
-        ).fetchone()
+        r = self._repo.get_user_by_username(username)
         pw_ok = verify_attempt(throttle, ip, username, password or "", r["pw"] if r else None)
         if not r or not pw_ok or r["disabled"]:
             time.sleep(FAIL_DELAY)
@@ -453,34 +342,20 @@ class Auth:
         upgraded_pw = rehashed(r["pw"], password)
         token = secrets.token_urlsafe(32)
         now = int(time.time())
-        ttl = self._session_ttl(remember)  # so the cookie's Max-Age is the stored expiry
+        ttl = self._session_ttl(remember)
         sid = _tok_hash(token)
-        self._conn.execute("BEGIN IMMEDIATE")
-        try:
-            # A password change or disable since the check above wins: no session.
-            cur = self._conn.execute(
-                "SELECT pw, disabled FROM users WHERE id=?", (r["id"],)
-            ).fetchone()
-            if cur is None or cur["pw"] != r["pw"] or cur["disabled"]:
-                raise Refused(Refusal.UNAUTHENTICATED, "invalid credentials")
-            if upgraded_pw:
-                self._conn.execute(
-                    "UPDATE users SET pw=? WHERE id=?", (upgraded_pw, r["id"])
-                )
-            self._conn.execute(
-                "INSERT INTO sessions (id, user_id, created_ts, last_seen_ts, expires_ts,"
-                " remember, ua, ip) VALUES (?,?,?,?,?,?,?,?)",
-                (sid, r["id"], now, now, now + ttl, int(remember), ua[:200], ip[:64]),
-            )
-            self._conn.execute(
-                "UPDATE users SET last_login_ts=? WHERE id=?", (now, r["id"])
-            )
-            self._conn.execute("DELETE FROM sessions WHERE expires_ts <= ?", (now,))
-            self._conn.commit()
-        except Exception:
-            if self._conn.in_transaction:
-                self._conn.rollback()
-            raise
+        if not self._repo.complete_login(
+            user_id=r["id"],
+            expected_pw=r["pw"],
+            upgraded_pw=upgraded_pw,
+            sid=sid,
+            now=now,
+            ttl=ttl,
+            remember=remember,
+            ua=ua[:200],
+            ip=ip[:64],
+        ):
+            raise Refused(Refusal.UNAUTHENTICATED, "invalid credentials")
         p = Principal(
             r["id"],
             r["username"],
@@ -493,29 +368,18 @@ class Auth:
         return p, token, (ttl if remember else None)
 
     def principal_for_token(self, token: str, *, ip: str = "") -> Principal | None:
-        """Resolve a session cookie against its stored expiry. Activity slides
-        the expiry, never past the session's absolute lifetime."""
         if not token:
             return None
         sid = _tok_hash(token)
         now = int(time.time())
-        r = self._conn.execute(
-            "SELECT s.id AS sid, s.created_ts AS session_created_ts, s.last_seen_ts,"
-            " s.expires_ts, s.remember, u.*"
-            " FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.id=?",
-            (sid,),
-        ).fetchone()
+        r = self._repo.session_user_for_sid(sid)
         if not r or r["expires_ts"] <= now or r["disabled"]:
             return None
         if now - r["last_seen_ts"] > _SESSION_TOUCH_EVERY:
             renewed = now + self._session_ttl(bool(r["remember"]))
             if self._lifetime is not None:
                 renewed = min(renewed, r["session_created_ts"] + self._lifetime)
-            self._conn.execute(
-                "UPDATE sessions SET last_seen_ts=?, expires_ts=?, ip=? WHERE id=?",
-                (now, renewed, ip[:64], sid),
-            )
-            self._conn.commit()
+            self._repo.touch_session(sid, now=now, renewed=renewed, ip=ip[:64])
         return Principal(
             r["id"],
             r["username"],
@@ -527,38 +391,20 @@ class Auth:
         )
 
     def logout(self, session_id: str) -> None:
-        self._conn.execute("DELETE FROM sessions WHERE id=?", (session_id,))
-        self._conn.commit()
+        self._repo.delete_session(session_id)
 
     def revoke_session(
         self, session_id_prefix: str, user_id: int | None = None
     ) -> int:
         if len(session_id_prefix) < 8:
             raise Refused(Refusal.INVALID, "bad session id")
-        sql = "DELETE FROM sessions WHERE id LIKE ? ESCAPE '\\'"
-        args: list[Any] = [domain.escape_like(session_id_prefix) + "%"]
-        if user_id is not None:
-            sql += " AND user_id=?"
-            args.append(user_id)
-        cur = self._conn.execute(sql, args)
-        self._conn.commit()
-        return cur.rowcount
+        return self._repo.revoke_session_prefix(session_id_prefix, user_id=user_id)
 
     def revoke_all(self, user_id: int, except_session: str = "") -> int:
-        cur = self._conn.execute(
-            "DELETE FROM sessions WHERE user_id=? AND id!=?",
-            (user_id, except_session),
-        )
-        self._conn.commit()
-        return cur.rowcount
+        return self._repo.revoke_all_sessions(user_id, except_session=except_session)
 
     def sessions(self, user_id: int, current: str = "") -> list[dict[str, Any]]:
-        now = int(time.time())
-        rows = self._conn.execute(
-            "SELECT * FROM sessions WHERE user_id=? AND expires_ts > ?"
-            " ORDER BY last_seen_ts DESC",
-            (user_id, now),
-        ).fetchall()
+        rows = self._repo.active_sessions(user_id, int(time.time()))
         return [
             {
                 "id": r["id"][:12],

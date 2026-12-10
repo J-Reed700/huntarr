@@ -102,6 +102,7 @@ def _resolve_import_targets(
                 "huntarr.repos",
                 "huntarr.web.routes",
                 "huntarr.library_backends",
+                "huntarr.library_backends.navidrome",
             )
             if base in known_modules and (not matched_sub or base != "huntarr") and not package_root:
                 targets.add(base)
@@ -227,6 +228,221 @@ class ArchitectureTests(unittest.TestCase):
             [],
             "Layer 4/5 modules coupled directly to concrete beets data backend:\n  "
             + "\n  ".join(violations),
+        )
+
+    def test_no_raw_sql_outside_persistence_layer(self) -> None:
+        sql_exec_allowed_prefixes = (
+            "huntarr.db",
+            "huntarr.repos.",
+            "huntarr.libquery_",
+            "huntarr.library_backends.",
+            "huntarr.helpers.library_remove",
+        )
+        # Non-persistence modules that catch sqlite3.Error / OperationalError only;
+        # zero SQL execution or connection creation is permitted outside persistence.
+        sqlite_catch_only = frozenset({
+            "huntarr.audit",
+            "huntarr.auth",
+            "huntarr.backup_service",
+            "huntarr.count_backfill",
+            "huntarr.cover_art",
+            "huntarr.discover_service",
+            "huntarr.job_queue",
+            "huntarr.job_runners",
+            "huntarr.jobs",
+            "huntarr.library",
+            "huntarr.pipeline",
+            "huntarr.reconcile",
+            "huntarr.recovery",
+            "huntarr.removal_plan",
+            "huntarr.scheduler",
+            "huntarr.system_status",
+            "huntarr.web.common",
+        })
+        exec_violations: list[str] = []
+        sqlite_import_violations: list[str] = []
+
+        def _is_persistence(mod: str) -> bool:
+            return any(mod == p or mod.startswith(p) for p in sql_exec_allowed_prefixes)
+
+        def _runtime_sqlite_lines(tree: ast.AST) -> list[int]:
+            lines: list[int] = []
+            for parent in ast.walk(tree):
+                if isinstance(parent, ast.If) and (
+                    (isinstance(parent.test, ast.Name) and parent.test.id == "TYPE_CHECKING")
+                    or (
+                        isinstance(parent.test, ast.Attribute)
+                        and parent.test.attr == "TYPE_CHECKING"
+                    )
+                ):
+                    continue
+                for child in ast.iter_child_nodes(parent):
+                    if isinstance(child, ast.Import) and any(
+                        a.name == "sqlite3" for a in child.names
+                    ):
+                        lines.append(child.lineno)
+                    elif isinstance(child, ast.ImportFrom) and (child.module or "") == "sqlite3":
+                        lines.append(child.lineno)
+            return lines
+
+        for mod, path in sorted(self.modules.items()):
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            if not _is_persistence(mod):
+                for node in ast.walk(tree):
+                    if isinstance(node, ast.Attribute) and node.attr in (
+                        "execute",
+                        "executemany",
+                        "executescript",
+                    ):
+                        exec_violations.append(f"{mod}:{node.lineno} calls .{node.attr}()")
+                if mod not in sqlite_catch_only:
+                    for ln in _runtime_sqlite_lines(tree):
+                        sqlite_import_violations.append(f"{mod}:{ln} imports sqlite3")
+
+        self.assertEqual(
+            exec_violations,
+            [],
+            "SQL execute/executemany/executescript outside persistence layer:\n  "
+            + "\n  ".join(exec_violations),
+        )
+        self.assertEqual(
+            sqlite_import_violations,
+            [],
+            "Unexpected runtime sqlite3 imports outside persistence/catch allowlist:\n  "
+            + "\n  ".join(sqlite_import_violations),
+        )
+
+    def test_web_routes_are_thin_adapters(self) -> None:
+        forbidden_modules = frozenset(
+            {"libquery", "db", "dockerctl", "mutagen", "sqlite3", "BeetsLibrary"}
+        )
+        violations: list[str] = []
+        for mod, path in sorted(self.modules.items()):
+            if not mod.startswith("huntarr.web.routes."):
+                continue
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        top = alias.name.split(".")[0]
+                        if top in forbidden_modules or alias.name in {
+                            f"huntarr.{m}" for m in forbidden_modules
+                        }:
+                            violations.append(f"{mod}:{node.lineno} imports {alias.name}")
+                elif isinstance(node, ast.ImportFrom):
+                    target = node.module or ""
+                    if (
+                        target in forbidden_modules
+                        or target in {f"huntarr.{m}" for m in forbidden_modules}
+                        or target.startswith("huntarr.libquery_")
+                    ):
+                        violations.append(f"{mod}:{node.lineno} imports from {target}")
+                    for alias in node.names:
+                        if alias.name in forbidden_modules:
+                            violations.append(
+                                f"{mod}:{node.lineno} imports {alias.name} from {target}"
+                            )
+                elif (
+                    isinstance(node, ast.Attribute)
+                    and node.attr in ("scandir", "walk")
+                    and isinstance(node.value, ast.Name)
+                    and node.value.id == "os"
+                ):
+                    violations.append(f"{mod}:{node.lineno} calls os.{node.attr}")
+        self.assertEqual(
+            violations,
+            [],
+            "Thin-adapter violations in web/routes/*:\n  " + "\n  ".join(violations),
+        )
+
+    def test_no_private_cache_or_conn_breaches(self) -> None:
+        conn_owners = frozenset({
+            "huntarr.audit",
+            "huntarr.db",
+            "huntarr.dockerctl",
+            "huntarr.helpers.library_remove",
+            "huntarr.repos.audit",
+            "huntarr.state",
+        })
+        violations: list[str] = []
+        for mod, path in sorted(self.modules.items()):
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Attribute):
+                    continue
+                if node.attr in ("_d", "_evict_locked") and mod != "huntarr.ttl_cache":
+                    violations.append(f"{mod}:{node.lineno} accesses .{node.attr}")
+                elif (
+                    node.attr == "_conn"
+                    and mod not in conn_owners
+                    and not mod.startswith("huntarr.repos.")
+                ):
+                    violations.append(f"{mod}:{node.lineno} accesses ._conn")
+        self.assertEqual(
+            violations,
+            [],
+            "Private cache/connection encapsulation breaches:\n  " + "\n  ".join(violations),
+        )
+
+    def test_no_unregistered_background_threads(self) -> None:
+        allowed_thread_mods = frozenset({
+            "huntarr.count_backfill",
+            "huntarr.downloads",
+            "huntarr.job_runners",
+            "huntarr.playlist_sync",
+            "huntarr.scheduler",
+            "huntarr.spsync",
+            "huntarr.ttl_cache",
+            "huntarr.web.server",
+        })
+        violations: list[str] = []
+        for mod, path in sorted(self.modules.items()):
+            if mod in allowed_thread_mods:
+                continue
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Call):
+                    fn = node.func
+                    is_thread = (isinstance(fn, ast.Name) and fn.id == "Thread") or (
+                        isinstance(fn, ast.Attribute) and fn.attr == "Thread"
+                    )
+                    if is_thread:
+                        violations.append(f"{mod}:{node.lineno} spawns Thread()")
+        self.assertEqual(
+            violations,
+            [],
+            "Unregistered background Thread() instantiations:\n  " + "\n  ".join(violations),
+        )
+
+    def test_function_and_module_complexity_budgets(self) -> None:
+        func_budgets = (
+            ("huntarr.reconcile", "reconcile", 70),
+            ("huntarr.hunting", "hunt", 70),
+            ("huntarr.pipeline", "run_pass", 90),
+        )
+        mod_budgets = (
+            ("huntarr.library_backends.navidrome", 200),
+            ("huntarr.web.routes.core", 200),
+        )
+        violations: list[str] = []
+        for mod, func_name, max_loc in func_budgets:
+            path = self.modules[mod]
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            matches = [
+                n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == func_name
+            ]
+            self.assertEqual(len(matches), 1, f"{mod}.{func_name} missing")
+            loc = (matches[0].end_lineno or 0) - matches[0].lineno + 1
+            if loc > max_loc:
+                violations.append(f"{mod}.{func_name}: {loc} LOC > {max_loc}")
+        for mod, max_lines in mod_budgets:
+            lines = len(self.modules[mod].read_text(encoding="utf-8").splitlines())
+            if lines > max_lines:
+                violations.append(f"{mod}: {lines} lines > {max_lines}")
+        self.assertEqual(
+            violations,
+            [],
+            "Complexity budget violations:\n  " + "\n  ".join(violations),
         )
 
 

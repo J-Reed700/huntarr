@@ -687,7 +687,7 @@ class WebSecurityAndRoutesRegressions(unittest.TestCase):
         fake_docker.exec_run.return_value = {"exit_code": 0, "output": "1\tBand - One\n__HUNTARR_COUNT__=1\n"}
         fake_docker.exec_detached.return_value = {"ok": True, "exec_id": "exec-spl"}
         with (
-            mock.patch.object(beets_routes, "DockerClient", return_value=fake_docker),
+            mock.patch("huntarr.beetsops.DockerClient", return_value=fake_docker),
             mock.patch("huntarr.web.common.jobs") as m_jobs,
         ):
             m_jobs.return_value.start_beets.return_value = {"ok": True, "job": {"id": "j_spl", "status": "running"}}

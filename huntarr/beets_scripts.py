@@ -237,11 +237,13 @@ def smart_merge(
 
 
 def rerun_script(
-    cfg: HuntarrConfig, docker: DockerClient, jobs: Jobs, meta: dict, *, apply: bool,
+    cfg: HuntarrConfig, docker: DockerClient | None, jobs: Jobs, meta: dict, *, apply: bool,
 ) -> dict:
     """Start a script job again from what its meta recorded. ``apply`` turns
     a dry run into the real one; a script without a dry run ignores it. The
     internal scripts re-resolve their source dir, which may be gone since."""
+    if docker is None:
+        docker = DockerClient(cfg.docker_sock)
     sid = meta.get("script", "")
     if sid in ("smart_merge", "resilient_import"):
         source, dirname = meta.get("source"), meta.get("dirname")

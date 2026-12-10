@@ -2,12 +2,12 @@
 Soulseek browse."""
 from __future__ import annotations
 
-import sqlite3
 import time
 
 import requests
 
-from huntarr import db, domain, mb
+from huntarr import discover_service, domain, mb
+from huntarr.discover_service import DiscoverConflictError
 from huntarr.web import common
 from huntarr.web.context import Ctx
 from huntarr.web.router import get, post
@@ -159,38 +159,10 @@ def slskd_download(ctx: Ctx):
         or not all(isinstance(f, dict) and f.get("filename") for f in files)
     ):
         return ctx.error(400, f"username + 1-{_MAX_ENQUEUE_FILES} files required")
-    from huntarr.slskd_client import SlskdClient
-
-    def enqueue() -> None:
-        with SlskdClient(cfg.slskd_url, cfg.slskd_api_key, cfg=cfg) as slskd:
-            slskd.enqueue(username, files)
-
-    leaf = domain.dir_leaf(dir_) or "download"
-    key = domain.browse_key(username, leaf)
-    with common.state(cfg) as st:
-        # Tracked as a want claimed before the enqueue, so a grab already in flight is
-        # never overwritten and a refused enqueue hands the want back (DATA-8).
-        with st.transaction():
-            st.wants.upsert_want(key, label or username, leaf, 0, len(files), "browse", cfg=cfg)
-            w = st.wants.want_by_key(key)
-            if w is not None and w.status == "grabbed":
-                return ctx.error(409, f"already grabbed from {w.grabbed_username} — Retry to release it first")
-            if w is not None and not st.grabs.claim_grab(w.id, username, dir_, from_statuses=(w.status,)):
-                return ctx.error(409, "want changed meanwhile — reload and try again")
-        if w is None:  # a blocked artist: downloaded as asked, but not tracked
-            enqueue()
-        else:
-            with st.grabs.claim_held(w.id, username, dir_, to_status=w.status):
-                enqueue()
-        if w is not None:
-            st.grabs.record_grab(w.id, username, dir_)
-        try:
-            st.peers.record_peer_grab(username)
-        except sqlite3.OperationalError as exc:
-            # Sent already: a busy DB loses only the count. The retryable 503 it would
-            # answer re-sends a blocked artist's download, which no claim tracks.
-            if not db.is_busy(exc):
-                raise
-            log.warning("browse download from %s sent; peer grab not counted: %s", username, exc)
-    log.info("browse download: %s from %s (%d files)", leaf, username, len(files))
-    return ctx.json(200, {"queued": len(files)})
+    try:
+        res = discover_service.slskd_download(
+            cfg, username=username, dir_=dir_, label=label, files=files
+        )
+    except DiscoverConflictError as exc:
+        return ctx.error(409, str(exc))
+    return ctx.json(200, res)

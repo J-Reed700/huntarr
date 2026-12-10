@@ -9,7 +9,6 @@ import time
 from typing import Any
 
 from huntarr.config import HuntarrConfig
-from huntarr.domain import escape_like
 from huntarr.libquery_common import (
     ADDED_WINDOWS,
     LOSSLESS_EXPR,
@@ -18,7 +17,10 @@ from huntarr.libquery_common import (
     chunked_in,
     connect,
     has_items_column,
+    letter_clause,
+    like_pattern,
     split_filters,
+    year_decade_clauses,
 )
 
 _ARTIST_SELECT = f"""
@@ -75,13 +77,11 @@ def _artist_clauses(
 
     if q:
         where.append("a.albumartist LIKE ? ESCAPE '\\'")
-        args.append(f"%{escape_like(q)}%")
+        args.append(like_pattern(q))
     if letter:
-        if letter == "#":
-            where.append("NOT (UPPER(SUBSTR(a.albumartist,1,1)) BETWEEN 'A' AND 'Z')")
-        else:
-            where.append("UPPER(SUBSTR(a.albumartist,1,1)) = ?")
-            args.append(letter.upper()[:1])
+        lc, largs = letter_clause("a.albumartist", letter)
+        where.append(lc)
+        args.extend(largs)
     if genre:
         if genre == "__none__":
             having.append("MIN(tg.genre) IS NULL")
@@ -89,8 +89,9 @@ def _artist_clauses(
             where.append("a.albumartist IN (SELECT albumartist FROM albums WHERE genre = ?)")
             args.append(genre)
     if decade:
-        where.append("a.albumartist IN (SELECT albumartist FROM albums WHERE year >= ? AND year < ?)")
-        args.extend([decade, decade + 10])
+        yr_where, yr_args = year_decade_clauses("year", decade=decade)
+        where.append(f"a.albumartist IN (SELECT albumartist FROM albums WHERE {' AND '.join(yr_where)})")
+        args.extend(yr_args)
     if added in ADDED_WINDOWS:
         having.append("MAX(i.added) > ?")
         hargs.append(time.time() - ADDED_WINDOWS[added])

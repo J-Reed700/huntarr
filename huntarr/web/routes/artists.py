@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import requests
 
-from huntarr import domain, mb
+from huntarr import artist_service, mb
 from huntarr.web import common
 from huntarr.web.context import Ctx
 from huntarr.web.router import get, post
@@ -122,84 +122,18 @@ def artist_check(ctx: Ctx, ask_for_pass: common.PassAsker):
 
 @get("/api/canon")
 def canon(ctx: Ctx):
-    cfg = ctx.cfg
     name = ctx.q("name") or ""
     mbid = ctx.q("mbid") or ""
     if not name and not mbid:
         return ctx.error(400, "name or mbid required")
-    from huntarr import listenbrainz as lb
-
     allow_refresh = ctx.q("refresh") == "1" and bool(ctx.user and ctx.user.can("operator"))
-    with common.state(cfg) as st:
-        if not mbid:
-            try:
-                hits = mb.search("artist", name, cfg=cfg)
-                mbid = hits[0]["id"] if hits else ""
-            except (requests.RequestException, ValueError, mb.MBUnavailable):
-                pass
-        if not mbid:
-            return ctx.json(200, {"canon": [], "note": "no MusicBrainz artist match"})
-        if not name:
-            followed_row = st.artists.artist_by_mbid(mbid)
-            if followed_row:
-                name = followed_row["name"] or ""
-        if st.artists.canon_age(mbid) > 604_800 or allow_refresh:
-            if not name:
-                try:
-                    art = mb.mb_get(f"/artist/{mbid}", {}, cfg=cfg)
-                    name = str(art.get("name") or "")
-                except (requests.RequestException, ValueError, mb.MBUnavailable):
-                    pass
-            try:
-                rgs = mb.artist_release_groups(mbid, cfg=cfg)
-            except (requests.RequestException, ValueError, mb.MBUnavailable):
-                rgs = []
-            rgs = [r for r in rgs if not r.get("secondary")]
-            scores, complete = lb.canon_scores_checked(rgs, cfg=cfg)
-            if complete:
-                with st.transaction():
-                    for c in scores:
-                        st.artists.upsert_canon(
-                            c["rgid"],
-                            mbid,
-                            name,
-                            c["name"],
-                            c.get("year") or 0,
-                            c["score"],
-                            "",
-                        )
-        rows = st.artists.canon_for_artist(mbid)
-        if not name and rows:
-            name = rows[0]["artist"] or ""
-        wm = st.want_queries.wants_status_map([domain.request_key(r["rgid"]) for r in rows])
-
-    lib = common.library(cfg)
-    out = []
-    for r in rows:
-        owned, have, album_id = False, 0, None
-        if lib is not None:
-            res = lib.lookup_owned(
-                name, r["album"], rgid=r["rgid"], min_coverage=cfg.owned_coverage
-            )
-            owned, have, album_id = res.owned, res.item_count, res.album_id
-        out.append(
-            {
-                "rgid": r["rgid"],
-                "album": r["album"],
-                "year": r["year"],
-                "score": r["score"],
-                "owned": owned,
-                "have": have,
-                "album_id": album_id,
-                "want": wm.get(domain.request_key(r["rgid"])),
-            }
-        )
     return ctx.json(
         200,
-        {
-            "canon": out,
-            "mbid": mbid,
-            "owned": sum(1 for x in out if x["owned"]),
-            "total": len(out),
-        },
+        artist_service.canon(
+            ctx.cfg,
+            name=name,
+            mbid=mbid,
+            allow_refresh=allow_refresh,
+            lib=common.library(ctx.cfg),
+        ),
     )
