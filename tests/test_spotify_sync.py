@@ -370,6 +370,65 @@ class TestSpotifyGQL(unittest.TestCase):
                 self.assertEqual(total, 0)
                 mock_ext.assert_called_once()
 
+    def test_library_page_flattens_playlists_and_skips_folder_items(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            sp = MagicMock(spec=SpotifyClient)
+            sp.proxies = {}
+            sp.get_access_token.return_value = "tok"
+
+            with spgql.SpotifyGQL(sp, tmp) as gql:
+                (tmp / "sp_ops.json").write_text(
+                    json.dumps({
+                        spgql.OP_LIBRARY: "h1",
+                        spgql.OP_LIKED: "h2",
+                        spgql.OP_PLAYLIST: "h3",
+                    }),
+                    encoding="utf-8",
+                )
+                seen_vars: list[dict] = []
+
+                def fake_post(_url, **kw):
+                    seen_vars.append(kw["json"]["variables"])
+                    return _resp(200, {"data": {"me": {"libraryV3": {"items": [], "totalCount": 0}}}})
+
+                with patch.object(gql._http, "post", side_effect=fake_post):
+                    gql.library_page("Playlists", 0)
+                    gql.library_page("Albums", 0)
+                self.assertTrue(seen_vars[0]["flatten"])
+                self.assertFalse(seen_vars[1]["flatten"])
+
+        self.assertIsNone(
+            spgql.parse_library_playlist({
+                "item": {
+                    "_uri": "spotify:user:josh:folder:f1",
+                    "data": {"__typename": "Folder", "name": "House"},
+                }
+            })
+        )
+        self.assertIsNone(
+            spgql.parse_library_playlist({
+                "item": {
+                    "_uri": "spotify:playlist:p1",
+                    "data": {"__typename": "Folder", "name": "Not A Playlist"},
+                }
+            })
+        )
+        self.assertEqual(
+            spgql.parse_library_playlist({
+                "item": {
+                    "_uri": "spotify:playlist:p_nested",
+                    "data": {
+                        "__typename": "Playlist",
+                        "name": "Nested Mix",
+                        "ownerV2": {"data": {"name": "josh"}},
+                        "contents": {"totalCount": 12},
+                    },
+                }
+            }),
+            ("p_nested", "Nested Mix", "josh", 12),
+        )
+
     def test_bundle_allowlist_size_cap_and_parsers(self) -> None:
         with tempfile.TemporaryDirectory() as d:
             tmp = Path(d)
@@ -633,6 +692,50 @@ class TestSpSync(unittest.TestCase):
                 w = st.wants.want_by_key("alb_aa")
                 self.assertIsNotNone(w)
                 self.assertEqual(w.artist, "Main Album Artist")
+
+    def test_start_ui_sync_reset_rebuilds_plan_and_preserves_cooldown_cursor(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            cfg = _make_cfg(Path(d))
+            cfg.token_file.write_text(json.dumps({"sp_dc": "cookie"}), encoding="utf-8")
+            stale_job = {
+                "status": "partial",
+                "scope": "all",
+                "playlist_id": "",
+                "gen": 1000,
+                "plan": ["playlist_tracks", "saved_albums", "liked", "artists"],
+                "cursor": {"offset": 50},
+                "stages": {"playlists": {"ts": 10, "count": 1}},
+            }
+            with HuntarrState(cfg.state_db) as st:
+                spsync._save(st, dict(stale_job))
+                st.events.set_meta(spsync.COOLDOWN_META, str(time.time() + 120))
+
+                # Cooldown blocks reset=True without wiping the resumable cursor.
+                res, cool_s = spsync.start_ui_sync(cfg, "all", None, reset=True)
+                self.assertEqual(res, spsync.SyncStart.COOLDOWN)
+                self.assertGreater(cool_s, 0)
+                self.assertEqual(spsync.get_job(st)["plan"], stale_job["plan"])
+
+                # Without reset, ensure_job resumes the partial plan; with reset, it starts from playlists.
+                resumed = spsync.ensure_job(st, "all")
+                self.assertEqual(resumed["plan"], stale_job["plan"])
+                st.events.set_meta(spsync.COOLDOWN_META, "0")
+
+            seen_plans: list[list[str]] = []
+
+            def fake_run(c: HuntarrConfig, scope: str, pid: str | None, **_kw: object) -> dict:
+                with HuntarrState(c.state_db) as st2:
+                    j = spsync.ensure_job(st2, scope, pid)
+                    seen_plans.append(list(j["plan"]))
+                return {"status": "done"}
+
+            with patch.object(spsync, "run_sync_job", side_effect=fake_run):
+                res, _ = spsync.start_ui_sync(cfg, "all", None, reset=True)
+                self.assertEqual(res, spsync.SyncStart.STARTED)
+                for t in list(threading.enumerate()):
+                    if t.name == "sp-sync":
+                        t.join(5)
+            self.assertEqual(seen_plans, [["playlists", "playlist_tracks", "saved_albums", "liked", "artists"]])
 
 
 if __name__ == "__main__":

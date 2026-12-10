@@ -105,3 +105,42 @@ test("R3-3: a playlist's track whose want nothing hunts says it is idle", async 
   assert.doesNotMatch((await trackRow({ id: 9, status: "wanted", active: true }, "hunted")).textContent, idle);
   assert.doesNotMatch((await trackRow({ id: 9, status: "wanted" }, "unsent")).textContent, idle, "R3-6: a want whose activity is unknown is not called idle");
 });
+
+test("Sync all passes reset=true, shows completion toast, and refreshes playlists tab", async () => {
+  let job = { status: "partial", scope: "all", gen: 1, updated_ts: 10, plan: ["playlist_tracks"], requests: 5, new_wants: 0 };
+  let pls = [{ spotify_id: "pl1", name: "Old Mix", owner: "josh", track_count: 10, hunt: 0, mirror: 0, wants: {} }];
+  let syncBody = null;
+  b.route("/api/spotify/overview", () => ({
+    sync_ready: true, api_ready: true, counts: { playlists: pls.length },
+    playlists: { total: pls.length, hunting: 0, mirroring: 0 }, wants_from_spotify: {}, job,
+  }));
+  b.route("/api/spotify/playlists", () => ({ playlists: pls }));
+  b.route("/api/spotify/sync", (_url, body) => {
+    syncBody = body;
+    job = { status: "running", scope: "all", gen: 2, updated_ts: 11, plan: ["playlists"], requests: 1, new_wants: 0 };
+    return { status: "started", scope: "all" };
+  });
+
+  await b.navigate("#/spotify?tab=playlists&sync_refresh=1");
+  await until(() => b.$$("#view .b").some((el) => el.textContent === "Old Mix"), { what: "initial playlists render" });
+
+  const syncBtn = await until(() => b.button("⟳ Sync all", b.$("#top-actions")), { what: "Sync all button" });
+  const toasts = () => b.$$("#toasts .toast");
+  syncBtn.click();
+
+  await until(() => syncBody !== null, { what: "POST /api/spotify/sync" });
+  assert.equal(syncBody.scope, "all");
+  assert.equal(syncBody.reset, true);
+  await until(() => /Syncing /.test(b.$("#view").textContent), { what: "immediate Syncing banner" });
+
+  const loadsBeforeFinish = b.calls("/api/spotify/playlists").length;
+  pls = [
+    ...pls,
+    { spotify_id: "pl_new", name: "Fresh Folder Mix", owner: "josh", track_count: 15, hunt: 0, mirror: 0, wants: {} },
+  ];
+  job = { status: "done", scope: "all", gen: 2, updated_ts: 12, plan: [], requests: 6, new_wants: 4 };
+
+  await until(() => b.$$("#view .b").some((el) => el.textContent === "Fresh Folder Mix"), { what: "auto-refreshed playlist row", ms: 8000 });
+  assert.ok(b.calls("/api/spotify/playlists").length > loadsBeforeFinish);
+  assert.ok(toasts().some((t) => /Sync complete · 4 new wants/.test(t.textContent)));
+});

@@ -319,7 +319,7 @@ class SpotifyGQL:
                 "textFilter": "",
                 "limit": limit,
                 "offset": offset,
-                "flatten": False,
+                "flatten": filter_ == "Playlists",
                 "expandedFolders": [],
                 "folderUri": None,
                 "includeFoldersWhenFlattening": True,
@@ -382,9 +382,15 @@ def parse_library_playlist(item: dict | None) -> tuple[str, str, str, int] | Non
     it = item.get("item")
     if not isinstance(it, dict):
         return None
-    pid = _uri_id(str(it.get("_uri") or it.get("uri") or ""))
+    uri = str(it.get("_uri") or it.get("uri") or "")
+    if not uri.startswith("spotify:playlist:"):
+        return None
+    pid = _uri_id(uri)
     d = it.get("data")
     if not pid or not isinstance(d, dict):
+        return None
+    typename = d.get("__typename")
+    if typename is not None and typename != "Playlist":
         return None
     owner_v2 = d.get("ownerV2")
     owner_data = owner_v2.get("data") if isinstance(owner_v2, dict) else None
