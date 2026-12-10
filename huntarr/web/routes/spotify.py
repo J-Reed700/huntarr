@@ -184,10 +184,25 @@ def playlist_toggle(ctx: Ctx, ask_for_pass: common.PassAsker):
     from huntarr import spsync
 
     with common.state(cfg) as st:
+        meta = st.spotify.playlist_meta(pid)
         toggled = spsync.toggle_playlist(cfg, st, pid, field, value)
     if toggled is None:
         return ctx.error(404, "unknown playlist")
     name, moved, added = toggled.name, toggled.moved, toggled.added
+    sync_status: str | None = None
+    if (
+        value
+        and cfg.spotify_configured
+        and meta is not None
+        and (meta["tracks_state"] != "ok" or not meta["tracks_synced_ts"])
+    ):
+        started, _cool = spsync.start_ui_sync(cfg, "playlist", pid, reset=True)
+        if started is spsync.SyncStart.STARTED:
+            sync_status = "started"
+        elif started in (spsync.SyncStart.RUNNING, spsync.SyncStart.RESET_REFUSED):
+            sync_status = "running"
+        elif started is spsync.SyncStart.COOLDOWN:
+            sync_status = "cooldown"
     if field == "hunt" and value:
         ask_for_pass()
     log.info(
@@ -198,7 +213,16 @@ def playlist_toggle(ctx: Ctx, ask_for_pass: common.PassAsker):
         moved,
         added,
     )
-    return ctx.json(200, {"name": name, "moved": moved, "added": added})
+    return ctx.json(
+        200,
+        {
+            "name": name,
+            "moved": moved,
+            "added": added,
+            "sync": sync_status,
+            "sync_started": sync_status == "started",
+        },
+    )
 
 
 @post("/api/spotify/playlist_forget")

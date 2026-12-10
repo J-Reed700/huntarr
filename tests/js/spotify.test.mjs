@@ -144,3 +144,55 @@ test("Sync all passes reset=true, shows completion toast, and refreshes playlist
   assert.ok(b.calls("/api/spotify/playlists").length > loadsBeforeFinish);
   assert.ok(toasts().some((t) => /Sync complete · 4 new wants/.test(t.textContent)));
 });
+
+test("Partial sync banner shows progress and Continue button sends reset=false", async () => {
+  let syncBody = null;
+  let toggleCalled = false;
+  let job = {
+    status: "partial",
+    scope: "all",
+    gen: 10,
+    updated_ts: 100,
+    plan: ["playlist_tracks"],
+    cursor: { done_ids: ["p1", "p2"] },
+    requests: 80,
+    new_wants: 3,
+  };
+  b.route("/api/spotify/overview", () => ({
+    sync_ready: true,
+    api_ready: true,
+    counts: { playlists: 5 },
+    playlists: { total: 5, hunting: 1, mirroring: 1 },
+    wants_from_spotify: {},
+    job,
+  }));
+  b.route("/api/spotify/playlists", () => ({
+    playlists: [{ spotify_id: "pl_p", name: "Best of 2026", owner: "Shane Price", track_count: 0, tracks_state: "pending", hunt: 0, mirror: 0, wants: {} }],
+  }));
+  b.route("/api/spotify/sync", (_url, body) => {
+    syncBody = body;
+    job = { ...job, status: "running", gen: 11, updated_ts: 101 };
+    return { status: "started", scope: body.scope };
+  });
+  b.route("/api/playlist_toggle", () => {
+    toggleCalled = true;
+    job = { status: "running", scope: "playlist", gen: 12, updated_ts: 102, plan: ["one_playlist"], requests: 0, new_wants: 0 };
+    return { added: 0, moved: 0, pass_request: "not_needed", sync: "started", sync_started: true };
+  });
+
+  await b.navigate("#/spotify?tab=playlists&partial_banner=1");
+  await until(() => /Sync paused \(budget reached\)\. 2\/5 playlists cached/.test(b.$("#view").textContent), { what: "partial sync banner" });
+  const cont = await until(() => b.button("Continue", b.$("#view")), { what: "Continue button" });
+  cont.click();
+
+  await until(() => syncBody !== null, { what: "Continue sync request" });
+  assert.equal(syncBody.scope, "all");
+  assert.equal(syncBody.reset, false);
+
+  // Toggling Hunt on a pending playlist with sync_started=true triggers immediate overview poll.
+  const ovBefore = b.calls("/api/spotify/overview").length;
+  const hunt = await until(() => b.$("#view .toggle.warn"), { what: "pending playlist hunt toggle" });
+  hunt.click();
+  await until(() => toggleCalled, { what: "playlist_toggle POST" });
+  await until(() => b.calls("/api/spotify/overview").length > ovBefore, { what: "immediate overview poll on sync_started" });
+});

@@ -118,6 +118,52 @@ class SpotifySyncBusyTests(unittest.TestCase):
         with HuntarrState(self.cfg.state_db) as st:
             self.assertIsNone(spsync.get_job(st))
 
+    def test_playlist_toggle_pending_triggers_crawl_and_ignores_busy(self) -> None:
+        """Turning Hunt/Mirror ON for a pending playlist triggers single-playlist sync non-blockingly."""
+        with HuntarrState(self.cfg.state_db) as st, st.transaction():
+            st.spotify.upsert_playlist("pl_pend", "Best of 2026", 0)
+            st.spotify.upsert_playlist("pl_ok", "Already Cached", 12)
+            st.db.execute(
+                "UPDATE playlists SET tracks_state='ok', tracks_synced_ts=1000 WHERE spotify_id='pl_ok'"
+            )
+
+        def _toggle(pid: str, field: str, value: bool) -> tuple[int, dict]:
+            resp = spotify_routes.playlist_toggle(
+                Ctx(
+                    None,
+                    self.cfg,
+                    "POST",
+                    "/api/playlist_toggle",
+                    {},
+                    {"id": pid, "field": field, "value": value},
+                    throttle=Throttle(),
+                    refusals=RefusalTally(),
+                )
+            )
+            return resp.code, json.loads(resp.body)
+
+        # Already cached playlist -> no sync spawned
+        code_ok, body_ok = _toggle("pl_ok", "hunt", True)
+        self.assertEqual(code_ok, 200)
+        self.assertIsNone(body_ok["sync"])
+        self.assertFalse(body_ok["sync_started"])
+
+        # Pending playlist -> spawns playlist sync
+        code_p, body_p = _toggle("pl_pend", "hunt", True)
+        self._wait_for_worker()
+        self.assertEqual(code_p, 200)
+        self.assertEqual(body_p["sync"], "started")
+        self.assertTrue(body_p["sync_started"])
+
+        # Second toggle while worker is busy -> still 200, reports running without 409
+        code_busy, body_busy = _toggle("pl_pend", "mirror", True)
+        self.release.set()
+        self._join_workers()
+        self.assertEqual(code_busy, 200)
+        self.assertEqual(body_busy["sync"], "running")
+        self.assertFalse(body_busy["sync_started"])
+        self.assertEqual(self.calls, ["playlist"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -85,7 +85,9 @@ class SpotifyRepo:
         return self._db.execute(
             "SELECT spotify_id, name, track_count, tracks_state"
             " FROM playlists"
-            " ORDER BY hunt DESC, mirror DESC, name COLLATE NOCASE"
+            " ORDER BY (COALESCE(tracks_state, 'pending') != 'ok') DESC,"
+            " (COALESCE(tracks_synced_ts, 0) = 0) DESC,"
+            " hunt DESC, mirror DESC, tracks_synced_ts ASC, name COLLATE NOCASE"
         ).fetchall()
 
     def sp_mark_playlist(self, spotify_id: str, gen: int, owner: str) -> None:

@@ -737,6 +737,48 @@ class TestSpSync(unittest.TestCase):
                         t.join(5)
             self.assertEqual(seen_plans, [["playlists", "playlist_tracks", "saved_albums", "liked", "artists"]])
 
+    def test_sp_roster_for_sync_prioritizes_pending_then_oldest_synced(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            cfg = _make_cfg(Path(d))
+            with HuntarrState(cfg.state_db) as st:
+                st.spotify.upsert_playlist("p_new_cached", "Alpha Cached Recent", 10)
+                st.spotify.upsert_playlist("p_old_cached", "Zeta Cached Old", 10)
+                st.spotify.upsert_playlist("p_pending", "Best of 2026", 0)
+                st.spotify.upsert_playlist("p_error", "Errored Mix", 5)
+                st.spotify.set_playlist_flag("p_new_cached", "hunt", True)
+                st.spotify.set_playlist_flag("p_old_cached", "hunt", True)
+                with st.transaction():
+                    st.db.execute(
+                        "UPDATE playlists SET tracks_state='ok', tracks_synced_ts=2000 WHERE spotify_id='p_new_cached'"
+                    )
+                    st.db.execute(
+                        "UPDATE playlists SET tracks_state='ok', tracks_synced_ts=1000 WHERE spotify_id='p_old_cached'"
+                    )
+                    st.db.execute(
+                        "UPDATE playlists SET tracks_state='error', tracks_synced_ts=500 WHERE spotify_id='p_error'"
+                    )
+                order = [r["spotify_id"] for r in st.spotify.sp_roster_for_sync()]
+            self.assertEqual(order, ["p_pending", "p_error", "p_old_cached", "p_new_cached"])
+
+    def test_start_ui_sync_passes_ui_max_requests_400(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            cfg = _make_cfg(Path(d))
+            cfg.token_file.write_text(json.dumps({"sp_dc": "cookie"}), encoding="utf-8")
+            captured: list[int] = []
+
+            def fake_run(_c: HuntarrConfig, _s: str, _p: str | None, **kw: object) -> dict:
+                captured.append(int(kw["max_requests"]))  # type: ignore[call-overload]
+                return {"status": "done"}
+
+            with patch.object(spsync, "run_sync_job", side_effect=fake_run):
+                res, _ = spsync.start_ui_sync(cfg, "all", None, reset=True)
+                self.assertEqual(res, spsync.SyncStart.STARTED)
+                for t in list(threading.enumerate()):
+                    if t.name == "sp-sync":
+                        t.join(5)
+            self.assertEqual(spsync.UI_MAX_REQUESTS, 400)
+            self.assertEqual(captured, [400])
+
 
 if __name__ == "__main__":
     unittest.main()
