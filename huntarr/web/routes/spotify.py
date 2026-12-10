@@ -1,10 +1,8 @@
 """Spotify: cache-first library management, sync control, auth hookup, playlist mirror."""
 from __future__ import annotations
 
-from huntarr import album_requests, spotify_creds, spotify_views
+from huntarr import spotify_creds, spotify_service, spotify_views
 from huntarr import spotify as spotify_mod
-from huntarr.album_requests import AlbumAsk
-from huntarr.domain import spotify_want_key
 from huntarr.web import common
 from huntarr.web.context import Ctx
 from huntarr.web.router import get, post
@@ -107,59 +105,18 @@ def sync(ctx: Ctx):
 @post("/api/spotify/request")
 @common.reports_pass_request
 def request(ctx: Ctx, ask_for_pass: common.PassAsker):
-    cfg = ctx.cfg
     items = ctx.body.get("items")
     if not isinstance(items, list) or not items or len(items) > 500:
         return ctx.error(400, "items: 1-500 required")
-    asks: list[AlbumAsk] = []
-    for it in items:
-        if not isinstance(it, dict):
-            continue
-        artist = str(it.get("artist", "")).strip()
-        album = str(it.get("album", "")).strip()
-        if not artist or not album:
-            continue
-        try:
-            total = max(0, int(it.get("album_total") or it.get("total_tracks") or 0)) or None
-        except (TypeError, ValueError):
-            total = None
-        try:
-            year = max(0, int(it.get("year") or 0))
-        except (TypeError, ValueError):
-            year = 0
-        key = spotify_want_key(str(it.get("album_id", "")).strip(), artist, album)
-        asks.append(AlbumAsk(key, artist, album, year, total))
-    with common.state(cfg) as st:
-        tally = album_requests.request_albums(
-            cfg,
-            st,
-            asks,
-            source=album_requests.spotify_pick_source(ctx.b("source")),
-            note="spotify pick via ui",
-            force=ctx.bb("force"),
-        )
-    skipped_rows = [
-        {"artist": ask.artist, "album": ask.album, "have": have.item_count, "expected": have.expected}
-        for ask, have in tally.owned
-    ]
-    added = tally.added
-    if added:
+    res = spotify_service.request_spotify_items(
+        ctx.cfg,
+        items,
+        source_raw=ctx.b("source"),
+        force=ctx.bb("force"),
+    )
+    if res["added"]:
         ask_for_pass()
-    log.info(
-        "spotify pick: %d/%d album(s) requested, %d already owned",
-        added,
-        len(items),
-        len(skipped_rows),
-    )
-    return ctx.json(
-        200,
-        {
-            "added": added,
-            "skipped_owned": len(skipped_rows),
-            "skipped_blocked": tally.blocked,
-            "skipped": skipped_rows[:20],
-        },
-    )
+    return ctx.json(200, res)
 
 
 @post("/api/spotify/drop")
@@ -180,65 +137,15 @@ def sp_drop(ctx: Ctx):
 @post("/api/playlist_toggle")
 @common.reports_pass_request
 def playlist_toggle(ctx: Ctx, ask_for_pass: common.PassAsker):
-    cfg = ctx.cfg
     pid, field, value = ctx.b("id"), ctx.b("field"), ctx.bb("value")
     if not pid or field not in ("hunt", "mirror"):
         return ctx.error(400, "id + field (hunt|mirror) required")
-    from huntarr import spsync
-
-    with common.state(cfg) as st:
-        meta = st.spotify.playlist_meta(pid)
-        toggled = spsync.toggle_playlist(cfg, st, pid, field, value)
-    if toggled is None:
+    res = spotify_service.toggle_playlist_and_sync(ctx.cfg, pid, field, value)
+    if res is None:
         return ctx.error(404, "unknown playlist")
-    name, moved, added = toggled.name, toggled.moved, toggled.added
-    sync_status: str | None = None
-    mirror_started = False
-    needs_track_sync = meta is not None and (
-        meta["tracks_state"] != "ok" or not meta["tracks_synced_ts"]
-    )
-    if value and cfg.spotify_configured and needs_track_sync:
-        started, _cool = spsync.start_ui_sync(cfg, "playlist", pid, reset=True)
-        if started is spsync.SyncStart.STARTED:
-            sync_status = "started"
-        elif started in (spsync.SyncStart.RUNNING, spsync.SyncStart.RESET_REFUSED):
-            sync_status = "running"
-        elif started is spsync.SyncStart.COOLDOWN:
-            sync_status = "cooldown"
-    elif (
-        field == "mirror"
-        and value
-        and not needs_track_sync
-        and cfg.navidrome_user
-        and cfg.sync_playlists
-    ):
-        from huntarr import playlist_sync
-
-        try:
-            mirror_started = playlist_sync.start_mirror_playlist(cfg, pid)
-        except Exception as exc:                    # noqa: BLE001
-            log.warning("on-demand playlist mirror trigger failed for %s: %s", pid, exc)
-    if field == "hunt" and value:
+    if res.pop("request_pass", False):
         ask_for_pass()
-    log.info(
-        "playlist %r %s=%s (%d wants moved, %d new)",
-        name,
-        field,
-        value,
-        moved,
-        added,
-    )
-    return ctx.json(
-        200,
-        {
-            "name": name,
-            "moved": moved,
-            "added": added,
-            "sync": sync_status,
-            "sync_started": sync_status == "started",
-            "mirror_started": mirror_started,
-        },
-    )
+    return ctx.json(200, res)
 
 
 @post("/api/spotify/playlist_forget")

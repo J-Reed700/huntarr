@@ -7,11 +7,13 @@ stage completion.
 """
 from __future__ import annotations
 
+import contextlib
 import enum
 import json
 import logging
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from huntarr import domain, library, spgql
@@ -28,6 +30,15 @@ from huntarr.spotify import (
 from huntarr.state import HuntarrState
 
 log = logging.getLogger(__name__)
+
+PlaylistSyncedHook = Callable[[HuntarrConfig, HuntarrState, str, float], None]
+_PLAYLIST_SYNCED_HOOK: PlaylistSyncedHook | None = None
+
+
+def register_playlist_synced_hook(hook: PlaylistSyncedHook | None) -> None:
+    """Register an optional callback invoked after a single-playlist sync."""
+    global _PLAYLIST_SYNCED_HOOK
+    _PLAYLIST_SYNCED_HOOK = hook
 
 JOB_META = "sp_sync_job"
 COOLDOWN_META = "spotify_cooldown"          # shared with cli/pipeline
@@ -123,6 +134,7 @@ class _Ctx:
         job: dict,
         deadline_mono: float,
         max_requests: int,
+        on_playlist_synced: PlaylistSyncedHook | None = None,
     ):
         self.cfg = cfg
         self.state = state
@@ -131,6 +143,7 @@ class _Ctx:
         self.job = job
         self.deadline = deadline_mono
         self.max_requests = max_requests
+        self.on_playlist_synced = on_playlist_synced
         self.requests = 0
 
     def check(self) -> None:
@@ -441,22 +454,24 @@ def _stage_one_playlist(ctx: _Ctx) -> None:
     _sync_one_playlist(ctx, pid, row["name"])
     job["stages"]["one_playlist"] = {"ts": int(time.time()), "id": pid}
     refreshed = ctx.state.spotify.playlist_meta(pid)
+    hook = (
+        ctx.on_playlist_synced
+        if ctx.on_playlist_synced is not None
+        else _PLAYLIST_SYNCED_HOOK
+    )
     if (
-        refreshed
+        hook is not None
+        and refreshed
         and refreshed["mirror"]
         and ctx.cfg.sync_playlists
         and ctx.cfg.navidrome_user
     ):
-        from huntarr import playlist_sync
-
         try:
-            playlist_sync.mirror_one_playlist(
+            hook(
                 ctx.cfg,
+                ctx.state,
                 pid,
-                spotify=CachedSpotify(ctx.state, prefix=ctx.cfg.playlist_prefix),
-                state=ctx.state,
-                apply=ctx.cfg.apply,
-                budget_s=max(30.0, ctx.deadline - time.monotonic()),
+                max(30.0, ctx.deadline - time.monotonic()),
             )
         except Exception as exc:                    # noqa: BLE001
             log.warning("post-sync mirror for playlist %s failed: %s", pid, exc)
@@ -604,6 +619,7 @@ def continue_sync(
     max_requests: int,
     *,
     ignore_cooldown: bool = False,
+    on_playlist_synced: PlaylistSyncedHook | None = None,
 ) -> dict:
     """Run the job until it finishes or the budget does. Never raises on
     Spotify trouble — the job doc carries the outcome."""
@@ -630,6 +646,7 @@ def continue_sync(
             job,
             time.monotonic() + float(budget_s),
             max_requests,
+            on_playlist_synced=on_playlist_synced,
         )
         try:
             while job["plan"]:
@@ -688,6 +705,8 @@ def run_sync_job(
     max_requests: int = 80,
     *,
     ignore_cooldown: bool = False,
+    _lock_held: bool = False,
+    on_playlist_synced: PlaylistSyncedHook | None = None,
 ) -> dict:
     """One locked engine run — entry point for scheduled pass and UI Sync."""
     with HuntarrState(cfg.state_db) as state:
@@ -702,7 +721,12 @@ def run_sync_job(
             job["status"] = "cooldown"
             return job
         try:
-            with hold(cfg.state_dir / "sp_sync.lock"), SpotifyClient(
+            lock_ctx = (
+                contextlib.nullcontext()
+                if _lock_held
+                else hold(cfg.state_dir / "sp_sync.lock")
+            )
+            with lock_ctx, SpotifyClient(
                 cfg.spotify_client_id,
                 cfg.spotify_client_secret,
                 cfg.token_file,
@@ -717,6 +741,7 @@ def run_sync_job(
                     budget_s,
                     max_requests,
                     ignore_cooldown=ignore_cooldown,
+                    on_playlist_synced=on_playlist_synced,
                 )
         except LockBusy:
             job = get_job(state) or {"status": "running", "requests": 0}
@@ -796,18 +821,21 @@ def start_ui_sync(
     if not _UI_SYNC.acquire(blocking=False):
         return (SyncStart.RESET_REFUSED if reset else SyncStart.RUNNING), 0
     started = False
+    stack = contextlib.ExitStack()
     try:
-        busy = is_sync_busy(cfg)
-        if reset and busy:
-            return SyncStart.RESET_REFUSED, 0
-        if busy:
-            return SyncStart.RUNNING, 0
+        try:
+            stack.enter_context(hold(cfg.state_dir / "sp_sync.lock", blocking=False))
+        except LockBusy:
+            return (SyncStart.RESET_REFUSED if reset else SyncStart.RUNNING), 0
+
         with HuntarrState(cfg.state_db) as st:
             cool = cooldown_remaining(st)
             if cool > 0 and not ignore_cooldown:
                 return SyncStart.COOLDOWN, cool
             if reset and get_job(st):
                 st.events.set_meta(JOB_META, "")
+
+        transferred = stack.pop_all()
 
         def _work() -> None:
             try:
@@ -818,17 +846,28 @@ def start_ui_sync(
                     budget_s=840,
                     max_requests=UI_MAX_REQUESTS,
                     ignore_cooldown=ignore_cooldown,
+                    _lock_held=True,
                 )
             except Exception as exc:                    # noqa: BLE001
                 log.warning("ui-triggered sync run failed: %s", exc)
             finally:
-                _UI_SYNC.release()
+                try:
+                    transferred.close()
+                finally:
+                    _UI_SYNC.release()
 
-        threading.Thread(target=_work, daemon=True, name="sp-sync").start()
+        try:
+            threading.Thread(target=_work, daemon=True, name="sp-sync").start()
+        except Exception:
+            transferred.close()
+            raise
         started = True
     finally:
         if not started:
-            _UI_SYNC.release()
+            try:
+                stack.close()
+            finally:
+                _UI_SYNC.release()
     return SyncStart.STARTED, 0
 
 
@@ -885,35 +924,20 @@ def forget_playlist(state: HuntarrState, playlist_id: str) -> tuple[str, int] | 
 
 
 class CachedSpotify:
-    """The slice of SpotifyClient that playlist_sync.mirror_playlists uses,
+    """The slice of SpotifyClient that playlist mirroring uses,
     served entirely from the sync cache via public HuntarrState methods."""
 
-    def __init__(self, state: HuntarrState, *, prefix: str = ""):
+    def __init__(self, state: HuntarrState) -> None:
         self._state = state
-        self._prefix = prefix
 
     def playlists(self) -> list[SpPlaylist]:
-        try:
-            raw = json.loads(self._state.events.get_meta("nd_playlists", "{}"))
-            mirrored = set(raw) if isinstance(raw, dict) else set()
-        except ValueError:
-            mirrored = set()
-        rows = sorted(
-            self._state.spotify.sp_cached_playlists(),
-            key=lambda r: (
-                0
-                if (self._prefix + r["name"]) not in mirrored
-                and r["name"] not in mirrored
-                else 1
-            ),
-        )
         return [
             SpPlaylist(
                 id=r["spotify_id"],
                 name=r["name"],
                 track_count=r["track_count"],
             )
-            for r in rows
+            for r in self._state.spotify.sp_cached_playlists()
         ]
 
     def playlist_tracks(self, playlist_id: str) -> list[SpTrack]:

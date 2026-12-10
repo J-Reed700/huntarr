@@ -13,8 +13,15 @@ from huntarr.config import HuntarrConfig
 from huntarr.db import open_readonly_db
 from huntarr.domain import (
     LOSSLESS_SQL,
-    chunked,
     container_to_host_path,
+)
+from huntarr.library_backends.sql_helpers import (
+    ADDED_WINDOWS,
+    chunked_in,
+    letter_clause,
+    like_pattern,
+    split_filters,
+    year_decade_clauses,
 )
 
 LOSSLESS_EXPR = f"UPPER(COALESCE(i.format,'')) IN {LOSSLESS_SQL}"
@@ -133,15 +140,6 @@ def album_total_subquery(
         ") _at ON _at.album_id = a.id"
     )
 
-ADDED_WINDOWS = {
-    "1d": 86_400,
-    "7d": 7 * 86_400,
-    "30d": 30 * 86_400,
-    "90d": 90 * 86_400,
-    "365d": 365 * 86_400,
-}
-
-
 def connect(cfg: HuntarrConfig) -> sqlite3.Connection:
     return open_readonly_db(cfg.beets_db, timeout=15.0)
 
@@ -155,24 +153,6 @@ def text(raw: Any) -> str:
     if raw is None:
         return ""
     return raw.decode("utf-8", "replace") if isinstance(raw, (bytes, bytearray)) else str(raw)
-
-
-def chunked_in(col: str, values: list[str], negate: bool = False) -> tuple[str, list[str]]:
-    if not values:
-        return ("1" if negate else "0"), []
-    parts: list[str] = []
-    args: list[str] = []
-    op = "NOT IN" if negate else "IN"
-    joiner = " AND " if negate else " OR "
-    for batch in chunked(values, 400):
-        ph = ",".join("?" * len(batch))
-        parts.append(f"{col} {op} ({ph})")
-        args.extend(batch)
-    return "(" + joiner.join(parts) + ")", args
-
-
-def split_filters(filt: str) -> list[str]:
-    return [f.strip() for f in (filt or "").split(",") if f.strip()]
 
 
 def disctotal_expr(has_disctotal: bool, alias: str = "i") -> str:
@@ -227,6 +207,9 @@ __all__ = [
     "disctotal_expr",
     "has_items_column",
     "host_path",
+    "letter_clause",
+    "like_pattern",
     "split_filters",
     "text",
+    "year_decade_clauses",
 ]

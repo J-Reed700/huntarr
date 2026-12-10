@@ -112,7 +112,7 @@ class LibraryMutateLockTests(unittest.TestCase):
             mock.patch("huntarr.web.common.jobs", return_value=self.jobs),
             mock.patch("huntarr.beetsops.guard_mutation", return_value=None),
             mock.patch.object(beet_actions, "DockerClient"),
-            mock.patch.object(beets_routes, "DockerClient"),
+            mock.patch("huntarr.beetsops.DockerClient"),
         ):
             p.start()
             self.addCleanup(p.stop)

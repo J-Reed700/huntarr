@@ -32,7 +32,14 @@ export default {
 
     const params = () => ({ q: state.q, sort: state.sort, fmt: state.fmt, artist: state.artist,
                             album_id: state.album_id || "" });
-    let res = null, loadGen = 0;
+    let res = null, loadGen = 0, scanPollStop = null;
+
+    const stopScanPoll = () => {
+      if (scanPollStop) {
+        scanPollStop();
+        scanPollStop = null;
+      }
+    };
 
     const requeue = async (payload) => {
       const r2 = await api("/api/recovery/requeue", payload);
@@ -49,21 +56,29 @@ export default {
     ]);
 
     function paintHead() {
-      const healthy = res.trusted && !res.missing;
+      const scanning = Boolean(res.scanning);
+      const healthy = !scanning && res.trusted && !res.missing;
       mount(head,
+        scanning ? h("div", { class: "notice mb" },
+          h("b", {}, "Scanning library on disk — "),
+          "cold filesystem walks can take a few seconds. This view will update automatically as soon as the scan completes.") : null,
         !res.trusted ? h("div", { class: "notice bad mb" },
           h("b", {}, "Scan not trusted — "), res.untrusted_reason || "the library mount is unreadable.",
           h("div", { class: "xs", style: { marginTop: "4px" } },
             `Nothing is listed and re-requests are blocked until ${res.music_root} reads normally again. An unmounted disk makes the whole library look deleted; that is a mount failure, not a loss.`)) : null,
         h("div", { class: "row between mb", style: { flexWrap: "wrap", gap: "8px" } },
           h("span", { class: "muted small" },
-            `${fmt.num(res.library_items)} items in the library · `,
-            healthy ? h("span", { class: "good" }, "all files present")
-                    : h("b", { class: res.trusted ? "bad" : "" }, `${fmt.num(res.missing)} missing (${fmt.bytes(res.library_bytes)})`),
-            res.scanned_ts ? ` · checked ${fmt.ago(res.scanned_ts)}` : ""),
+            scanning
+              ? "Scanning library files on disk…"
+              : [
+                  `${fmt.num(res.library_items)} items in the library · `,
+                  healthy ? h("span", { class: "good" }, "all files present")
+                          : h("b", { class: res.trusted ? "bad" : "" }, `${fmt.num(res.missing)} missing (${fmt.bytes(res.library_bytes)})`),
+                  res.scanned_ts ? ` · checked ${fmt.ago(res.scanned_ts)}` : "",
+                ]),
           h("span", { class: "row", style: { gap: "6px" } },
-            h("button", { class: "btn xs ghost", onClick: action(null, () => load(true)) }, "Re-check now"),
-            res.trusted && res.total && can("operator")
+            h("button", { class: "btn xs ghost", disabled: scanning, onClick: action(null, () => load(true)) }, scanning ? "Scanning…" : "Re-check now"),
+            !scanning && res.trusted && res.total && can("operator")
               ? h("button", { class: "btn xs danger", onClick: action(null, async () => {
                   if (!await confirm({ title: `Re-request all ${fmt.num(res.total)} missing tracks?`,
                     body: `This queues every album covering them (${fmt.num(res.albums_total)} albums, about ${fmt.bytes(res.bytes)}). Existing wants and the blocklist still apply.`,
@@ -101,6 +116,11 @@ export default {
     }
 
     function trackTable() {
+      if (res.scanning && !res.tracks.length) {
+        return h("div", { class: "empty" },
+          h("div", { class: "big" }, "…"),
+          "Scanning the library on disk…");
+      }
       if (!res.tracks.length) return h("div", { class: "empty" },
         h("div", { class: "big" }, res.trusted && !res.missing ? "✓" : "—"),
         res.trusted && !res.missing
@@ -164,6 +184,11 @@ export default {
       catch (e) { if (myGen === loadGen && scope.alive()) mount(body, h("div", { class: "notice bad" }, e.message)); return; }
       if (myGen !== loadGen || !scope.alive()) return;
       res = next;
+      if (res.scanning) {
+        if (!scanPollStop) scanPollStop = scope.poll(() => load(), 1000, { immediate: false });
+      } else {
+        stopScanPoll();
+      }
       paintHead();
       paintFilterControls();
       mount(body, albumCards(),

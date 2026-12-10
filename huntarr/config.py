@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any, ClassVar
 from urllib.parse import urlsplit
 
-from huntarr import domain, envparse, storage
+from huntarr import domain, envparse, readiness, storage
 from huntarr.netaddr import IpNetwork, split_host
 
 log = logging.getLogger("huntarr.config")
@@ -196,6 +196,223 @@ def parse_tunable(key: str, raw: Any) -> int | bool:
 def beets_job_script(cfg: HuntarrConfig, name: str) -> str:
     """Path of the automation job script *name* as the beets container sees it."""
     return f"{cfg.beets_automation_container_dir}/jobs/{name.lstrip('/')}"
+
+
+@dataclass(frozen=True)
+class SpotifyConfig:
+    client_id: str
+    client_secret: str
+    creds_saved: bool
+    token_file: Path
+    want_sources: tuple[str, ...]
+    playlist_exclude: str
+    proxy: str
+
+
+@dataclass(frozen=True)
+class SlskdConfig:
+    url: str
+    api_key: str
+    search_timeout: int
+    max_grabs_per_pass: int
+    min_candidate_ratio: float
+    max_candidate_ratio: float
+    prefer_lossless: bool
+    min_bitrate: int
+
+
+@dataclass(frozen=True)
+class ProwlarrConfig:
+    url: str
+    api_key: str
+    fallback: bool
+    after_misses: int
+
+
+@dataclass(frozen=True)
+class MirrorConfig:
+    sync_playlists: bool
+    playlist_match_cap: int
+    playlist_prefix: str
+    navidrome_url: str
+    navidrome_user: str
+    navidrome_pass: str
+    navidrome_db: Path
+    audiomuse_url: str
+    audiomuse_token: str
+
+
+@dataclass(frozen=True)
+class BeetsConfig:
+    db: Path
+    quarantine_dir: Path
+    quarantine_enabled: bool
+    docker_sock: str
+    container: str
+    exec_user: str
+    automation_dir: Path
+    music_root: Path
+    beets_music_root: str
+    beets_quarantine_root: str
+    python: str
+    cli: tuple[str, ...]
+    automation_container_dir: str
+
+
+@dataclass(frozen=True)
+class WebConfig:
+    ui_port: int
+    ui_token: str
+    trusted_proxies: tuple[IpNetwork, ...]
+    allowed_hosts: tuple[tuple[str, str], ...]
+    session_lifetime: int
+    app_name: str
+    user_agent_contact: str
+
+
+@dataclass(frozen=True)
+class DownloadsConfig:
+    max_bundle_bytes: int
+    keep_bytes: int
+    ttl_seconds: int
+    max_files: int
+
+
+@dataclass(frozen=True)
+class YTMusicConfig:
+    fallback: bool
+    after_misses: int
+    max_per_pass: int
+    drop_dir: Path | None
+    proxy: str
+    sleep_seconds: float
+
+
+@dataclass(frozen=True)
+class RuntimeConfig:
+    apply: bool
+    interval: int
+    state_dir: Path
+    state_db: Path
+    log_dir: Path
+    log_keep_days: int
+    pass_deadline: int
+    storage_fstype: str | None
+    mountinfo: str
+    webhook_url: str
+    notify_min_interval: int
+    artist_check_hours: int
+    owned_coverage: float
+    max_attempts: int
+    search_miss_cap: int
+    peer_ban_strikes: int
+    drop_window_hours: int
+    backoff_seconds: tuple[int, ...]
+    grab_stale_seconds: int
+    miss_retry_seconds: int
+    huntarr_container: str
+    slskd_container: str
+    navidrome_container: str
+    prowlarr_container: str
+    services: tuple[str, ...]
+    schedule_file: Path | None
+    library_backend: str
+
+
+def _make_tunable_readers(ov: dict[str, Any]):
+    def ovi(key: str, default: int) -> int:
+        if key not in ov:
+            return default
+        try:
+            val = parse_tunable(key, ov[key])
+        except ValueError:
+            return default
+        return val if isinstance(val, int) and not isinstance(val, bool) else default
+
+    def ovb(key: str, default: bool) -> bool:
+        if key not in ov:
+            return default
+        try:
+            val = parse_tunable(key, ov[key])
+        except ValueError:
+            return default
+        return val if isinstance(val, bool) else default
+
+    def tunable_int(key: str, env_name: str, default: int) -> int:
+        bounds = HuntarrConfig.UI_TUNABLE[key]
+        if bounds is None:
+            raise TypeError(f"{key} is a boolean tunable")
+        lo, hi = bounds
+        return ovi(key, envparse.env_int(env_name, default, lo, hi))
+
+    return ovb, tunable_int
+
+
+def _load_spotify_creds(state_dir: Path) -> tuple[str, str, bool]:
+    ui_id, ui_secret = read_spotify_app(state_dir)
+    env_id, env_secret = env_spotify_app()
+    if ui_id and env_id:
+        log.info(
+            "Spotify app credentials: using the pair saved in the UI (%s), "
+            "not SPOTIFY_CLIENT_ID/SPOTIFY_CLIENT_SECRET",
+            state_dir / SPOTIFY_APP_FILE,
+        )
+    sp_id, sp_secret = (ui_id, ui_secret) if ui_id else (env_id, env_secret)
+    return sp_id, sp_secret, bool(ui_id)
+
+
+def _load_want_sources() -> tuple[str, ...]:
+    raw_sources = [
+        s.strip()
+        for s in envparse.env_str("HUNTARR_WANT_SOURCES", "saved_albums,playlists").split(",")
+        if s.strip()
+    ]
+    unknown_sources = [s for s in raw_sources if s not in _VALID_WANT_SOURCES]
+    if unknown_sources:
+        log.warning(
+            "Unknown HUNTARR_WANT_SOURCES entries ignored: %s",
+            ", ".join(unknown_sources),
+        )
+    return tuple(s for s in raw_sources if s in _VALID_WANT_SOURCES)
+
+
+def _load_beets_cli(default_cli: tuple[str, ...]) -> tuple[str, ...]:
+    raw_cli = envparse.env_str("BEETS_CLI", "")
+    if not raw_cli:
+        return default_cli
+    try:
+        return tuple(shlex.split(raw_cli)) or default_cli
+    except ValueError as exc:
+        envparse.warn_rejected("BEETS_CLI", raw_cli, str(exc), default_cli)
+        return default_cli
+
+
+def _load_download_limits(
+    default_bundle: int,
+    default_keep: int,
+    default_ttl: int,
+) -> tuple[int, int, int]:
+    dl_max_bundle_default = int(
+        envparse.env_float("HUNTARR_DL_MAX_GB", default_bundle / (1 << 30), 0.1, 500.0)
+        * (1 << 30)
+    )
+    dl_max_bundle_bytes = envparse.env_int(
+        "HUNTARR_DL_MAX_BUNDLE_BYTES", dl_max_bundle_default, 1, 500 * (1 << 30)
+    )
+    dl_keep_default = int(
+        envparse.env_float("HUNTARR_DL_KEEP_GB", default_keep / (1 << 30), 0.1, 2000.0)
+        * (1 << 30)
+    )
+    dl_keep_bytes = envparse.env_int(
+        "HUNTARR_DL_KEEP_BYTES", dl_keep_default, 1, 2000 * (1 << 30)
+    )
+    dl_ttl_default = int(
+        envparse.env_float("HUNTARR_DL_TTL_HOURS", default_ttl / 3600, 0.1, 720.0) * 3600
+    )
+    dl_ttl_seconds = envparse.env_int(
+        "HUNTARR_DL_TTL_SECONDS", dl_ttl_default, 60, 720 * 3600
+    )
+    return dl_max_bundle_bytes, dl_keep_bytes, dl_ttl_seconds
 
 
 @dataclass(frozen=True)
@@ -374,108 +591,24 @@ class HuntarrConfig:
         quarantine: tuple[Path, bool],
     ) -> HuntarrConfig:
         ov = domain.read_json_dict(settings_path)
-
-        def ovi(key: str, default: int) -> int:
-            if key not in ov:
-                return default
-            try:
-                val = parse_tunable(key, ov[key])
-            except ValueError:
-                return default
-            return val if isinstance(val, int) and not isinstance(val, bool) else default
-
-        def ovb(key: str, default: bool) -> bool:
-            if key not in ov:
-                return default
-            try:
-                val = parse_tunable(key, ov[key])
-            except ValueError:
-                return default
-            return val if isinstance(val, bool) else default
-
-        def tunable_int(key: str, env_name: str, default: int) -> int:
-            bounds = cls.UI_TUNABLE[key]
-            if bounds is None:
-                raise TypeError(f"{key} is a boolean tunable")
-            lo, hi = bounds
-            return ovi(key, envparse.env_int(env_name, default, lo, hi))
-
-        # Pair-consistent Spotify app credentials: the pair saved from the UI
-        # (spotify_app.json) wins, else the env pair; never mixed across the
-        # two sources.
-        ui_id, ui_secret = read_spotify_app(state_dir)
-        env_id, env_secret = env_spotify_app()
-        if ui_id and env_id:
-            log.info(
-                "Spotify app credentials: using the pair saved in the UI (%s), "
-                "not SPOTIFY_CLIENT_ID/SPOTIFY_CLIENT_SECRET",
-                state_dir / SPOTIFY_APP_FILE,
-            )
-        sp_id, sp_secret = (ui_id, ui_secret) if ui_id else (env_id, env_secret)
-
-        raw_sources = [
-            s.strip()
-            for s in envparse.env_str("HUNTARR_WANT_SOURCES", "saved_albums,playlists").split(",")
-            if s.strip()
-        ]
-        unknown_sources = [s for s in raw_sources if s not in _VALID_WANT_SOURCES]
-        if unknown_sources:
-            log.warning(
-                "Unknown HUNTARR_WANT_SOURCES entries ignored: %s",
-                ", ".join(unknown_sources),
-            )
-        sources = tuple(s for s in raw_sources if s in _VALID_WANT_SOURCES)
-
-        # Empty or unset HUNTARR_STORAGE_FSTYPE disables fstype checking.
+        ovb, tunable_int = _make_tunable_readers(ov)
+        sp_id, sp_secret, sp_saved = _load_spotify_creds(state_dir)
+        sources = _load_want_sources()
         storage_fstype = envparse.env_str("HUNTARR_STORAGE_FSTYPE", "") or None
-
         music_root = Path(envparse.env_str("HUNTARR_MUSIC_ROOT", "/music"))
         quarantine_dir, quarantine_enabled = quarantine
-
-        raw_cli = envparse.env_str("BEETS_CLI", "")
-        beets_cli = cls.beets_cli
-        if raw_cli:
-            try:
-                beets_cli = tuple(shlex.split(raw_cli)) or cls.beets_cli
-            except ValueError as exc:
-                envparse.warn_rejected("BEETS_CLI", raw_cli, str(exc), cls.beets_cli)
+        beets_cli = _load_beets_cli(cls.beets_cli)
         raw_sched = envparse.env_str("HUNTARR_SCHEDULE_FILE", "")
         schedule_file = Path(raw_sched) if raw_sched else None
-
-        dl_max_bundle_default = int(
-            envparse.env_float("HUNTARR_DL_MAX_GB", cls.dl_max_bundle_bytes / (1 << 30), 0.1, 500.0)
-            * (1 << 30)
+        dl_max_bundle_bytes, dl_keep_bytes, dl_ttl_seconds = _load_download_limits(
+            cls.dl_max_bundle_bytes, cls.dl_keep_bytes, cls.dl_ttl_seconds
         )
-        dl_max_bundle_bytes = envparse.env_int(
-            "HUNTARR_DL_MAX_BUNDLE_BYTES",
-            dl_max_bundle_default,
-            1,
-            500 * (1 << 30),
-        )
-        dl_keep_default = int(
-            envparse.env_float("HUNTARR_DL_KEEP_GB", cls.dl_keep_bytes / (1 << 30), 0.1, 2000.0)
-            * (1 << 30)
-        )
-        dl_keep_bytes = envparse.env_int(
-            "HUNTARR_DL_KEEP_BYTES",
-            dl_keep_default,
-            1,
-            2000 * (1 << 30),
-        )
-        dl_ttl_default = int(
-            envparse.env_float("HUNTARR_DL_TTL_HOURS", cls.dl_ttl_seconds / 3600, 0.1, 720.0) * 3600
-        )
-        dl_ttl_seconds = envparse.env_int(
-            "HUNTARR_DL_TTL_SECONDS",
-            dl_ttl_default,
-            60,
-            720 * 3600,
-        )
+        raw_yt_drop = envparse.env_str("HUNTARR_YTMUSIC_DROP_DIR", "")
 
         return cls(
             spotify_client_id=sp_id,
             spotify_client_secret=sp_secret,
-            spotify_creds_saved=bool(ui_id),
+            spotify_creds_saved=sp_saved,
             token_file=state_dir / "spotify_token.json",
             want_sources=sources,
             playlist_exclude=envparse.env_str("HUNTARR_PLAYLIST_EXCLUDE", ""),
@@ -599,11 +732,7 @@ class HuntarrConfig:
             ytmusic_max_per_pass=tunable_int(
                 "ytmusic_max_per_pass", "HUNTARR_YTMUSIC_MAX_PER_PASS", cls.ytmusic_max_per_pass
             ),
-            ytmusic_drop_dir=(
-                Path(envparse.env_str("HUNTARR_YTMUSIC_DROP_DIR", ""))
-                if envparse.env_str("HUNTARR_YTMUSIC_DROP_DIR", "")
-                else None
-            ),
+            ytmusic_drop_dir=Path(raw_yt_drop) if raw_yt_drop else None,
             ytmusic_proxy=envparse.env_str("HUNTARR_YTMUSIC_PROXY", cls.ytmusic_proxy),
             ytmusic_sleep_seconds=envparse.env_float(
                 "HUNTARR_YTMUSIC_SLEEP_SECONDS", cls.ytmusic_sleep_seconds, 0.0, 30.0
@@ -612,6 +741,136 @@ class HuntarrConfig:
                 envparse.env_str("HUNTARR_LIBRARY_BACKEND", cls.library_backend).strip().lower()
                 or cls.library_backend
             ),
+        )
+
+    @property
+    def spotify(self) -> SpotifyConfig:
+        return SpotifyConfig(
+            client_id=self.spotify_client_id,
+            client_secret=self.spotify_client_secret,
+            creds_saved=self.spotify_creds_saved,
+            token_file=self.token_file,
+            want_sources=self.want_sources,
+            playlist_exclude=self.playlist_exclude,
+            proxy=self.spotify_proxy,
+        )
+
+    @property
+    def slskd(self) -> SlskdConfig:
+        return SlskdConfig(
+            url=self.slskd_url,
+            api_key=self.slskd_api_key,
+            search_timeout=self.search_timeout,
+            max_grabs_per_pass=self.max_grabs_per_pass,
+            min_candidate_ratio=self.min_candidate_ratio,
+            max_candidate_ratio=self.max_candidate_ratio,
+            prefer_lossless=self.prefer_lossless,
+            min_bitrate=self.min_bitrate,
+        )
+
+    @property
+    def prowlarr(self) -> ProwlarrConfig:
+        return ProwlarrConfig(
+            url=self.prowlarr_url,
+            api_key=self.prowlarr_api_key,
+            fallback=self.prowlarr_fallback,
+            after_misses=self.prowlarr_after_misses,
+        )
+
+    @property
+    def mirror(self) -> MirrorConfig:
+        return MirrorConfig(
+            sync_playlists=self.sync_playlists,
+            playlist_match_cap=self.playlist_match_cap,
+            playlist_prefix=self.playlist_prefix,
+            navidrome_url=self.navidrome_url,
+            navidrome_user=self.navidrome_user,
+            navidrome_pass=self.navidrome_pass,
+            navidrome_db=self.navidrome_db,
+            audiomuse_url=self.audiomuse_url,
+            audiomuse_token=self.audiomuse_token,
+        )
+
+    @property
+    def beets(self) -> BeetsConfig:
+        return BeetsConfig(
+            db=self.beets_db,
+            quarantine_dir=self.quarantine_dir,
+            quarantine_enabled=self.quarantine_enabled,
+            docker_sock=self.docker_sock,
+            container=self.beets_container,
+            exec_user=self.beets_exec_user,
+            automation_dir=self.beets_automation_dir,
+            music_root=self.music_root,
+            beets_music_root=self.beets_music_root,
+            beets_quarantine_root=self.beets_quarantine_root,
+            python=self.beets_python,
+            cli=self.beets_cli,
+            automation_container_dir=self.beets_automation_container_dir,
+        )
+
+    @property
+    def web(self) -> WebConfig:
+        return WebConfig(
+            ui_port=self.ui_port,
+            ui_token=self.ui_token,
+            trusted_proxies=self.trusted_proxies,
+            allowed_hosts=self.allowed_hosts,
+            session_lifetime=self.session_lifetime,
+            app_name=self.app_name,
+            user_agent_contact=self.user_agent_contact,
+        )
+
+    @property
+    def downloads(self) -> DownloadsConfig:
+        return DownloadsConfig(
+            max_bundle_bytes=self.dl_max_bundle_bytes,
+            keep_bytes=self.dl_keep_bytes,
+            ttl_seconds=self.dl_ttl_seconds,
+            max_files=self.dl_max_files,
+        )
+
+    @property
+    def ytmusic(self) -> YTMusicConfig:
+        return YTMusicConfig(
+            fallback=self.ytmusic_fallback,
+            after_misses=self.ytmusic_after_misses,
+            max_per_pass=self.ytmusic_max_per_pass,
+            drop_dir=self.ytmusic_drop_dir,
+            proxy=self.ytmusic_proxy,
+            sleep_seconds=self.ytmusic_sleep_seconds,
+        )
+
+    @property
+    def runtime(self) -> RuntimeConfig:
+        return RuntimeConfig(
+            apply=self.apply,
+            interval=self.interval,
+            state_dir=self.state_dir,
+            state_db=self.state_db,
+            log_dir=self.log_dir,
+            log_keep_days=self.log_keep_days,
+            pass_deadline=self.pass_deadline,
+            storage_fstype=self.storage_fstype,
+            mountinfo=self.mountinfo,
+            webhook_url=self.webhook_url,
+            notify_min_interval=self.notify_min_interval,
+            artist_check_hours=self.artist_check_hours,
+            owned_coverage=self.owned_coverage,
+            max_attempts=self.max_attempts,
+            search_miss_cap=self.search_miss_cap,
+            peer_ban_strikes=self.peer_ban_strikes,
+            drop_window_hours=self.drop_window_hours,
+            backoff_seconds=self.backoff_seconds,
+            grab_stale_seconds=self.grab_stale_seconds,
+            miss_retry_seconds=self.miss_retry_seconds,
+            huntarr_container=self.huntarr_container,
+            slskd_container=self.slskd_container,
+            navidrome_container=self.navidrome_container,
+            prowlarr_container=self.prowlarr_container,
+            services=self.services,
+            schedule_file=self.schedule_file,
+            library_backend=self.library_backend,
         )
 
     @property
@@ -630,36 +889,22 @@ class HuntarrConfig:
 
     @property
     def beets_console_available(self) -> bool:
-        return os.path.exists(self.docker_sock)
+        return readiness.beets_console_available(self)
 
     @property
     def spotify_configured(self) -> bool:
-        """True when Spotify sync can run: an sp_dc browser cookie is stored.
-        Classic OAuth tokens cannot query the web-player GraphQL that sync
-        uses; they only reach the Web API (see ``spotify_api_ready``)."""
-        return bool(domain.read_json_dict(self.token_file).get("sp_dc"))
+        """True when Spotify sync can run: an sp_dc browser cookie is stored."""
+        return readiness.spotify_configured(self)
 
     @property
     def spotify_api_ready(self) -> bool:
-        """True when the Spotify Web API (link lookups) can be called: an
-        sp_dc cookie, or the app creds plus an OAuth refresh token issued to
-        that app."""
-        state = domain.read_json_dict(self.token_file)
-        if state.get("sp_dc"):
-            return True
-        return bool(
-            state.get("refresh_token")
-            and self.spotify_client_id
-            and self.spotify_client_secret
-            and grant_owner(state, self.spotify_client_id) == self.spotify_client_id
-        )
+        """True when the Spotify Web API (link lookups) can be called."""
+        return readiness.spotify_api_ready(self)
 
     @property
     def spotify_readiness(self) -> dict[str, bool]:
-        """The two Spotify readiness flags as every API response reports
-        them: ``sync_ready`` (``spotify_configured``) and ``api_ready``
-        (``spotify_api_ready``)."""
-        return {"sync_ready": self.spotify_configured, "api_ready": self.spotify_api_ready}
+        """The two Spotify readiness flags (``sync_ready``, ``api_ready``)."""
+        return readiness.spotify_readiness(self)
 
     @property
     def slskd_configured(self) -> bool:
@@ -671,7 +916,7 @@ class HuntarrConfig:
 
     @property
     def ytmusic_configured(self) -> bool:
-        return self.ytmusic_drop_dir is not None and self.ytmusic_drop_dir.is_dir()
+        return readiness.ytmusic_configured(self)
 
 
 def _beets_side(beets_root: str, huntarr_side: Path) -> str:
@@ -682,7 +927,16 @@ __all__ = [
     "APPLY_OVERRIDE_FILE",
     "SETTINGS_FILE",
     "SPOTIFY_APP_FILE",
+    "BeetsConfig",
+    "DownloadsConfig",
     "HuntarrConfig",
+    "MirrorConfig",
+    "ProwlarrConfig",
+    "RuntimeConfig",
+    "SlskdConfig",
+    "SpotifyConfig",
+    "WebConfig",
+    "YTMusicConfig",
     "beets_job_script",
     "clear_config_cache",
     "env_spotify_app",

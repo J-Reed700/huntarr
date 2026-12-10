@@ -126,6 +126,7 @@ class AuditBackendFixesTests(unittest.TestCase):
                     lookup_cap=1,
                     apply=True,
                     deadline=time.time() + 30,
+                    prioritize_unmirrored=True,
                 )
                 self.assertEqual(stats.lookups, 1)
                 sub.create_or_replace.assert_called_once_with("Z Unmirrored New", ["s2"], None)
@@ -462,34 +463,38 @@ class AuditBackendFixesTests(unittest.TestCase):
             self.assertIsNotNone(alb)
             self.assertEqual(alb["tracktotal"], 80)
 
-            recovery._CACHE.clear()
+            recovery._SCAN_CACHE.clear()
             rec = recovery.scan(cfg, refresh=True)
             self.assertTrue(rec["trusted"])
             self.assertEqual(rec["items"], 80)
             self.assertEqual(rec["missing"], 5)
 
             beets_quarantine.cache.clear()
-            with beets_quarantine._STALE_LOCK:
-                beets_quarantine._STALE_TREES.clear()
+            ck = beets_quarantine._tree_cache_key(cfg)
             tree = beets_quarantine.quarantine_tree(cfg, ttl=120)
             self.assertTrue(tree["ok"])
             self.assertEqual(tree["total"], 1)
-            # Clear fresh cache to verify stale entry is served while bg refresh runs
-            beets_quarantine.cache.clear()
+            # Backdate fresh entry past ttl=120 (within stale_ttl=3600) to verify SWR serves stale and refreshes in bg
+            with beets_quarantine.cache._lock:
+                stored_ts, stored_ttl, val = beets_quarantine.cache._d[ck]
+                beets_quarantine.cache._d[ck] = (stored_ts - 125.0, stored_ttl, val)
             (quarantine / "music" / "2026-12-10" / "unverified" / "y.flac").write_bytes(b"b")
-            with mock.patch("huntarr.beets_quarantine._trigger_bg_tree_refresh") as mock_bg:
-                stale_tree = beets_quarantine.quarantine_tree(cfg, ttl=120)
-                self.assertEqual(stale_tree["total"], 1)
-                mock_bg.assert_called_once()
+            stale_tree = beets_quarantine.quarantine_tree(cfg, ttl=120)
+            self.assertEqual(stale_tree["total"], 1)
+            deadline_swr = time.monotonic() + 2.0
+            while time.monotonic() < deadline_swr:
+                with beets_quarantine.cache._lock:
+                    cur = beets_quarantine.cache._d.get(ck)
+                if cur and cur[2]["total"] == 2:
+                    break
+                time.sleep(0.01)
 
-            # force=True (?refresh=1) must bypass _STALE_TREES and scan synchronously
+            # force=True (?refresh=1) must bypass fresh/stale entries and scan synchronously
             forced_tree = beets_quarantine.quarantine_tree(cfg, ttl=120, force=True)
             self.assertEqual(forced_tree["total"], 2)
 
             # Partial scan results must honor their 5.0s TTL even when caller passes ttl=120
             beets_quarantine.cache.clear()
-            with beets_quarantine._STALE_LOCK:
-                beets_quarantine._STALE_TREES.clear()
             partial_res = {
                 "ok": True,
                 "buckets": [],
@@ -505,13 +510,11 @@ class AuditBackendFixesTests(unittest.TestCase):
             ):
                 out_p = beets_quarantine.quarantine_tree(cfg, ttl=120, force=True)
                 self.assertTrue(out_p["partial"])
-            # Backdate partial entry by 6s so 5s TTL expires, clear _STALE_TREES, verify re-scan runs
+            # Backdate partial entry past stale_ttl so expired partial re-scans synchronously
             with beets_quarantine.cache._lock:
-                stored_ts, stored_ttl, val = beets_quarantine.cache._d["quarantine_tree"]
+                stored_ts, stored_ttl, val = beets_quarantine.cache._d[ck]
                 self.assertEqual(stored_ttl, 5.0)
-                beets_quarantine.cache._d["quarantine_tree"] = (stored_ts - 6.0, stored_ttl, val)
-            with beets_quarantine._STALE_LOCK:
-                beets_quarantine._STALE_TREES.clear()
+                beets_quarantine.cache._d[ck] = (stored_ts - 4000.0, stored_ttl, val)
             refreshed = beets_quarantine.quarantine_tree(cfg, ttl=120)
             self.assertEqual(refreshed["total"], 2)
             self.assertFalse(refreshed["partial"])

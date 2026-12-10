@@ -1,16 +1,17 @@
 """Want seeding (gapfill, lossless upgrades, weekly auto-reseed) & Navidrome play-weighting.
 
-Layer 4 — reads beets/Navidrome via ``libquery`` / ``db`` and writes wants via ``HuntarrState``.
+Layer 4 — reads library/play counts via ports (``libquery`` / ``PlayCountReader``)
+and writes wants via ``HuntarrState``. Zero direct DB/SQL coupling.
 """
 from __future__ import annotations
 
 import json
 import logging
-import sqlite3
 import time
 
-from huntarr import blocklist, db, domain, libquery
+from huntarr import blocklist, domain, library_backends, libquery
 from huntarr.config import HuntarrConfig
+from huntarr.ports import PlayCountReader
 from huntarr.refusal import Refusal, Refused
 from huntarr.state import HuntarrState
 
@@ -129,34 +130,24 @@ def auto_reseed(cfg: HuntarrConfig, state: HuntarrState) -> dict[str, int] | Non
     return out
 
 
-def apply_play_weights(cfg: HuntarrConfig, state: HuntarrState) -> int:
+def apply_play_weights(
+    cfg: HuntarrConfig,
+    state: HuntarrState,
+    *,
+    play_reader: PlayCountReader | None = None,
+) -> int:
     """Weight open backlog wants (only gapfill/upgrade/saved/saved_albums sources want
     them) by Navidrome play count within ``-40..0``.
 
     Sums duplicate ``(artist, album)`` rows and never overwrites operator or
     urgent priorities (``priority <= PRIORITY_OPERATOR``) or wants another source wants.
     """
-    if not cfg.navidrome_db.exists():
-        return 0
-    plays: dict[tuple[str, str], int] = {}
-    nd: sqlite3.Connection | None = None
-    try:
-        nd = db.open_readonly_db(cfg.navidrome_db)
-        for name, artist, n in nd.execute(
-            "SELECT al.name, al.album_artist, an.play_count"
-            " FROM album al JOIN annotation an"
-            " ON an.item_id=al.id AND an.item_type='album'"
-            " WHERE an.play_count > 0"
-        ):
-            key = (domain.norm_artist(artist or ""), domain.norm_album(name or ""))
-            if key[0] and key[1]:
-                plays[key] = plays.get(key, 0) + int(n or 0)
-    except (sqlite3.Error, OSError) as exc:
-        log.debug("play-weight read failed: %s", exc)
-        return 0
-    finally:
-        if nd is not None:
-            nd.close()
+    if play_reader is None:
+        reader = library_backends.get_backend("navidrome")
+        if not isinstance(reader, PlayCountReader):
+            return 0
+        play_reader = reader
+    plays = play_reader.album_play_counts(cfg)
     if not plays:
         return 0
 

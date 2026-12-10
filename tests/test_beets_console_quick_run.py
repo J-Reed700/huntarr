@@ -34,7 +34,7 @@ class ConsoleQuickRunTests(unittest.TestCase):
         ctx = Ctx(handler=None, cfg=self.cfg, method="POST", path="/api/beets/run", query={},
                   body={"command": "list", "query": "artist:Band", "quick": True}, user=user, throttle=Throttle(), refusals=RefusalTally())
 
-        with mock.patch.object(beets_routes, "DockerClient", return_value=docker):
+        with mock.patch("huntarr.beetsops.DockerClient", return_value=docker):
             try:
                 res = beets_routes.run(ctx)
             except AttributeError as exc:

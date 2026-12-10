@@ -70,8 +70,8 @@ class RerunTest(unittest.TestCase):
         for p in (
             mock.patch("huntarr.web.common.jobs", return_value=self.jobs),
             mock.patch.object(beets_scripts, "resolve_source_dir", return_value=SOURCE),
-            mock.patch.object(beets_routes, "DockerClient"),
-            mock.patch.object(jobs_routes, "DockerClient"),
+            mock.patch("huntarr.beetsops.DockerClient"),
+            mock.patch.object(beets_scripts, "DockerClient"),
         ):
             p.start()
             self.addCleanup(p.stop)

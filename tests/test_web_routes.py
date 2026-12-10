@@ -180,7 +180,7 @@ class WebRoutesTest(unittest.TestCase):
 
         status_bc_v, _, _ = _http_req(self.port, "GET", "/api/beets/config", headers=self._view_headers())
         self.assertEqual(status_bc_v, 403)
-        with mock.patch("huntarr.web.routes.beets.DockerClient") as m_docker:
+        with mock.patch("huntarr.beetsops.DockerClient") as m_docker:
             m_docker.return_value.available = True
             m_docker.return_value.env_of.return_value = {"BEETS_SOURCES": "slskd:album_per_dir:/downloads"}
             status_bc_o, _, body_bc_o = _http_req(
@@ -473,7 +473,7 @@ class WebRoutesTest(unittest.TestCase):
                          "R4-2: nothing requeued, pass asked")
 
     def test_beets_preview_single_pass_and_nonzero_exit_code(self) -> None:
-        with mock.patch("huntarr.web.routes.beets.DockerClient") as m_docker:
+        with mock.patch("huntarr.beetsops.DockerClient") as m_docker:
             m_docker.return_value.exec_run.return_value = {
                 "exit_code": 2,
                 "output": "1\tArt\tAlb\n__HUNTARR_COUNT__=1\nerror: bad query\n",

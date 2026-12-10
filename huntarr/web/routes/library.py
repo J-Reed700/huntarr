@@ -1,17 +1,11 @@
-"""Library manager — the beets DB as a browsable, actionable catalogue."""
+"""Library manager — thin HTTP adapter over ``library_catalogue``, ``cover_art``, and removal services."""
 from __future__ import annotations
-
-import base64
-import sqlite3
-from pathlib import Path
-from typing import Any
 
 from huntarr import (
     beet_actions,
     blocklist,
     blocklist_admin,
-    domain,
-    libquery,
+    cover_art,
     library_catalogue,
     removal_helper,
     removal_plan,
@@ -20,101 +14,11 @@ from huntarr import (
     seeding,
 )
 from huntarr.helpers.library_remove import HUGE
-from huntarr.ports import LibraryBackendError
 from huntarr.web import common
 from huntarr.web.context import Ctx, Response
 from huntarr.web.router import get, post
 
 log = common.log
-_EMBEDDED_ART_MAX_BYTES = 5 * 1024 * 1024
-_EMBEDDED_ART_TYPES = frozenset({"image/jpeg", "image/jpg", "image/png", "image/webp", "image/gif"})
-
-
-def _sniff_image_type(data: bytes) -> str:
-    if data.startswith(b"\xff\xd8\xff"):
-        return "image/jpeg"
-    if data.startswith(b"\x89PNG\r\n\x1a\n"):
-        return "image/png"
-    if data.startswith((b"GIF87a", b"GIF89a")):
-        return "image/gif"
-    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
-        return "image/webp"
-    return ""
-
-
-def _extract_embedded_art_from_file(path: Path) -> tuple[bytes, str] | None:
-    """Return ``(bytes, content_type)`` for embedded cover art in an audio file, or None."""
-    try:
-        import mutagen
-        from mutagen.flac import Picture
-    except ImportError:
-        return None
-    try:
-        audio: Any = mutagen.File(str(path))
-    except Exception:  # noqa: BLE001
-        return None
-    if audio is None:
-        return None
-
-    candidates: list[tuple[bytes, str]] = []
-    # FLAC native PICTURE metadata blocks
-    for pic in getattr(audio, "pictures", None) or ():
-        data = bytes(getattr(pic, "data", b"") or b"")
-        mime = str(getattr(pic, "mime", "") or "").lower()
-        if data:
-            candidates.append((data, mime))
-
-    tags = getattr(audio, "tags", None)
-    if tags is not None:
-        # MP4 / M4A (AAC, ALAC): covr atom
-        if "covr" in tags:
-            for item in tags["covr"]:
-                data = bytes(item)
-                fmt = getattr(item, "imageformat", None)
-                mime = "image/png" if fmt == 14 else "image/jpeg" if fmt == 13 else ""
-                if data:
-                    candidates.append((data, mime))
-        # ID3 (MP3 / AIFF): APIC frames
-        if hasattr(tags, "getall"):
-            for frame in tags.getall("APIC"):
-                data = bytes(getattr(frame, "data", b"") or b"")
-                mime = str(getattr(frame, "mime", "") or "").lower()
-                if data:
-                    candidates.append((data, mime))
-        # Vorbis / Opus: METADATA_BLOCK_PICTURE (base64-encoded FLAC Picture)
-        for key in ("metadata_block_picture", "METADATA_BLOCK_PICTURE"):
-            if key in tags:
-                for raw in tags[key]:
-                    try:
-                        pic = Picture(base64.b64decode(raw))
-                        if pic.data:
-                            candidates.append((bytes(pic.data), str(pic.mime or "").lower()))
-                    except Exception:  # noqa: BLE001
-                        continue
-
-    for data, mime in candidates:
-        if not data or len(data) > _EMBEDDED_ART_MAX_BYTES:
-            continue
-        sniffed = _sniff_image_type(data)
-        ctype = sniffed or (mime if mime in _EMBEDDED_ART_TYPES else "")
-        if ctype in _EMBEDDED_ART_TYPES:
-            return data, ("image/jpeg" if ctype == "image/jpg" else ctype)
-    return None
-
-
-def _embedded_album_art(ctx: Ctx, album_id: int) -> tuple[bytes, str] | None:
-    try:
-        paths = libquery.album_item_paths(ctx.cfg, album_id)
-    except (LibraryBackendError, sqlite3.Error, OSError):
-        return None
-    for raw in paths[:3]:
-        hp = domain.container_to_host_path(ctx.cfg, raw)
-        if hp is None or not hp.is_file():
-            continue
-        hit = _extract_embedded_art_from_file(hp)
-        if hit is not None:
-            return hit
-    return None
 
 
 def _is_operator(ctx: Ctx) -> bool:
@@ -123,19 +27,12 @@ def _is_operator(ctx: Ctx) -> bool:
 
 @get("/api/library/backend")
 def backend_info(ctx: Ctx):
-    caps = libquery.capabilities(ctx.cfg)
-    return ctx.json(
-        200,
-        {
-            "active": caps.to_dict(),
-            "available": list(libquery.available_backends()),
-        },
-    )
+    return ctx.json(200, library_catalogue.backend_info(ctx.cfg))
 
 
 @get("/api/library/overview")
 def overview(ctx: Ctx):
-    return ctx.json(200, libquery.overview(ctx.cfg))
+    return ctx.json(200, library_catalogue.overview(ctx.cfg))
 
 
 def _album_filters(ctx: Ctx) -> dict:
@@ -176,7 +73,7 @@ def albums(ctx: Ctx):
 def album_ids(ctx: Ctx):
     return ctx.json(
         200,
-        libquery.album_ids(
+        library_catalogue.album_ids(
             ctx.cfg,
             cap=ctx.qi("cap", 5000, 1, 20000),
             **_album_filters(ctx),
@@ -188,7 +85,7 @@ def album_ids(ctx: Ctx):
 def album_groups(ctx: Ctx):
     return ctx.json(
         200,
-        libquery.album_groups(
+        library_catalogue.album_groups(
             ctx.cfg,
             by=ctx.q("by", "genre"),
             limit=ctx.qi("limit", 400, 1, 2000),
@@ -210,11 +107,9 @@ def album(ctx: Ctx):
 
 @get("/api/library/album_art")
 def album_art(ctx: Ctx):
-    aid = ctx.qi("id")
-    p = libquery.album_art_path(ctx.cfg, aid)
-    if p is not None:
-        return ctx.file(p, cache="private, max-age=86400")
-    embedded = _embedded_album_art(ctx, aid)
+    sidecar, embedded = cover_art.library_album_art(ctx.cfg, ctx.qi("id"))
+    if sidecar is not None:
+        return ctx.file(sidecar, cache="private, max-age=86400")
     if embedded is not None:
         data, ctype = embedded
         return Response(200, data, ctype, {"Cache-Control": "private, max-age=86400"})
@@ -304,7 +199,7 @@ def _track_filters(ctx: Ctx) -> dict:
 def tracks(ctx: Ctx):
     return ctx.json(
         200,
-        libquery.tracks(
+        library_catalogue.tracks(
             ctx.cfg,
             sort=ctx.q("sort", "added"),
             offset=ctx.qi("offset", 0, 0),
@@ -318,7 +213,7 @@ def tracks(ctx: Ctx):
 def track_ids(ctx: Ctx):
     return ctx.json(
         200,
-        libquery.track_ids(
+        library_catalogue.track_ids(
             ctx.cfg,
             cap=ctx.qi("cap", 5000, 1, 20000),
             **_track_filters(ctx),
@@ -330,7 +225,7 @@ def track_ids(ctx: Ctx):
 def track_groups(ctx: Ctx):
     return ctx.json(
         200,
-        libquery.track_groups(
+        library_catalogue.track_groups(
             ctx.cfg,
             by=ctx.q("by", "genre"),
             limit=ctx.qi("limit", 400, 1, 2000),
@@ -343,7 +238,7 @@ def track_groups(ctx: Ctx):
 def duplicates(ctx: Ctx):
     return ctx.json(
         200,
-        libquery.duplicates(
+        library_catalogue.duplicates(
             ctx.cfg,
             q=ctx.q("q"),
             scope=ctx.q("scope", "all"),
@@ -356,12 +251,12 @@ def duplicates(ctx: Ctx):
 
 @get("/api/library/junk")
 def junk(ctx: Ctx):
-    return ctx.json(200, libquery.junk(ctx.cfg))
+    return ctx.json(200, library_catalogue.junk(ctx.cfg))
 
 
 @get("/api/library/track")
 def track(ctx: Ctx):
-    res = libquery.track(ctx.cfg, ctx.qi("id"))
+    res = library_catalogue.track(ctx.cfg, ctx.qi("id"))
     if not res:
         return ctx.error(404, "unknown track")
     return ctx.json(200, res)
@@ -371,10 +266,9 @@ def track(ctx: Ctx):
 def genres(ctx: Ctx):
     return ctx.json(
         200,
-        {
-            "genres": libquery.genres(ctx.cfg, ctx.qi("limit", 200, 1, 2000)),
-            "types": libquery.albumtypes(ctx.cfg),
-        },
+        library_catalogue.genres_and_types(
+            ctx.cfg, limit=ctx.qi("limit", 200, 1, 2000)
+        ),
     )
 
 
@@ -471,16 +365,15 @@ def remove_plan(ctx: Ctx):
 
 @post("/api/library/remove")
 def remove(ctx: Ctx):
-    caps = libquery.capabilities(ctx.cfg)
-    if not caps.supports_mutations:
-        return ctx.error(501, f"library backend '{caps.name}' does not support library removals")
+    supported, backend_name = library_catalogue.supports_mutations(ctx.cfg)
+    if not supported:
+        return ctx.error(501, f"library backend '{backend_name}' does not support library removals")
     if not ctx.cfg.beets_console_available:
         return ctx.error(503, "docker socket not mounted")
     artists_t, album_ids_t, item_ids_t = _targets(ctx)
     if not (artists_t or album_ids_t or item_ids_t):
         return ctx.error(400, "artists, album_ids or item_ids required")
     plan = removal_saga.prepare_removal(ctx.cfg, artists_t, album_ids_t, item_ids_t)
-    # confirm is read once the plan stands: an empty plan or unready storage answers first
     raw_confirm = ctx.body.get("confirm")
     if raw_confirm is not None and not isinstance(raw_confirm, dict):
         return ctx.error(400, "confirm must be an object")
@@ -533,9 +426,9 @@ def removal(ctx: Ctx):
 
 @post("/api/library/removal/undo")
 def removal_undo(ctx: Ctx):
-    caps = libquery.capabilities(ctx.cfg)
-    if not caps.supports_mutations:
-        return ctx.error(501, f"library backend '{caps.name}' does not support removal undo")
+    supported, backend_name = library_catalogue.supports_mutations(ctx.cfg)
+    if not supported:
+        return ctx.error(501, f"library backend '{backend_name}' does not support removal undo")
     if not ctx.cfg.beets_console_available:
         return ctx.error(503, "docker socket not mounted")
     res = removal_saga.undo_removal(

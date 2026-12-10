@@ -92,7 +92,7 @@ class UpstreamFailureTests(unittest.TestCase):
     def test_docker_failures_answer_502_with_their_message(self) -> None:
         docker = mock.Mock()
         docker.exec_run.side_effect = DockerError("down")
-        with mock.patch.object(beets_routes, "DockerClient", return_value=docker), \
+        with mock.patch("huntarr.beetsops.DockerClient", return_value=docker), \
                 mock.patch.object(beets_routes.beetsops, "count_matches", side_effect=DockerError("down")):
             got = self._answer(beets_routes.preview, {"command": "list", "query": "artist:A"})
             self.assertEqual(got, (502, {"error": "down"}))

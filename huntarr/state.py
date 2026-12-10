@@ -8,9 +8,12 @@ itself owns only the connection's lifetime and transactions.
 """
 from __future__ import annotations
 
-import sqlite3
 from contextlib import AbstractContextManager
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import sqlite3
 
 from huntarr.repos import (
     ArtistsRepo,
@@ -48,6 +51,8 @@ class HuntarrState:
 
     @property
     def _conn(self) -> sqlite3.Connection:
+        # Legacy compatibility for unit-test DB fixture setup; production
+        # code uses the typed repositories on HuntarrState instead.
         return self.db.conn
 
     def __enter__(self) -> HuntarrState:

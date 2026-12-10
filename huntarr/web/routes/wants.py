@@ -1,7 +1,7 @@
 """The want queue: list, request, add, drop, retry, candidates, grab."""
 from __future__ import annotations
 
-from huntarr import album_requests, blocklist, domain, hunting, link_resolver
+from huntarr import album_requests, blocklist, domain, hunting, spotify_service
 from huntarr.album_requests import AlbumAsk, Outcome
 from huntarr.web import common
 from huntarr.web.context import Ctx
@@ -334,21 +334,18 @@ def grab(ctx: Ctx):
 @common.reports_pass_request
 def resolve_url(ctx: Ctx, ask_for_pass: common.PassAsker):
     cfg = ctx.cfg
-    res = link_resolver.resolve(cfg, ctx.b("url"))
-    if res.album is not None:
-        return ctx.json(200, {"kind": "album", "album": common.annotate_owned(cfg, [res.album])[0]})
-    if res.artist is not None:
-        return ctx.json(200, {"kind": "artist", "artist": res.artist})
-    if res.kind == "queued":
+    res = spotify_service.resolve_and_sync_url(cfg, ctx.b("url"))
+    if res.get("album") is not None:
+        return ctx.json(
+            200, {"kind": "album", "album": common.annotate_owned(cfg, [res["album"]])[0]}
+        )
+    if res.get("artist") is not None:
+        return ctx.json(200, {"kind": "artist", "artist": res["artist"]})
+    if res.get("request_pass"):
         ask_for_pass()
-    payload: dict[str, object] = {"kind": res.kind, "detail": res.detail}
-    if res.kind == "playlist" and res.playlist_id:
-        from huntarr import spsync
-
-        sync_started = False
-        if cfg.spotify_configured:
-            started, _cool = spsync.start_ui_sync(cfg, "playlist", res.playlist_id, reset=True)
-            sync_started = started is spsync.SyncStart.STARTED
-        payload["playlist_id"] = res.playlist_id
-        payload["sync_started"] = sync_started
+    payload = {
+        k: v
+        for k, v in res.items()
+        if k not in ("album", "artist", "request_pass")
+    }
     return ctx.json(200, payload)

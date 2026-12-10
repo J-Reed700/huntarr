@@ -6,21 +6,18 @@ beets SQLite ``musiclibrary.db``.
 """
 from __future__ import annotations
 
+import importlib
 from collections.abc import Iterator, Sequence
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from huntarr import (
-    libquery_albums,
-    libquery_artists,
-    libquery_facets,
-    libquery_hygiene,
-    libquery_ops,
-    libquery_stats,
-    libquery_tracks,
-)
-from huntarr.library_backends.beets_oracle import BeetsLibrary
 from huntarr.ports import LibraryCapabilities, LibraryOracle
+
+
+@lru_cache(maxsize=None)
+def _lq(name: str) -> Any:
+    return importlib.import_module(f"huntarr.{name}")
 
 
 class BeetsLibraryBackend:
@@ -47,6 +44,8 @@ class BeetsLibraryBackend:
         return (self.name, str(Path(cfg.beets_db)))
 
     def open_oracle(self, cfg: Any) -> LibraryOracle:
+        from huntarr.library_backends.beets_oracle import BeetsLibrary
+
         return BeetsLibrary(Path(cfg.beets_db))
 
     def db_size_bytes(self, cfg: Any) -> int | None:
@@ -54,6 +53,9 @@ class BeetsLibraryBackend:
             return Path(cfg.beets_db).stat().st_size
         except (OSError, AttributeError, TypeError):
             return None
+
+    def can_mutate(self, cfg: Any) -> bool:
+        return bool(cfg.beets_console_available)
 
     # --- Browse & facets ---------------------------------------------------
     def albums(
@@ -79,7 +81,7 @@ class BeetsLibraryBackend:
         min_tracks: int | None = None,
         max_tracks: int | None = None,
     ) -> dict[str, Any]:
-        return libquery_albums.albums(
+        return _lq("libquery_albums").albums(
             cfg,
             q=q,
             sort=sort,
@@ -102,18 +104,18 @@ class BeetsLibraryBackend:
         )
 
     def album_ids(self, cfg: Any, cap: int = 5000, **kw: Any) -> dict[str, Any]:
-        return libquery_albums.album_ids(cfg, cap=cap, **kw)
+        return _lq("libquery_albums").album_ids(cfg, cap=cap, **kw)
 
     def album_groups(
         self, cfg: Any, by: str = "genre", limit: int = 400, **kw: Any
     ) -> dict[str, Any]:
-        return libquery_albums.album_groups(cfg, by=by, limit=limit, **kw)
+        return _lq("libquery_albums").album_groups(cfg, by=by, limit=limit, **kw)
 
     def album(self, cfg: Any, album_id: int) -> dict[str, Any] | None:
-        return libquery_albums.album(cfg, album_id)
+        return _lq("libquery_albums").album(cfg, album_id)
 
     def album_art_path(self, cfg: Any, album_id: int) -> Path | None:
-        return libquery_albums.album_art_path(cfg, album_id)
+        return _lq("libquery_albums").album_art_path(cfg, album_id)
 
     def artists(
         self,
@@ -133,7 +135,7 @@ class BeetsLibraryBackend:
         names_in: list[str] | None = None,
         names_not_in: list[str] | None = None,
     ) -> dict[str, Any]:
-        return libquery_artists.artists(
+        return _lq("libquery_artists").artists(
             cfg,
             q=q,
             offset=offset,
@@ -151,15 +153,15 @@ class BeetsLibraryBackend:
         )
 
     def artist_names(self, cfg: Any, cap: int = 5000, **kw: Any) -> dict[str, Any]:
-        return libquery_artists.artist_names(cfg, cap=cap, **kw)
+        return _lq("libquery_artists").artist_names(cfg, cap=cap, **kw)
 
     def artist_groups(
         self, cfg: Any, by: str = "genre", limit: int = 400, **kw: Any
     ) -> dict[str, Any]:
-        return libquery_artists.artist_groups(cfg, by=by, limit=limit, **kw)
+        return _lq("libquery_artists").artist_groups(cfg, by=by, limit=limit, **kw)
 
     def artist(self, cfg: Any, name: str) -> dict[str, Any] | None:
-        return libquery_artists.artist(cfg, name)
+        return _lq("libquery_artists").artist(cfg, name)
 
     def tracks(
         self,
@@ -180,7 +182,7 @@ class BeetsLibraryBackend:
         offset: int = 0,
         limit: int = 100,
     ) -> dict[str, Any]:
-        return libquery_tracks.tracks(
+        return _lq("libquery_tracks").tracks(
             cfg,
             q=q,
             fmt=fmt,
@@ -199,21 +201,21 @@ class BeetsLibraryBackend:
         )
 
     def track_ids(self, cfg: Any, cap: int = 5000, **kw: Any) -> dict[str, Any]:
-        return libquery_tracks.track_ids(cfg, cap=cap, **kw)
+        return _lq("libquery_tracks").track_ids(cfg, cap=cap, **kw)
 
     def track_groups(
         self, cfg: Any, by: str = "genre", limit: int = 400, **kw: Any
     ) -> dict[str, Any]:
-        return libquery_tracks.track_groups(cfg, by=by, limit=limit, **kw)
+        return _lq("libquery_tracks").track_groups(cfg, by=by, limit=limit, **kw)
 
     def track(self, cfg: Any, item_id: int) -> dict[str, Any] | None:
-        return libquery_tracks.track(cfg, item_id)
+        return _lq("libquery_tracks").track(cfg, item_id)
 
     def genres(self, cfg: Any, limit: int = 200) -> list[dict[str, Any]]:
-        return libquery_facets.genres(cfg, limit=limit)
+        return _lq("libquery_facets").genres(cfg, limit=limit)
 
     def albumtypes(self, cfg: Any) -> list[dict[str, Any]]:
-        return libquery_facets.albumtypes(cfg)
+        return _lq("libquery_facets").albumtypes(cfg)
 
     # --- Hygiene -----------------------------------------------------------
     def duplicates(
@@ -226,7 +228,7 @@ class BeetsLibraryBackend:
         limit: int = 60,
         sort: str = "waste",
     ) -> dict[str, Any]:
-        return libquery_hygiene.duplicates(
+        return _lq("libquery_hygiene").duplicates(
             cfg,
             q=q,
             scope=scope,
@@ -236,14 +238,14 @@ class BeetsLibraryBackend:
         )
 
     def junk(self, cfg: Any) -> dict[str, Any]:
-        return libquery_hygiene.junk(cfg)
+        return _lq("libquery_hygiene").junk(cfg)
 
     # --- Stats & seeding ---------------------------------------------------
     def overview(self, cfg: Any) -> dict[str, Any]:
-        return libquery_stats.overview(cfg)
+        return _lq("libquery_stats").overview(cfg)
 
     def pulse_counts(self, cfg: Any) -> dict[str, Any]:
-        return libquery_stats.pulse_counts(cfg)
+        return _lq("libquery_stats").pulse_counts(cfg)
 
     def gap_rows(
         self,
@@ -254,7 +256,7 @@ class BeetsLibraryBackend:
         min_expected: int = 4,
         max_expected: int = 40,
     ) -> list[tuple[int, str, str, int, int, int]]:
-        return libquery_stats.gap_rows(
+        return _lq("libquery_stats").gap_rows(
             cfg,
             coverage=coverage,
             min_missing=min_missing,
@@ -268,11 +270,11 @@ class BeetsLibraryBackend:
         *,
         min_tracks: int = 4,
     ) -> list[tuple[int, str, str, int, int]]:
-        return libquery_stats.lossy_rows(cfg, min_tracks=min_tracks)
+        return _lq("libquery_stats").lossy_rows(cfg, min_tracks=min_tracks)
 
     # --- Operational reads -------------------------------------------------
     def album_item_paths(self, cfg: Any, album_id: int) -> list[Any]:
-        return libquery_ops.album_item_paths(cfg, album_id)
+        return _lq("libquery_ops").album_item_paths(cfg, album_id)
 
     def removal_targets(
         self,
@@ -284,7 +286,7 @@ class BeetsLibraryBackend:
         item_columns: Sequence[str] = (),
         album_columns: Sequence[str] = (),
     ) -> Any:
-        return libquery_ops.removal_targets(
+        return _lq("libquery_ops").removal_targets(
             cfg,
             artists_list,
             album_ids_list,
@@ -300,7 +302,7 @@ class BeetsLibraryBackend:
         *,
         connect_fn: Any = None,
     ) -> Iterator[list[Any]]:
-        return libquery_ops.iter_recovery_items(
+        return _lq("libquery_ops").iter_recovery_items(
             cfg, batch_size=batch_size, connect_fn=connect_fn
         )
 
@@ -311,7 +313,7 @@ class BeetsLibraryBackend:
         *,
         connect_fn: Any = None,
     ) -> tuple[list[Any], dict[int, int]]:
-        return libquery_ops.recovery_items_by_ids(
+        return _lq("libquery_ops").recovery_items_by_ids(
             cfg, item_ids, connect_fn=connect_fn
         )
 
@@ -324,7 +326,7 @@ class BeetsLibraryBackend:
         artists_list: Sequence[str] = (),
         max_files: int = 20_000,
     ) -> list[dict[str, Any]]:
-        return libquery_ops.download_selection_rows(
+        return _lq("libquery_ops").download_selection_rows(
             cfg,
             item_ids=item_ids,
             album_ids=album_ids,
@@ -333,7 +335,7 @@ class BeetsLibraryBackend:
         )
 
     def track_file_row(self, cfg: Any, item_id: int) -> dict[str, Any] | None:
-        return libquery_ops.track_file_row(cfg, item_id)
+        return _lq("libquery_ops").track_file_row(cfg, item_id)
 
 
 __all__ = ["BeetsLibraryBackend"]
