@@ -103,6 +103,21 @@ class SpotifySyncBusyTests(unittest.TestCase):
         self.assertEqual(second, (200, {"status": "running", "busy": True}), "OPS-5: a double-click started a second sync")
         self.assertEqual(self.calls, ["all"])
 
+    def test_post_sync_forwards_reset_to_clear_stale_partial_job(self) -> None:
+        """POST /api/spotify/sync with reset=true clears stale partial job before starting."""
+        with HuntarrState(self.cfg.state_db) as st:
+            st.events.set_meta(spsync.JOB_META, json.dumps({
+                "status": "partial", "scope": "all",
+                "plan": ["playlist_tracks"], "requests": 10, "updated_ts": int(time.time()),
+            }))
+        code, body = self._post(reset=True)
+        self._wait_for_worker()
+        self.release.set()
+        self._join_workers()
+        self.assertEqual((code, body), (200, {"status": "started", "scope": "all"}))
+        with HuntarrState(self.cfg.state_db) as st:
+            self.assertIsNone(spsync.get_job(st))
+
 
 if __name__ == "__main__":
     unittest.main()

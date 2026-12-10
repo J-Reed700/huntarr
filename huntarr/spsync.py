@@ -774,14 +774,14 @@ def start_ui_sync(
         busy = is_sync_busy(cfg)
         if reset and busy:
             return SyncStart.RESET_REFUSED, 0
-        with HuntarrState(cfg.state_db) as st:
-            cool = cooldown_remaining(st)
-            if reset and get_job(st):
-                st.events.set_meta(JOB_META, "")
-        if cool > 0 and not ignore_cooldown:
-            return SyncStart.COOLDOWN, cool
         if busy:
             return SyncStart.RUNNING, 0
+        with HuntarrState(cfg.state_db) as st:
+            cool = cooldown_remaining(st)
+            if cool > 0 and not ignore_cooldown:
+                return SyncStart.COOLDOWN, cool
+            if reset and get_job(st):
+                st.events.set_meta(JOB_META, "")
 
         def _work() -> None:
             try:

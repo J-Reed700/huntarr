@@ -22,9 +22,31 @@ export default {
       artists: () => artists(scope, out),
     })[tab]());
     mount(root, h("div", { class: "page-head" }, h("div", {}, h("h1", {}, "Spotify"), h("div", { class: "sub" }, "Every playlist, saved album, liked song and followed artist — read from huntarr's local cache, annotated against beets. Pick what to hunt; the pass does the rest."))), head, tabCtl.el, tabCtl.out);
-    if (op) setTopActions(h("button", { class: "btn sm", onClick: action(null, async () => { const r = await api("/api/spotify/sync", { scope: "all" }); toast(r.status === "started" ? "Sync started" : r.status === "cooldown" ? `Cooling down ${fmt.dur(r.cooldown_s)}` : "Sync already running", r.status === "started" ? "ok" : "warn"); }) }, "⟳ Sync all"));
 
-    let lastHeadSig = "";
+    let lastHeadSig = "", lastJob = null, prevJobStatus = null, lastSyncKey = "", syncRequested = false, syncBaselineKey = "";
+    async function triggerSync(body, { started = "Sync started", already = "Sync already running" } = {}) {
+      const baseline = lastSyncKey;
+      const req = lastJob?.status === "running" ? { ...body, reset: false } : { reset: true, ...body };
+      let r;
+      try {
+        r = await api("/api/spotify/sync", req);
+      } catch (e) {
+        if (e.status === 409) { toast(already, "warn"); return; }
+        throw e;
+      }
+      if (r.status === "started") {
+        syncRequested = true;
+        syncBaselineKey = baseline;
+        toast(started, "ok");
+        paintHead();
+      } else if (r.status === "cooldown") {
+        toast(`Cooling down ${fmt.dur(r.cooldown_s)}`, "warn");
+      } else {
+        toast(already, "warn");
+      }
+    }
+    if (op) setTopActions(h("button", { class: "btn sm", onClick: action(null, () => triggerSync({ scope: "all" })) }, "⟳ Sync all"));
+
     async function paintHead() {
       let ov; try { ov = await api("/api/spotify/overview"); } catch { return; }
       if (!scope.alive()) return;
@@ -36,17 +58,32 @@ export default {
       });
       const job = ov.job;
       const st = job?.status;
+      const curSyncKey = job ? `${st || ""}:${job.gen || ""}:${job.updated_ts || ""}` : "";
+      const syncFinished = (prevJobStatus === "running" && st && st !== "running")
+        || (syncRequested && st && st !== "running" && curSyncKey !== syncBaselineKey);
+      lastJob = job || null;
+      prevJobStatus = st || null;
+      lastSyncKey = curSyncKey;
+
       const w = ov.wants_from_spotify || {};
       const headSig = JSON.stringify([ov.sync_ready, st, job?.scope, job?.plan?.[0], job?.requests, job?.new_wants, job?.detail, ov.cooldown_s > 0 ? Math.floor(ov.cooldown_s / 10) : 0, ov.stale, ov.playlists?.total, ov.playlists?.hunting, ov.playlists?.mirroring, w.wanted, w.grabbed, w.done]);
-      if (headSig === lastHeadSig) return;
-      lastHeadSig = headSig;
-      let bar = null;
-      if (!ov.sync_ready) bar = h("div", { class: "notice warn" }, h("div", { class: "body" }, h("b", {}, "Spotify sync needs an sp_dc cookie. "), op ? h("span", {}, "Paste it in ", h("a", { href: "#/settings?tab=spotify" }, "Settings → Spotify"), " — the whole library syncs in ~2 minutes.") : "Ask an operator to connect Spotify."));
-      else if (st === "running") bar = h("div", { class: "notice info" }, h("span", { class: "dot ok pulse" }), h("div", { class: "body" }, h("b", {}, "Syncing "), `${job.scope} · stage ${job.plan?.[0] || "…"} · ${job.requests} requests · ${job.new_wants} new wants`, job.detail ? ` · ${job.detail}` : ""));
-      else if (st === "error") bar = h("div", { class: "notice bad" }, h("div", { class: "body" }, h("b", {}, "Last sync failed: "), job.detail, " ", op ? h("button", { class: "btn xs", onClick: action(null, async () => { await api("/api/spotify/sync", { scope: "all", reset: true, ignore_cooldown: true }); toast("Retrying sync"); }) }, "Retry") : null));
-      else if (ov.cooldown_s > 0) bar = h("div", { class: "notice warn" }, h("div", { class: "body" }, h("b", {}, "Rate-limited. "), `Spotify asked us to wait ${fmt.dur(ov.cooldown_s)}. The cache below keeps working.`));
-      else if (ov.stale) bar = h("div", { class: "notice info" }, h("div", { class: "body" }, "Cache is older than 24h — a pass will re-crawl", op ? h("span", {}, ", or ", h("button", { class: "btn xs", onClick: action(null, async () => { await api("/api/spotify/sync", { scope: "all" }); toast("Sync started", "ok"); }) }, "sync now")) : "."));
-      mount(head, bar, h("div", { class: "row mb small muted" }, `${ov.playlists.total} playlists · ${ov.playlists.hunting} hunting · ${ov.playlists.mirroring} mirroring · wants from Spotify: ${w.wanted || 0} wanted, ${w.grabbed || 0} downloading, ${w.done || 0} done`));
+      if (headSig !== lastHeadSig) {
+        lastHeadSig = headSig;
+        let bar = null;
+        if (!ov.sync_ready) bar = h("div", { class: "notice warn" }, h("div", { class: "body" }, h("b", {}, "Spotify sync needs an sp_dc cookie. "), op ? h("span", {}, "Paste it in ", h("a", { href: "#/settings?tab=spotify" }, "Settings → Spotify"), " — the whole library syncs in ~2 minutes.") : "Ask an operator to connect Spotify."));
+        else if (st === "running") bar = h("div", { class: "notice info" }, h("span", { class: "dot ok pulse" }), h("div", { class: "body" }, h("b", {}, "Syncing "), `${job.scope} · stage ${job.plan?.[0] || "…"} · ${job.requests} requests · ${job.new_wants} new wants`, job.detail ? ` · ${job.detail}` : ""));
+        else if (st === "error") bar = h("div", { class: "notice bad" }, h("div", { class: "body" }, h("b", {}, "Last sync failed: "), job.detail, " ", op ? h("button", { class: "btn xs", onClick: action(null, () => triggerSync({ scope: "all", reset: true, ignore_cooldown: true }, { started: "Retrying sync" })) }, "Retry") : null));
+        else if (ov.cooldown_s > 0) bar = h("div", { class: "notice warn" }, h("div", { class: "body" }, h("b", {}, "Rate-limited. "), `Spotify asked us to wait ${fmt.dur(ov.cooldown_s)}. The cache below keeps working.`));
+        else if (ov.stale) bar = h("div", { class: "notice info" }, h("div", { class: "body" }, "Cache is older than 24h — a pass will re-crawl", op ? h("span", {}, ", or ", h("button", { class: "btn xs", onClick: action(null, () => triggerSync({ scope: "all" })) }, "sync now")) : "."));
+        mount(head, bar, h("div", { class: "row mb small muted" }, `${ov.playlists.total} playlists · ${ov.playlists.hunting} hunting · ${ov.playlists.mirroring} mirroring · wants from Spotify: ${w.wanted || 0} wanted, ${w.grabbed || 0} downloading, ${w.done || 0} done`));
+      }
+      if (syncFinished) {
+        syncRequested = false;
+        syncBaselineKey = "";
+        if (st === "done") toast(`Sync complete${job.new_wants ? ` · ${fmt.num(job.new_wants)} new wants` : ""}`, "ok");
+        else if (st === "partial") toast("Sync paused (budget reached) — cache updated", "info");
+        tabCtl.go();
+      }
     }
     scope.poll(paintHead, 6000);
 
@@ -70,7 +107,7 @@ export default {
               h("td", {}, h("span", { class: "badge " + (p.tracks_state === "ok" ? "ok" : p.tracks_state ? "warn" : "dim") }, p.tracks_state || "not crawled"), p.tracks_synced_ts ? h("div", { class: "muted xs" }, fmt.ago(p.tracks_synced_ts)) : null),
               h("td", {}, toggle(p, "hunt", "warn")), h("td", {}, toggle(p, "mirror", "good")),
               h("td", { class: "small" }, w.wanted ? h("span", { class: "badge wanted" }, `${w.wanted} wanted`) : null, " ", w.grabbed ? h("span", { class: "badge grabbed" }, `${w.grabbed} dl`) : null, " ", w.done ? h("span", { class: "badge done" }, `${w.done} done`) : null),
-              h("td", {}, op ? h("div", { class: "actions" }, h("button", { class: "btn xs", title: "re-crawl this playlist", onClick: action(null, async (e) => { e.stopPropagation(); const r = await api("/api/spotify/sync", { scope: "playlist", id: p.spotify_id }); toast(r.status === "started" ? "Refreshing" : r.status, r.status === "started" ? "ok" : "warn"); }) }, "⟳")) : null));
+              h("td", {}, op ? h("div", { class: "actions" }, h("button", { class: "btn xs", title: "re-crawl this playlist", onClick: action(null, (e) => { e.stopPropagation(); return triggerSync({ scope: "playlist", id: p.spotify_id }, { started: "Refreshing" }); }) }, "⟳")) : null));
           })))));
       };
       q.addEventListener("input", paint);
@@ -118,7 +155,7 @@ export default {
       mount(out,
         h("div", { class: "row mb" }, h("a", { class: "btn sm ghost", href: "#", onClick: (e) => { e.preventDefault(); setQuery({ id: "" }); reload(); } }, "← Playlists"), h("h2", { style: { fontSize: "18px" } }, d.name), h("span", { class: "muted small" }, `${d.track_count} tracks · cache ${d.state || "?"} · ${d.synced_ts ? fmt.ago(d.synced_ts) : "never"}`),
           h("span", { class: "ml-auto" }), h("label", { class: "toggle-row small" }, "Hunt ", toggle({ spotify_id: pid, hunt: d.hunt }, "hunt", "warn")), h("label", { class: "toggle-row small" }, "Mirror ", toggle({ spotify_id: pid, mirror: d.mirror }, "mirror", "good")),
-          op ? h("button", { class: "btn sm", onClick: action(null, async () => { const r = await api("/api/spotify/sync", { scope: "playlist", id: pid }); toast(r.status, r.status === "started" ? "ok" : "warn"); }) }, "⟳ Refresh") : null),
+          op ? h("button", { class: "btn sm", onClick: action(null, () => triggerSync({ scope: "playlist", id: pid }, { started: "Refreshing" })) }, "⟳ Refresh") : null),
         h("div", { class: "stats mb" },
           statCard("Tracks", fmt.num(s.tracks), `${s.owned} owned`, () => { filt = "all"; paint(); }), statCard("Albums", fmt.num(s.albums), `${s.albums_owned} owned`, () => { mode = "albums"; filt = "all"; paintSeg(); paint(); }),
           statCard("Missing albums", fmt.num(s.albums - s.albums_owned - s.albums_wanted), "not owned, not queued", () => { mode = "albums"; filt = "missing"; paintSeg(); paint(); }, "warn"), statCard("Queued", fmt.num(s.albums_wanted), "in the queue", () => { mode = "albums"; filt = "wanted"; paintSeg(); paint(); })),
