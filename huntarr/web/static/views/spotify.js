@@ -24,9 +24,10 @@ export default {
     mount(root, h("div", { class: "page-head" }, h("div", {}, h("h1", {}, "Spotify"), h("div", { class: "sub" }, "Every playlist, saved album, liked song and followed artist — read from huntarr's local cache, annotated against beets. Pick what to hunt; the pass does the rest."))), head, tabCtl.el, tabCtl.out);
 
     let lastHeadSig = "", lastJob = null, prevJobStatus = null, lastSyncKey = "", syncRequested = false, syncBaselineKey = "";
-    async function triggerSync(body, { started = "Sync started", already = "Sync already running" } = {}) {
+    async function triggerSync(body, { started = "Sync started", already = "Sync already running", reset } = {}) {
       const baseline = lastSyncKey;
-      const req = lastJob?.status === "running" ? { ...body, reset: false } : { reset: true, ...body };
+      const wantReset = reset !== undefined ? reset : lastJob?.status !== "running";
+      const req = { ...body, reset: wantReset };
       let r;
       try {
         r = await api("/api/spotify/sync", req);
@@ -66,13 +67,19 @@ export default {
       lastSyncKey = curSyncKey;
 
       const w = ov.wants_from_spotify || {};
-      const headSig = JSON.stringify([ov.sync_ready, st, job?.scope, job?.plan?.[0], job?.requests, job?.new_wants, job?.detail, ov.cooldown_s > 0 ? Math.floor(ov.cooldown_s / 10) : 0, ov.stale, ov.playlists?.total, ov.playlists?.hunting, ov.playlists?.mirroring, w.wanted, w.grabbed, w.done]);
+      const donePls = job?.cursor?.done_ids?.length || 0;
+      const headSig = JSON.stringify([ov.sync_ready, st, job?.scope, job?.plan?.[0], donePls, job?.requests, job?.new_wants, job?.detail, ov.cooldown_s > 0 ? Math.floor(ov.cooldown_s / 10) : 0, ov.stale, ov.playlists?.total, ov.playlists?.hunting, ov.playlists?.mirroring, w.wanted, w.grabbed, w.done]);
       if (headSig !== lastHeadSig) {
         lastHeadSig = headSig;
         let bar = null;
         if (!ov.sync_ready) bar = h("div", { class: "notice warn" }, h("div", { class: "body" }, h("b", {}, "Spotify sync needs an sp_dc cookie. "), op ? h("span", {}, "Paste it in ", h("a", { href: "#/settings?tab=spotify" }, "Settings → Spotify"), " — the whole library syncs in ~2 minutes.") : "Ask an operator to connect Spotify."));
         else if (st === "running") bar = h("div", { class: "notice info" }, h("span", { class: "dot ok pulse" }), h("div", { class: "body" }, h("b", {}, "Syncing "), `${job.scope} · stage ${job.plan?.[0] || "…"} · ${job.requests} requests · ${job.new_wants} new wants`, job.detail ? ` · ${job.detail}` : ""));
-        else if (st === "error") bar = h("div", { class: "notice bad" }, h("div", { class: "body" }, h("b", {}, "Last sync failed: "), job.detail, " ", op ? h("button", { class: "btn xs", onClick: action(null, () => triggerSync({ scope: "all", reset: true, ignore_cooldown: true }, { started: "Retrying sync" })) }, "Retry") : null));
+        else if (st === "partial") {
+          const totalPls = ov.playlists?.total;
+          const progress = job?.plan?.[0] === "playlist_tracks" && totalPls ? `${donePls}/${totalPls} playlists cached · ` : (job?.plan?.[0] ? `paused at ${job.plan[0]} · ` : "");
+          bar = h("div", { class: "notice warn" }, h("div", { class: "body" }, h("b", {}, "Sync paused (budget reached). "), `${progress}${job.requests || 0} requests · ${job.new_wants || 0} new wants. `, op ? h("button", { class: "btn xs primary", onClick: action(null, () => triggerSync({ scope: "all" }, { reset: false, started: "Continuing sync" })) }, "Continue") : null));
+        }
+        else if (st === "error") bar = h("div", { class: "notice bad" }, h("div", { class: "body" }, h("b", {}, "Last sync failed: "), job.detail, " ", op ? h("button", { class: "btn xs", onClick: action(null, () => triggerSync({ scope: "all", ignore_cooldown: true }, { reset: true, started: "Retrying sync" })) }, "Retry") : null));
         else if (ov.cooldown_s > 0) bar = h("div", { class: "notice warn" }, h("div", { class: "body" }, h("b", {}, "Rate-limited. "), `Spotify asked us to wait ${fmt.dur(ov.cooldown_s)}. The cache below keeps working.`));
         else if (ov.stale) bar = h("div", { class: "notice info" }, h("div", { class: "body" }, "Cache is older than 24h — a pass will re-crawl", op ? h("span", {}, ", or ", h("button", { class: "btn xs", onClick: action(null, () => triggerSync({ scope: "all" })) }, "sync now")) : "."));
         mount(head, bar, h("div", { class: "row mb small muted" }, `${ov.playlists.total} playlists · ${ov.playlists.hunting} hunting · ${ov.playlists.mirroring} mirroring · wants from Spotify: ${w.wanted || 0} wanted, ${w.grabbed || 0} downloading, ${w.done || 0} done`));
@@ -116,7 +123,7 @@ export default {
       paint();
     }
     function toggle(p, field, cls) {
-      return h("button", { class: `toggle ${cls}` + (p[field] ? " on" : ""), disabled: !op, onClick: op ? action(null, async (e) => { e.stopPropagation(); const btn = e.currentTarget; /* null after the await — capture first */ const on = !btn.classList.contains("on"); const r = await api("/api/playlist_toggle", { id: p.spotify_id, field, value: on }); p[field] = on ? 1 : 0; btn.classList.toggle("on", on); passToast(field !== "hunt" ? "" : on ? `Hunt on: ${r.added} new wants, ${r.moved} back in the queue` : `Hunt off: ${r.moved} wants idle`, r, on ? "ok" : ""); refreshStatusSoon(); }) : (e) => e.stopPropagation() });
+      return h("button", { class: `toggle ${cls}` + (p[field] ? " on" : ""), disabled: !op, onClick: op ? action(null, async (e) => { e.stopPropagation(); const btn = e.currentTarget; /* null after the await — capture first */ const on = !btn.classList.contains("on"); const baseline = lastSyncKey; const r = await api("/api/playlist_toggle", { id: p.spotify_id, field, value: on }); p[field] = on ? 1 : 0; btn.classList.toggle("on", on); passToast(field !== "hunt" ? (r.sync_started ? "Crawling playlist tracks…" : "") : on ? `Hunt on: ${r.added} new wants, ${r.moved} back in the queue` : `Hunt off: ${r.moved} wants idle`, r, on ? "ok" : ""); if (r.sync_started) { syncRequested = true; syncBaselineKey = baseline; paintHead(); } refreshStatusSoon(); }) : (e) => e.stopPropagation() });
     }
     function pasteUrl(reload) {
       const inp = h("input", { class: "input", placeholder: "https://open.spotify.com/playlist/…" });

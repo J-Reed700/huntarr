@@ -34,6 +34,7 @@ COOLDOWN_META = "spotify_cooldown"          # shared with cli/pipeline
 COMPLETED_META = "sp_sync_completed_ts"
 COOLDOWN_SECONDS = 7200
 RESYNC_AFTER_S = 86_400                     # a done job goes stale after 24h
+UI_MAX_REQUESTS = 400
 
 _SCOPE_PLANS = {
     "all": ["playlists", "playlist_tracks", "saved_albums", "liked", "artists"],
@@ -790,7 +791,7 @@ def start_ui_sync(
                     scope,
                     playlist_id,
                     budget_s=840,
-                    max_requests=80,
+                    max_requests=UI_MAX_REQUESTS,
                     ignore_cooldown=ignore_cooldown,
                 )
             except Exception as exc:                    # noqa: BLE001
