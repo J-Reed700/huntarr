@@ -321,18 +321,8 @@ def _open_library_safe(
 def _prune_slskd_grabbed(state: HuntarrState, slskd_cm: Any) -> dict[str, Any] | None:
     try:
         active_dirs = {
-            (
-                str(r["grabbed_username"] or ""),
-                norm_dir(str(r["grabbed_dir"] or "")),
-            )
-            for r in state.want_queries.wants_query(
-                statuses=["grabbed"],
-                source="",
-                text="",
-                sort="updated",
-                limit=2000,
-                offset=0,
-            )
+            (user, norm_dir(d))
+            for user, d in state.want_queries.grabbed_dir_pairs()
         }
         pruned = slskd_cm.prune_completed(active_dirs=active_dirs)
         if isinstance(pruned, dict) and (pruned.get("searches") or pruned.get("transfers")):
@@ -588,7 +578,7 @@ def run_pass(
                     return _finish_pass(
                         cfg, state, notifier, summary, lib is not None, started_ts, eff_apply
                     )
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 return _record_crash(cfg, started_ts, eff_apply, exc, make_state)
     except LockBusy:
         log.info("another huntarr pass is running — exiting cleanly")

@@ -184,6 +184,14 @@ class WantQueriesRepo:
         )
         return [api_row(r) for r in self._db.execute(sql, [*args, limit, offset])]
 
+    def grabbed_dir_pairs(self) -> list[tuple[str, str]]:
+        """Distinct ``(grabbed_username, grabbed_dir)`` pairs across all grabbed wants."""
+        rows = self._db.execute(
+            "SELECT DISTINCT grabbed_username, grabbed_dir"
+            " FROM wants WHERE status = 'grabbed'"
+        ).fetchall()
+        return [(str(r[0] or ""), str(r[1] or "")) for r in rows]
+
     def wants_count_filtered(
         self,
         *,

@@ -779,6 +779,148 @@ class TestSpSync(unittest.TestCase):
             self.assertEqual(spsync.UI_MAX_REQUESTS, 400)
             self.assertEqual(captured, [400])
 
+    def test_single_playlist_sync_preserves_paused_full_sync(self) -> None:
+        from huntarr import spotify_service
+
+        with tempfile.TemporaryDirectory() as td:
+            cfg = _make_cfg(Path(td))
+            cfg.token_file.write_text(json.dumps({"sp_dc": "cookie"}), encoding="utf-8")
+            paused_full = {
+                "status": "partial",
+                "scope": "all",
+                "playlist_id": "",
+                "gen": 111,
+                "plan": ["playlist_tracks", "saved_albums"],
+                "cursor": {"done_ids": ["pl_old"]},
+                "stages": {"playlists": {"ts": 1000, "count": 2}},
+                "pace": 0,
+                "requests": 5,
+                "new_wants": 1,
+                "detail": "",
+                "started_ts": 1000,
+                "updated_ts": 1005,
+            }
+            with HuntarrState(cfg.state_db) as st:
+                st.events.set_meta(spsync.JOB_META, json.dumps(paused_full))
+                st.spotify.upsert_playlist("pl_old", "Old Mix", 1)
+                st.spotify.upsert_playlist("pl_new", "New Mix", 1)
+
+            fake_gql = MagicMock()
+            fake_gql.__enter__.return_value = fake_gql
+            fake_gql.__exit__.return_value = False
+            fake_gql.pace = 1.0
+            fake_gql.playlist_page.return_value = (
+                [
+                    {
+                        "id": "tk1",
+                        "title": "Song 1",
+                        "artist": "Artist 1",
+                        "album": "Album 1",
+                        "album_id": "al1",
+                        "year": 2024,
+                        "duration_s": 180,
+                        "album_total": 1,
+                    }
+                ],
+                1,
+            )
+
+            with (
+                patch("huntarr.spsync.SpotifyClient", return_value=MagicMock()),
+                patch("huntarr.spsync.spgql.SpotifyGQL", return_value=fake_gql),
+                patch("huntarr.library.open_library", return_value=None),
+            ):
+                res = spotify_service.toggle_playlist_and_sync(
+                    cfg, "pl_new", "hunt", True
+                )
+                self.assertIsNotNone(res)
+                self.assertTrue(res["sync_started"])
+                for t in list(threading.enumerate()):
+                    if t.name == "sp-sync":
+                        t.join(5)
+
+            with HuntarrState(cfg.state_db) as st:
+                meta = st.spotify.playlist_meta("pl_new")
+                self.assertIsNotNone(meta)
+                self.assertEqual(meta["tracks_state"], "ok")
+                saved = spsync.get_job(st)
+                self.assertIsNotNone(saved)
+                self.assertEqual(saved["scope"], "all")
+                self.assertEqual(saved["status"], "partial")
+                self.assertEqual(saved["plan"], ["playlist_tracks", "saved_albums"])
+                self.assertEqual(saved["cursor"]["done_ids"], ["pl_new", "pl_old"])
+
+            # Starting a full sync with reset=True clears the paused job cleanly.
+            with patch("huntarr.spsync.run_sync_job") as m_run:
+                res_all, _ = spsync.start_ui_sync(cfg, "all", None, reset=True)
+                self.assertEqual(res_all, spsync.SyncStart.STARTED)
+                for t in list(threading.enumerate()):
+                    if t.name == "sp-sync":
+                        t.join(5)
+                m_run.assert_called_once()
+
+    def test_interrupted_playlist_sync_crash_recovery_restores_paused_full_sync(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            cfg = _make_cfg(Path(td))
+            cfg.token_file.write_text(json.dumps({"sp_dc": "cookie"}), encoding="utf-8")
+            stashed_full = {
+                "status": "partial",
+                "scope": "all",
+                "playlist_id": "",
+                "gen": 222,
+                "plan": ["playlist_tracks", "saved_albums"],
+                "cursor": {"done_ids": ["pl_old"]},
+                "stages": {"playlists": {"ts": 1000, "count": 2}},
+                "pace": 0,
+                "requests": 7,
+                "new_wants": 2,
+                "detail": "",
+                "started_ts": 1000,
+                "updated_ts": 1005,
+            }
+            crashed_playlist = {
+                "status": "running",
+                "scope": "playlist",
+                "playlist_id": "pl_crashed",
+                "gen": 333,
+                "plan": ["one_playlist"],
+                "cursor": {},
+                "stages": stashed_full["stages"],
+                "pace": 0,
+                "requests": 2,
+                "new_wants": 0,
+                "detail": "",
+                "started_ts": 1010,
+                "updated_ts": 1012,
+                "resume_job": stashed_full,
+            }
+
+            with HuntarrState(cfg.state_db) as st:
+                st.events.set_meta(spsync.JOB_META, json.dumps(crashed_playlist))
+                resumed = spsync.ensure_job(st, "all", None)
+                self.assertEqual(resumed["scope"], "all")
+                self.assertEqual(resumed["status"], "partial")
+                self.assertEqual(resumed["plan"], ["playlist_tracks", "saved_albums"])
+                self.assertEqual(resumed["requests"], 9)
+                self.assertEqual(resumed["cursor"]["done_ids"], ["pl_old"])
+
+            # Resetting another single playlist while a crashed playlist job holds
+            # resume_job must still preserve the paused full sync across restart.
+            with HuntarrState(cfg.state_db) as st:
+                st.events.set_meta(spsync.JOB_META, json.dumps(crashed_playlist))
+            with patch("huntarr.spsync.run_sync_job"):
+                res, _ = spsync.start_ui_sync(cfg, "playlist", "pl_other", reset=True)
+                self.assertEqual(res, spsync.SyncStart.STARTED)
+                for t in list(threading.enumerate()):
+                    if t.name == "sp-sync":
+                        t.join(5)
+            with HuntarrState(cfg.state_db) as st:
+                kept = spsync.get_job(st)
+                self.assertIsNotNone(kept)
+                self.assertEqual(kept["scope"], "all")
+                self.assertEqual(kept["status"], "partial")
+                self.assertEqual(kept["cursor"]["done_ids"], ["pl_old"])
+
 
 if __name__ == "__main__":
     unittest.main()

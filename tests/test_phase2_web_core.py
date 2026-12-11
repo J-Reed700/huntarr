@@ -193,7 +193,7 @@ class ServicesAndBeetsopsTests(unittest.TestCase):
         )
 
         with tempfile.TemporaryDirectory() as td:
-            cfg = _cfg(Path(td), HUNTARR_DOCKER_SOCK=str(Path(td) / "missing.sock"))
+            cfg = _cfg(Path(td), DOCKER_SOCK=str(Path(td) / "missing.sock"))
             self.assertEqual(system_status.list_services(cfg), {"available": False, "services": []})
 
     def test_beetsops_db_stats_and_quarantine_view(self) -> None:

@@ -164,6 +164,7 @@ def quarantine_tree(cfg: HuntarrConfig, ttl: int = 120, *, force: bool = False) 
         produce,
         stale_ttl=stale_f,
         force=force,
+        refresh_producer=lambda: _build_quarantine_tree(cfg, deadline=None),
         ttl_for_value=lambda r: _PARTIAL_TTL_S if r.get("partial") else ttl_f,
         refresh_name="beets-quarantine-refresh",
     )

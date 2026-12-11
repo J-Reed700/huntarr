@@ -138,10 +138,10 @@ class AuthGuard:
 
 
 __all__ = [
-    "AuthGuard",
     "SECURITY_HEADERS",
     "_CSRF_CHECKED_PUBLIC",
     "_MUST_CHANGE_ALLOW",
     "_QUERY_TOKEN_PATHS",
+    "AuthGuard",
     "sanitize_path",
 ]

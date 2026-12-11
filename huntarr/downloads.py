@@ -594,20 +594,10 @@ def recover_on_startup(
             }
         for p in list(dl_dir.iterdir()):
             name = p.name
-            if name.endswith(".zip.part"):
+            if name.endswith(".zip.part") or (name.endswith(".zip") and name[:-4] not in known_ids) or (name.endswith(".files.json") and name[:-11] not in queued_ids):
                 with suppress(OSError):
                     p.unlink()
                     removed_files += 1
-            elif name.endswith(".zip"):
-                if name[:-4] not in known_ids:
-                    with suppress(OSError):
-                        p.unlink()
-                        removed_files += 1
-            elif name.endswith(".files.json"):
-                if name[:-11] not in queued_ids:
-                    with suppress(OSError):
-                        p.unlink()
-                        removed_files += 1
         if queued_ids:
             if worker is None:
                 _ensure_worker(cfg)

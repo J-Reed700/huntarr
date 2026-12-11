@@ -278,7 +278,7 @@ def _fail_grab(ctx: _ReconcileCtx, want: Want, *, fast: bool, q_reason: str | No
             if browse
             else f"{want.attempts} attempts, {why}",
             from_statuses=("grabbed",),
-            grabbed_by=(want.grabbed_username, want.grabbed_dir),
+            grabbed_by=(want.grabbed_username or "", want.grabbed_dir or ""),
         )
     else:
         outcome = "failed_fast" if fast else "reverted"
@@ -440,7 +440,7 @@ def _reconcile_browse(ctx: _ReconcileCtx, want: Want) -> None:
             want,
             f"downloaded from {want.grabbed_username}",
             from_statuses=("grabbed",),
-            grabbed_by=(want.grabbed_username, want.grabbed_dir),
+            grabbed_by=(want.grabbed_username or "", want.grabbed_dir or ""),
             record_peer=True,
         )
         return
