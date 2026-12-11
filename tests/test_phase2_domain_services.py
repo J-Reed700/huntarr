@@ -264,6 +264,7 @@ class DomainServicesBehaviorTests(unittest.TestCase):
 
     def test_spotify_service_registers_post_sync_hook_without_pipeline(self) -> None:
         import importlib
+
         from huntarr import spsync
 
         spsync.register_playlist_synced_hook(None)

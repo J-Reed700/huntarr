@@ -8,7 +8,6 @@ from huntarr.web import common
 from huntarr.web.context import Ctx
 from huntarr.web.router import get, post
 
-
 # ---- pipeline ---------------------------------------------------------------
 
 @get("/api/beets/pipeline", role="operator")

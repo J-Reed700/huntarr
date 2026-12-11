@@ -17,7 +17,12 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from huntarr.db import open_huntarr_db
-from huntarr.repos.audit import _AUDIT_KEEP, _AUDIT_KEEP_ANONYMOUS, _DETAIL_MAX, AuditRepo
+from huntarr.repos.audit import (
+    _AUDIT_KEEP,
+    _AUDIT_KEEP_ANONYMOUS,
+    _DETAIL_MAX,
+    AuditRepo,
+)
 
 log = logging.getLogger("huntarr.audit")
 
@@ -293,11 +298,11 @@ def target_of(body: dict) -> str:
 
 
 __all__ = [
+    "_AUDIT_KEEP",
+    "_AUDIT_KEEP_ANONYMOUS",
     "Actor",
     "AuditLog",
     "RefusalTally",
-    "_AUDIT_KEEP",
-    "_AUDIT_KEEP_ANONYMOUS",
     "note_refusal",
     "open_audit_log",
     "record_row",

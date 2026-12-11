@@ -113,7 +113,6 @@ __all__ = [
     "MIRROR_RESERVE_FRACTION",
     "MIRROR_RESERVE_MAX_S",
     "MIRROR_RESERVE_MIN_S",
-    "PassBudget",
     "SHORT_PASS_TAIL_FRACTION",
     "SYNC_AND_MIRROR_MAX_FRACTION",
     "SYNC_AND_MIRROR_MIN_HEADROOM_S",
@@ -124,5 +123,6 @@ __all__ = [
     "TAIL_RESERVE_FRACTION",
     "TAIL_RESERVE_MAX_S",
     "TAIL_RESERVE_MIN_S",
+    "PassBudget",
     "plan_pass_budget",
 ]

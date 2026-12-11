@@ -10,7 +10,7 @@ import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
@@ -67,7 +67,7 @@ class ReserveResult:
 class ConcurrencyPolicy:
     """Pure, stateless concurrency and HoL-free FIFO queue selection policy."""
 
-    max_concurrent: Mapping[str, int] = DEFAULT_MAX_CONCURRENT
+    max_concurrent: Mapping[str, int] = field(default_factory=lambda: DEFAULT_MAX_CONCURRENT)
     max_queued: int = DEFAULT_MAX_QUEUED
 
     def can_admit(

@@ -8,6 +8,7 @@ stage completion.
 from __future__ import annotations
 
 import contextlib
+import copy
 import enum
 import json
 import logging
@@ -183,6 +184,52 @@ def is_sync_busy(cfg: HuntarrConfig) -> bool:
     return is_locked(cfg.state_dir / "sp_sync.lock")
 
 
+def _is_paused_full_job(job: dict | None) -> bool:
+    return bool(
+        job
+        and job.get("scope") == "all"
+        and job.get("plan")
+        and job.get("status") in ("partial", "error", "cooldown")
+    )
+
+
+def _extract_paused_full_job(job: dict | None) -> dict | None:
+    if _is_paused_full_job(job):
+        return job
+    if isinstance(job, dict):
+        stashed = job.get("resume_job")
+        if _is_paused_full_job(stashed):
+            return stashed
+    return None
+
+
+def _build_resumed_job(raw_resume: dict, playlist_job: dict) -> dict:
+    resumed = copy.deepcopy(raw_resume)
+    resumed["status"] = "partial"
+    resumed["updated_ts"] = int(time.time())
+    resumed["requests"] = int(resumed.get("requests") or 0) + int(
+        playlist_job.get("requests") or 0
+    )
+    resumed["new_wants"] = int(resumed.get("new_wants") or 0) + int(
+        playlist_job.get("new_wants") or 0
+    )
+    pid = playlist_job.get("playlist_id") or ""
+    if pid and playlist_job.get("status") == "done":
+        cursor = resumed.setdefault("cursor", {})
+        if isinstance(cursor, dict):
+            done_ids = set(cursor.get("done_ids") or ())
+            done_ids.add(pid)
+            cursor["done_ids"] = sorted(done_ids)
+    return resumed
+
+
+def _restore_resumed_job(state: HuntarrState, playlist_job: dict) -> None:
+    raw_resume = playlist_job.get("resume_job")
+    if playlist_job.get("scope") != "playlist" or not isinstance(raw_resume, dict):
+        return
+    _save(state, _build_resumed_job(raw_resume, playlist_job))
+
+
 def ensure_job(
     state: HuntarrState,
     scope: str = "all",
@@ -192,25 +239,35 @@ def ensure_job(
     or start a fresh job for the requested scope."""
     req_scope = scope if scope in _SCOPE_PLANS else "all"
     req_pid = playlist_id or ""
-    job = get_job(state)
+    prev = get_job(state)
+    if req_scope == "all" and isinstance(prev, dict) and prev.get("scope") != "all":
+        stashed = _extract_paused_full_job(prev)
+        if stashed is not None:
+            resumed = _build_resumed_job(stashed, prev)
+            _save(state, resumed)
+            return resumed
+
     if (
-        job
-        and job.get("status") in ("running", "partial", "error", "cooldown")
-        and job.get("plan")
-        and job.get("scope") == req_scope
-        and (job.get("playlist_id") or "") == req_pid
+        prev
+        and prev.get("status") in ("running", "partial", "error", "cooldown")
+        and prev.get("plan")
+        and prev.get("scope") == req_scope
+        and (prev.get("playlist_id") or "") == req_pid
     ):
-        return job
+        return prev
+
+    stashed = _extract_paused_full_job(prev) if req_scope == "playlist" else None
+    resume_job = copy.deepcopy(stashed) if stashed is not None else None
 
     plan = list(_SCOPE_PLANS[req_scope])
-    job = {
+    job: dict = {
         "status": "running",
         "scope": req_scope,
         "playlist_id": req_pid,
         "gen": int(time.time() * 1000),
         "plan": plan,
         "cursor": {},
-        "stages": (job or {}).get("stages", {}),
+        "stages": (prev or {}).get("stages", {}),
         "pace": 0,
         "requests": 0,
         "new_wants": 0,
@@ -218,6 +275,8 @@ def ensure_job(
         "started_ts": int(time.time()),
         "updated_ts": int(time.time()),
     }
+    if resume_job is not None:
+        job["resume_job"] = resume_job
     _save(state, job)
     return job
 
@@ -626,6 +685,7 @@ def continue_sync(
     if not ignore_cooldown and cooldown_remaining(state) > 0:
         job["status"] = "cooldown"
         _save(state, job)
+        _restore_resumed_job(state, job)
         return job
 
     job["status"] = "running"
@@ -694,6 +754,7 @@ def continue_sync(
             job["status"] = "error"
             log.exception("spotify sync crashed unexpectedly")
     _save(state, job)
+    _restore_resumed_job(state, job)
     return job
 
 
@@ -832,8 +893,15 @@ def start_ui_sync(
             cool = cooldown_remaining(st)
             if cool > 0 and not ignore_cooldown:
                 return SyncStart.COOLDOWN, cool
-            if reset and get_job(st):
-                st.events.set_meta(JOB_META, "")
+            existing = get_job(st)
+            req_scope = scope if scope in _SCOPE_PLANS else "all"
+            if reset and existing:
+                paused_full = _extract_paused_full_job(existing)
+                if req_scope == "playlist" and paused_full is not None:
+                    if existing.get("scope") == "playlist":
+                        _save(st, _build_resumed_job(paused_full, existing))
+                else:
+                    st.events.set_meta(JOB_META, "")
 
         transferred = stack.pop_all()
 

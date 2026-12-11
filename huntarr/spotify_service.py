@@ -37,7 +37,7 @@ def toggle_playlist_and_sync(
         meta["tracks_state"] != "ok" or not meta["tracks_synced_ts"]
     )
     if value and cfg.spotify_configured and needs_track_sync:
-        started, _cool = spsync.start_ui_sync(cfg, "playlist", pid, reset=True)
+        started, _cool = spsync.start_ui_sync(cfg, "playlist", pid, reset=False)
         if started is spsync.SyncStart.STARTED:
             sync_status = "started"
         elif started in (spsync.SyncStart.RUNNING, spsync.SyncStart.RESET_REFUSED):
@@ -153,7 +153,7 @@ def resolve_and_sync_url(cfg: HuntarrConfig, raw_url: str) -> dict[str, Any]:
     if res.kind == "playlist" and res.playlist_id:
         sync_started = False
         if cfg.spotify_configured:
-            started, _cool = spsync.start_ui_sync(cfg, "playlist", res.playlist_id, reset=True)
+            started, _cool = spsync.start_ui_sync(cfg, "playlist", res.playlist_id, reset=False)
             sync_started = started is spsync.SyncStart.STARTED
         payload["playlist_id"] = res.playlist_id
         payload["sync_started"] = sync_started

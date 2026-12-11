@@ -143,7 +143,7 @@ def read_log_view(cfg: HuntarrConfig, name: str, lines: int) -> str | None:
 
 def count_matches_cmd(
     cfg: HuntarrConfig, qtoks: list[str], album: bool
-) -> tuple[int, list[str], int | None]:
+) -> tuple[int, list[list[str]], int | None]:
     return count_matches(cfg, _docker(cfg), qtoks, album)
 
 
@@ -210,9 +210,9 @@ __all__ = [
     "read_report",
     "refresh_source_dirs",
     "rerun_script",
+    "resolve_source_dir",
     "restart_watcher",
     "restart_watcher_cmd",
-    "resolve_source_dir",
     "script_catalogue",
     "smart_merge",
     "smart_merge_cmd",
