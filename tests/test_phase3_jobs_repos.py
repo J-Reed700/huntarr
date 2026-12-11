@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import os
 import re
-import sqlite3
 import sys
 import tempfile
 import time
@@ -13,7 +12,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import audit, count_backfill, db, job_queue, jobs
+from huntarr import count_backfill, db, job_queue, jobs
 from huntarr.auth import Auth
 from huntarr.config import HuntarrConfig
 from huntarr.job_logs import JobLogStore, parse_progress

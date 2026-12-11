@@ -370,6 +370,63 @@ class DecouplingAndLockTests(unittest.TestCase):
                 )
             self.assertEqual(rc, 0)
 
+    def test_quarantine_swr_refresh_uses_full_unlimited_scan(self) -> None:
+        from huntarr import beets_quarantine
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            qroot = root / "quarantine"
+            for day in ("2026-12-01", "2026-12-02"):
+                (qroot / "music" / day / "unverified").mkdir(parents=True)
+                (qroot / "music" / day / "unverified" / "track.flac").write_bytes(b"a")
+
+            cfg = make_cfg(
+                state_dir=root,
+                state_db=root / "huntarr.db",
+                quarantine_dir=qroot,
+            )
+            beets_quarantine.cache.clear()
+            initial = beets_quarantine.quarantine_tree(cfg, ttl=120)
+            self.assertFalse(initial["partial"])
+            self.assertEqual(initial["total"], 2)
+
+            ck = beets_quarantine._tree_cache_key(cfg)
+            with beets_quarantine.cache._lock:
+                ts, ttl_val, val = beets_quarantine.cache._d[ck]
+                beets_quarantine.cache._d[ck] = (ts - 130.0, ttl_val, val)
+
+            seen_deadlines: list[float | None] = []
+            real_scan_bucket = beets_quarantine._scan_bucket
+            real_build = beets_quarantine._build_quarantine_tree
+
+            def slow_bucket(top):
+                time.sleep(0.03)
+                return real_scan_bucket(top)
+
+            def spy_build(c, *, deadline):
+                seen_deadlines.append(deadline)
+                return real_build(c, deadline=deadline)
+
+            with (
+                mock.patch.object(beets_quarantine, "_SYNC_SCAN_BUDGET_S", 0.005),
+                mock.patch.object(beets_quarantine, "_scan_bucket", side_effect=slow_bucket),
+                mock.patch.object(
+                    beets_quarantine, "_build_quarantine_tree", side_effect=spy_build
+                ),
+            ):
+                stale = beets_quarantine.quarantine_tree(cfg, ttl=120)
+                self.assertEqual(stale["total"], 2)
+                wait_until = time.monotonic() + 2.0
+                while time.monotonic() < wait_until:
+                    if seen_deadlines and not beets_quarantine.cache._refreshing:
+                        break
+                    time.sleep(0.01)
+
+            self.assertEqual(seen_deadlines, [None])
+            refreshed = beets_quarantine.quarantine_tree(cfg, ttl=120)
+            self.assertFalse(refreshed["partial"])
+            self.assertEqual(refreshed["total"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

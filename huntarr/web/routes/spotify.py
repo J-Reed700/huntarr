@@ -1,8 +1,8 @@
 """Spotify: cache-first library management, sync control, auth hookup, playlist mirror."""
 from __future__ import annotations
 
-from huntarr import spotify_creds, spotify_service, spotify_views
 from huntarr import spotify as spotify_mod
+from huntarr import spotify_creds, spotify_service, spotify_views
 from huntarr.web import common
 from huntarr.web.context import Ctx
 from huntarr.web.router import get, post

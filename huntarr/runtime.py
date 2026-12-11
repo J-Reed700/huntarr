@@ -10,7 +10,8 @@ import logging
 from collections.abc import Callable, Mapping
 from typing import Any
 
-from huntarr import count_backfill, downloads, job_finalizers, jobs as jobs_mod
+from huntarr import count_backfill, downloads, job_finalizers
+from huntarr import jobs as jobs_mod
 from huntarr.config import HuntarrConfig
 
 log = logging.getLogger("huntarr.runtime")

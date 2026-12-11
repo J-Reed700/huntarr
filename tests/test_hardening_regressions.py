@@ -36,7 +36,6 @@ from huntarr import (
     state,
 )
 from huntarr.web import common, start_ui
-from huntarr.web.routes import beets as beets_routes
 from tests.library_fixture import FakeJobs
 from tests.support.bundles import seed_bundles
 from tests.support.mountinfo import ROOT_ONLY_MOUNTINFO, hermetic_from_env

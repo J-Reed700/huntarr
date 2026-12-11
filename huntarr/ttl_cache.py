@@ -180,6 +180,7 @@ class TTLCache:
         stale_f: float,
         producer: Callable[[], Any],
         *,
+        refresh_producer: Callable[[], Any] | None,
         ttl_for_value: Callable[[Any], float] | None,
         refresh_name: str | None,
         now: float,
@@ -193,7 +194,7 @@ class TTLCache:
                 self._spawn_flight_locked(
                     key,
                     ttl_f,
-                    producer,
+                    refresh_producer or producer,
                     ttl_for_value=ttl_for_value,
                     refresh_name=refresh_name,
                     mark_refreshing=True,
@@ -209,6 +210,7 @@ class TTLCache:
         *,
         stale_ttl: float = 0.0,
         force: bool = False,
+        refresh_producer: Callable[[], Any] | None = None,
         ttl_for_value: Callable[[Any], float] | None = None,
         refresh_name: str | None = None,
     ) -> Any:
@@ -228,6 +230,7 @@ class TTLCache:
                     ttl_f,
                     stale_f,
                     producer,
+                    refresh_producer=refresh_producer,
                     ttl_for_value=ttl_for_value,
                     refresh_name=refresh_name,
                     now=now,
@@ -269,6 +272,7 @@ class TTLCache:
         wait_s: float = 0.0,
         stale_ttl: float = 0.0,
         force: bool = False,
+        refresh_producer: Callable[[], Any] | None = None,
         ttl_for_value: Callable[[Any], float] | None = None,
         refresh_name: str | None = None,
     ) -> tuple[bool, Any]:
@@ -291,6 +295,7 @@ class TTLCache:
                     ttl_f,
                     stale_f,
                     producer,
+                    refresh_producer=refresh_producer,
                     ttl_for_value=ttl_for_value,
                     refresh_name=refresh_name,
                     now=now,

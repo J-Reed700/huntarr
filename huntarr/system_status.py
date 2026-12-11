@@ -7,7 +7,14 @@ import sqlite3
 from collections.abc import Callable
 from typing import Any
 
-from huntarr import domain, libquery, slskd_client, storage, ui_settings, ytmusic_account
+from huntarr import (
+    domain,
+    libquery,
+    slskd_client,
+    storage,
+    ui_settings,
+    ytmusic_account,
+)
 from huntarr import library as library_mod
 from huntarr.config import HuntarrConfig
 from huntarr.dockerctl import DockerClient

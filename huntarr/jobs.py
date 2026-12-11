@@ -25,7 +25,7 @@ from huntarr import db as huntarr_db
 from huntarr import job_queue, proc_identity
 from huntarr.config import HuntarrConfig
 from huntarr.dockerctl import DockerClient, DockerError
-from huntarr.job_logs import _LOG_KEEP_DAYS, JobLogStore, parse_progress
+from huntarr.job_logs import JobLogStore, parse_progress
 from huntarr.job_runners import (
     BEETS_JOB_LOG_DIR,
     BEETS_JOB_PID_DIR,
@@ -600,10 +600,10 @@ def huntarr_args(argv: list[str]) -> list[str]:
 __all__ = [
     "BEETS_JOB_LOG_DIR",
     "BEETS_JOB_PID_DIR",
+    "PASS_EXCLUSIVE",
     "FinalizationSuperseded",
     "Finalizer",
     "Jobs",
-    "PASS_EXCLUSIVE",
     "huntarr_args",
     "huntarr_argv",
     "parse_progress",

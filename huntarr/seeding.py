@@ -9,7 +9,7 @@ import json
 import logging
 import time
 
-from huntarr import blocklist, domain, library_backends, libquery
+from huntarr import blocklist, domain, libquery, library_backends
 from huntarr.config import HuntarrConfig
 from huntarr.ports import PlayCountReader
 from huntarr.refusal import Refusal, Refused

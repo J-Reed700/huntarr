@@ -6,7 +6,8 @@ from typing import Any
 
 import requests
 
-from huntarr import domain, listenbrainz as lb, mb
+from huntarr import domain, mb
+from huntarr import listenbrainz as lb
 from huntarr.config import HuntarrConfig
 from huntarr.library import open_library
 from huntarr.ports import LibraryBackendError, LibraryOracle
