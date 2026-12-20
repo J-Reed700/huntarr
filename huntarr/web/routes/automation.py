@@ -48,18 +48,13 @@ def peers(ctx: Ctx):
 
 @post("/api/ban")
 def ban(ctx: Ctx):
-    username = ctx.b("username")
-    if not username:
-        return ctx.error(400, "username required")
-    with common.state(ctx.cfg) as st:
-        added = st.peers.ban_peer(username, ctx.b("reason") or "via ui")
+    added = backup_service.ban_peer(ctx.cfg, ctx.b("username"), ctx.b("reason"))
     return ctx.json(200, {"banned": added})
 
 
 @post("/api/unban")
 def unban(ctx: Ctx):
-    with common.state(ctx.cfg) as st:
-        removed = st.peers.unban_peer(ctx.b("username"))
+    removed = backup_service.unban_peer(ctx.cfg, ctx.b("username"))
     return ctx.json(200, {"removed": removed})
 
 

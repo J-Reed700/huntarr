@@ -76,10 +76,15 @@ def _est_bytes(length: float, bitrate: int, fmt: str) -> int:
     return 0
 
 
-def _storage_ok(cfg: HuntarrConfig) -> tuple[bool, str]:
+def _storage_ok(
+    cfg: HuntarrConfig,
+    *,
+    storage_summary: Callable[[HuntarrConfig], dict[str, Any]] | None = None,
+) -> tuple[bool, str]:
     """Verify mount liveness and fstype (``storage.summary``, which reads the
     configured mount table), then that the library root has entries."""
-    sg = storage.summary(cfg)
+    summary_fn = storage_summary or storage.summary
+    sg = summary_fn(cfg)
     if not sg.get("ok"):
         return False, str(sg.get("error") or "storage check failed")
     root = cfg.music_root
@@ -381,13 +386,18 @@ def keys(cfg: HuntarrConfig, cap: int = 20000, **kw) -> dict:
     return {"item_ids": ids[:cap], "total": len(ids), "capped": len(ids) > cap}
 
 
-def verify(cfg: HuntarrConfig, item_ids: list[int]) -> list[dict]:
+def verify(
+    cfg: HuntarrConfig,
+    item_ids: list[int],
+    *,
+    storage_summary: Callable[[HuntarrConfig], dict[str, Any]] | None = None,
+) -> list[dict]:
     """Re-stat the chosen ids at request time — never act on a cached absence
     or an unhealthy mount."""
     if not item_ids:
         return []
     ck = _cache_key(cfg)
-    ok, why = _storage_ok(cfg)
+    ok, why = _storage_ok(cfg, storage_summary=storage_summary)
     if not ok:
         log.warning("recovery verify aborted — mount check failed: %s", why)
         _SCAN_CACHE.drop(ck)
@@ -488,7 +498,7 @@ def requeue_missing(
             or "the library mount is not readable — refusing to re-request",
         )
 
-    still_gone = verify(cfg, item_ids)
+    still_gone = verify(cfg, item_ids, storage_summary=summary_fn)
     returned = len(item_ids) - len(still_gone)
     if not still_gone:
         return {

@@ -31,7 +31,7 @@ def _open_library_optional(cfg: HuntarrConfig) -> LibraryOracle | None:
 def _resolve_artist_mbid(cfg: HuntarrConfig, name: str) -> str:
     try:
         hits = mb.search("artist", name, cfg=cfg)
-        return str(hits[0]["id"]) if hits else ""
+        return str(hits[0].get("id") or "") if hits else ""
     except _UPSTREAM_MB_ERRORS as exc:
         log.debug("MusicBrainz artist search failed for %r: %s", name, exc)
         return ""
@@ -115,14 +115,17 @@ def canon(
     if not mbid:
         return {"canon": [], "note": "no MusicBrainz artist match"}
 
-    with HuntarrState(cfg.state_db) as st:
-        if not name:
-            followed_row = st.artists.artist_by_mbid(mbid)
-            if followed_row:
-                name = followed_row["name"] or ""
-        stale = st.artists.canon_age(mbid) > _CANON_STALE_SECONDS or allow_refresh
-        if not stale:
-            name, rows, wm = _load_canon_state(st, mbid, name)
+    if name and allow_refresh:
+        stale = True
+    else:
+        with HuntarrState(cfg.state_db) as st:
+            if not name:
+                followed_row = st.artists.artist_by_mbid(mbid)
+                if followed_row:
+                    name = followed_row["name"] or ""
+            stale = allow_refresh or st.artists.canon_age(mbid) > _CANON_STALE_SECONDS
+            if not stale:
+                name, rows, wm = _load_canon_state(st, mbid, name)
 
     if stale:
         if not name:

@@ -150,6 +150,8 @@ def artists(cfg: HuntarrConfig, *, offset: int, limit: int, sort: str, filt: str
     """A page of artists, each marked followed and blocked or not."""
     resolved, followed, snap = _resolve_artist_filters(cfg, filt, **filters)
     res = libquery.artists(cfg, offset=offset, limit=limit, sort=sort, **resolved)
+    if not res["artists"]:
+        return res
     if followed is None:
         with HuntarrState(cfg.state_db) as st:
             followed = {r["name"].casefold(): r["mbid"] for r in st.artists.followed_artists()}

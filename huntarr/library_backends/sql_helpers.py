@@ -8,7 +8,7 @@ from __future__ import annotations
 import time
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 from huntarr.domain import chunked, escape_like
 
@@ -256,7 +256,13 @@ def build_album_clauses(
 
 @dataclass(frozen=True)
 class ArtistSqlDialect:
-    """Backend-specific SQL expressions for ``build_artist_clauses``."""
+    """Backend-specific SQL expressions for ``build_artist_clauses``.
+
+    Placeholder / format contracts:
+    - ``genre_eq_expr``: must contain exactly 1 ``?`` placeholder bound to *genre*.
+    - ``decade_in_subquery``: optional format string containing ``{cond}``,
+      interpolated with the ``AND``-joined decade year predicates.
+    """
 
     select_sql: str
     artist_col: str
@@ -266,14 +272,14 @@ class ArtistSqlDialect:
     added_expr: str
     year_expr: str
     nombid_having: str
-    genre_none_target: str  # "where" | "having"
+    genre_none_target: Literal["where", "having"]
     genre_none_expr: str
-    genre_eq_expr: str
-    noartistid_target: str  # "where" | "having"
+    genre_eq_expr: str  # 1 `?` placeholder bound to genre
+    noartistid_target: Literal["where", "having"]
     noartistid_expr: str
     incomplete_where: str
     base_where: tuple[str, ...] = ()
-    decade_in_subquery: str | None = None
+    decade_in_subquery: str | None = None  # format template containing `{cond}`
     extra_having_tokens: Mapping[str, str] | None = None
     added_as_int: bool = False
 
@@ -367,14 +373,21 @@ def build_artist_clauses(
 
 @dataclass(frozen=True)
 class TrackSqlDialect:
-    """Backend-specific SQL expressions for ``build_track_clauses``."""
+    """Backend-specific SQL expressions for ``build_track_clauses``.
 
-    search_expr: str
+    Placeholder contracts:
+    - ``search_expr``: must contain exactly 3 ``?`` placeholders bound to the
+      escaped LIKE pattern (e.g. title / artist / album).
+    - ``artist_expr``: must contain exactly 2 ``?`` placeholders bound to *artist*
+      (e.g. track artist / album artist).
+    """
+
+    search_expr: str  # 3 `?` placeholders bound to escaped LIKE pattern
     genre_expr: str
     genre_empty: str
     album_id_col: str
     album_id_truthy_only: bool
-    artist_expr: str
+    artist_expr: str  # 2 `?` placeholders bound to artist
     year_expr: str
     added_expr: str
     added_as_int: bool

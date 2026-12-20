@@ -258,15 +258,32 @@ def list_peers(cfg: HuntarrConfig) -> dict[str, Any]:
     return {"banned": banned, "stats": stats[:200], "strikes": cfg.peer_ban_strikes}
 
 
+def ban_peer(cfg: HuntarrConfig, username: str, reason: str = "") -> bool:
+    """Ban a Soulseek peer by username; raises ``Refused(INVALID)`` if blank."""
+    user = username.strip()
+    if not user:
+        raise Refused(Refusal.INVALID, "username required")
+    with HuntarrState(cfg.state_db) as st:
+        return st.peers.ban_peer(user, reason or "via ui")
+
+
+def unban_peer(cfg: HuntarrConfig, username: str) -> bool:
+    """Remove a Soulseek peer from the banlist."""
+    with HuntarrState(cfg.state_db) as st:
+        return st.peers.unban_peer(username.strip())
+
+
 __all__ = [
     "PROGRAM_ACTIONS",
     "BackupCooldownError",
     "BackupFailedError",
     "automation_overview",
+    "ban_peer",
     "candidate_counts",
     "create_huntarr_backup",
     "list_backups",
     "list_peers",
     "run_program_action",
     "seed_program",
+    "unban_peer",
 ]

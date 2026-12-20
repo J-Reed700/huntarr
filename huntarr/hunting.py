@@ -10,7 +10,7 @@ import time
 from collections.abc import Callable, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from huntarr import domain, matching, slskd_client
 from huntarr.config import HuntarrConfig
@@ -20,6 +20,9 @@ from huntarr.prowlarr import rank as rank_releases
 from huntarr.refusal import Refusal, Refused
 from huntarr.slskd_client import Candidate, SlskdError, lossless_folder, rank_candidates
 from huntarr.state import HuntarrState, Want
+
+if TYPE_CHECKING:
+    from huntarr.ytmusic_search import YtAlbumCandidate
 
 log = logging.getLogger("huntarr.pipeline")
 
@@ -431,7 +434,7 @@ def _resolve_ytmusic_candidate(
     wid: int,
     *,
     playlist_id: str | None,
-) -> Any | None:
+) -> YtAlbumCandidate | None:
     from huntarr import ytmusic_search
     from huntarr.ytmusic_errors import YtMusicError
 
