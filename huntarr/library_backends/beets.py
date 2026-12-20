@@ -8,14 +8,14 @@ from __future__ import annotations
 
 import importlib
 from collections.abc import Iterator, Sequence
-from functools import lru_cache
+from functools import cache
 from pathlib import Path
 from typing import Any
 
 from huntarr.ports import LibraryCapabilities, LibraryOracle
 
 
-@lru_cache(maxsize=None)
+@cache
 def _lq(name: str) -> Any:
     return importlib.import_module(f"huntarr.{name}")
 

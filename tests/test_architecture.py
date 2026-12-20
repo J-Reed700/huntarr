@@ -277,11 +277,9 @@ class ArchitectureTests(unittest.TestCase):
                 ):
                     continue
                 for child in ast.iter_child_nodes(parent):
-                    if isinstance(child, ast.Import) and any(
+                    if (isinstance(child, ast.Import) and any(
                         a.name == "sqlite3" for a in child.names
-                    ):
-                        lines.append(child.lineno)
-                    elif isinstance(child, ast.ImportFrom) and (child.module or "") == "sqlite3":
+                    )) or (isinstance(child, ast.ImportFrom) and (child.module or "") == "sqlite3"):
                         lines.append(child.lineno)
             return lines
 

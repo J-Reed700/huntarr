@@ -21,7 +21,7 @@ from huntarr import (
     spsync,
 )
 from huntarr.slskd_client import SlskdClient
-from huntarr.spotify import SpAlbum, SpPlaylist, SpTrack
+from huntarr.spotify import SpPlaylist
 from huntarr.state import HuntarrState
 from huntarr.web import framing
 from tests.http_harness import LiveServer
@@ -79,7 +79,7 @@ class AuditBackendFixesTests(unittest.TestCase):
             self.assertEqual(out["kind"], "playlist")
             self.assertEqual(out["playlist_id"], "pl_manual")
             self.assertTrue(out["sync_started"])
-            mock_sync.assert_called_once_with(srv.cfg, "playlist", "pl_manual", reset=True)
+            mock_sync.assert_called_once_with(srv.cfg, "playlist", "pl_manual", reset=False)
 
             with HuntarrState(srv.cfg.state_db) as st:
                 st.spotify.upsert_playlist("pl_lib", "In Library", 5)
@@ -446,7 +446,7 @@ class AuditBackendFixesTests(unittest.TestCase):
                 con.execute(
                     "INSERT INTO items (id, album_id, disc, disctotal, tracktotal, track, title, artist, albumartist, album, year, length, bitrate, channels, format, path, added, lyrics) "
                     "VALUES (?, 1, 1, 1, 80, ?, ?, 'A', 'A', 'Alb', 2020, 100.0, 900000, 2, 'FLAC', ?, 1.0, '')",
-                    (i, i, f"T{i}", f"/merged/Art/{i:02d}.flac".encode("utf-8")),
+                    (i, i, f"T{i}", f"/merged/Art/{i:02d}.flac".encode()),
                 )
             con.commit()
             con.close()

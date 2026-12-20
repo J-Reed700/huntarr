@@ -383,9 +383,12 @@ def run_forever() -> int:
         }
     )
     http_server = start_ui(HuntarrConfig.from_env)
-    housekeeper = _Housekeeper(
-        JOB_REFRESH_EVERY, lambda: (_housekeep(cfg), supervisor.housekeeping_done())
-    )
+
+    def _housekeep_tick() -> None:
+        _housekeep(cfg)
+        supervisor.housekeeping_done()
+
+    housekeeper = _Housekeeper(JOB_REFRESH_EVERY, _housekeep_tick)
     job_queue.register_wake(housekeeper.wake)
     log.info(
         "huntarr %s starting | interval=%ss apply=%s spotify=%s slskd=%s",
