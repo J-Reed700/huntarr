@@ -245,6 +245,35 @@ def _persist_new_playlist_ownership(
     return resolved_id
 
 
+def _resolve_manual_tracks(
+    sub: SubsonicClient,
+    tracks: list[tuple[str, str]],
+) -> tuple[list[str], list[str]]:
+    resolved_ids: list[str] = []
+    missed: list[str] = []
+    seen_ids: set[str] = set()
+    for artist, title in tracks[:300]:
+        if not title:
+            continue
+        fake = SpTrack(
+            id="",
+            title=title,
+            artist=artist,
+            duration_s=0,
+            album=SpAlbum("", artist, "", 0, 0),
+        )
+        q = f"{title} {artist}".strip()
+        sid = match_song(fake, sub.search_songs(q))
+        if sid is None and artist:
+            sid = match_song(fake, sub.search_songs(title))
+        if sid and sid not in seen_ids:
+            seen_ids.add(sid)
+            resolved_ids.append(sid)
+        elif not sid:
+            missed.append(f"{artist} — {title}" if artist else title)
+    return resolved_ids, missed
+
+
 def create_navidrome_playlist(
     cfg: HuntarrConfig,
     name: str,
@@ -286,26 +315,7 @@ def create_navidrome_playlist(
             if song_ids is not None:
                 resolved_ids = [str(s) for s in song_ids if s]
             elif tracks is not None:
-                seen_ids: set[str] = set()
-                for artist, title in tracks[:300]:
-                    if not title:
-                        continue
-                    fake = SpTrack(
-                        id="",
-                        title=title,
-                        artist=artist,
-                        duration_s=0,
-                        album=SpAlbum("", artist, "", 0, 0),
-                    )
-                    q = f"{title} {artist}".strip()
-                    sid = match_song(fake, sub.search_songs(q))
-                    if sid is None and artist:
-                        sid = match_song(fake, sub.search_songs(title))
-                    if sid and sid not in seen_ids:
-                        seen_ids.add(sid)
-                        resolved_ids.append(sid)
-                    elif not sid:
-                        missed.append(f"{artist} — {title}" if artist else title)
+                resolved_ids, missed = _resolve_manual_tracks(sub, tracks)
 
             if not resolved_ids:
                 raise Refused(Refusal.NOT_FOUND, "none of those tracks matched in Navidrome")
@@ -413,6 +423,100 @@ def mirror_playlists(
         )
 
 
+def _resolve_playlist_tracks(
+    subsonic: SubsonicClient,
+    state: HuntarrState,
+    tracks: list[SpTrack],
+    stats: MirrorStats,
+    *,
+    lookup_cap: int,
+    deadline: float,
+    miss_retry_s: int,
+) -> tuple[list[str], bool]:
+    song_ids: list[str] = []
+    truncated = False
+    consec_errors = 0
+    for track in tracks:
+        if (
+            stats.lookups >= lookup_cap
+            or time.time() > deadline
+            or consec_errors >= _MAX_CONSECUTIVE_LOOKUP_ERRORS
+        ):
+            cached, song_id = state.spotify.get_track_match(
+                track.id, miss_retry_s=miss_retry_s
+            )
+            if not cached:
+                truncated = True
+            did = False
+        else:
+            song_id, did, failed = _resolve_track_checked(
+                subsonic, state, track, miss_retry_s=miss_retry_s
+            )
+            if failed:
+                truncated = True
+                stats.errors += 1
+                consec_errors += 1
+            else:
+                consec_errors = 0
+        stats.lookups += did
+        if song_id:
+            song_ids.append(song_id)
+    return song_ids, truncated
+
+
+def _write_mirrored_playlist(
+    subsonic: SubsonicClient,
+    state: HuntarrState,
+    name: str,
+    tracks: list[SpTrack],
+    song_ids: list[str],
+    existing_multi: dict[str, list[str]],
+    owned_pls: dict[str, str],
+    stats: MirrorStats,
+    *,
+    apply: bool,
+) -> None:
+    existing_id, conflict = _resolve_owned_playlist(name, existing_multi, owned_pls)
+    if conflict:
+        log.warning(
+            "playlist %r exists in Navidrome but huntarr didn't create it — "
+            "refusing to overwrite (rename the Spotify playlist or set "
+            "HUNTARR_PLAYLIST_PREFIX)",
+            name,
+        )
+        return
+
+    if not apply:
+        log.info(
+            "[dry-run] playlist %r: would write %d/%d tracks",
+            name,
+            len(song_ids),
+            len(tracks),
+        )
+        return
+
+    try:
+        new_id = subsonic.create_or_replace(name, song_ids, existing_id)
+        log.info("playlist %r: wrote %d/%d tracks", name, len(song_ids), len(tracks))
+        if not existing_id:
+            _persist_new_playlist_ownership(
+                subsonic, state, name, new_id, owned_pls, existing_multi
+            )
+    except SubsonicError as exc:
+        stats.errors += 1
+        log.warning("playlist %r write failed: %s", name, exc)
+        err_s = str(exc).lower()
+        if (
+            exc.code == 70
+            or "not found" in err_s
+            or "'code': 70" in err_s
+            or '"code": 70' in err_s
+        ) and hasattr(state.spotify, "invalidate_track_match"):
+            with state.transaction():
+                for t in tracks:
+                    state.spotify.invalidate_track_match(t.id)
+
+
 def _mirror_playlists_unlocked(
     spotify: SpotifySource,
     subsonic: SubsonicClient,
@@ -471,35 +575,15 @@ def _mirror_playlists_unlocked(
             log.warning("failed reading tracks for playlist %r: %s", playlist.name, exc)
             continue
 
-        song_ids: list[str] = []
-        truncated = False
-        consec_errors = 0
-        for track in tracks:
-            if (
-                stats.lookups >= lookup_cap
-                or time.time() > deadline
-                or consec_errors >= _MAX_CONSECUTIVE_LOOKUP_ERRORS
-            ):
-                cached, song_id = state.spotify.get_track_match(
-                    track.id, miss_retry_s=miss_retry_s
-                )
-                if not cached:
-                    truncated = True
-                did = False
-            else:
-                song_id, did, failed = _resolve_track_checked(
-                    subsonic, state, track, miss_retry_s=miss_retry_s
-                )
-                if failed:
-                    truncated = True
-                    stats.errors += 1
-                    consec_errors += 1
-                else:
-                    consec_errors = 0
-            stats.lookups += did
-            if song_id:
-                song_ids.append(song_id)
-
+        song_ids, truncated = _resolve_playlist_tracks(
+            subsonic,
+            state,
+            tracks,
+            stats,
+            lookup_cap=lookup_cap,
+            deadline=deadline,
+            miss_retry_s=miss_retry_s,
+        )
         stats.playlists += 1
         stats.tracks_total += len(tracks)
         stats.tracks_matched += len(song_ids)
@@ -515,44 +599,17 @@ def _mirror_playlists_unlocked(
             log.info("playlist %r: 0/%d matched — skipping write", name, len(tracks))
             continue
 
-        existing_id, conflict = _resolve_owned_playlist(name, existing_multi, owned_pls)
-        if conflict:
-            log.warning(
-                "playlist %r exists in Navidrome but huntarr didn't create it — "
-                "refusing to overwrite (rename the Spotify playlist or set "
-                "HUNTARR_PLAYLIST_PREFIX)",
-                name,
-            )
-            continue
-
-        if apply:
-            try:
-                new_id = subsonic.create_or_replace(name, song_ids, existing_id)
-                log.info("playlist %r: wrote %d/%d tracks", name, len(song_ids), len(tracks))
-                if not existing_id:
-                    _persist_new_playlist_ownership(
-                        subsonic, state, name, new_id, owned_pls, existing_multi
-                    )
-            except SubsonicError as exc:
-                stats.errors += 1
-                log.warning("playlist %r write failed: %s", name, exc)
-                err_s = str(exc).lower()
-                if (
-                    exc.code == 70
-                    or "not found" in err_s
-                    or "'code': 70" in err_s
-                    or '"code": 70' in err_s
-                ) and hasattr(state.spotify, "invalidate_track_match"):
-                    with state.transaction():
-                        for t in tracks:
-                            state.spotify.invalidate_track_match(t.id)
-        else:
-            log.info(
-                "[dry-run] playlist %r: would write %d/%d tracks",
-                name,
-                len(song_ids),
-                len(tracks),
-            )
+        _write_mirrored_playlist(
+            subsonic,
+            state,
+            name,
+            tracks,
+            song_ids,
+            existing_multi,
+            owned_pls,
+            stats,
+            apply=apply,
+        )
     return stats
 
 

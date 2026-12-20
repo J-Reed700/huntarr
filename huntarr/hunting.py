@@ -425,6 +425,123 @@ def _ytmusic_fallback(
     return "grabbed"
 
 
+def _resolve_ytmusic_candidate(
+    cfg: HuntarrConfig,
+    want: Want,
+    wid: int,
+    *,
+    playlist_id: str | None,
+) -> Any | None:
+    from huntarr import ytmusic_search
+    from huntarr.ytmusic_errors import YtMusicError
+
+    if playlist_id:
+        return ytmusic_search.YtAlbumCandidate(
+            browse_id="",
+            playlist_id=playlist_id,
+            title=want.album,
+            credits=(want.artist,),
+            year=want.year,
+            track_count=want.track_count or 0,
+            kind="album",
+            url=f"https://music.youtube.com/playlist?list={playlist_id}",
+            score=100.0,
+        )
+    try:
+        cands = ytmusic_search.search_albums(
+            cfg,
+            want.artist,
+            want.album,
+            year=want.year,
+            expected_tracks=want.track_count or None,
+            limit=3,
+        )
+    except YtMusicError as exc:
+        log.error("ytmusic search failed for #%d (%s — %s): %s", wid, want.artist, want.album, exc)
+        return None
+    if not cands:
+        log.warning("no official YouTube Music match for #%d (%s — %s)", wid, want.artist, want.album)
+        return None
+    return cands[0]
+
+
+def _grab_single_want_ytmusic(
+    cfg: HuntarrConfig,
+    state: HuntarrState,
+    wid: int,
+    *,
+    playlist_id: str | None,
+    dry_run: bool,
+) -> bool:
+    from huntarr import ytmusic_download
+    from huntarr.ytmusic_errors import YtMusicError
+
+    want = state.wants.get_want(wid)
+    if not want:
+        log.warning("want #%d not found — skipping", wid)
+        return False
+    if want.lossless_only:
+        log.warning("want #%d (%s — %s) is a lossless upgrade — YouTube Music skipped", wid, want.artist, want.album)
+        return False
+    if want.status == "grabbed":
+        log.warning(
+            "want #%d (%s — %s) is already grabbed from %s — Retry it to release the grab first",
+            wid,
+            want.artist,
+            want.album,
+            want.grabbed_username,
+        )
+        return False
+
+    cand = _resolve_ytmusic_candidate(cfg, want, wid, playlist_id=playlist_id)
+    if cand is None:
+        return False
+
+    log.info(
+        "Grabbing #%d: %s — %s via YouTube Music (%s, %d tracks, score=%.1f)",
+        wid,
+        want.artist,
+        want.album,
+        cand.playlist_id,
+        cand.track_count,
+        cand.score,
+    )
+    claimed_dir = cand.playlist_id
+    if not dry_run and not state.grabs.claim_grab(
+        wid, "ytmusic", claimed_dir, from_statuses=(want.status,)
+    ):
+        log.warning("want #%d (%s — %s) changed meanwhile — not downloading", wid, want.artist, want.album)
+        return False
+    held = (
+        nullcontext()
+        if dry_run
+        else state.grabs.claim_held(wid, "ytmusic", claimed_dir, to_status=want.status)
+    )
+    try:
+        with held:
+            res = ytmusic_download.download_album(
+                cfg,
+                cand,
+                artist_override=want.artist,
+                album_override=want.album,
+                dry_run=dry_run,
+            )
+    except YtMusicError as exc:
+        log.error("download failed for #%d (%s — %s): %s", wid, want.artist, want.album, exc)
+        return False
+
+    if not dry_run:
+        detail = (
+            f"manual grab: {res.track_count} track(s) [{res.format_note}] "
+            f"(pl={cand.playlist_id}) -> {os.path.basename(res.dir_path)}"
+        )
+        if not _track_ytmusic_grab(state, want, claimed_dir, cand.playlist_id, res, event_detail=detail):
+            log.warning("want #%d (%s — %s) changed during the download — not tracking it", wid, want.artist, want.album)
+            return False
+    log.info("✓ #%d landed: %d track(s) [%s] -> %s", wid, res.track_count, res.format_note, res.dir_path)
+    return True
+
+
 def ytmusic_grab_wants(
     cfg: HuntarrConfig,
     want_ids: list[int],
@@ -437,8 +554,7 @@ def ytmusic_grab_wants(
     Each want is claimed before its download, so the hunter leaves it alone meanwhile,
     and handed back to its earlier status if the download fails (DATA-8). A want already
     grabbed is refused: Retry releases its grab first."""
-    from huntarr import ytdlp, ytmusic_download, ytmusic_search
-    from huntarr.ytmusic_errors import YtMusicError
+    from huntarr import ytdlp
 
     if not cfg.ytmusic_configured:
         log.error("HUNTARR_YTMUSIC_DROP_DIR is not configured or not mounted")
@@ -449,106 +565,15 @@ def ytmusic_grab_wants(
 
     grabbed = 0
     failed = 0
+    single_pl = playlist_id if (playlist_id and len(want_ids) == 1) else None
     with HuntarrState(cfg.state_db) as state:
         for wid in want_ids:
-            want = state.wants.get_want(wid)
-            if not want:
-                log.warning("want #%d not found — skipping", wid)
-                failed += 1
-                continue
-            if want.lossless_only:
-                log.warning("want #%d (%s — %s) is a lossless upgrade — YouTube Music skipped", wid, want.artist, want.album)
-                failed += 1
-                continue
-            if want.status == "grabbed":
-                log.warning(
-                    "want #%d (%s — %s) is already grabbed from %s — Retry it to release the grab first",
-                    wid,
-                    want.artist,
-                    want.album,
-                    want.grabbed_username,
-                )
-                failed += 1
-                continue
-            cand = None
-            if playlist_id and len(want_ids) == 1:
-                cand = ytmusic_search.YtAlbumCandidate(
-                    browse_id="",
-                    playlist_id=playlist_id,
-                    title=want.album,
-                    credits=(want.artist,),
-                    year=want.year,
-                    track_count=want.track_count or 0,
-                    kind="album",
-                    url=f"https://music.youtube.com/playlist?list={playlist_id}",
-                    score=100.0,
-                )
-            else:
-                try:
-                    cands = ytmusic_search.search_albums(
-                        cfg,
-                        want.artist,
-                        want.album,
-                        year=want.year,
-                        expected_tracks=want.track_count or None,
-                        limit=3,
-                    )
-                except YtMusicError as exc:
-                    log.error("ytmusic search failed for #%d (%s — %s): %s", wid, want.artist, want.album, exc)
-                    failed += 1
-                    continue
-                if not cands:
-                    log.warning("no official YouTube Music match for #%d (%s — %s)", wid, want.artist, want.album)
-                    failed += 1
-                    continue
-                cand = cands[0]
-
-            log.info(
-                "Grabbing #%d: %s — %s via YouTube Music (%s, %d tracks, score=%.1f)",
-                wid,
-                want.artist,
-                want.album,
-                cand.playlist_id,
-                cand.track_count,
-                cand.score,
-            )
-            claimed_dir = cand.playlist_id
-            if not dry_run and not state.grabs.claim_grab(
-                wid, "ytmusic", claimed_dir, from_statuses=(want.status,)
+            if _grab_single_want_ytmusic(
+                cfg, state, wid, playlist_id=single_pl, dry_run=dry_run
             ):
-                log.warning("want #%d (%s — %s) changed meanwhile — not downloading", wid, want.artist, want.album)
+                grabbed += 1
+            else:
                 failed += 1
-                continue
-            held = (
-                nullcontext()
-                if dry_run
-                else state.grabs.claim_held(wid, "ytmusic", claimed_dir, to_status=want.status)
-            )
-            try:
-                with held:
-                    res = ytmusic_download.download_album(
-                        cfg,
-                        cand,
-                        artist_override=want.artist,
-                        album_override=want.album,
-                        dry_run=dry_run,
-                    )
-            except YtMusicError as exc:
-                log.error("download failed for #%d (%s — %s): %s", wid, want.artist, want.album, exc)
-                failed += 1
-                continue
-
-            if not dry_run:
-                detail = (
-                    f"manual grab: {res.track_count} track(s) [{res.format_note}] "
-                    f"(pl={cand.playlist_id}) -> {os.path.basename(res.dir_path)}"
-                )
-                if not _track_ytmusic_grab(state, want, claimed_dir, cand.playlist_id, res, event_detail=detail):
-                    log.warning("want #%d (%s — %s) changed during the download — not tracking it", wid, want.artist, want.album)
-                    failed += 1
-                    continue
-            log.info("✓ #%d landed: %d track(s) [%s] -> %s", wid, res.track_count, res.format_note, res.dir_path)
-            grabbed += 1
 
     log.info("yt-grab done: %d grabbed, %d failed/skipped", grabbed, failed)
     return 0 if grabbed > 0 or failed == 0 else 1

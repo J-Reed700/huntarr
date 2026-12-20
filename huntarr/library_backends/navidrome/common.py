@@ -5,17 +5,16 @@ Layer 2 — reuses ``huntarr.library_backends.sql_helpers`` and
 """
 from __future__ import annotations
 
-import time
 from typing import Any
 
 from huntarr.library_backends.navidrome_common import NavidromeSchema
 from huntarr.library_backends.sql_helpers import (
-    ADDED_WINDOWS,
-    chunked_in,
-    letter_clause,
-    like_pattern,
-    split_filters,
-    year_decade_clauses,
+    AlbumSqlDialect,
+    ArtistSqlDialect,
+    TrackSqlDialect,
+    build_album_clauses,
+    build_artist_clauses,
+    build_track_clauses,
 )
 
 ALBUM_SORTS: dict[str, str] = {
@@ -161,134 +160,59 @@ def album_clauses(
     names_in: list[str] | None = None,
     names_not_in: list[str] | None = None,
 ) -> tuple[str, list[Any]]:
-    where: list[str] = [schema.album_live("a")]
-    having: list[str] = []
-    args: list[Any] = []
-    hargs: list[Any] = []
-
     yr = schema.album_year("a")
     gn = schema.album_genre("a")
     lb = schema.album_label("a")
     at = schema.album_type("a")
     mb = schema.album_mbid("a")
-    ad = schema.album_added_ts("a")
-    ll = schema.mf_lossless("mf")
-    mf_fmt = schema.mf_format("mf")
     has_art = schema.album_has_art("a")
-
-    if q:
-        pat = like_pattern(q)
-        where.append("(a.name LIKE ? ESCAPE '\\' OR a.album_artist LIKE ? ESCAPE '\\')")
-        args.extend([pat, pat])
-    if artist:
-        where.append("a.album_artist = ?")
-        args.append(artist)
-    if genre:
-        if genre == "__none__":
-            where.append(f"({gn} = '')")
-        else:
-            where.append(f"{gn} = ?")
-            args.append(genre)
-    if label:
-        if label == "__none__":
-            where.append(f"({lb} = '')")
-        else:
-            where.append(f"{lb} = ?")
-            args.append(label)
-    yr_where, yr_args = year_decade_clauses(
-        yr, year=year, decade=decade, year_from=year_from, year_to=year_to
+    dialect = AlbumSqlDialect(
+        select_sql=album_select(schema),
+        group_by_col="a.rowid",
+        album_col="a.name",
+        artist_col="a.album_artist",
+        genre_expr=gn,
+        genre_empty=f"({gn} = '')",
+        label_expr=lb,
+        label_empty=f"({lb} = '')",
+        year_expr=yr,
+        year_empty=f"({yr} = 0)",
+        albumtype_expr=at,
+        albumtype_empty=f"({at} = '')",
+        added_expr=schema.album_added_ts("a"),
+        item_id_col="mf.rowid",
+        lossless_expr=schema.mf_lossless("mf"),
+        fmt_expr=schema.mf_format("mf"),
+        noart_expr=f"({has_art}) = 0",
+        art_expr=f"({has_art}) = 1",
+        hires_expr=f"(MAX({schema.mf_bitdepth('mf')}) > 16 OR MAX({schema.mf_samplerate('mf')}) > 48000)",
+        nombid_expr=f"({mb} = '')",
+        mbid_expr=f"({mb} != '')",
+        comp_expr="COALESCE(a.compilation, 0) = 1",
+        disctotal_expr=schema.mf_disctotal_agg("mf"),
+        base_where=(schema.album_live("a"),),
+        added_as_int=True,
     )
-    where.extend(yr_where)
-    args.extend(yr_args)
-    if albumtype:
-        if albumtype == "__none__":
-            where.append(f"({at} = '')")
-        else:
-            where.append(f"{at} = ?")
-            args.append(albumtype)
-    if letter:
-        lc, largs = letter_clause("a.album_artist", letter)
-        where.append(lc)
-        args.extend(largs)
-    if added in ADDED_WINDOWS:
-        where.append(f"{ad} > ?")
-        args.append(int(time.time() - ADDED_WINDOWS[added]))
-    if names_in is not None:
-        clause, cargs = chunked_in("a.album_artist", list(names_in), negate=False)
-        where.append(clause)
-        args.extend(cargs)
-    if names_not_in:
-        clause, cargs = chunked_in("a.album_artist", list(names_not_in), negate=True)
-        where.append(clause)
-        args.extend(cargs)
-
-    for f in split_filters(filt):
-        if f == "incomplete":
-            having.append("COUNT(mf.rowid) < COALESCE(MAX(_at.expected_tracks), 0)")
-        elif f == "complete":
-            having.append(
-                "COUNT(mf.rowid) > 0 AND COUNT(mf.rowid) >= COALESCE(MAX(_at.expected_tracks), 0)"
-            )
-        elif f == "noart":
-            where.append(f"({has_art}) = 0")
-        elif f == "art":
-            where.append(f"({has_art}) = 1")
-        elif f == "lossy":
-            having.append(
-                f"SUM(CASE WHEN {ll} THEN 1 ELSE 0 END) = 0 AND COUNT(mf.rowid) > 0"
-            )
-        elif f == "lossless":
-            having.append(
-                f"SUM(CASE WHEN {ll} THEN 1 ELSE 0 END) = COUNT(mf.rowid) AND COUNT(mf.rowid) > 0"
-            )
-        elif f == "mixed":
-            having.append(
-                f"SUM(CASE WHEN {ll} THEN 1 ELSE 0 END) BETWEEN 1 AND COUNT(mf.rowid) - 1"
-            )
-        elif f == "hires":
-            having.append(
-                f"(MAX({schema.mf_bitdepth('mf')}) > 16 OR MAX({schema.mf_samplerate('mf')}) > 48000)"
-            )
-        elif f == "nombid":
-            where.append(f"({mb} = '')")
-        elif f == "mbid":
-            where.append(f"({mb} != '')")
-        elif f in ("singles", "onetrack"):
-            having.append("COUNT(mf.rowid) = 1")
-        elif f == "empty":
-            having.append("COUNT(mf.rowid) = 0")
-        elif f == "comp":
-            where.append("COALESCE(a.compilation, 0) = 1")
-        elif f == "nogenre":
-            where.append(f"({gn} = '')")
-        elif f == "noyear":
-            where.append(f"({yr} = 0)")
-        elif f == "recent":
-            where.append(f"{ad} > ?")
-            args.append(int(time.time() - 7 * 86_400))
-        elif f == "multidisc":
-            having.append(f"{schema.mf_disctotal_agg('mf')} > 1")
-
-    if fmt:
-        having.append(
-            f"',' || COALESCE(GROUP_CONCAT(DISTINCT {mf_fmt}), '') || ','"
-            " LIKE ? ESCAPE '\\'"
-        )
-        hargs.append(f",{like_pattern(fmt.upper())[1:-1]},".join(("%", "%")))
-    if min_tracks is not None:
-        having.append("COUNT(mf.rowid) >= ?")
-        hargs.append(int(min_tracks))
-    if max_tracks is not None:
-        having.append("COUNT(mf.rowid) <= ?")
-        hargs.append(int(max_tracks))
-
-    sql = album_select(schema)
-    if where:
-        sql += " WHERE " + " AND ".join(where)
-    sql += " GROUP BY a.rowid"
-    if having:
-        sql += " HAVING " + " AND ".join(having)
-    return sql, args + hargs
+    return build_album_clauses(
+        dialect,
+        q=q,
+        artist=artist,
+        genre=genre,
+        label=label,
+        year=year,
+        decade=decade,
+        year_from=year_from,
+        year_to=year_to,
+        filt=filt,
+        fmt=fmt,
+        albumtype=albumtype,
+        added=added,
+        letter=letter,
+        min_tracks=min_tracks,
+        max_tracks=max_tracks,
+        names_in=names_in,
+        names_not_in=names_not_in,
+    )
 
 
 def artist_clauses(
@@ -313,80 +237,7 @@ def artist_clauses(
     amb = schema.album_artist_mbid("a")
     ll = schema.mf_lossless("mf")
     mf_ad = schema.mf_added_ts("mf")
-
-    where: list[str] = [a_live, "a.album_artist != ''"]
-    having: list[str] = []
-    args: list[Any] = []
-    hargs: list[Any] = []
-
-    if q:
-        where.append("a.album_artist LIKE ? ESCAPE '\\'")
-        args.append(like_pattern(q))
-    if letter:
-        lc, largs = letter_clause("a.album_artist", letter)
-        where.append(lc)
-        args.extend(largs)
-    if genre:
-        if genre == "__none__":
-            where.append(f"({gn} = '')")
-        else:
-            where.append(f"{gn} = ?")
-            args.append(genre)
-    yr_where, yr_args = year_decade_clauses(yr, decade=decade)
-    where.extend(yr_where)
-    args.extend(yr_args)
-    if added in ADDED_WINDOWS:
-        having.append(f"MAX({mf_ad}) > ?")
-        hargs.append(int(time.time() - ADDED_WINDOWS[added]))
-    if names_in is not None:
-        clause, cargs = chunked_in("a.album_artist", list(names_in), negate=False)
-        where.append(clause)
-        args.extend(cargs)
-    if names_not_in:
-        clause, cargs = chunked_in("a.album_artist", list(names_not_in), negate=True)
-        where.append(clause)
-        args.extend(cargs)
-
-    for f in split_filters(filt):
-        if f == "lossy":
-            having.append(f"SUM(CASE WHEN {ll} THEN 1 ELSE 0 END) = 0 AND COUNT(mf.rowid) > 0")
-        elif f == "lossless":
-            having.append(
-                f"SUM(CASE WHEN {ll} THEN 1 ELSE 0 END) = COUNT(mf.rowid) AND COUNT(mf.rowid) > 0"
-            )
-        elif f == "mixed":
-            having.append(
-                f"SUM(CASE WHEN {ll} THEN 1 ELSE 0 END) BETWEEN 1 AND COUNT(mf.rowid) - 1"
-            )
-        elif f == "one_track":
-            having.append("COUNT(mf.rowid) = 1")
-        elif f == "one_album":
-            having.append("COUNT(DISTINCT a.rowid) = 1")
-        elif f == "multi_album":
-            having.append("COUNT(DISTINCT a.rowid) > 1")
-        elif f == "noartistid":
-            having.append(f"COALESCE(MAX(NULLIF({amb}, '')), '') = ''")
-        elif f == "nombid":
-            having.append(f"COUNT(DISTINCT CASE WHEN {mb} = '' THEN a.rowid END) > 0")
-        elif f == "incomplete":
-            subq = schema.album_totals_subquery()
-            where.append(
-                f"a.album_artist IN ("
-                f"  SELECT a.album_artist FROM album a"
-                f"  JOIN media_file mf ON mf.album_id = a.id AND {mf_live}"
-                f"  {subq}"
-                f"  WHERE {a_live}"
-                f"  GROUP BY a.rowid"
-                f"  HAVING COUNT(mf.rowid) < COALESCE(MAX(_at.expected_tracks), 0)"
-                f")"
-            )
-
-    if min_albums is not None:
-        having.append("COUNT(DISTINCT a.rowid) >= ?")
-        hargs.append(int(min_albums))
-    if max_albums is not None:
-        having.append("COUNT(DISTINCT a.rowid) <= ?")
-        hargs.append(int(max_albums))
+    subq = schema.album_totals_subquery()
 
     top_genre_cte = (
         f"WITH top_genre AS ("
@@ -398,7 +249,7 @@ def artist_clauses(
         f"  ) WHERE rn = 1"
         f")"
     )
-    sql = (
+    select_sql = (
         f"{top_genre_cte} "
         f"SELECT a.album_artist AS name,"
         f"       COUNT(DISTINCT a.rowid) AS albums,"
@@ -414,12 +265,47 @@ def artist_clauses(
         f" FROM album a"
         f" LEFT JOIN media_file mf ON mf.album_id = a.id AND {mf_live}"
         f" LEFT JOIN top_genre tg ON tg.album_artist = a.album_artist"
-        f" WHERE {' AND '.join(where)}"
-        f" GROUP BY a.album_artist"
     )
-    if having:
-        sql += " HAVING " + " AND ".join(having)
-    return sql, args + hargs
+    dialect = ArtistSqlDialect(
+        select_sql=select_sql,
+        artist_col="a.album_artist",
+        album_id_col="a.rowid",
+        item_id_col="mf.rowid",
+        lossless_expr=ll,
+        added_expr=mf_ad,
+        year_expr=yr,
+        nombid_having=f"COUNT(DISTINCT CASE WHEN {mb} = '' THEN a.rowid END) > 0",
+        genre_none_target="where",
+        genre_none_expr=f"({gn} = '')",
+        genre_eq_expr=f"{gn} = ?",
+        noartistid_target="having",
+        noartistid_expr=f"COALESCE(MAX(NULLIF({amb}, '')), '') = ''",
+        incomplete_where=(
+            f"a.album_artist IN ("
+            f"  SELECT a.album_artist FROM album a"
+            f"  JOIN media_file mf ON mf.album_id = a.id AND {mf_live}"
+            f"  {subq}"
+            f"  WHERE {a_live}"
+            f"  GROUP BY a.rowid"
+            f"  HAVING COUNT(mf.rowid) < COALESCE(MAX(_at.expected_tracks), 0)"
+            f")"
+        ),
+        base_where=(a_live, "a.album_artist != ''"),
+        added_as_int=True,
+    )
+    return build_artist_clauses(
+        dialect,
+        q=q,
+        letter=letter,
+        genre=genre,
+        decade=decade,
+        filt=filt,
+        added=added,
+        min_albums=min_albums,
+        max_albums=max_albums,
+        names_in=names_in,
+        names_not_in=names_not_in,
+    )
 
 
 def track_clauses(
@@ -437,85 +323,64 @@ def track_clauses(
     min_kbps: int | None = None,
     max_kbps: int | None = None,
 ) -> tuple[str, list[Any]]:
-    where: list[str] = [schema.mf_live("mf")]
-    args: list[Any] = []
-
     gn = schema.mf_genre("mf")
-    mf_fmt = schema.mf_format("mf")
     ll = schema.mf_lossless("mf")
     yr = schema.album_year("a")
-    mf_ad = schema.mf_added_ts("mf")
-    mb_t = schema.mf_mb_trackid("mf")
     bd = schema.mf_bitdepth("mf")
     sr = schema.mf_samplerate("mf")
-
-    if q:
-        pat = like_pattern(q)
-        where.append(
+    mb_t = schema.mf_mb_trackid("mf")
+    has_lyrics = schema.mf_has_lyrics("mf")
+    dialect = TrackSqlDialect(
+        search_expr=(
             "(mf.title LIKE ? ESCAPE '\\' OR mf.artist LIKE ? ESCAPE '\\'"
             " OR COALESCE(a.name, mf.album) LIKE ? ESCAPE '\\')"
-        )
-        args.extend([pat, pat, pat])
-    if fmt:
-        where.append(f"{mf_fmt} = ?")
-        args.append(fmt.upper())
-    if genre:
-        if genre == "__none__":
-            where.append(f"({gn} = '')")
-        else:
-            where.append(f"{gn} = ?")
-            args.append(genre)
-    if album_id is not None:
-        where.append("a.rowid = ?")
-        args.append(int(album_id))
-    if artist:
-        where.append("(mf.album_artist = ? OR mf.artist = ?)")
-        args.extend([artist, artist])
-    eff_y = f"COALESCE(NULLIF({yr}, 0), mf.year, 0)"
-    yr_where, yr_args = year_decade_clauses(eff_y, year=year, decade=decade)
-    where.extend(yr_where)
-    args.extend(yr_args)
-    if added in ADDED_WINDOWS:
-        where.append(f"{mf_ad} > ?")
-        args.append(int(time.time() - ADDED_WINDOWS[added]))
-    if min_kbps is not None:
-        where.append("COALESCE(mf.bit_rate, 0) >= ?")
-        args.append(int(min_kbps))
-    if max_kbps is not None:
-        where.append("COALESCE(mf.bit_rate, 0) <= ?")
-        args.append(int(max_kbps))
-
-    for f in split_filters(filt):
-        if f == "lossy":
-            where.append(f"NOT ({ll})")
-        elif f == "lossless":
-            where.append(f"({ll})")
-        elif f == "hires":
-            where.append(f"({bd} > 16 OR {sr} > 48000)")
-        elif f == "short":
-            where.append("mf.duration > 0 AND mf.duration < 45")
-        elif f == "lowbit":
-            where.append(f"NOT ({ll}) AND COALESCE(mf.bit_rate, 0) > 0 AND mf.bit_rate < 128")
-        elif f == "untitled":
-            where.append(
+        ),
+        genre_expr=gn,
+        genre_empty=f"({gn} = '')",
+        album_id_col="a.rowid",
+        album_id_truthy_only=False,
+        artist_expr="(mf.album_artist = ? OR mf.artist = ?)",
+        year_expr=f"COALESCE(NULLIF({yr}, 0), mf.year, 0)",
+        added_expr=schema.mf_added_ts("mf"),
+        added_as_int=True,
+        fmt_expr=schema.mf_format("mf"),
+        lossless_expr=ll,
+        fmt_special_lossless=False,
+        bitrate_col="COALESCE(mf.bit_rate, 0)",
+        bitrate_scale=1,
+        base_where=(schema.mf_live("mf"),),
+        filter_tokens={
+            "lossy": f"NOT ({ll})",
+            "lossless": f"({ll})",
+            "hires": f"({bd} > 16 OR {sr} > 48000)",
+            "short": "mf.duration > 0 AND mf.duration < 45",
+            "lowbit": f"NOT ({ll}) AND COALESCE(mf.bit_rate, 0) > 0 AND mf.bit_rate < 128",
+            "untitled": (
                 "(mf.title = '' OR mf.artist = ''"
                 " OR LOWER(mf.title) IN ('unknown','untitled','track')"
                 " OR LOWER(mf.artist) IN ('unknown','unknown artist','various artists','va'))"
-            )
-        elif f == "nombid":
-            where.append(f"({mb_t} = '')")
-        elif f == "noalbum":
-            where.append("a.rowid IS NULL")
-        elif f == "lone_va":
-            where.append(
-                "COALESCE(a.compilation, 0) = 1 AND COALESCE(a.song_count, 0) = 1"
-            )
-        elif f == "lyrics":
-            where.append(f"({schema.mf_has_lyrics('mf')}) = 1")
-        elif f == "nolyrics":
-            where.append(f"({schema.mf_has_lyrics('mf')}) = 0")
-
-    return " WHERE " + " AND ".join(where), args
+            ),
+            "nombid": f"({mb_t} = '')",
+            "noalbum": "a.rowid IS NULL",
+            "lone_va": "COALESCE(a.compilation, 0) = 1 AND COALESCE(a.song_count, 0) = 1",
+            "lyrics": f"({has_lyrics}) = 1",
+            "nolyrics": f"({has_lyrics}) = 0",
+        },
+    )
+    return build_track_clauses(
+        dialect,
+        q=q,
+        fmt=fmt,
+        genre=genre,
+        album_id=album_id,
+        artist=artist,
+        year=year,
+        decade=decade,
+        filt=filt,
+        added=added,
+        min_kbps=min_kbps,
+        max_kbps=max_kbps,
+    )
 
 
 def dup_key_expr(schema: NavidromeSchema) -> str:

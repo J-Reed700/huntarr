@@ -5,21 +5,17 @@ Layer 2 — strictly read-only SQLite access via ``huntarr.libquery_common``.
 """
 from __future__ import annotations
 
-import time
 from typing import Any
 
 from huntarr.config import HuntarrConfig
 from huntarr.libquery_common import (
-    ADDED_WINDOWS,
     LOSSLESS_EXPR,
     TRACK_FROM,
     connect,
     host_path,
-    like_pattern,
-    split_filters,
     text,
-    year_decade_clauses,
 )
+from huntarr.library_backends.sql_helpers import TrackSqlDialect, build_track_clauses
 
 _TRACK_SORTS = {
     "artist": "i.artist COLLATE NOCASE, a.album, i.disc, i.track",
@@ -35,101 +31,78 @@ _TRACK_SORTS = {
     "genre": "i.genre COLLATE NOCASE, i.artist COLLATE NOCASE",
 }
 
+_BEETS_TRACK_DIALECT = TrackSqlDialect(
+    search_expr=(
+        "(i.artist LIKE ? ESCAPE '\\' OR i.title LIKE ? ESCAPE '\\'"
+        " OR a.album LIKE ? ESCAPE '\\')"
+    ),
+    genre_expr="i.genre",
+    genre_empty="(i.genre IS NULL OR i.genre = '')",
+    album_id_col="i.album_id",
+    album_id_truthy_only=True,
+    artist_expr="(i.albumartist = ? OR i.artist = ?)",
+    year_expr="a.year",
+    added_expr="i.added",
+    added_as_int=False,
+    fmt_expr="UPPER(i.format)",
+    lossless_expr=LOSSLESS_EXPR,
+    fmt_special_lossless=True,
+    bitrate_col="i.bitrate",
+    bitrate_scale=1000,
+    filter_tokens={
+        "short": "i.length > 0 AND i.length < 45",
+        "long": "i.length > 1200",
+        "lowbit": f"NOT {LOSSLESS_EXPR} AND i.bitrate > 0 AND i.bitrate < 128000",
+        "nombid": "(i.mb_trackid IS NULL OR i.mb_trackid = '')",
+        "untitled": (
+            "(i.title = '' OR i.artist = ''"
+            " OR LOWER(i.title) IN ('unknown','untitled','track')"
+            " OR LOWER(i.artist) IN ('unknown','unknown artist','various artists','va'))"
+        ),
+        "nogenre": "(i.genre IS NULL OR i.genre = '')",
+        "noalbum": "(i.album_id IS NULL OR a.id IS NULL)",
+        "lone_va": (
+            "a.comp = 1 AND a.id IN"
+            " (SELECT album_id FROM items GROUP BY album_id HAVING COUNT(*) = 1)"
+        ),
+        "lone": "a.id IN (SELECT album_id FROM items GROUP BY album_id HAVING COUNT(*) = 1)",
+        "hires": "(i.bitdepth > 16 OR i.samplerate > 48000)",
+        "nofingerprint": "(i.acoustid_id IS NULL OR i.acoustid_id = '')",
+        "nobpm": "(i.bpm IS NULL OR i.bpm = 0)",
+        "nolyrics": "(i.lyrics IS NULL OR i.lyrics = '')",
+        "notrack": "(i.track IS NULL OR i.track = 0)",
+    },
+)
+
 
 def _track_clauses(
     *,
     q: str = "",
     fmt: str = "",
     genre: str = "",
-    album_id=None,
+    album_id: int | None = None,
     artist: str = "",
-    year=None,
-    decade=None,
+    year: int | None = None,
+    decade: int | None = None,
     filt: str = "",
     added: str = "",
-    min_kbps=None,
-    max_kbps=None,
+    min_kbps: int | None = None,
+    max_kbps: int | None = None,
 ) -> tuple[str, list[Any]]:
-    where: list[str] = []
-    args: list[Any] = []
-    if q:
-        pat = like_pattern(q)
-        where.append(
-            "(i.artist LIKE ? ESCAPE '\\' OR i.title LIKE ? ESCAPE '\\'"
-            " OR a.album LIKE ? ESCAPE '\\')"
-        )
-        args.extend([pat, pat, pat])
-    if genre:
-        if genre == "__none__":
-            where.append("(i.genre IS NULL OR i.genre = '')")
-        else:
-            where.append("i.genre = ?")
-            args.append(genre)
-    if album_id:
-        where.append("i.album_id = ?")
-        args.append(album_id)
-    if artist:
-        where.append("(i.albumartist = ? OR i.artist = ?)")
-        args.extend([artist, artist])
-    yr_where, yr_args = year_decade_clauses("a.year", year=year, decade=decade)
-    where.extend(yr_where)
-    args.extend(yr_args)
-    if added in ADDED_WINDOWS:
-        where.append("i.added > ?")
-        args.append(time.time() - ADDED_WINDOWS[added])
-    fmt = (fmt or "").upper()
-    if fmt == "LOSSLESS":
-        where.append(LOSSLESS_EXPR)
-    elif fmt == "LOSSY":
-        where.append(f"NOT {LOSSLESS_EXPR}")
-    elif fmt:
-        where.append("UPPER(i.format) = ?")
-        args.append(fmt)
-    if min_kbps is not None:
-        where.append("i.bitrate >= ?")
-        args.append(int(min_kbps) * 1000)
-    if max_kbps is not None:
-        where.append("i.bitrate <= ?")
-        args.append(int(max_kbps) * 1000)
-    for f in split_filters(filt):
-        if f == "short":
-            where.append("i.length > 0 AND i.length < 45")
-        elif f == "long":
-            where.append("i.length > 1200")
-        elif f == "lowbit":
-            where.append(f"NOT {LOSSLESS_EXPR} AND i.bitrate > 0 AND i.bitrate < 128000")
-        elif f == "nombid":
-            where.append("(i.mb_trackid IS NULL OR i.mb_trackid = '')")
-        elif f == "untitled":
-            where.append(
-                "(i.title = '' OR i.artist = ''"
-                " OR LOWER(i.title) IN ('unknown','untitled','track')"
-                " OR LOWER(i.artist) IN ('unknown','unknown artist','various artists','va'))"
-            )
-        elif f == "nogenre":
-            where.append("(i.genre IS NULL OR i.genre = '')")
-        elif f == "noalbum":
-            where.append("(i.album_id IS NULL OR a.id IS NULL)")
-        elif f == "lone_va":
-            where.append(
-                "a.comp = 1 AND a.id IN"
-                " (SELECT album_id FROM items GROUP BY album_id HAVING COUNT(*) = 1)"
-            )
-        elif f == "lone":
-            where.append(
-                "a.id IN (SELECT album_id FROM items GROUP BY album_id HAVING COUNT(*) = 1)"
-            )
-        elif f == "hires":
-            where.append("(i.bitdepth > 16 OR i.samplerate > 48000)")
-        elif f == "nofingerprint":
-            where.append("(i.acoustid_id IS NULL OR i.acoustid_id = '')")
-        elif f == "nobpm":
-            where.append("(i.bpm IS NULL OR i.bpm = 0)")
-        elif f == "nolyrics":
-            where.append("(i.lyrics IS NULL OR i.lyrics = '')")
-        elif f == "notrack":
-            where.append("(i.track IS NULL OR i.track = 0)")
-    return (" WHERE " + " AND ".join(where)) if where else "", args
+    return build_track_clauses(
+        _BEETS_TRACK_DIALECT,
+        q=q,
+        fmt=fmt,
+        genre=genre,
+        album_id=album_id,
+        artist=artist,
+        year=year,
+        decade=decade,
+        filt=filt,
+        added=added,
+        min_kbps=min_kbps,
+        max_kbps=max_kbps,
+    )
 
 
 def tracks(

@@ -38,22 +38,28 @@ def missing_keys(ctx: Ctx):
     return ctx.json(200, recovery.keys(ctx.cfg, **_filters(ctx)))
 
 
-@post("/api/recovery/requeue")
-@common.reports_pass_request
-def requeue(ctx: Ctx, ask_for_pass: common.PassAsker):
-    """Re-request the chosen missing tracks with operator priority (-50)."""
+def _parse_int_field(raw: object, error_msg: str) -> tuple[int | None, str | None]:
+    if isinstance(raw, int) and not isinstance(raw, bool):
+        return raw, None
+    if isinstance(raw, str):
+        try:
+            return int(raw), None
+        except ValueError:
+            return None, error_msg
+    return None, error_msg
+
+
+def _parse_requeue_ids(ctx: Ctx) -> tuple[list[int] | None, str | None]:
     body = ctx.body or {}
     if body.get("all"):
         raw_aid = body.get("album_id")
         if raw_aid is None or raw_aid == "":
             aid = 0
-        elif isinstance(raw_aid, bool) or not isinstance(raw_aid, (int, str)):
-            return ctx.error(400, "album_id must be an integer")
         else:
-            try:
-                aid = int(raw_aid)
-            except ValueError:
-                return ctx.error(400, "album_id must be an integer")
+            parsed_aid, err = _parse_int_field(raw_aid, "album_id must be an integer")
+            if err is not None or parsed_aid is None:
+                return None, err or "album_id must be an integer"
+            aid = parsed_aid
         ids = recovery.keys(
             ctx.cfg,
             q=str(body.get("q") or ""),
@@ -64,65 +70,36 @@ def requeue(ctx: Ctx, ask_for_pass: common.PassAsker):
     else:
         raw_ids = body.get("item_ids")
         if raw_ids is not None and not isinstance(raw_ids, list):
-            return ctx.error(400, "item_ids must be a list")
+            return None, "item_ids must be a list"
         ids = []
-        for i in raw_ids or ():
-            if isinstance(i, int) and not isinstance(i, bool):
-                ids.append(i)
-            elif isinstance(i, str):
-                try:
-                    ids.append(int(i))
-                except ValueError:
-                    return ctx.error(400, "item_ids must contain integers")
-            else:
-                return ctx.error(400, "item_ids must contain integers")
+        for item in raw_ids or ():
+            val, err = _parse_int_field(item, "item_ids must contain integers")
+            if err is not None or val is None:
+                return None, err or "item_ids must contain integers"
+            ids.append(val)
     if not ids:
-        return ctx.error(400, "nothing selected")
+        return None, "nothing selected"
     if len(ids) > _MAX_REQUEUE:
-        return ctx.error(
-            400,
+        return (
+            None,
             f"{len(ids):,} tracks selected — the cap is {_MAX_REQUEUE:,} per request",
         )
+    return ids, None
 
-    st_sum = storage.summary(ctx.cfg)
-    if not st_sum["ok"]:
-        return ctx.error(409, st_sum.get("error") or "storage is not live")
 
-    snapshot = recovery.scan(ctx.cfg)
-    if not snapshot["trusted"]:
-        return ctx.error(
-            409,
-            snapshot["untrusted_reason"]
-            or "the library mount is not readable — refusing to re-request",
-        )
-
-    still_gone = recovery.verify(ctx.cfg, ids)
-    returned = len(ids) - len(still_gone)
-    if not still_gone:
-        return ctx.json(
-            200,
-            {
-                "ok": True,
-                "queued": 0,
-                "skipped": 0,
-                "returned": returned,
-                "note": "every selected file is present on disk again",
-            },
-        )
-
-    # requeue_albums queues all or nothing, so a busy state DB (the router's
-    # 503) queued nothing and the client may retry.
-    with common.state(ctx.cfg) as st:
-        added, skipped = recovery.requeue_albums(ctx.cfg, st, still_gone)
-    if added:
-        ask_for_pass()
-    return ctx.json(
-        200,
-        {
-            "ok": True,
-            "queued": added,
-            "skipped": skipped,
-            "tracks": len(still_gone),
-            "returned": returned,
-        },
+@post("/api/recovery/requeue")
+@common.reports_pass_request
+def requeue(ctx: Ctx, ask_for_pass: common.PassAsker):
+    """Re-request the chosen missing tracks with operator priority (-50)."""
+    ids, err = _parse_requeue_ids(ctx)
+    if err is not None or ids is None:
+        return ctx.error(400, err or "nothing selected")
+    payload = recovery.requeue_missing(
+        ctx.cfg,
+        ids,
+        storage_summary=storage.summary,
+        state_factory=common.state,
     )
+    if payload.get("queued"):
+        ask_for_pass()
+    return ctx.json(200, payload)

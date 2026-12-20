@@ -272,6 +272,164 @@ class DomainServicesBehaviorTests(unittest.TestCase):
         importlib.reload(spotify_service)
         self.assertIs(spsync._PLAYLIST_SYNCED_HOOK, spotify_service.mirror_after_playlist_sync)
 
+    def test_artist_service_canon_never_holds_state_across_network_io(self) -> None:
+        open_states = 0
+        observed_during_network: list[int] = []
+        orig_state = artist_service.HuntarrState
+
+        class _TrackedState:
+            def __init__(self, path):
+                self._inner = orig_state(path)
+
+            def __enter__(self):
+                nonlocal open_states
+                open_states += 1
+                return self._inner.__enter__()
+
+            def __exit__(self, *exc):
+                nonlocal open_states
+                open_states -= 1
+                return self._inner.__exit__(*exc)
+
+        def _mb_search(*_a, **_kw):
+            observed_during_network.append(open_states)
+            return [{"id": "mbid-io", "name": "IO Artist"}]
+
+        def _mb_rgs(*_a, **_kw):
+            observed_during_network.append(open_states)
+            return [{"id": "rg-io", "title": "IO Album"}]
+
+        def _lb_scores(*_a, **_kw):
+            observed_during_network.append(open_states)
+            return ([{"rgid": "rg-io", "name": "IO Album", "year": 2024, "score": 88.0}], True)
+
+        fake_lib = mock.MagicMock()
+        fake_lib.lookup_owned.return_value = OwnedResult(
+            owned=False, item_count=0, album_id=None, coverage=0.0, expected=0
+        )
+        with (
+            mock.patch.object(artist_service, "HuntarrState", _TrackedState),
+            mock.patch("huntarr.mb.search", side_effect=_mb_search),
+            mock.patch("huntarr.mb.artist_release_groups", side_effect=_mb_rgs),
+            mock.patch("huntarr.listenbrainz.canon_scores_checked", side_effect=_lb_scores),
+        ):
+            out = artist_service.canon(self.cfg, name="IO Artist", allow_refresh=True, lib=fake_lib)
+
+        self.assertEqual(out["mbid"], "mbid-io")
+        self.assertEqual(out["total"], 1)
+        self.assertEqual(observed_during_network, [0, 0, 0])
+
+    def test_library_catalogue_avoids_redundant_state_opens(self) -> None:
+        from huntarr import library_catalogue
+
+        with (
+            mock.patch.object(library_catalogue, "HuntarrState", wraps=HuntarrState) as m_state,
+            mock.patch("huntarr.libquery.albums", return_value={"albums": [], "total": 0}),
+        ):
+            library_catalogue.albums(self.cfg)
+            self.assertEqual(m_state.call_count, 0)
+
+        with (
+            mock.patch.object(library_catalogue, "HuntarrState", wraps=HuntarrState) as m_state,
+            mock.patch(
+                "huntarr.libquery.artist",
+                return_value={"name": "Art", "albums": [{"id": 1, "rgid": ""}]},
+            ),
+        ):
+            res = library_catalogue.artist(self.cfg, "Art")
+            self.assertIsNotNone(res)
+            self.assertEqual(m_state.call_count, 1)
+
+    def test_backup_service_program_actions_overview_and_peers(self) -> None:
+        with HuntarrState(self.cfg.state_db) as st:
+            st.peers.ban_peer("badpeer", "flaky")
+            st.peers.record_peer_grab("badpeer")
+        peers_res = backup_service.list_peers(self.cfg)
+        self.assertEqual(len(peers_res["banned"]), 1)
+        self.assertEqual(peers_res["stats"][0]["username"], "badpeer")
+        self.assertTrue(peers_res["stats"][0]["banned"])
+
+        paused = backup_service.run_program_action(self.cfg, "gapfill", "pause")
+        self.assertEqual(paused, {"paused": 0})
+        overview = backup_service.automation_overview(self.cfg, force_counts=False)
+        self.assertTrue(overview["programs"]["gapfill_paused"])
+        resumed = backup_service.run_program_action(self.cfg, "gapfill", "resume")
+        self.assertEqual(resumed, {"resumed": 0})
+
+        from huntarr.refusal import Refusal, Refused
+
+        for bad_prog, bad_action in (("bogus", "pause"), ("gapfill", "bogus")):
+            with self.assertRaises(Refused) as ctx:
+                backup_service.run_program_action(self.cfg, bad_prog, bad_action)
+            self.assertEqual(ctx.exception.kind, Refusal.INVALID)
+
+    def test_recovery_requeue_missing_refuses_unhealthy_and_untrusted(self) -> None:
+        from huntarr import recovery
+        from huntarr.refusal import Refusal, Refused
+
+        with self.assertRaises(Refused) as ctx1:
+            recovery.requeue_missing(
+                self.cfg, [1], storage_summary=lambda _c: {"ok": False, "error": "down"}
+            )
+        self.assertEqual(ctx1.exception.kind, Refusal.CONFLICT)
+
+        with (
+            mock.patch.object(
+                recovery,
+                "scan",
+                return_value={"trusted": False, "untrusted_reason": "mount gone"},
+            ),
+            self.assertRaises(Refused) as ctx2,
+        ):
+            recovery.requeue_missing(
+                self.cfg, [1], storage_summary=lambda _c: {"ok": True}
+            )
+        self.assertEqual(ctx2.exception.kind, Refusal.CONFLICT)
+        self.assertIn("mount gone", str(ctx2.exception))
+
+    def test_sql_helpers_build_duplicate_groups_and_shared_clauses(self) -> None:
+        from huntarr.library_backends.sql_helpers import (
+            ArtistSqlDialect,
+            build_artist_clauses,
+            build_duplicate_groups,
+        )
+
+        groups = build_duplicate_groups(
+            [("mb:abc", 2, 1024)],
+            {
+                "mb:abc": [
+                    {"id": 1, "lossless": 0, "bitdepth": 16, "samplerate": 44100, "kbps": 320, "added": 10},
+                    {"id": 2, "lossless": 1, "bitdepth": 24, "samplerate": 96000, "kbps": 1500, "added": 20},
+                ]
+            },
+        )
+        self.assertEqual(len(groups), 1)
+        self.assertEqual(groups[0]["by"], "mbid")
+        self.assertEqual(groups[0]["suggest_keep"], 2)
+        self.assertEqual([t["id"] for t in groups[0]["tracks"]], [2, 1])
+
+        empty_dialect = ArtistSqlDialect(
+            select_sql="SELECT a.artist FROM a",
+            artist_col="a.artist",
+            album_id_col="a.id",
+            item_id_col="i.id",
+            lossless_expr="1",
+            added_expr="i.added",
+            year_expr="a.year",
+            nombid_having="0",
+            genre_none_target="where",
+            genre_none_expr="a.genre = ''",
+            genre_eq_expr="a.genre = ?",
+            noartistid_target="where",
+            noartistid_expr="a.mbid = ''",
+            incomplete_where="0",
+            base_where=(),
+        )
+        sql, args = build_artist_clauses(empty_dialect)
+        self.assertNotIn(" WHERE ", sql)
+        self.assertEqual(sql, "SELECT a.artist FROM a GROUP BY a.artist")
+        self.assertEqual(args, [])
+
 
 if __name__ == "__main__":
     unittest.main()
