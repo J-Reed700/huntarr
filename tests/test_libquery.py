@@ -164,6 +164,27 @@ class LibqueryTests(unittest.TestCase):
         assert tr is not None
         self.assertFalse(tr["exists"])
 
+    def test_beets_artist_album_count_filters(self):
+        # The shared artist builder gives beets the album-count tokens Navidrome already had.
+        conn = sqlite3.connect(self.db_path)
+        conn.execute(
+            "INSERT INTO albums VALUES (3, 'Solo Artist', 'Solo Artist', 'Only', 2022, 2022,"
+            " 'Rock', 'album', '', '', '', 'rg3', 'mb-alb-3', 'aa3', 0, '', '', X'', 1000.0)"
+        )
+        conn.execute(
+            "INSERT INTO items VALUES (4, 3, 'Solo Artist', 'Solo Artist', 'O1', 1, 1, 1, 1,"
+            " 200.0, 900000, 'FLAC', 44100, 16, 2, 'Rock', 120, 'C', 'mb4', 'mb-alb-3', '', '', ?, 1000.0, '', '', 1000.0)",
+            (b"/merged/Solo/01.flac",),
+        )
+        conn.commit()
+        conn.close()
+
+        def names(filt: str) -> list[str]:
+            return [a["name"] for a in libquery.artists(self.cfg, filt=filt)["artists"]]
+
+        self.assertEqual(names("multi_album"), ["100% Artist"])
+        self.assertEqual(names("one_album"), ["Solo Artist"])
+
     def test_schema_safe_without_disctotal_column(self):
         legacy_db = Path(self.tmp.name) / "legacy_beets.db"
         conn = sqlite3.connect(legacy_db)
