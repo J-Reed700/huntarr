@@ -16,6 +16,7 @@ from huntarr.libquery_common import (
     connect,
     text,
 )
+from huntarr.library_backends.sql_helpers import build_duplicate_groups
 
 _DUP_KEY = (
     "CASE WHEN i.mb_trackid IS NOT NULL AND i.mb_trackid != ''"
@@ -92,28 +93,7 @@ def duplicates(
                 d = dict(r)
                 d["path"] = text(d["path"])
                 by_key[d.pop("k")].append(d)
-        groups = []
-        for k, _n, waste in keys:
-            rows = sorted(
-                by_key.get(k, []),
-                key=lambda r: (
-                    -r["lossless"],
-                    -(r["bitdepth"] or 0),
-                    -(r["samplerate"] or 0),
-                    -(r["kbps"] or 0),
-                    r["added"] or 0,
-                ),
-            )
-            groups.append(
-                {
-                    "key": k,
-                    "count": len(rows),
-                    "waste_bytes": int(waste or 0),
-                    "by": "mbid" if k.startswith("mb:") else "tags",
-                    "suggest_keep": rows[0]["id"] if rows else None,
-                    "tracks": rows,
-                }
-            )
+        groups = build_duplicate_groups(keys, by_key)
     finally:
         conn.close()
     return {

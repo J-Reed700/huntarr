@@ -444,6 +444,65 @@ class SlskdClient:
         return raw_dl
 
 
+def _group_audio_by_dir(files: list[Any]) -> dict[str, list[dict]]:
+    by_dir: dict[str, list[dict]] = {}
+    for f in files:
+        if not isinstance(f, dict):
+            continue
+        fname = f.get("filename") or ""
+        if _ext(fname) in AUDIO_EXTENSIONS:
+            by_dir.setdefault(_dir_of(fname), []).append(f)
+    return by_dir
+
+
+def _folder_track_count_ok(
+    count: int,
+    *,
+    expected_tracks: int | None,
+    min_ratio: float,
+    max_ratio: float,
+    min_files: int,
+) -> bool:
+    if expected_tracks and expected_tracks > 0:
+        min_n = 1 if expected_tracks == 1 else max(2, int(expected_tracks * min_ratio))
+        max_n = max(min_n, int(expected_tracks * max_ratio))
+        return min_n <= count <= max_n
+    return min_files <= count <= 60  # unknown size: sane album shape (browse passes min_files=1)
+
+
+def _candidate_sort_key(
+    c: Candidate,
+    *,
+    prefer_lossless: bool,
+    expected_tracks: int | None,
+    reputation: dict[str, float],
+) -> tuple[int, int, int, int, int, int, int]:
+    if prefer_lossless:
+        lossless_tier = 0 if c.lossless else 1
+        quality = -32 if c.lossless else -(min(c.avg_bitrate, 1999) // 64)
+    else:
+        # Neutral lossless tier and capped bitrate bucket so lossless
+        # never secretly outranks 320kbps lossy when prefer_lossless=False.
+        lossless_tier = 0
+        quality = -(min(c.avg_bitrate, 320) // 64)
+    rscore = reputation.get(c.username, 0.0)
+    rep_tier = 0 if rscore > 0.25 else (2 if rscore < -0.25 else 1)
+    track_delta = (
+        abs(c.audio_count - expected_tracks)
+        if (expected_tracks and expected_tracks > 0)
+        else 0
+    )
+    return (
+        lossless_tier,
+        track_delta,
+        quality,
+        rep_tier,
+        0 if c.has_free_slot else 1,
+        c.queue_length,
+        -c.upload_speed,
+    )
+
+
 def rank_candidates(
     responses: list[dict],
     expected_tracks: int | None,
@@ -460,7 +519,6 @@ def rank_candidates(
     """Group each peer's files by remote dir, filter to album-shaped dirs (lossless ones
     only for a want only a lossless copy satisfies), return best-first."""
     norm_exclude = {(u, norm_dir(d)) for u, d in exclude}
-    has_expected = bool(expected_tracks and expected_tracks > 0)
     candidates: list[Candidate] = []
     for resp in responses:
         if not isinstance(resp, dict):
@@ -468,24 +526,19 @@ def rank_candidates(
         username = resp.get("username") or ""
         if not username or (banned and username in banned):
             continue
-        by_dir: dict[str, list[dict]] = {}
-        for f in resp.get("files") or []:
-            if not isinstance(f, dict):
-                continue
-            fname = f.get("filename") or ""
-            if _ext(fname) in AUDIO_EXTENSIONS:
-                by_dir.setdefault(_dir_of(fname), []).append(f)
+        by_dir = _group_audio_by_dir(resp.get("files") or [])
         for dir_, files in by_dir.items():
             if (username, norm_dir(dir_)) in norm_exclude:
                 continue
             n = len(files)
-            if has_expected and expected_tracks is not None:
-                min_n = 1 if expected_tracks == 1 else max(2, int(expected_tracks * min_ratio))
-                max_n = max(min_n, int(expected_tracks * max_ratio))
-                if n < min_n or n > max_n:
-                    continue
-            elif not min_files <= n <= 60:   # unknown size: sane album shape
-                continue                     # (browse passes min_files=1)
+            if not _folder_track_count_ok(
+                n,
+                expected_tracks=expected_tracks,
+                min_ratio=min_ratio,
+                max_ratio=max_ratio,
+                min_files=min_files,
+            ):
+                continue
             if any(_safe_int(f.get("size")) <= 0 for f in files):
                 continue                     # reject 0-byte corrupt files (lossy or lossless)
             lossless = lossless_folder(files)
@@ -507,26 +560,12 @@ def rank_candidates(
             ))
 
     rep = reputation or {}
-
-    def sort_key(c: Candidate):
-        if prefer_lossless:
-            lossless_tier = 0 if c.lossless else 1
-            quality = -32 if c.lossless else -(min(c.avg_bitrate, 1999) // 64)
-        else:
-            # Neutral lossless tier and capped bitrate bucket so lossless
-            # never secretly outranks 320kbps lossy when prefer_lossless=False.
-            lossless_tier = 0
-            quality = -(min(c.avg_bitrate, 320) // 64)
-        rscore = rep.get(c.username, 0.0)
-        rep_tier = 0 if rscore > 0.25 else (2 if rscore < -0.25 else 1)
-        return (
-            lossless_tier,
-            abs(c.audio_count - expected_tracks) if (has_expected and expected_tracks) else 0,
-            quality,
-            rep_tier,
-            0 if c.has_free_slot else 1,
-            c.queue_length,
-            -c.upload_speed,
-        )
-
-    return sorted(candidates, key=sort_key)
+    return sorted(
+        candidates,
+        key=lambda c: _candidate_sort_key(
+            c,
+            prefer_lossless=prefer_lossless,
+            expected_tracks=expected_tracks,
+            reputation=rep,
+        ),
+    )

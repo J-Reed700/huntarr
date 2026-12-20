@@ -250,22 +250,20 @@ class DownloadBundleWorker:
                                     last = time.time()
                     done_n += 1
             with self.registry(cfg) as items:
-                exists = any(b["id"] == bid for b in items)
-                if not exists or bid in self._cancel:
+                target = next((b for b in items if b["id"] == bid), None)
+                if target is None or bid in self._cancel:
                     raise _Cancelled()
                 os.replace(part, final)
                 now = int(time.time())
-                for b in items:
-                    if b["id"] == bid:
-                        b.update(
-                            status="ready",
-                            bytes_done=done_b,
-                            files_done=done_n,
-                            files_skipped=skipped_n,
-                            finished_ts=now,
-                            expires_ts=now + ttl_s,
-                            bytes_total=max(done_b, 1),
-                        )
+                target.update(
+                    status="ready",
+                    bytes_done=done_b,
+                    files_done=done_n,
+                    files_skipped=skipped_n,
+                    finished_ts=now,
+                    expires_ts=now + ttl_s,
+                    bytes_total=max(done_b, 1),
+                )
             log.info(
                 "download bundle %s ready: %d files (%d skipped), %.1f MB",
                 bid,
@@ -444,19 +442,7 @@ def bundle_file_info(cfg: HuntarrConfig, bundle: dict) -> tuple[Path, str] | Non
     return p, fname
 
 
-def create(
-    cfg: HuntarrConfig,
-    *,
-    title: str,
-    requested_by: str,
-    item_ids=(),
-    album_ids=(),
-    artists=(),
-    role: str = "",
-) -> dict:
-    """Queue a bundle and return it; raise ``Refused`` if refused."""
-    sweep(cfg)
-    sel = resolve(cfg, item_ids=item_ids, album_ids=album_ids, artists=artists)
+def _validate_selection_limits(cfg: HuntarrConfig, sel: dict) -> None:
     if not sel["count"]:
         raise _refused(
             Refusal.INVALID,
@@ -476,6 +462,90 @@ def create(
             DownloadErrorCode.TOO_MANY_FILES,
             f"too many files ({len(sel['files'])} > {cfg.dl_max_files})",
         )
+
+
+def _check_admission_quotas(
+    dl_dir: Path,
+    items: list[dict],
+    sel_bytes: int,
+    requested_by: str,
+    role: str,
+) -> None:
+    try:
+        stv = os.statvfs(dl_dir)
+        free_bytes: int | None = stv.f_bavail * stv.f_frsize
+    except OSError:
+        free_bytes = None
+    if free_bytes is not None:
+        pending_remaining = sum(
+            max(
+                0,
+                int(x.get("bytes_total", 0) or 0) - int(x.get("bytes_done", 0) or 0),
+            )
+            for x in items
+            if x.get("status") in ("queued", "building")
+        )
+        if free_bytes - pending_remaining - sel_bytes < MIN_FREE_HEADROOM_BYTES:
+            raise _refused(
+                Refusal.NO_SPACE,
+                DownloadErrorCode.INSUFFICIENT_SPACE,
+                "insufficient free space in state directory"
+                " (need 2 GB headroom after pending bundles)",
+            )
+    user_active = [
+        x
+        for x in items
+        if x.get("requested_by") == requested_by
+        and x.get("status") in ("queued", "building")
+    ]
+    if len(user_active) >= MAX_ACTIVE_PER_USER:
+        raise _refused(
+            Refusal.OVER_QUOTA,
+            DownloadErrorCode.TOO_MANY_ACTIVE,
+            f"too many active bundles ({len(user_active)} >= {MAX_ACTIVE_PER_USER})",
+        )
+    if role == "viewer":
+        pending_bytes = (
+            sum(int(x.get("bytes_total", 0) or 0) for x in user_active)
+            + sel_bytes
+        )
+        if pending_bytes > VIEWER_MAX_PENDING_BYTES:
+            raise _refused(
+                Refusal.OVER_QUOTA,
+                DownloadErrorCode.VIEWER_PENDING_QUOTA,
+                "viewer pending bundle quota exceeded (10 GB max)",
+            )
+        viewer_total = (
+            sum(
+                int(x.get("bytes_total", 0) or 0)
+                for x in items
+                if x.get("requested_by") == requested_by
+                and x.get("status") in ("queued", "building", "ready")
+            )
+            + sel_bytes
+        )
+        if viewer_total > VIEWER_MAX_TOTAL_BYTES:
+            raise _refused(
+                Refusal.OVER_QUOTA,
+                DownloadErrorCode.VIEWER_TOTAL_QUOTA,
+                "viewer total bundle disk quota exceeded (20 GB max)",
+            )
+
+
+def create(
+    cfg: HuntarrConfig,
+    *,
+    title: str,
+    requested_by: str,
+    item_ids=(),
+    album_ids=(),
+    artists=(),
+    role: str = "",
+) -> dict:
+    """Queue a bundle and return it; raise ``Refused`` if refused."""
+    sweep(cfg)
+    sel = resolve(cfg, item_ids=item_ids, album_ids=album_ids, artists=artists)
+    _validate_selection_limits(cfg, sel)
     dl_dir = _dir(cfg)
     bid = time.strftime("%Y%m%d_%H%M%S") + "_" + uuid.uuid4().hex[:6]
     now = int(time.time())
@@ -502,65 +572,7 @@ def create(
         },
     }
     with _registry(cfg) as items:
-        try:
-            stv = os.statvfs(dl_dir)
-            free_bytes = stv.f_bavail * stv.f_frsize
-        except OSError:
-            free_bytes = None
-        if free_bytes is not None:
-            pending_remaining = sum(
-                max(
-                    0,
-                    int(x.get("bytes_total", 0) or 0) - int(x.get("bytes_done", 0) or 0),
-                )
-                for x in items
-                if x.get("status") in ("queued", "building")
-            )
-            if free_bytes - pending_remaining - sel["bytes"] < MIN_FREE_HEADROOM_BYTES:
-                raise _refused(
-                    Refusal.NO_SPACE,
-                    DownloadErrorCode.INSUFFICIENT_SPACE,
-                    "insufficient free space in state directory"
-                    " (need 2 GB headroom after pending bundles)",
-                )
-        user_active = [
-            x
-            for x in items
-            if x.get("requested_by") == requested_by
-            and x.get("status") in ("queued", "building")
-        ]
-        if len(user_active) >= MAX_ACTIVE_PER_USER:
-            raise _refused(
-                Refusal.OVER_QUOTA,
-                DownloadErrorCode.TOO_MANY_ACTIVE,
-                f"too many active bundles ({len(user_active)} >= {MAX_ACTIVE_PER_USER})",
-            )
-        if role == "viewer":
-            pending_bytes = (
-                sum(int(x.get("bytes_total", 0) or 0) for x in user_active)
-                + sel["bytes"]
-            )
-            if pending_bytes > VIEWER_MAX_PENDING_BYTES:
-                raise _refused(
-                    Refusal.OVER_QUOTA,
-                    DownloadErrorCode.VIEWER_PENDING_QUOTA,
-                    "viewer pending bundle quota exceeded (10 GB max)",
-                )
-            viewer_total = (
-                sum(
-                    int(x.get("bytes_total", 0) or 0)
-                    for x in items
-                    if x.get("requested_by") == requested_by
-                    and x.get("status") in ("queued", "building", "ready")
-                )
-                + sel["bytes"]
-            )
-            if viewer_total > VIEWER_MAX_TOTAL_BYTES:
-                raise _refused(
-                    Refusal.OVER_QUOTA,
-                    DownloadErrorCode.VIEWER_TOTAL_QUOTA,
-                    "viewer total bundle disk quota exceeded (20 GB max)",
-                )
+        _check_admission_quotas(dl_dir, items, sel["bytes"], requested_by, role)
         _write_manifest(cfg, bid, sel["files"])
         items.append(b)
     _ensure_worker(cfg)
@@ -707,10 +719,6 @@ def _update(
     **fields,
 ) -> None:
     _DEFAULT_WORKER.update(cfg, bid, change, **fields)
-
-
-def _is_cancelled(bid: str) -> bool:
-    return _DEFAULT_WORKER.is_cancelled(bid)
 
 
 def _build(cfg: HuntarrConfig, bid: str) -> None:

@@ -21,12 +21,16 @@ import logging
 import os
 import sqlite3
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import AbstractContextManager
 from typing import Any
 
 from huntarr import domain, libquery, storage
 from huntarr.config import HuntarrConfig
 from huntarr.ports import LibraryBackendError
+from huntarr.refusal import Refusal, Refused
+from huntarr.state import HuntarrState
 from huntarr.ttl_cache import TTLCache
 
 log = logging.getLogger(__name__)
@@ -72,10 +76,15 @@ def _est_bytes(length: float, bitrate: int, fmt: str) -> int:
     return 0
 
 
-def _storage_ok(cfg: HuntarrConfig) -> tuple[bool, str]:
+def _storage_ok(
+    cfg: HuntarrConfig,
+    *,
+    storage_summary: Callable[[HuntarrConfig], dict[str, Any]] | None = None,
+) -> tuple[bool, str]:
     """Verify mount liveness and fstype (``storage.summary``, which reads the
     configured mount table), then that the library root has entries."""
-    sg = storage.summary(cfg)
+    summary_fn = storage_summary or storage.summary
+    sg = summary_fn(cfg)
     if not sg.get("ok"):
         return False, str(sg.get("error") or "storage check failed")
     root = cfg.music_root
@@ -97,6 +106,76 @@ def _stat_path(hp: Any) -> tuple[bool, str]:
         return False, ""
     except OSError as exc:
         return False, f"mount error reading {hp}: {exc}"
+
+
+def _row_to_missing_track(r: Any) -> dict[str, Any]:
+    aid = r[2] or 0
+    fmt = libquery.text(r[10])
+    artist = libquery.text(r[3])
+    return {
+        "id": r[0],
+        "album_id": aid,
+        "artist": artist,
+        "albumartist": libquery.text(r[4]) or artist,
+        "album": libquery.text(r[5]),
+        "title": libquery.text(r[6]) or "(untitled)",
+        "track": r[7] or 0,
+        "disc": r[8] or 0,
+        "year": r[9] or 0,
+        "format": fmt,
+        "bitrate": r[11] or 0,
+        "length": r[12] or 0.0,
+        "added": r[13] or 0.0,
+        "mb_albumid": libquery.text(r[14]),
+        "mb_trackid": libquery.text(r[15]),
+        "path": libquery.text(r[1]),
+        "bytes": _est_bytes(r[12] or 0.0, r[11] or 0, fmt),
+    }
+
+
+def _evaluate_scan_trust(
+    cfg: HuntarrConfig,
+    *,
+    ok: bool,
+    why: str,
+    db_error: str,
+    mount_err: str,
+    total: int,
+    unmapped: int,
+    alive: int,
+    missing_count: int,
+) -> tuple[bool, str]:
+    mappable = total - unmapped
+    if ok and not db_error and not mount_err and total > 0:
+        if mappable == 0:
+            mount_err = (
+                f"none of {total} library paths map under {cfg.music_root} — "
+                "check HUNTARR_MUSIC_ROOT / container path prefix"
+            )
+        elif alive == 0:
+            mount_err = (
+                f"none of {mappable} library files are readable — "
+                "treating this as a mount failure, not a deletion"
+            )
+    frac = (missing_count / mappable) if mappable else 0.0
+    suspect = (
+        (not ok)
+        or bool(db_error)
+        or bool(mount_err)
+        or (frac > _SUSPECT_FRACTION and missing_count > 200)
+    )
+    reason = (
+        why
+        or (f"beets DB read failed: {db_error}" if db_error else "")
+        or mount_err
+        or (
+            f"{frac * 100:.0f}% of the library is unreadable — that is a mount or "
+            "permissions failure, not a deletion"
+            if suspect
+            else ""
+        )
+    )
+    return suspect, reason
 
 
 def _run_scan(cfg: HuntarrConfig) -> dict:
@@ -141,27 +220,7 @@ def _run_scan(cfg: HuntarrConfig) -> dict:
                     if present:
                         alive += 1
                         continue
-                    aid = r[2] or 0
-                    fmt = libquery.text(r[10])
-                    tracks.append({
-                        "id": r[0],
-                        "album_id": aid,
-                        "artist": libquery.text(r[3]),
-                        "albumartist": libquery.text(r[4]) or libquery.text(r[3]),
-                        "album": libquery.text(r[5]),
-                        "title": libquery.text(r[6]) or "(untitled)",
-                        "track": r[7] or 0,
-                        "disc": r[8] or 0,
-                        "year": r[9] or 0,
-                        "format": fmt,
-                        "bitrate": r[11] or 0,
-                        "length": r[12] or 0.0,
-                        "added": r[13] or 0.0,
-                        "mb_albumid": libquery.text(r[14]),
-                        "mb_trackid": libquery.text(r[15]),
-                        "path": libquery.text(r[1]),
-                        "bytes": _est_bytes(r[12] or 0.0, r[11] or 0, fmt),
-                    })
+                    tracks.append(_row_to_missing_track(r))
                 if mount_err:
                     break
         except (LibraryBackendError, sqlite3.Error) as exc:
@@ -171,39 +230,19 @@ def _run_scan(cfg: HuntarrConfig) -> dict:
             if pool is not None:
                 pool.shutdown(wait=True)
 
-    mappable = total - unmapped
-    if ok and not db_error and not mount_err and total > 0:
-        if mappable == 0:
-            mount_err = (
-                f"none of {total} library paths map under {cfg.music_root} — "
-                "check HUNTARR_MUSIC_ROOT / container path prefix"
-            )
-        elif alive == 0:
-            mount_err = (
-                f"none of {mappable} library files are readable — "
-                "treating this as a mount failure, not a deletion"
-            )
-
     for t in tracks:
         t["album_track_total"] = album_totals.get(t["album_id"], 0) if t["album_id"] else 0
 
-    frac = (len(tracks) / mappable) if mappable else 0.0
-    suspect = (
-        (not ok)
-        or bool(db_error)
-        or bool(mount_err)
-        or (frac > _SUSPECT_FRACTION and len(tracks) > 200)
-    )
-    reason = (
-        why
-        or (f"beets DB read failed: {db_error}" if db_error else "")
-        or mount_err
-        or (
-            f"{frac * 100:.0f}% of the library is unreadable — that is a mount or "
-            "permissions failure, not a deletion"
-            if suspect
-            else ""
-        )
+    suspect, reason = _evaluate_scan_trust(
+        cfg,
+        ok=ok,
+        why=why,
+        db_error=db_error,
+        mount_err=mount_err,
+        total=total,
+        unmapped=unmapped,
+        alive=alive,
+        missing_count=len(tracks),
     )
     if suspect:
         log.warning("recovery: %s", reason)
@@ -347,13 +386,18 @@ def keys(cfg: HuntarrConfig, cap: int = 20000, **kw) -> dict:
     return {"item_ids": ids[:cap], "total": len(ids), "capped": len(ids) > cap}
 
 
-def verify(cfg: HuntarrConfig, item_ids: list[int]) -> list[dict]:
+def verify(
+    cfg: HuntarrConfig,
+    item_ids: list[int],
+    *,
+    storage_summary: Callable[[HuntarrConfig], dict[str, Any]] | None = None,
+) -> list[dict]:
     """Re-stat the chosen ids at request time — never act on a cached absence
     or an unhealthy mount."""
     if not item_ids:
         return []
     ck = _cache_key(cfg)
-    ok, why = _storage_ok(cfg)
+    ok, why = _storage_ok(cfg, storage_summary=storage_summary)
     if not ok:
         log.warning("recovery verify aborted — mount check failed: %s", why)
         _SCAN_CACHE.drop(ck)
@@ -431,3 +475,53 @@ def requeue_albums(cfg: HuntarrConfig, state, still_gone: list[dict]) -> tuple[i
             else:
                 skipped += 1
     return added, skipped
+
+
+def requeue_missing(
+    cfg: HuntarrConfig,
+    item_ids: list[int],
+    *,
+    storage_summary: Callable[[HuntarrConfig], dict[str, Any]] | None = None,
+    state_factory: Callable[[HuntarrConfig], AbstractContextManager[HuntarrState]] | None = None,
+) -> dict[str, Any]:
+    """Verify storage health + scan trust, re-stat *item_ids*, and queue missing albums."""
+    summary_fn = storage_summary or storage.summary
+    st_sum = summary_fn(cfg)
+    if not st_sum["ok"]:
+        raise Refused(Refusal.CONFLICT, st_sum.get("error") or "storage is not live")
+
+    snapshot = scan(cfg)
+    if not snapshot["trusted"]:
+        raise Refused(
+            Refusal.CONFLICT,
+            snapshot["untrusted_reason"]
+            or "the library mount is not readable — refusing to re-request",
+        )
+
+    still_gone = verify(cfg, item_ids, storage_summary=summary_fn)
+    returned = len(item_ids) - len(still_gone)
+    if not still_gone:
+        return {
+            "ok": True,
+            "queued": 0,
+            "skipped": 0,
+            "returned": returned,
+            "note": "every selected file is present on disk again",
+        }
+
+    open_state = (
+        state_factory
+        if state_factory is not None
+        else lambda c: HuntarrState(c.state_db)
+    )
+    # requeue_albums queues all or nothing, so a busy state DB (the router's
+    # 503) queued nothing and the client may retry.
+    with open_state(cfg) as st:
+        added, skipped = requeue_albums(cfg, st, still_gone)
+    return {
+        "ok": True,
+        "queued": added,
+        "skipped": skipped,
+        "tracks": len(still_gone),
+        "returned": returned,
+    }

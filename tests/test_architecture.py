@@ -257,7 +257,6 @@ class ArchitectureTests(unittest.TestCase):
             "huntarr.removal_plan",
             "huntarr.scheduler",
             "huntarr.system_status",
-            "huntarr.web.common",
         })
         exec_violations: list[str] = []
         sqlite_import_violations: list[str] = []
