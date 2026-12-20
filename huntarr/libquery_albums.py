@@ -6,27 +6,21 @@ Layer 2 — strictly read-only SQLite access via ``huntarr.libquery_common``.
 from __future__ import annotations
 
 import os
-import time
 from pathlib import Path
 from typing import Any
 
 from huntarr.config import HuntarrConfig
-from huntarr.domain import LOSSLESS_FORMATS, escape_like
+from huntarr.domain import LOSSLESS_FORMATS
 from huntarr.libquery_common import (
-    ADDED_WINDOWS,
     LOSSLESS_EXPR,
     album_select,
-    chunked_in,
     connect,
     disctotal_expr,
     has_items_column,
     host_path,
-    letter_clause,
-    like_pattern,
-    split_filters,
     text,
-    year_decade_clauses,
 )
+from huntarr.library_backends.sql_helpers import AlbumSqlDialect, build_album_clauses
 
 ALBUM_SORTS = {
     "artist": "a.albumartist COLLATE NOCASE, a.year, a.album COLLATE NOCASE",
@@ -43,146 +37,75 @@ ALBUM_SORTS = {
 }
 
 
+def _beets_album_dialect(has_disctotal: bool) -> AlbumSqlDialect:
+    return AlbumSqlDialect(
+        select_sql=album_select(has_disctotal),
+        group_by_col="a.id",
+        album_col="a.album",
+        artist_col="a.albumartist",
+        genre_expr="a.genre",
+        genre_empty="(a.genre IS NULL OR a.genre = '')",
+        label_expr="a.label",
+        label_empty="(a.label IS NULL OR a.label = '')",
+        year_expr="a.year",
+        year_empty="(a.year IS NULL OR a.year = 0)",
+        albumtype_expr="a.albumtype",
+        albumtype_empty="(a.albumtype IS NULL OR a.albumtype = '')",
+        added_expr="a.added",
+        item_id_col="i.id",
+        lossless_expr=LOSSLESS_EXPR,
+        fmt_expr="UPPER(i.format)",
+        noart_expr="(a.artpath IS NULL OR a.artpath = '' OR a.artpath = X'')",
+        art_expr="NOT (a.artpath IS NULL OR a.artpath = '' OR a.artpath = X'')",
+        hires_expr="(MAX(i.bitdepth) > 16 OR MAX(i.samplerate) > 48000)",
+        nombid_expr="(a.mb_albumid IS NULL OR a.mb_albumid = '')",
+        mbid_expr="(a.mb_albumid IS NOT NULL AND a.mb_albumid != '')",
+        comp_expr="a.comp = 1",
+        disctotal_expr=disctotal_expr(has_disctotal),
+    )
+
+
 def _album_clauses(
     *,
     q: str = "",
     artist: str = "",
     genre: str = "",
     label: str = "",
-    year=None,
-    decade=None,
-    year_from=None,
-    year_to=None,
+    year: int | None = None,
+    decade: int | None = None,
+    year_from: int | None = None,
+    year_to: int | None = None,
     filt: str = "",
     fmt: str = "",
     albumtype: str = "",
     added: str = "",
     letter: str = "",
-    min_tracks=None,
-    max_tracks=None,
-    names_in: list | None = None,
-    names_not_in: list | None = None,
+    min_tracks: int | None = None,
+    max_tracks: int | None = None,
+    names_in: list[str] | None = None,
+    names_not_in: list[str] | None = None,
     has_disctotal: bool = True,
 ) -> tuple[str, list[Any]]:
-    where: list[str] = []
-    having: list[str] = []
-    args: list[Any] = []
-    hargs: list[Any] = []
-
-    if q:
-        pat = like_pattern(q)
-        where.append("(a.album LIKE ? ESCAPE '\\' OR a.albumartist LIKE ? ESCAPE '\\')")
-        args.extend([pat, pat])
-    if artist:
-        where.append("a.albumartist = ?")
-        args.append(artist)
-    if genre:
-        if genre == "__none__":
-            where.append("(a.genre IS NULL OR a.genre = '')")
-        else:
-            where.append("a.genre = ?")
-            args.append(genre)
-    if label:
-        if label == "__none__":
-            where.append("(a.label IS NULL OR a.label = '')")
-        else:
-            where.append("a.label = ?")
-            args.append(label)
-    yr_where, yr_args = year_decade_clauses(
-        "a.year", year=year, decade=decade, year_from=year_from, year_to=year_to
+    return build_album_clauses(
+        _beets_album_dialect(has_disctotal),
+        q=q,
+        artist=artist,
+        genre=genre,
+        label=label,
+        year=year,
+        decade=decade,
+        year_from=year_from,
+        year_to=year_to,
+        filt=filt,
+        fmt=fmt,
+        albumtype=albumtype,
+        added=added,
+        letter=letter,
+        min_tracks=min_tracks,
+        max_tracks=max_tracks,
+        names_in=names_in,
+        names_not_in=names_not_in,
     )
-    where.extend(yr_where)
-    args.extend(yr_args)
-    if albumtype:
-        if albumtype == "__none__":
-            where.append("(a.albumtype IS NULL OR a.albumtype = '')")
-        else:
-            where.append("a.albumtype = ?")
-            args.append(albumtype)
-    if letter:
-        lc, largs = letter_clause("a.albumartist", letter)
-        where.append(lc)
-        args.extend(largs)
-    if added in ADDED_WINDOWS:
-        where.append("a.added > ?")
-        args.append(time.time() - ADDED_WINDOWS[added])
-    if names_in is not None:
-        clause, cargs = chunked_in("a.albumartist", list(names_in), negate=False)
-        where.append(clause)
-        args.extend(cargs)
-    if names_not_in:
-        clause, cargs = chunked_in("a.albumartist", list(names_not_in), negate=True)
-        where.append(clause)
-        args.extend(cargs)
-
-    for f in split_filters(filt):
-        if f == "incomplete":
-            having.append("COUNT(i.id) < COALESCE(MAX(_at.expected_tracks),0)")
-        elif f == "complete":
-            having.append(
-                "COUNT(i.id) > 0 AND COUNT(i.id) >= COALESCE(MAX(_at.expected_tracks),0)"
-            )
-        elif f == "noart":
-            where.append("(a.artpath IS NULL OR a.artpath = '' OR a.artpath = X'')")
-        elif f == "art":
-            where.append("NOT (a.artpath IS NULL OR a.artpath = '' OR a.artpath = X'')")
-        elif f == "lossy":
-            having.append(
-                f"SUM(CASE WHEN {LOSSLESS_EXPR} THEN 1 ELSE 0 END) = 0"
-                f" AND COUNT(i.id) > 0"
-            )
-        elif f == "lossless":
-            having.append(
-                f"SUM(CASE WHEN {LOSSLESS_EXPR} THEN 1 ELSE 0 END) = COUNT(i.id)"
-                f" AND COUNT(i.id) > 0"
-            )
-        elif f == "mixed":
-            having.append(
-                f"SUM(CASE WHEN {LOSSLESS_EXPR} THEN 1 ELSE 0 END)"
-                f" BETWEEN 1 AND COUNT(i.id)-1"
-            )
-        elif f == "hires":
-            having.append("(MAX(i.bitdepth) > 16 OR MAX(i.samplerate) > 48000)")
-        elif f == "nombid":
-            where.append("(a.mb_albumid IS NULL OR a.mb_albumid = '')")
-        elif f == "mbid":
-            where.append("(a.mb_albumid IS NOT NULL AND a.mb_albumid != '')")
-        elif f in ("singles", "onetrack"):
-            having.append("COUNT(i.id) = 1")
-        elif f == "empty":
-            having.append("COUNT(i.id) = 0")
-        elif f == "comp":
-            where.append("a.comp = 1")
-        elif f == "nogenre":
-            where.append("(a.genre IS NULL OR a.genre = '')")
-        elif f == "noyear":
-            where.append("(a.year IS NULL OR a.year = 0)")
-        elif f == "recent":
-            where.append("a.added > ?")
-            args.append(time.time() - 7 * 86_400)
-        elif f == "multidisc":
-            having.append(f"{disctotal_expr(has_disctotal)} > 1")
-
-    if fmt:
-        having.append(
-            "',' || COALESCE(GROUP_CONCAT(DISTINCT UPPER(i.format)), '') || ','"
-            " LIKE ? ESCAPE '\\'"
-        )
-        hargs.append(f"%,{escape_like(fmt.upper())},%")
-    if min_tracks is not None:
-        having.append("COUNT(i.id) >= ?")
-        hargs.append(int(min_tracks))
-    if max_tracks is not None:
-        having.append("COUNT(i.id) <= ?")
-        hargs.append(int(max_tracks))
-
-    sql = album_select(has_disctotal)
-    if where:
-        sql += " WHERE " + " AND ".join(where)
-    sql += " GROUP BY a.id"
-    if having:
-        sql += " HAVING " + " AND ".join(having)
-    return sql, args + hargs
 
 
 def albums(

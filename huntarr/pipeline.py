@@ -84,6 +84,107 @@ def _mb_release_after_follow(
 _CALENDAR_TYPES = frozenset({"album", "ep"})
 
 
+def _handle_artist_release_group(
+    cfg: HuntarrConfig,
+    state: HuntarrState,
+    lib: LibraryOracle | None,
+    artist: Any,
+    rg: dict[str, Any],
+    *,
+    want_types: set[str],
+    followed_date: str,
+    today: str,
+) -> bool:
+    """Process one release group for a followed artist; return True if a new want was added."""
+    from huntarr import mb
+
+    if not rg.get("date"):
+        return False
+    rtype = (rg.get("type") or "album").lower()
+    secondary = rg.get("secondary") or []
+
+    if (
+        rtype in _CALENDAR_TYPES
+        and not secondary
+        and domain.period_end(rg["date"]) >= _date_minus_days(90)
+    ):
+        state.artists.upsert_calendar(
+            rg["rgid"],
+            artist["mbid"],
+            artist["name"],
+            rg["album"],
+            rg["date"],
+            rtype,
+        )
+
+    if rtype not in want_types:
+        return False
+    if secondary:
+        if "live" not in want_types:
+            return False
+        if not all(str(s).lower() == "live" for s in secondary):
+            return False
+
+    in_win, fresh = _mb_release_after_follow(rg["date"], followed_date, today)
+    if not in_win:
+        return False
+
+    key = f"release:rg:{rg['rgid']}"
+    if state.wants.has_want(key):
+        return False
+
+    if lib is not None and lib.already_have(
+        artist["name"],
+        rg["album"],
+        rgid=rg["rgid"],
+        min_coverage=cfg.owned_coverage,
+    ) is not None:
+        return False
+
+    tcount = mb.rg_track_count(rg["rgid"], cfg=cfg)
+    if lib is not None and tcount and lib.already_have(
+        artist["name"],
+        rg["album"],
+        rgid=rg["rgid"],
+        expected_tracks=tcount,
+        min_coverage=cfg.owned_coverage,
+    ) is not None:
+        return False
+
+    src = "drop" if (fresh and cfg.drop_window_hours) else f"release:{artist['name']}"
+    new = state.wants.upsert_want(
+        key,
+        artist["name"],
+        rg["album"],
+        rg["year"],
+        tcount,
+        src,
+        source_ref=artist["mbid"],
+        cfg=cfg,
+    )
+    if src == "drop":
+        # Also when the release joined an album already wanted under another key.
+        wid = state.wants.want_id_by_key(key)
+        if wid:
+            state.hunt_queue.open_drop_window(wid, cfg.drop_window_hours * 3600)
+    if new:
+        state.events.log_event(
+            "release",
+            artist["name"],
+            rg["album"],
+            f"new {rtype} ({rg['date']})"
+            + (" — STRIKE MODE, hunting now" if src == "drop" else " from followed artist — auto-wanted"),
+        )
+        log.info(
+            "NEW RELEASE%s: %s — %s (%s)",
+            " [DROP]" if src == "drop" else "",
+            artist["name"],
+            rg["album"],
+            rg["date"],
+        )
+    return new
+
+
 def watch_artists(
     cfg: HuntarrConfig,
     state: HuntarrState,
@@ -121,92 +222,17 @@ def watch_artists(
             if time.time() > deadline:
                 hit_deadline = True
                 break
-            if not rg.get("date"):
-                continue
-            rtype = (rg.get("type") or "album").lower()
-            secondary = rg.get("secondary") or []
-
-            if (
-                rtype in _CALENDAR_TYPES
-                and not secondary
-                and domain.period_end(rg["date"]) >= _date_minus_days(90)
+            if _handle_artist_release_group(
+                cfg,
+                state,
+                lib,
+                artist,
+                rg,
+                want_types=want_types,
+                followed_date=followed_date,
+                today=today,
             ):
-                state.artists.upsert_calendar(
-                    rg["rgid"],
-                    artist["mbid"],
-                    artist["name"],
-                    rg["album"],
-                    rg["date"],
-                    rtype,
-                )
-
-            if rtype not in want_types:
-                continue
-            if secondary:
-                if "live" not in want_types:
-                    continue
-                if not all(str(s).lower() == "live" for s in secondary):
-                    continue
-
-            in_win, fresh = _mb_release_after_follow(rg["date"], followed_date, today)
-            if not in_win:
-                continue
-
-            key = f"release:rg:{rg['rgid']}"
-            if state.wants.has_want(key):
-                continue
-
-            if lib is not None and lib.already_have(
-                artist["name"],
-                rg["album"],
-                rgid=rg["rgid"],
-                min_coverage=cfg.owned_coverage,
-            ) is not None:
-                continue
-
-            tcount = mb.rg_track_count(rg["rgid"], cfg=cfg)
-
-            if lib is not None and tcount and lib.already_have(
-                artist["name"],
-                rg["album"],
-                rgid=rg["rgid"],
-                expected_tracks=tcount,
-                min_coverage=cfg.owned_coverage,
-            ) is not None:
-                continue
-
-            src = "drop" if (fresh and cfg.drop_window_hours) else f"release:{artist['name']}"
-            new = state.wants.upsert_want(
-                key,
-                artist["name"],
-                rg["album"],
-                rg["year"],
-                tcount,
-                src,
-                source_ref=artist["mbid"],
-                cfg=cfg,
-            )
-            if src == "drop":
-                # Also when the release joined an album already wanted under another key.
-                wid = state.wants.want_id_by_key(key)
-                if wid:
-                    state.hunt_queue.open_drop_window(wid, cfg.drop_window_hours * 3600)
-            if new:
                 stats["new_wants"] += 1
-                state.events.log_event(
-                    "release",
-                    artist["name"],
-                    rg["album"],
-                    f"new {rtype} ({rg['date']})"
-                    + (" — STRIKE MODE, hunting now" if src == "drop" else " from followed artist — auto-wanted"),
-                )
-                log.info(
-                    "NEW RELEASE%s: %s — %s (%s)",
-                    " [DROP]" if src == "drop" else "",
-                    artist["name"],
-                    rg["album"],
-                    rg["date"],
-                )
         if hit_deadline:
             break
         state.artists.mark_artist_checked(artist["mbid"])

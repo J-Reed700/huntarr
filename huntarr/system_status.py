@@ -44,7 +44,8 @@ def sanitize_passes(passes: list[dict], *, is_op: bool) -> list[dict]:
     return [{**p, "stats": _without_error_text(p.get("stats"))} for p in passes]
 
 
-def _default_album_summary(cfg: HuntarrConfig, album_id: int) -> dict[str, Any] | None:
+def owned_album_summary(cfg: HuntarrConfig, album_id: int) -> dict[str, Any] | None:
+    """Compact library metadata + art fields for an imported album, or None if unavailable."""
     try:
         alb = libquery.album(cfg, album_id)
     except (LibraryBackendError, sqlite3.Error, OSError):
@@ -180,7 +181,7 @@ def build_pulse(
         lib = None
 
     lib_oracle = oracle if oracle is not None else library_mod.get_cached_library(cfg)
-    summarize = album_summary_fn or _default_album_summary
+    summarize = album_summary_fn or owned_album_summary
     for r in recent_done:
         want_rgid = (
             r.get("ident_rgid")
@@ -370,6 +371,7 @@ __all__ = [
     "fetch_transfers",
     "list_events",
     "list_services",
+    "owned_album_summary",
     "recent_passes",
     "sanitize_passes",
     "set_apply_mode",

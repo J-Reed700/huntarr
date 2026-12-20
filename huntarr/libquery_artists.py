@@ -5,23 +5,17 @@ Layer 2 — strictly read-only SQLite access via ``huntarr.libquery_common``.
 """
 from __future__ import annotations
 
-import time
 from typing import Any
 
 from huntarr.config import HuntarrConfig
 from huntarr.libquery_common import (
-    ADDED_WINDOWS,
     LOSSLESS_EXPR,
     album_select,
     album_total_subquery,
-    chunked_in,
     connect,
     has_items_column,
-    letter_clause,
-    like_pattern,
-    split_filters,
-    year_decade_clauses,
 )
+from huntarr.library_backends.sql_helpers import ArtistSqlDialect, build_artist_clauses
 
 _ARTIST_SELECT = f"""
 SELECT a.albumartist AS name, COUNT(DISTINCT a.id) AS albums,
@@ -56,115 +50,70 @@ _ARTIST_SORTS = {
 }
 
 
+def _beets_artist_dialect(has_disctotal: bool) -> ArtistSqlDialect:
+    subq = album_total_subquery(has_disctotal).replace("a.id", "a2.id")
+    return ArtistSqlDialect(
+        select_sql=_TOP_GENRE_CTE + _ARTIST_SELECT,
+        artist_col="a.albumartist",
+        album_id_col="a.id",
+        item_id_col="i.id",
+        lossless_expr=LOSSLESS_EXPR,
+        added_expr="i.added",
+        year_expr="year",
+        nombid_having=(
+            "COUNT(DISTINCT CASE WHEN a.mb_albumid IS NULL OR a.mb_albumid = ''"
+            " THEN a.id END) > 0"
+        ),
+        genre_none_target="having",
+        genre_none_expr="MIN(tg.genre) IS NULL",
+        genre_eq_expr="a.albumartist IN (SELECT albumartist FROM albums WHERE genre = ?)",
+        noartistid_target="where",
+        noartistid_expr=(
+            "a.albumartist IN (SELECT DISTINCT albumartist FROM albums"
+            " WHERE mb_albumartistid IS NULL OR mb_albumartistid = '')"
+        ),
+        incomplete_where=(
+            f"a.albumartist IN ("
+            f"  SELECT DISTINCT a2.albumartist FROM albums a2"
+            f"  LEFT JOIN items i2 ON i2.album_id = a2.id"
+            f"  {subq}"
+            f"  GROUP BY a2.id"
+            f"  HAVING COUNT(i2.id) < COALESCE(MAX(_at.expected_tracks), 0)"
+            f")"
+        ),
+        base_where=("a.albumartist != ''",),
+        decade_in_subquery="a.albumartist IN (SELECT albumartist FROM albums WHERE {cond})",
+        extra_having_tokens={"nogenre": "MIN(tg.genre) IS NULL"},
+    )
+
+
 def _artist_clauses(
     *,
     q: str = "",
     letter: str = "",
     genre: str = "",
-    decade=None,
+    decade: int | None = None,
     filt: str = "",
     added: str = "",
-    min_albums=None,
-    max_albums=None,
-    names_in: list | None = None,
-    names_not_in: list | None = None,
+    min_albums: int | None = None,
+    max_albums: int | None = None,
+    names_in: list[str] | None = None,
+    names_not_in: list[str] | None = None,
     has_disctotal: bool = True,
 ) -> tuple[str, list[Any]]:
-    where: list[str] = ["a.albumartist != ''"]
-    having: list[str] = []
-    args: list[Any] = []
-    hargs: list[Any] = []
-
-    if q:
-        where.append("a.albumartist LIKE ? ESCAPE '\\'")
-        args.append(like_pattern(q))
-    if letter:
-        lc, largs = letter_clause("a.albumartist", letter)
-        where.append(lc)
-        args.extend(largs)
-    if genre:
-        if genre == "__none__":
-            having.append("MIN(tg.genre) IS NULL")
-        else:
-            where.append("a.albumartist IN (SELECT albumartist FROM albums WHERE genre = ?)")
-            args.append(genre)
-    if decade:
-        yr_where, yr_args = year_decade_clauses("year", decade=decade)
-        where.append(f"a.albumartist IN (SELECT albumartist FROM albums WHERE {' AND '.join(yr_where)})")
-        args.extend(yr_args)
-    if added in ADDED_WINDOWS:
-        having.append("MAX(i.added) > ?")
-        hargs.append(time.time() - ADDED_WINDOWS[added])
-    if names_in is not None:
-        clause, cargs = chunked_in("a.albumartist", list(names_in), negate=False)
-        where.append(clause)
-        args.extend(cargs)
-    if names_not_in:
-        clause, cargs = chunked_in("a.albumartist", list(names_not_in), negate=True)
-        where.append(clause)
-        args.extend(cargs)
-
-    for f in split_filters(filt):
-        if f == "lossy":
-            having.append(
-                f"SUM(CASE WHEN {LOSSLESS_EXPR} THEN 1 ELSE 0 END) = 0"
-                f" AND COUNT(i.id) > 0"
-            )
-        elif f == "lossless":
-            having.append(
-                f"SUM(CASE WHEN {LOSSLESS_EXPR} THEN 1 ELSE 0 END) = COUNT(i.id)"
-                f" AND COUNT(i.id) > 0"
-            )
-        elif f == "mixed":
-            having.append(
-                f"SUM(CASE WHEN {LOSSLESS_EXPR} THEN 1 ELSE 0 END)"
-                f" BETWEEN 1 AND COUNT(i.id)-1"
-            )
-        elif f == "one_album":
-            having.append("COUNT(DISTINCT a.id) = 1")
-        elif f == "one_track":
-            having.append("COUNT(i.id) = 1")
-        elif f == "nombid":
-            having.append(
-                "COUNT(DISTINCT CASE WHEN a.mb_albumid IS NULL OR a.mb_albumid = ''"
-                " THEN a.id END) > 0"
-            )
-        elif f == "noartistid":
-            where.append(
-                "a.albumartist IN (SELECT DISTINCT albumartist FROM albums"
-                " WHERE mb_albumartistid IS NULL OR mb_albumartistid = '')"
-            )
-        elif f == "nogenre":
-            having.append("MIN(tg.genre) IS NULL")
-        elif f == "incomplete":
-            subq = album_total_subquery(has_disctotal).replace("a.id", "a2.id")
-            where.append(
-                f"a.albumartist IN ("
-                f"  SELECT DISTINCT a2.albumartist FROM albums a2"
-                f"  LEFT JOIN items i2 ON i2.album_id = a2.id"
-                f"  {subq}"
-                f"  GROUP BY a2.id"
-                f"  HAVING COUNT(i2.id) < COALESCE(MAX(_at.expected_tracks), 0)"
-                f")"
-            )
-
-    if min_albums is not None:
-        having.append("COUNT(DISTINCT a.id) >= ?")
-        hargs.append(int(min_albums))
-    if max_albums is not None:
-        having.append("COUNT(DISTINCT a.id) <= ?")
-        hargs.append(int(max_albums))
-
-    sql = (
-        _TOP_GENRE_CTE
-        + _ARTIST_SELECT
-        + " WHERE "
-        + " AND ".join(where)
-        + " GROUP BY a.albumartist"
+    return build_artist_clauses(
+        _beets_artist_dialect(has_disctotal),
+        q=q,
+        letter=letter,
+        genre=genre,
+        decade=decade,
+        filt=filt,
+        added=added,
+        min_albums=min_albums,
+        max_albums=max_albums,
+        names_in=names_in,
+        names_not_in=names_not_in,
     )
-    if having:
-        sql += " HAVING " + " AND ".join(having)
-    return sql, args + hargs
 
 
 def artists(

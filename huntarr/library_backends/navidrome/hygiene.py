@@ -13,7 +13,7 @@ from huntarr.library_backends.navidrome_common import (
     library_path_map,
     resolve_media_path,
 )
-from huntarr.library_backends.sql_helpers import chunked_in, like_pattern
+from huntarr.library_backends.sql_helpers import build_duplicate_groups, chunked_in, like_pattern
 
 
 def duplicates(
@@ -99,28 +99,7 @@ def duplicates(
                 lp = lib_paths.get(int(d.pop("_lib_id", 0) or 0), "")
                 d["path"] = resolve_media_path(cfg, raw_p, lp)
                 by_key[d.pop("k")].append(d)
-        groups = []
-        for k, _n, waste in keys:
-            rows = sorted(
-                by_key.get(k, []),
-                key=lambda r: (
-                    -r["lossless"],
-                    -(r["bitdepth"] or 0),
-                    -(r["samplerate"] or 0),
-                    -(r["kbps"] or 0),
-                    r["added"] or 0,
-                ),
-            )
-            groups.append(
-                {
-                    "key": k,
-                    "count": len(rows),
-                    "waste_bytes": int(waste or 0),
-                    "by": "mbid" if k.startswith("mb:") else "tags",
-                    "suggest_keep": rows[0]["id"] if rows else None,
-                    "tracks": rows,
-                }
-            )
+        groups = build_duplicate_groups(keys, by_key)
     finally:
         conn.close()
     return {

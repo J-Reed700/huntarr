@@ -17,6 +17,9 @@ log = logging.getLogger(__name__)
 _CANON_STALE_SECONDS = 604_800
 
 
+_UPSTREAM_MB_ERRORS = (requests.RequestException, ValueError, mb.MBUnavailable)
+
+
 def _open_library_optional(cfg: HuntarrConfig) -> LibraryOracle | None:
     try:
         return open_library(cfg)
@@ -25,64 +28,41 @@ def _open_library_optional(cfg: HuntarrConfig) -> LibraryOracle | None:
         return None
 
 
-def canon(
+def _resolve_artist_mbid(cfg: HuntarrConfig, name: str) -> str:
+    try:
+        hits = mb.search("artist", name, cfg=cfg)
+        return str(hits[0]["id"]) if hits else ""
+    except _UPSTREAM_MB_ERRORS as exc:
+        log.debug("MusicBrainz artist search failed for %r: %s", name, exc)
+        return ""
+
+
+def _fetch_artist_name(cfg: HuntarrConfig, mbid: str) -> str:
+    try:
+        art = mb.mb_get(f"/artist/{mbid}", {}, cfg=cfg)
+        return str(art.get("name") or "")
+    except _UPSTREAM_MB_ERRORS as exc:
+        log.debug("MusicBrainz artist lookup failed for %s: %s", mbid, exc)
+        return ""
+
+
+def _fetch_canon_scores(cfg: HuntarrConfig, mbid: str) -> tuple[list[dict[str, Any]], bool]:
+    try:
+        rgs = mb.artist_release_groups(mbid, cfg=cfg)
+    except _UPSTREAM_MB_ERRORS as exc:
+        log.debug("MusicBrainz release-groups lookup failed for %s: %s", mbid, exc)
+        rgs = []
+    rgs = [r for r in rgs if not r.get("secondary")]
+    return lb.canon_scores_checked(rgs, cfg=cfg)
+
+
+def _annotate_canon_rows(
     cfg: HuntarrConfig,
-    *,
-    name: str = "",
-    mbid: str = "",
-    allow_refresh: bool = False,
-    lib: LibraryOracle | None = None,
-) -> dict[str, Any]:
-    """Return an artist's ListenBrainz canon scored against wants and local library."""
-    with HuntarrState(cfg.state_db) as st:
-        if not mbid:
-            try:
-                hits = mb.search("artist", name, cfg=cfg)
-                mbid = hits[0]["id"] if hits else ""
-            except (requests.RequestException, ValueError, mb.MBUnavailable):
-                pass
-        if not mbid:
-            return {"canon": [], "note": "no MusicBrainz artist match"}
-
-        if not name:
-            followed_row = st.artists.artist_by_mbid(mbid)
-            if followed_row:
-                name = followed_row["name"] or ""
-
-        if st.artists.canon_age(mbid) > _CANON_STALE_SECONDS or allow_refresh:
-            if not name:
-                try:
-                    art = mb.mb_get(f"/artist/{mbid}", {}, cfg=cfg)
-                    name = str(art.get("name") or "")
-                except (requests.RequestException, ValueError, mb.MBUnavailable):
-                    pass
-            try:
-                rgs = mb.artist_release_groups(mbid, cfg=cfg)
-            except (requests.RequestException, ValueError, mb.MBUnavailable):
-                rgs = []
-            rgs = [r for r in rgs if not r.get("secondary")]
-            scores, complete = lb.canon_scores_checked(rgs, cfg=cfg)
-            if complete:
-                with st.transaction():
-                    for c in scores:
-                        st.artists.upsert_canon(
-                            c["rgid"],
-                            mbid,
-                            name,
-                            c["name"],
-                            c.get("year") or 0,
-                            c["score"],
-                            "",
-                        )
-
-        rows = st.artists.canon_for_artist(mbid)
-        if not name and rows:
-            name = rows[0]["artist"] or ""
-        wm = st.want_queries.wants_status_map(
-            [domain.request_key(r["rgid"]) for r in rows]
-        )
-
-    oracle = lib if lib is not None else _open_library_optional(cfg)
+    name: str,
+    rows: list[Any],
+    wm: dict[str, dict[str, Any]],
+    oracle: LibraryOracle | None,
+) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for r in rows:
         owned, have, album_id = False, 0, None
@@ -103,6 +83,68 @@ def canon(
                 "want": wm.get(domain.request_key(r["rgid"])),
             }
         )
+    return out
+
+
+def _load_canon_state(
+    st: HuntarrState, mbid: str, name: str
+) -> tuple[str, list[Any], dict[str, dict[str, Any]]]:
+    rows = st.artists.canon_for_artist(mbid)
+    if not name and rows:
+        name = rows[0]["artist"] or ""
+    wm = st.want_queries.wants_status_map(
+        [domain.request_key(r["rgid"]) for r in rows]
+    )
+    return name, rows, wm
+
+
+def canon(
+    cfg: HuntarrConfig,
+    *,
+    name: str = "",
+    mbid: str = "",
+    allow_refresh: bool = False,
+    lib: LibraryOracle | None = None,
+) -> dict[str, Any]:
+    """Return an artist's ListenBrainz canon scored against wants and local library.
+
+    Never holds ``HuntarrState`` open across MusicBrainz / ListenBrainz network calls.
+    """
+    if not mbid:
+        mbid = _resolve_artist_mbid(cfg, name)
+    if not mbid:
+        return {"canon": [], "note": "no MusicBrainz artist match"}
+
+    with HuntarrState(cfg.state_db) as st:
+        if not name:
+            followed_row = st.artists.artist_by_mbid(mbid)
+            if followed_row:
+                name = followed_row["name"] or ""
+        stale = st.artists.canon_age(mbid) > _CANON_STALE_SECONDS or allow_refresh
+        if not stale:
+            name, rows, wm = _load_canon_state(st, mbid, name)
+
+    if stale:
+        if not name:
+            name = _fetch_artist_name(cfg, mbid)
+        scores, complete = _fetch_canon_scores(cfg, mbid)
+        with HuntarrState(cfg.state_db) as st:
+            if complete:
+                with st.transaction():
+                    for c in scores:
+                        st.artists.upsert_canon(
+                            c["rgid"],
+                            mbid,
+                            name,
+                            c["name"],
+                            c.get("year") or 0,
+                            c["score"],
+                            "",
+                        )
+            name, rows, wm = _load_canon_state(st, mbid, name)
+
+    oracle = lib if lib is not None else _open_library_optional(cfg)
+    out = _annotate_canon_rows(cfg, name, rows, wm, oracle)
     return {
         "canon": out,
         "mbid": mbid,

@@ -9,12 +9,15 @@ import threading
 import time
 from typing import Any
 
-from huntarr import db, libquery, library_catalogue, seeding
+from huntarr import db, domain, libquery, seeding
 from huntarr.config import HuntarrConfig
 from huntarr.ports import LibraryBackendError
+from huntarr.refusal import Refusal, Refused
 from huntarr.state import HuntarrState
 
 log = logging.getLogger(__name__)
+
+PROGRAM_ACTIONS = frozenset({"seed", "pause", "resume", "clear"})
 
 _BACKUP_LOCK = threading.Lock()
 _LAST_BACKUP_MONO = 0.0
@@ -34,9 +37,8 @@ class BackupFailedError(Exception):
 
 
 def _library_db_size(cfg: HuntarrConfig) -> int | None:
-    fn = getattr(library_catalogue, "db_size_bytes", None) or libquery.db_size_bytes
     try:
-        return fn(cfg)
+        return libquery.db_size_bytes(cfg)
     except (LibraryBackendError, OSError):
         return None
 
@@ -123,11 +125,148 @@ def seed_program(cfg: HuntarrConfig, st: HuntarrState, prog: str, limit: int) ->
     return new
 
 
+def automation_overview(cfg: HuntarrConfig, *, force_counts: bool = False) -> dict[str, Any]:
+    """Assemble ``/api/automation`` program status, tunables, and readonly settings."""
+    with HuntarrState(cfg.state_db) as st:
+        sc = st.sources.source_counts()
+        paused = {kind: st.sources.program_paused(kind) for kind in domain.PROGRAM_KINDS}
+        followed = len(st.artists.followed_artists())
+        pl_hunting = sum(1 for p in st.spotify.playlists() if p["hunt"])
+        last_reseed = st.events.get_meta("last_reseed", "0")
+    upgrade_candidates, gap_candidates = candidate_counts(
+        cfg,
+        need_upgrade=("upgrade" not in sc or force_counts),
+        need_gapfill=("gapfill" not in sc or force_counts),
+    )
+    try:
+        last_reseed_f = float(last_reseed)
+    except ValueError:
+        last_reseed_f = 0.0
+    return {
+        "programs": {
+            "spotify_sync": {
+                "sync_ready": cfg.spotify_configured,
+                "want_sources": list(cfg.want_sources),
+            },
+            "prowlarr": {
+                "configured": cfg.prowlarr_configured,
+                "enabled": cfg.prowlarr_fallback,
+                "after_misses": cfg.prowlarr_after_misses,
+            },
+            "ytmusic": {
+                "configured": cfg.ytmusic_configured,
+                "enabled": cfg.ytmusic_fallback,
+                "after_misses": cfg.ytmusic_after_misses,
+                "max_per_pass": cfg.ytmusic_max_per_pass,
+                "drop_dir": str(cfg.ytmusic_drop_dir) if cfg.ytmusic_drop_dir else "",
+            },
+            "gapfill": sc.get("gapfill", {}),
+            "gapfill_candidates": gap_candidates,
+            "gapfill_paused": paused["gapfill"],
+            "upgrade": sc.get("upgrade", {}),
+            "upgrade_candidates": upgrade_candidates,
+            "upgrade_paused": paused["upgrade"],
+            "release_watch": {
+                "followed": followed,
+                "check_hours": cfg.artist_check_hours,
+            },
+            "playlist_hunts": pl_hunting,
+            "sources": sc,
+            "last_reseed_age_days": (
+                round((time.time() - last_reseed_f) / 86_400, 1)
+                if last_reseed_f
+                else None
+            ),
+        },
+        "settings": {
+            "prowlarr_after_misses": cfg.prowlarr_after_misses,
+            "prowlarr_fallback": cfg.prowlarr_fallback,
+            "ytmusic_fallback": cfg.ytmusic_fallback,
+            "ytmusic_after_misses": cfg.ytmusic_after_misses,
+            "ytmusic_max_per_pass": cfg.ytmusic_max_per_pass,
+            "interval": cfg.interval,
+            "max_grabs_per_pass": cfg.max_grabs_per_pass,
+            "min_bitrate": cfg.min_bitrate,
+            "max_attempts": cfg.max_attempts,
+            "search_miss_cap": cfg.search_miss_cap,
+            "prefer_lossless": cfg.prefer_lossless,
+        },
+        "readonly": {
+            "owned_coverage": cfg.owned_coverage,
+            "search_timeout": cfg.search_timeout,
+            "pass_deadline": cfg.pass_deadline,
+            "grab_stale_seconds": cfg.grab_stale_seconds,
+            "peer_ban_strikes": cfg.peer_ban_strikes,
+            "min_candidate_ratio": cfg.min_candidate_ratio,
+            "max_candidate_ratio": cfg.max_candidate_ratio,
+            "playlist_prefix": cfg.playlist_prefix,
+            "playlist_exclude": cfg.playlist_exclude,
+        },
+        "limits": {
+            k: v for k, v in HuntarrConfig.UI_TUNABLE.items() if v is not None
+        },
+        "apply": cfg.apply,
+    }
+
+
+def run_program_action(
+    cfg: HuntarrConfig,
+    prog: str,
+    action: str,
+    *,
+    limit: int = 0,
+) -> dict[str, int]:
+    """Execute a ``pause``/``resume``/``clear``/``seed`` action on an automation program."""
+    if prog not in domain.PROGRAM_KINDS or action not in PROGRAM_ACTIONS:
+        raise Refused(
+            Refusal.INVALID,
+            "program (gapfill|upgrade) + action (seed|pause|resume|clear)",
+        )
+    with HuntarrState(cfg.state_db) as st:
+        if action == "pause":
+            n = st.sources.pause_program(prog)
+            st.events.log_event("automation", detail=f"{prog} paused ({n} wants idle)")
+            return {"paused": n}
+        if action == "resume":
+            n = st.sources.resume_program(prog)
+            st.events.log_event("automation", detail=f"{prog} resumed ({n} wants back)")
+            return {"resumed": n}
+        if action == "clear":
+            # Clearing ends the program: its links go, and so does a pause, so the next
+            # seed starts it afresh.
+            with st.transaction():
+                n = st.sources.clear_source(prog)
+                st.sources.resume_program(prog)
+            st.events.log_event(
+                "automation", detail=f"{prog} CLEARED via ui ({n} wants skipped)"
+            )
+            return {"cleared": n}
+        return {"seeded": seed_program(cfg, st, prog, max(0, limit))}
+
+
+def list_peers(cfg: HuntarrConfig) -> dict[str, Any]:
+    """Return banned peers and top 200 peer reputation stats."""
+    with HuntarrState(cfg.state_db) as st:
+        banned = [dict(r) for r in st.peers.banned_peer_rows()]
+        stats = [dict(r) for r in st.peers.peer_stat_rows()]
+        rep = st.peers.peer_reputation()
+    bset = {b["username"] for b in banned}
+    for s in stats:
+        s["reputation"] = round(rep.get(s["username"], 0.0), 3)
+        s["banned"] = s["username"] in bset
+    stats.sort(key=lambda s: (-s["grabs"], s["username"]))
+    return {"banned": banned, "stats": stats[:200], "strikes": cfg.peer_ban_strikes}
+
+
 __all__ = [
+    "PROGRAM_ACTIONS",
     "BackupCooldownError",
     "BackupFailedError",
+    "automation_overview",
     "candidate_counts",
     "create_huntarr_backup",
     "list_backups",
+    "list_peers",
+    "run_program_action",
     "seed_program",
 ]

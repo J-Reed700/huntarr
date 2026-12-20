@@ -161,22 +161,7 @@ def _extract_year(raw: Any) -> int | None:
     return y if y else None
 
 
-def search_albums(
-    cfg: HuntarrConfig,
-    artist: str,
-    album: str,
-    *,
-    year: int | None = None,
-    expected_tracks: int | None = None,
-    limit: int = 6,
-    ytm_client: Any = None,
-) -> list[YtAlbumCandidate]:
-    """Search YouTube Music official Albums & Singles and return scored, verified candidates."""
-    ytm = ytm_client or _make_ytm_client(cfg)
-    query = f"{artist} {album}".strip()
-    if not query:
-        return []
-
+def _collect_raw_hits(ytm: Any, query: str) -> list[tuple[str, dict[str, Any]]]:
     raw_hits: list[tuple[str, dict[str, Any]]] = []
     seen_browse: set[str] = set()
     try:
@@ -212,19 +197,90 @@ def search_albums(
             )
     except Exception as exc:  # noqa: BLE001 - ytmusicapi raises anything; one failed filter must not end the search
         log.warning("ytmusic search (songs) failed for %r: %s", query, exc)
+    return raw_hits
 
+
+def _hydrate_candidate(
+    ytm: Any,
+    artist: str,
+    album: str,
+    filt: str,
+    item: dict[str, Any],
+    *,
+    year: int | None,
+    expected_tracks: int | None,
+) -> YtAlbumCandidate | None:
+    bid = str(item["browseId"])
+    try:
+        detail = ytm.get_album(bid) or {}
+    except Exception as exc:  # noqa: BLE001 - ytmusicapi raises anything; skip this candidate
+        log.debug("ytmusic get_album(%s) failed: %s", bid, exc)
+        return None
+    pl_id = str(detail.get("audioPlaylistId") or "").strip()
+    if not pl_id:
+        return None
+    c_title = str(detail.get("title") or item.get("title") or "").strip()
+    c_credits = _extract_artists(detail) or _extract_artists(item)
+    c_year = _extract_year(detail.get("year") or item.get("year"))
+    tracks_raw = detail.get("tracks") or []
+    track_titles = tuple(str(t.get("title") or "").strip() for t in tracks_raw if t.get("title"))
+    track_count = int(detail.get("trackCount") or len(tracks_raw) or 0)
+    final_score = score_album_match(
+        artist,
+        album,
+        c_credits,
+        c_title,
+        want_year=year,
+        cand_year=c_year,
+        expected_tracks=expected_tracks,
+        cand_tracks=track_count or None,
+    )
+    if final_score < 60.0:
+        return None
+    thumbs = detail.get("thumbnails") or item.get("thumbnails") or []
+    thumb = str(thumbs[-1].get("url") or "") if thumbs and isinstance(thumbs[-1], dict) else ""
+    kind = str(detail.get("type") or filt).lower()
+    return YtAlbumCandidate(
+        browse_id=bid,
+        playlist_id=pl_id,
+        title=c_title,
+        credits=c_credits,
+        year=c_year,
+        track_count=track_count,
+        kind=kind,
+        url=f"https://music.youtube.com/playlist?list={pl_id}",
+        score=final_score,
+        thumbnail=thumb,
+        tracks=track_titles[:40],
+    )
+
+
+def search_albums(
+    cfg: HuntarrConfig,
+    artist: str,
+    album: str,
+    *,
+    year: int | None = None,
+    expected_tracks: int | None = None,
+    limit: int = 6,
+    ytm_client: Any = None,
+) -> list[YtAlbumCandidate]:
+    """Search YouTube Music official Albums & Singles and return scored, verified candidates."""
+    ytm = ytm_client or _make_ytm_client(cfg)
+    query = f"{artist} {album}".strip()
+    if not query:
+        return []
+
+    raw_hits = _collect_raw_hits(ytm, query)
     prelim: list[tuple[float, str, dict[str, Any]]] = []
     for filt, item in raw_hits:
-        c_title = str(item.get("title") or "").strip()
-        c_credits = _extract_artists(item)
-        c_year = _extract_year(item.get("year"))
         sc = score_album_match(
             artist,
             album,
-            c_credits,
-            c_title,
+            _extract_artists(item),
+            str(item.get("title") or "").strip(),
             want_year=year,
-            cand_year=c_year,
+            cand_year=_extract_year(item.get("year")),
         )
         if sc >= 55.0:
             prelim.append((sc, filt, item))
@@ -232,51 +288,17 @@ def search_albums(
     prelim.sort(key=lambda x: x[0], reverse=True)
     candidates: list[YtAlbumCandidate] = []
     for _, filt, item in prelim[: max(limit, 4)]:
-        bid = str(item["browseId"])
-        try:
-            detail = ytm.get_album(bid) or {}
-        except Exception as exc:  # noqa: BLE001 - ytmusicapi raises anything; skip this candidate
-            log.debug("ytmusic get_album(%s) failed: %s", bid, exc)
-            continue
-        pl_id = str(detail.get("audioPlaylistId") or "").strip()
-        if not pl_id:
-            continue
-        c_title = str(detail.get("title") or item.get("title") or "").strip()
-        c_credits = _extract_artists(detail) or _extract_artists(item)
-        c_year = _extract_year(detail.get("year") or item.get("year"))
-        tracks_raw = detail.get("tracks") or []
-        track_titles = tuple(str(t.get("title") or "").strip() for t in tracks_raw if t.get("title"))
-        track_count = int(detail.get("trackCount") or len(tracks_raw) or 0)
-        final_score = score_album_match(
+        cand = _hydrate_candidate(
+            ytm,
             artist,
             album,
-            c_credits,
-            c_title,
-            want_year=year,
-            cand_year=c_year,
+            filt,
+            item,
+            year=year,
             expected_tracks=expected_tracks,
-            cand_tracks=track_count or None,
         )
-        if final_score < 60.0:
-            continue
-        thumbs = detail.get("thumbnails") or item.get("thumbnails") or []
-        thumb = str(thumbs[-1].get("url") or "") if thumbs and isinstance(thumbs[-1], dict) else ""
-        kind = str(detail.get("type") or filt).lower()
-        candidates.append(
-            YtAlbumCandidate(
-                browse_id=bid,
-                playlist_id=pl_id,
-                title=c_title,
-                credits=c_credits,
-                year=c_year,
-                track_count=track_count,
-                kind=kind,
-                url=f"https://music.youtube.com/playlist?list={pl_id}",
-                score=final_score,
-                thumbnail=thumb,
-                tracks=track_titles[:40],
-            )
-        )
+        if cand is not None:
+            candidates.append(cand)
 
     candidates.sort(key=lambda c: (-c.score, abs((c.track_count or 0) - (expected_tracks or c.track_count or 0))))
     return candidates[:limit]
