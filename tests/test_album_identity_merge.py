@@ -7,8 +7,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from huntarr.db import reset_schema_cache
-from huntarr.state import HuntarrState
+from music_scout.db import reset_schema_cache
+from music_scout.state import MusicScoutState
 from tests.support.configs import make_cfg
 
 CFG = make_cfg()  # no artist blocklist
@@ -17,7 +17,7 @@ CFG = make_cfg()  # no artist blocklist
 class AlbumIdentityMergeTest(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
-        self.st = HuntarrState(Path(self._tmp.name) / "huntarr.db")
+        self.st = MusicScoutState(Path(self._tmp.name) / "music_scout.db")
 
     def tearDown(self) -> None:
         self.st.close()

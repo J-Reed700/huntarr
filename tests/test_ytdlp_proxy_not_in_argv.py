@@ -1,6 +1,6 @@
 """SEC-12: the YouTube Music proxy URL (which may embed credentials) reaches
 yt-dlp through its environment, never its argv, is never bypassed by an
-inherited NO_PROXY, and never surfaces in yt-dlp output huntarr keeps."""
+inherited NO_PROXY, and never surfaces in yt-dlp output Music Scout keeps."""
 from __future__ import annotations
 
 import dataclasses
@@ -11,8 +11,13 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import ytmusic_account, ytmusic_download, ytmusic_errors, ytmusic_search
-from huntarr.config import HuntarrConfig
+from music_scout import (
+    ytmusic_account,
+    ytmusic_download,
+    ytmusic_errors,
+    ytmusic_search,
+)
+from music_scout.config import MusicScoutConfig
 from tests.fake_ytdlp import WRITE_ONE_TRACK, install_fake_ytdlp
 
 PROXY = "socks5://vpnuser:s3cret-pw@gluetun:1080"
@@ -77,14 +82,14 @@ class YtDlpProxyEnvTests(unittest.TestCase):
         with mock.patch.dict(
             os.environ,
             {
-                "HUNTARR_STATE_DIR": str(self.tmp),
-                "HUNTARR_YTMUSIC_DROP_DIR": str(self.drop),
-                "HUNTARR_YTMUSIC_SLEEP_SECONDS": "0",
-                "HUNTARR_YTMUSIC_PROXY": PROXY,
+                "MUSIC_SCOUT_STATE_DIR": str(self.tmp),
+                "MUSIC_SCOUT_YTMUSIC_DROP_DIR": str(self.drop),
+                "MUSIC_SCOUT_YTMUSIC_SLEEP_SECONDS": "0",
+                "MUSIC_SCOUT_YTMUSIC_PROXY": PROXY,
             },
             clear=True,
         ):
-            self.cfg = HuntarrConfig.from_env()
+            self.cfg = MusicScoutConfig.from_env()
         env = {
             **install_fake_ytdlp(self.tmp / "bin", RECORD_ARGV_AND_PROXY_ENV),
             "FAKE_YTDLP_RECORD": str(self.record),

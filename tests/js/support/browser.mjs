@@ -1,4 +1,4 @@
-/* Boots the real SPA (huntarr/web/static/app.js) inside the fake DOM: installs
+/* Boots the real SPA (music_scout/web/static/app.js) inside the fake DOM: installs
    window/document/location/history/localStorage/fetch globals, builds the
    index.html shell, and answers API calls from per-test route handlers.
    One app instance per test file (ES modules are cached per process). */
@@ -8,10 +8,10 @@ import { FakeDocument, FakeElement, FakeNode, FakeEvent, FakeEventTarget } from 
 
 const realSetTimeout = globalThis.setTimeout;
 const SHELL_IDS = ["sidebar", "nav", "side-status", "main", "topbar", "crumbs", "search-btn", "top-actions", "top-status", "view", "tabbar", "selbar", "drawer-host", "modal-host", "toasts", "palette"];
-export const APP_URL = new URL("../../../huntarr/web/static/app.js", import.meta.url).href;
-export const VIEWS_URL = new URL("../../../huntarr/web/static/views/", import.meta.url).href;
-const OVERLAY_URL = new URL("../../../huntarr/web/static/core/overlay.js", import.meta.url).href;
-const STATUS_URL = new URL("../../../huntarr/web/static/core/status.js", import.meta.url).href;
+export const APP_URL = new URL("../../../music_scout/web/static/app.js", import.meta.url).href;
+export const VIEWS_URL = new URL("../../../music_scout/web/static/views/", import.meta.url).href;
+const OVERLAY_URL = new URL("../../../music_scout/web/static/core/overlay.js", import.meta.url).href;
+const STATUS_URL = new URL("../../../music_scout/web/static/core/status.js", import.meta.url).href;
 
 export const ADMIN = { username: "admin1", display: "Admin", role: "admin", must_change_pw: false };
 export const STATUS = { counts: {}, open_statuses: ["wanted", "grabbed", "exhausted"], heartbeat: null, interval: 60, apply: false, jobs_running: 0, jobs: [], console: true, storage: null, spotify: null };
@@ -90,7 +90,7 @@ export async function bootApp({ hash = "#/dashboard", routes = {}, storage = {},
   for (const id of SHELL_IDS) { const el = document.createElement(id === "search-btn" ? "button" : "div"); el.id = id; app.appendChild(el); }
 
   // history + location: a same-document session history with hash navigation
-  const ORIGIN = "http://huntarr.test";
+  const ORIGIN = "http://music-scout.test";
   const entries = [{ url: ORIGIN + "/" + hash, state: null }];
   let index = 0;
   const hashOf = (url) => { const i = url.indexOf("#"); return i < 0 ? "" : url.slice(i); };

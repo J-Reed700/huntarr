@@ -15,9 +15,9 @@ from collections.abc import Iterator
 from pathlib import Path
 from unittest import mock
 
-from huntarr import config, removal_helper
-from huntarr.helpers import library_remove
-from huntarr.state import HuntarrState
+from music_scout import config, removal_helper
+from music_scout.helpers import library_remove
+from music_scout.state import MusicScoutState
 from tests.support.mountinfo import ROOT_ONLY_MOUNTINFO
 
 # beets' own flex-attribute tables carry UNIQUE(entity_id, key) ON CONFLICT REPLACE.
@@ -120,14 +120,14 @@ class BeetsLibrary:
     def undo(self) -> tuple[int, dict | None]:
         return self.run("--undo", str(self.manifest()), "--apply")
 
-    def cfg(self, **overrides) -> config.HuntarrConfig:
+    def cfg(self, **overrides) -> config.MusicScoutConfig:
         with mock.patch.dict(os.environ, {}, clear=True):
-            base = config.HuntarrConfig.from_env()
+            base = config.MusicScoutConfig.from_env()
         state = self.root / "state"
         state.mkdir(exist_ok=True)
         fields = {
             "state_dir": state,
-            "state_db": state / "huntarr.db",
+            "state_db": state / "music_scout.db",
             "beets_db": self.db,
             "music_root": self.music,
             "quarantine_dir": self.quarantine,
@@ -146,7 +146,7 @@ class FakeJobs:
     """Records what would have been started in the beets container. Its jobs have no
     rows, so ``complete`` commits a hook's effects without a done mark."""
 
-    def __init__(self, cfg: config.HuntarrConfig) -> None:
+    def __init__(self, cfg: config.MusicScoutConfig) -> None:
         self.cfg = cfg
         self.started: list[dict] = []
 
@@ -158,6 +158,6 @@ class FakeJobs:
         return {"ok": True, "job": {"id": kw.get("job_id") or "beet_job", "title": kw["title"]}}
 
     @contextlib.contextmanager
-    def complete(self, job: dict) -> Iterator[HuntarrState]:
-        with HuntarrState(self.cfg.state_db) as st, st.transaction():
+    def complete(self, job: dict) -> Iterator[MusicScoutState]:
+        with MusicScoutState(self.cfg.state_db) as st, st.transaction():
             yield st

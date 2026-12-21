@@ -9,11 +9,18 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import beetcmd, db, job_finalizers, job_queue, removal_plan, removal_saga
-from huntarr import jobs as jobs_mod
-from huntarr.job_queue import ConcurrencyPolicy, JobQueue
-from huntarr.jobs import Jobs
-from huntarr.state import HuntarrState
+from music_scout import (
+    beetcmd,
+    db,
+    job_finalizers,
+    job_queue,
+    removal_plan,
+    removal_saga,
+)
+from music_scout import jobs as jobs_mod
+from music_scout.job_queue import ConcurrencyPolicy, JobQueue
+from music_scout.jobs import Jobs
+from music_scout.state import MusicScoutState
 from tests.http_harness import LiveServer
 from tests.job_rows import seed_job
 from tests.library_fixture import BeetsLibrary
@@ -120,7 +127,7 @@ class DurableJobQueueTests(unittest.TestCase):
         self.assertEqual(j1.list(status="finished"), [])
 
         # History pruning must NEVER prune queued jobs, and tail() on queued job needs no log file
-        con = db.open_huntarr_db(self.cfg.state_db)
+        con = db.open_music_scout_db(self.cfg.state_db)
         try:
             con.executemany(
                 "INSERT INTO jobs(id, kind, title, argv, mode, runner, log, status, started_ts,"
@@ -167,7 +174,7 @@ class DurableJobQueueTests(unittest.TestCase):
         # Persisted env was passed on dispatch and then scrubbed from DB
         dispatched_env = j2.docker.exec_run.call_args.kwargs["env"]
         self.assertEqual(dispatched_env, {"SECRET_B64": "queued-payload"})
-        con = db.open_huntarr_db(self.cfg.state_db)
+        con = db.open_music_scout_db(self.cfg.state_db)
         try:
             raw_env = con.execute("SELECT env FROM jobs WHERE id=?", (second["job"]["id"],)).fetchone()[0]
         finally:
@@ -213,19 +220,19 @@ class DurableJobQueueTests(unittest.TestCase):
     def test_queue_full_backpressure_and_queued_local_dispatch(self) -> None:
         q = JobQueue(self.cfg.state_db, policy=ConcurrencyPolicy(max_queued=2))
         now = int(time.time())
-        seed_job(self.cfg.state_db, id="run1", kind="huntarr", runner="local",
+        seed_job(self.cfg.state_db, id="run1", kind="music_scout", runner="local",
                  log=str(self.state_dir / "r1.log"), meta={"exclusive": "k"})
-        with mock.patch("huntarr.jobs.Jobs._finished_from_blockers", return_value=frozenset()):
+        with mock.patch("music_scout.jobs.Jobs._finished_from_blockers", return_value=frozenset()):
             for idx in range(1, 3):
                 r = q.reserve_or_enqueue(
-                    {"id": f"q{idx}", "kind": "huntarr", "title": f"q{idx}", "argv": ["x"],
+                    {"id": f"q{idx}", "kind": "music_scout", "title": f"q{idx}", "argv": ["x"],
                      "mode": "run", "runner": "local", "log": str(self.state_dir / f"q{idx}.log"),
                      "started_ts": now, "queued_ts": now, "meta": {"exclusive": "k"}},
                     "local", "k", allow_queue=True, live_filter=lambda _: frozenset(),
                 )
                 self.assertTrue(r.ok and r.queued)
             full = q.reserve_or_enqueue(
-                {"id": "q3", "kind": "huntarr", "title": "q3", "argv": ["x"],
+                {"id": "q3", "kind": "music_scout", "title": "q3", "argv": ["x"],
                  "mode": "run", "runner": "local", "log": str(self.state_dir / "q3.log"),
                  "started_ts": now, "queued_ts": now, "meta": {"exclusive": "k"}},
                 "local", "k", allow_queue=True, live_filter=lambda _: frozenset(),
@@ -237,12 +244,12 @@ class DurableJobQueueTests(unittest.TestCase):
         j = Jobs(self.cfg)
         j.refresh()
         r1 = j.start_local(
-            kind="huntarr", title="L1",
+            kind="music_scout", title="L1",
             argv=[sys.executable, "-c", "import time; time.sleep(0.15)"],
             exclusive="ytmusic-grab",
         )
         r2 = j.start_local(
-            kind="huntarr", title="L2",
+            kind="music_scout", title="L2",
             argv=[sys.executable, "-c", "print('hello_from_l2')"],
             exclusive="ytmusic-grab",
         )
@@ -272,7 +279,7 @@ class QueuedRemovalCancellationAndRoutesTests(unittest.TestCase):
 
     def test_cancelling_queued_removal_restores_parked_wants_and_never_runs(self) -> None:
         now = int(time.time())
-        with HuntarrState(self.cfg.state_db) as st:
+        with MusicScoutState(self.cfg.state_db) as st:
             st._conn.execute(
                 "INSERT INTO wants (spotify_album_id, artist, album, status, created_ts, updated_ts)"
                 " VALUES ('k-drake', 'Drake', 'Views', 'wanted', ?, ?)",
@@ -301,7 +308,7 @@ class QueuedRemovalCancellationAndRoutesTests(unittest.TestCase):
         self.assertEqual(res["job"]["status"], "queued")
         self.assertTrue(res["side"]["queued"])
 
-        with HuntarrState(self.cfg.state_db) as st:
+        with MusicScoutState(self.cfg.state_db) as st:
             w_parked = st._conn.execute(
                 "SELECT status, note FROM wants WHERE spotify_album_id='k-drake'"
             ).fetchone()
@@ -317,7 +324,7 @@ class QueuedRemovalCancellationAndRoutesTests(unittest.TestCase):
         self.assertEqual(jobs.get(qid)["finalize_state"], "done")
         jobs.docker.exec_run.assert_not_called()
 
-        with HuntarrState(self.cfg.state_db) as st:
+        with MusicScoutState(self.cfg.state_db) as st:
             w_restored = st._conn.execute(
                 "SELECT status, note FROM wants WHERE spotify_album_id='k-drake'"
             ).fetchone()
@@ -330,16 +337,16 @@ class QueuedRemovalCancellationAndRoutesTests(unittest.TestCase):
         with LiveServer() as srv:
             now = int(time.time())
             seed_job(
-                srv.cfg.state_db, id="j-run", kind="huntarr", title="live",
+                srv.cfg.state_db, id="j-run", kind="music_scout", title="live",
                 argv=["x"], runner="local", log=str(srv.cfg.state_dir / "jrun.log"),
                 meta={"exclusive": "k"}, started_ts=now,
             )
-            con = db.open_huntarr_db(srv.cfg.state_db)
+            con = db.open_music_scout_db(srv.cfg.state_db)
             try:
                 con.execute(
                     "INSERT INTO jobs (id, kind, title, argv, mode, runner, log, status,"
                     " started_ts, queued_ts, queue_seq, meta, env)"
-                    " VALUES ('j-q1', 'huntarr', 'queued-1', '[\"x\"]', 'run', 'local',"
+                    " VALUES ('j-q1', 'music_scout', 'queued-1', '[\"x\"]', 'run', 'local',"
                     " ?, 'queued', 0, ?, 1, '{\"exclusive\": \"k\"}', '{\"SECRET\": \"1\"}')",
                     (str(srv.cfg.state_dir / "jq1.log"), now),
                 )
@@ -375,7 +382,7 @@ class QueuedRemovalCancellationAndRoutesTests(unittest.TestCase):
             self.assertTrue(c_body["ok"] and c_body["cancelled"])
             self.assertEqual(c_body["job"]["status"], "cancelled")
             self.assertEqual(c_body["job"]["finalize_state"], "done")
-            con = db.open_huntarr_db(srv.cfg.state_db)
+            con = db.open_music_scout_db(srv.cfg.state_db)
             try:
                 raw_env = con.execute("SELECT env FROM jobs WHERE id='j-q1'").fetchone()[0]
             finally:
@@ -385,7 +392,7 @@ class QueuedRemovalCancellationAndRoutesTests(unittest.TestCase):
     def test_http_cancel_queued_removal_synchronously_restores_parked_wants(self) -> None:
         with LiveServer() as srv:
             now = int(time.time())
-            with HuntarrState(srv.cfg.state_db) as st:
+            with MusicScoutState(srv.cfg.state_db) as st:
                 st._conn.execute(
                     "INSERT INTO wants (spotify_album_id, artist, album, status, created_ts, updated_ts)"
                     " VALUES ('k-sync', 'Artist', 'Album', 'wanted', ?, ?)",
@@ -412,8 +419,8 @@ class QueuedRemovalCancellationAndRoutesTests(unittest.TestCase):
                 "est_bytes": 100, "albums": [],
             }
             j_api = Jobs(cfg_obj)
-            with mock.patch("huntarr.dockerctl.DockerClient.available", new_callable=mock.PropertyMock, return_value=True), \
-                 mock.patch("huntarr.dockerctl.DockerClient.exec_inspect", return_value={"running": True}):
+            with mock.patch("music_scout.dockerctl.DockerClient.available", new_callable=mock.PropertyMock, return_value=True), \
+                 mock.patch("music_scout.dockerctl.DockerClient.exec_inspect", return_value={"running": True}):
                 res = removal_saga.start_removal(
                     cfg_obj, j_api, plan, block=False, reason="cancel-test", requested_by="op"
                 )
@@ -430,7 +437,7 @@ class QueuedRemovalCancellationAndRoutesTests(unittest.TestCase):
             self.assertEqual(c_body["job"]["finalize_state"], "done")
 
             # Parked want restored synchronously, env cleared, and unrelated j-other-done untouched!
-            with HuntarrState(cfg_obj.state_db) as st:
+            with MusicScoutState(cfg_obj.state_db) as st:
                 w = st._conn.execute("SELECT status, note FROM wants WHERE spotify_album_id='k-sync'").fetchone()
                 other = st._conn.execute("SELECT finalize_state FROM jobs WHERE id='j-other-done'").fetchone()
             self.assertEqual((w["status"], w["note"]), ("wanted", ""))

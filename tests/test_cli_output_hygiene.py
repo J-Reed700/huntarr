@@ -1,7 +1,7 @@
 """CLI output hygiene: the daily log file (account names, services, library
 paths and their errors) is private to the service user, a verbose run logs no
 secret from a request URL, no log line quotes one (the CLI's and the
-service's), and `huntarr user` reports password problems on stderr (R1 A-15,
+service's), and `music-scout user` reports password problems on stderr (R1 A-15,
 A-25; G1, G5)."""
 from __future__ import annotations
 
@@ -23,10 +23,10 @@ import requests
 from urllib3.exceptions import HeaderParsingError, ProtocolError
 from urllib3.util.retry import Retry
 
-from huntarr import cli, scheduler
-from huntarr.config import HuntarrConfig, clear_config_cache
-from huntarr.db import reset_schema_cache
-from huntarr.http_client import HttpError, HttpSession
+from music_scout import cli, scheduler
+from music_scout.config import MusicScoutConfig, clear_config_cache
+from music_scout.db import reset_schema_cache
+from music_scout.http_client import HttpError, HttpSession
 
 # The module, not its TestCase: a TestCase bound here would also run here.
 from tests import test_cli_password_input as password_input
@@ -39,7 +39,7 @@ class _CliCase(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.state_dir = Path(tmp.name)
-        env = mock.patch.dict(os.environ, {"HUNTARR_STATE_DIR": tmp.name})
+        env = mock.patch.dict(os.environ, {"MUSIC_SCOUT_STATE_DIR": tmp.name})
         env.start()
         self.addCleanup(env.stop)
         clear_config_cache()
@@ -55,7 +55,7 @@ class _CliCase(unittest.TestCase):
         """Undo cli._setup_logging, as a fresh process starts (whatever an
         earlier test left configured)."""
         self._restore_logging()
-        logging.getLogger().__dict__.pop("_huntarr_configured", None)
+        logging.getLogger().__dict__.pop("_music_scout_configured", None)
 
     def _run(self, argv: list[str], stdin: _Stdin) -> tuple[object, str, str]:
         out, err = io.StringIO(), io.StringIO()
@@ -78,7 +78,7 @@ class LogFilePrivateModeTests(_CliCase):
         self.assertEqual(rc, 0, err)
 
     def _mode(self, day: dt.datetime) -> int:
-        path = self.state_dir / "logs" / f"huntarr_{day:%Y%m%d}.log"
+        path = self.state_dir / "logs" / f"music_scout_{day:%Y%m%d}.log"
         return stat.S_IMODE(path.stat().st_mode)
 
     def test_new_log_file_is_created_private(self) -> None:
@@ -92,7 +92,7 @@ class LogFilePrivateModeTests(_CliCase):
         today, tomorrow = dt.datetime.now(), dt.datetime.now() + dt.timedelta(days=1)
         logs = self.state_dir / "logs"
         logs.mkdir(parents=True)
-        existing = logs / f"huntarr_{today:%Y%m%d}.log"
+        existing = logs / f"music_scout_{today:%Y%m%d}.log"
         existing.write_text("old line\n")
         existing.chmod(0o644)
         self._list_users()
@@ -112,11 +112,11 @@ class LogFilePrivateModeTests(_CliCase):
         others can open it."""
         logs = self.state_dir / "logs"
         logs.mkdir(parents=True)
-        existing = logs / f"huntarr_{dt.datetime.now():%Y%m%d}.log"
+        existing = logs / f"music_scout_{dt.datetime.now():%Y%m%d}.log"
         existing.write_text("old line\n")
         existing.chmod(0o644)
         refused = PermissionError(1, "Operation not permitted")
-        with mock.patch("huntarr.cli.os.fchmod", side_effect=refused):
+        with mock.patch("music_scout.cli.os.fchmod", side_effect=refused):
             try:
                 rc, _out, err = self._run(["user", "list"], _Stdin("", tty=False))
             except PermissionError as exc:
@@ -125,7 +125,7 @@ class LogFilePrivateModeTests(_CliCase):
         self.assertIn(
             f"{existing} stays open to other users", err, "A-15: a 0644 log file was kept without a word"
         )
-        logging.getLogger("huntarr").warning("A-15 probe line")
+        logging.getLogger("music_scout").warning("A-15 probe line")
         lines = existing.read_text().splitlines()
         self.assertEqual(lines[0], "old line")
         self.assertTrue(any("A-15 probe line" in ln for ln in lines), "A-15: the log file was not appended to")
@@ -138,7 +138,7 @@ class LogFilePrivateModeTests(_CliCase):
         closed.close()
         broken = mock.Mock(spec=io.TextIOBase)
         broken.write.side_effect = BrokenPipeError(32, "Broken pipe")
-        existing = self.state_dir / "logs" / f"huntarr_{dt.datetime.now():%Y%m%d}.log"
+        existing = self.state_dir / "logs" / f"music_scout_{dt.datetime.now():%Y%m%d}.log"
         existing.parent.mkdir(parents=True)
         for name, stderr in (("closed", closed), ("broken pipe", broken), ("absent", None)):
             with self.subTest(stderr=name):
@@ -147,7 +147,7 @@ class LogFilePrivateModeTests(_CliCase):
                 existing.chmod(0o644)
                 out = io.StringIO()
                 with (
-                    mock.patch("huntarr.cli.os.fchmod", side_effect=PermissionError(1, "denied")) as fchmod,
+                    mock.patch("music_scout.cli.os.fchmod", side_effect=PermissionError(1, "denied")) as fchmod,
                     mock.patch("sys.stdin", _Stdin("", tty=False)),
                     redirect_stdout(out),
                     redirect_stderr(stderr),
@@ -162,7 +162,7 @@ class LogFilePrivateModeTests(_CliCase):
                 if stderr is broken:
                     broken.write.assert_called()  # and the warning was attempted
                 self.assertNotIn("stays open", out.getvalue(), "A-15 (F3): the warning went to stdout")
-                logging.getLogger("huntarr").warning("A-15 probe line")
+                logging.getLogger("music_scout").warning("A-15 probe line")
                 lines = existing.read_text().splitlines()
                 self.assertTrue(
                     any("A-15 probe line" in ln for ln in lines), "A-15 (F3): the log file was not appended to"
@@ -197,8 +197,8 @@ class VerboseLogTests(_CliCase):
             mock.patch.object(socket, "getaddrinfo", side_effect=_ip_literals_only),
             redirect_stdout(out),
         ):
-            cli._setup_logging(HuntarrConfig.from_env(), verbose=True)
-            with HttpSession(user_agent="huntarr-tests") as session:
+            cli._setup_logging(MusicScoutConfig.from_env(), verbose=True)
+            with HttpSession(user_agent="music-scout-tests") as session:
                 session.request(
                     "GET",
                     f"http://127.0.0.1:{target.server_address[1]}/rest/ping.view"
@@ -206,14 +206,14 @@ class VerboseLogTests(_CliCase):
                     retries=0,
                 )
             with (
-                HttpSession(user_agent="huntarr-tests", proxy="http://proxyuser:4321/zz@proxy.invalid:3128") as session,
+                HttpSession(user_agent="music-scout-tests", proxy="http://proxyuser:4321/zz@proxy.invalid:3128") as session,
                 self.assertRaises(HttpError),
             ):
                 session.request("GET", "http://lidarr:8686/api", retries=0, timeout=2)
-            logging.getLogger("huntarr").debug("G1 probe line")
+            logging.getLogger("music_scout").debug("G1 probe line")
         for h in logging.getLogger().handlers:
             h.flush()
-        logged = (self.state_dir / "logs" / f"huntarr_{dt.datetime.now():%Y%m%d}.log").read_text()
+        logged = (self.state_dir / "logs" / f"music_scout_{dt.datetime.now():%Y%m%d}.log").read_text()
         self.assertIn("G1 probe line", logged, "the verbose run did not log at DEBUG")
         for where, text in (("log file", logged), ("stdout", out.getvalue())):
             leaked = [s for s in ("TokEn5ecret", "5altSecret", "proxyuser", "4321") if s in text]
@@ -263,7 +263,7 @@ class LogRedactionTests(_CliCase):
                 " url: /rest/ping.view?u=alice&t=TokEn5ecret&s=5altSecret"
             )
         except requests.exceptions.ConnectionError:
-            logging.getLogger("huntarr.pipeline").exception("G5 traceback probe")
+            logging.getLogger("music_scout.pipeline").exception("G5 traceback probe")
         for h in logging.getLogger().handlers:
             h.flush()
 
@@ -277,9 +277,9 @@ class LogRedactionTests(_CliCase):
     def test_the_cli_logs_no_url_secrets(self) -> None:
         out = io.StringIO()
         with redirect_stdout(out):
-            cli._setup_logging(HuntarrConfig.from_env(), verbose=False)
+            cli._setup_logging(MusicScoutConfig.from_env(), verbose=False)
             self._log_url_secrets()
-        logged = (self.state_dir / "logs" / f"huntarr_{dt.datetime.now():%Y%m%d}.log").read_text()
+        logged = (self.state_dir / "logs" / f"music_scout_{dt.datetime.now():%Y%m%d}.log").read_text()
         self._assert_redacted("log file", logged)
         self._assert_redacted("stdout", out.getvalue())
 
@@ -289,7 +289,7 @@ class LogRedactionTests(_CliCase):
         with (
             redirect_stdout(out),
             mock.patch.object(scheduler.signal, "signal"),
-            mock.patch.object(scheduler.HuntarrConfig, "from_env", side_effect=_Stop),
+            mock.patch.object(scheduler.MusicScoutConfig, "from_env", side_effect=_Stop),
         ):
             with self.assertRaises(_Stop):
                 scheduler.run_forever()
@@ -308,7 +308,7 @@ class PasswordErrorStreamTests(_CliCase):
         )
         for argv, stdin, prompts in cases:
             with self.subTest(argv=argv, tty=stdin.isatty()):
-                with mock.patch("huntarr.cli.getpass.getpass", side_effect=prompts):
+                with mock.patch("music_scout.cli.getpass.getpass", side_effect=prompts):
                     rc, out, err = self._run(argv, stdin)
                 self.assertNotEqual(rc, 0)
                 self.assertTrue(err.strip(), f"A-25: password error not on stderr (stdout: {out!r})")

@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import downloads
+from music_scout import downloads
 from tests.http_harness import LiveServer
 from tests.scheduler_harness import make_cfg, run_scheduler
 from tests.support.bundles import seed_bundles
@@ -29,7 +29,7 @@ class ExpiredBundlesAreNotServed(unittest.TestCase):
         """OPS-2: past expires_ts the archive is not streamed and not marked served."""
         with LiveServer() as srv:
             _ready_bundle(srv.cfg, "b_old", expires_ts=int(time.time()) - 5)
-            with mock.patch("huntarr.downloads.mark_served") as served:
+            with mock.patch("music_scout.downloads.mark_served") as served:
                 status, _ = srv.request("GET", "/api/downloads/file?id=b_old")
             self.assertEqual(status, 410, "OPS-2: expired bundle was served")
             served.assert_not_called()

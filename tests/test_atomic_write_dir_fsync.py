@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import domain
+from music_scout import domain
 
 
 class AtomicWriteDirFsyncTests(unittest.TestCase):

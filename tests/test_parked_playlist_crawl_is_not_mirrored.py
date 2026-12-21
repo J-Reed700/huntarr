@@ -12,9 +12,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from huntarr.db import reset_schema_cache
-from huntarr.spsync import CachedSpotify
-from huntarr.state import HuntarrState
+from music_scout.db import reset_schema_cache
+from music_scout.spsync import CachedSpotify
+from music_scout.state import MusicScoutState
 
 _PID = "pl1"
 
@@ -22,7 +22,7 @@ _PID = "pl1"
 class ParkedCrawlTest(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
-        self.st = HuntarrState(Path(self._tmp.name) / "huntarr.db")
+        self.st = MusicScoutState(Path(self._tmp.name) / "music_scout.db")
         self.st.spotify.upsert_playlist(_PID, "Mix", 3)
         self._crawl(1, ["a", "b", "c"], finish=True)
 
@@ -56,14 +56,14 @@ class ParkedCrawlTest(unittest.TestCase):
 
     def test_upgrade_keeps_a_synced_playlist_mirrored(self) -> None:
         """A DB from before ``tracks_gen``: its complete crawls stay mirrorable."""
-        path = Path(self._tmp.name) / "huntarr.db"
+        path = Path(self._tmp.name) / "music_scout.db"
         self.st.close()
         conn = sqlite3.connect(path)
         conn.execute("ALTER TABLE playlists DROP COLUMN tracks_gen")
         conn.commit()
         conn.close()
         reset_schema_cache()
-        self.st = HuntarrState(path)
+        self.st = MusicScoutState(path)
         self.assertEqual(self._mirrored(), {_PID: ["a", "b", "c"]})
 
 

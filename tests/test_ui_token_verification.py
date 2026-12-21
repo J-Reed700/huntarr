@@ -1,4 +1,4 @@
-"""HUNTARR_UI_TOKEN checks: one atomic verify, a global failure bucket across
+"""MUSIC_SCOUT_UI_TOKEN checks: one atomic verify, a global failure bucket across
 all clients for a short token (and none for a long one, which it could only
 lock out), and a startup warning for short tokens (R1 A-09)."""
 from __future__ import annotations
@@ -14,8 +14,8 @@ import unittest
 from typing import ClassVar
 from unittest import mock
 
-from huntarr.config import HuntarrConfig, clear_config_cache
-from huntarr.web.server import start_ui
+from music_scout.config import MusicScoutConfig, clear_config_cache
+from music_scout.web.server import start_ui
 from tests.test_web_request_gating import _http_req, _WithUsers
 
 _TOKEN = "ops-token-0123456789"
@@ -33,7 +33,7 @@ class UiTokenVerificationTests(_WithUsers):
             try:
                 barrier.wait()
                 for _ in range(20):
-                    conn.request("GET", "/api/auth/me", headers={"X-Huntarr-Token": _TOKEN})
+                    conn.request("GET", "/api/auth/me", headers={"X-Music-Scout-Token": _TOKEN})
                     resp = conn.getresponse()
                     resp.read()
                     with lock:
@@ -57,7 +57,7 @@ class UiTokenVerificationTests(_WithUsers):
                 self.port,
                 "GET",
                 "/api/transfers",
-                headers={"X-Huntarr-Token": "wrong-token-00", "X-Forwarded-For": f"198.51.100.{i}"},
+                headers={"X-Music-Scout-Token": "wrong-token-00", "X-Forwarded-For": f"198.51.100.{i}"},
             )
             codes.append(st)
         self.assertIn(429, codes, "A-09: 70 wrong tokens from 70 addresses were never throttled")
@@ -67,7 +67,7 @@ class UiTokenVerificationTests(_WithUsers):
 
 
 class LongUiTokenTests(_WithUsers):
-    extra_env: ClassVar[dict[str, str]] = {"HUNTARR_UI_TOKEN": "L" * 40}
+    extra_env: ClassVar[dict[str, str]] = {"MUSIC_SCOUT_UI_TOKEN": "L" * 40}
 
     def _sign_in_with(self, token: str, client: str) -> str:
         """``signed in``, ``anonymous`` (token refused) or ``locked`` (429)."""
@@ -75,7 +75,7 @@ class LongUiTokenTests(_WithUsers):
             self.port,
             "GET",
             "/api/auth/me",
-            headers={"X-Huntarr-Token": token, "X-Forwarded-For": client},
+            headers={"X-Music-Scout-Token": token, "X-Forwarded-For": client},
         )
         if st == 429:
             return "locked"
@@ -115,20 +115,20 @@ class ShortTokenWarningTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         handler = _ListHandler()
-        logger = logging.getLogger("huntarr")
+        logger = logging.getLogger("music_scout")
         logger.addHandler(handler)
         try:
-            env = {"HUNTARR_STATE_DIR": tmp.name, "HUNTARR_UI_TOKEN": token}
+            env = {"MUSIC_SCOUT_STATE_DIR": tmp.name, "MUSIC_SCOUT_UI_TOKEN": token}
             with mock.patch.dict(os.environ, env, clear=True):
                 clear_config_cache()
-                srv = start_ui(HuntarrConfig.from_env, host="127.0.0.1", port=0)
+                srv = start_ui(MusicScoutConfig.from_env, host="127.0.0.1", port=0)
                 assert srv is not None
                 srv.shutdown()
                 srv.server_close()
         finally:
             logger.removeHandler(handler)
             clear_config_cache()
-        return [m for m in handler.messages if "HUNTARR_UI_TOKEN" in m]
+        return [m for m in handler.messages if "MUSIC_SCOUT_UI_TOKEN" in m]
 
     def test_a_short_ui_token_is_warned_at_startup(self) -> None:
         """A-09: a UI token under 32 characters is warned about (the server still starts)."""

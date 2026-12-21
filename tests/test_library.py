@@ -1,4 +1,4 @@
-"""Tests for huntarr.library (multi-disc tracktotal, split albums, empty keys, closed-DB safety, LibraryCache)."""
+"""Tests for music_scout.library (multi-disc tracktotal, split albums, empty keys, closed-DB safety, LibraryCache)."""
 from __future__ import annotations
 
 import sqlite3
@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from huntarr.library import (
+from music_scout.library import (
     BeetsLibrary,
     LibraryCache,
     get_cached_library,

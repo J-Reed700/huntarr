@@ -7,15 +7,15 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import (
+from music_scout import (
     blocklist_admin,
     removal_helper,
     removal_plan,
     removal_runs,
     removal_saga,
 )
-from huntarr.jobs import Jobs
-from huntarr.state import HuntarrState
+from music_scout.jobs import Jobs
+from music_scout.state import MusicScoutState
 from tests.library_fixture import FakeJobs
 from tests.support.configs import make_cfg
 
@@ -31,7 +31,7 @@ def _want(st, key, artist, album, status="wanted"):
 class ParkRestoreTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.st = HuntarrState(Path(self.tmp.name) / "huntarr.db")
+        self.st = MusicScoutState(Path(self.tmp.name) / "music_scout.db")
 
     def tearDown(self):
         self.st.close()
@@ -67,7 +67,7 @@ class FinishRemovalTests(unittest.TestCase):
                             beets_exec_user="abc", music_root=Path(d) / "merged",
                             beets_music_root="/merged", beets_quarantine_root="/quarantine")
         (Path(d) / "q").mkdir()
-        self.st = HuntarrState(self.cfg.state_db)
+        self.st = MusicScoutState(self.cfg.state_db)
         _want(self.st, "k1", "Drake", "Scorpion")
         self.st.want_status.park_wants(["Drake"], [], "parked by removal job J")
 
@@ -149,7 +149,7 @@ class LibOpsHardeningTests(unittest.TestCase):
         self.assertFalse(plan["albums"][0]["has_art"])
 
     def test_start_removal_reserves_first_and_compensates_on_launch_fail(self):
-        st = HuntarrState(self.cfg.state_db)
+        st = MusicScoutState(self.cfg.state_db)
         _want(st, "k_m", "-M-", "Qui de nous deux")
         st.close()
 
@@ -159,7 +159,7 @@ class LibOpsHardeningTests(unittest.TestCase):
             res = removal_saga.start_removal(self.cfg, jobs, plan, block=False, reason="-test-", requested_by="admin")
         self.assertFalse(res["ok"])
         # Compensated back to wanted!
-        st2 = HuntarrState(self.cfg.state_db)
+        st2 = MusicScoutState(self.cfg.state_db)
         row = st2._conn.execute("SELECT status FROM wants WHERE spotify_album_id='k_m'").fetchone()
         st2.close()
         self.assertEqual(row["status"], "wanted")
@@ -202,7 +202,7 @@ class LibOpsHardeningTests(unittest.TestCase):
         self.assertIn("--", cmd)
         self.assertEqual(cmd[-1], "-M-")
 
-        st = HuntarrState(self.cfg.state_db)
+        st = MusicScoutState(self.cfg.state_db)
         _want(st, "k_tt", "The The", "Soul Mining")
         _want(st, "k_ok", "Other", "Keep")
         st.close()
@@ -211,7 +211,7 @@ class LibOpsHardeningTests(unittest.TestCase):
 
     def test_preflight_never_caches_failures_and_checks_need_bytes(self):
         Path(self.cfg.docker_sock).write_text("")
-        with mock.patch("huntarr.removal_helper.DockerClient") as dc_cls:
+        with mock.patch("music_scout.removal_helper.DockerClient") as dc_cls:
             dc = dc_cls.return_value
             dc.available = True
             dc.exec_run.side_effect = [

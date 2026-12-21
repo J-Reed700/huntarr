@@ -9,8 +9,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import beetsops
-from huntarr.ttl_cache import TTLCache
+from music_scout import beetsops
+from music_scout.ttl_cache import TTLCache
 from tests.support.configs import make_cfg
 
 
@@ -179,13 +179,13 @@ class BeetsOpsTests(unittest.TestCase):
             self.cfg,
             beets_python="/venv/bin/python3",
             beets_automation_container_dir="/srv/auto",
-            huntarr_container="my-huntarr",
+            music_scout_container="my-music-scout",
             slskd_container="my-slskd",
             navidrome_container="my-navi",
         )
 
         sources = beetsops.log_sources(self.cfg)
-        self.assertEqual(sources["huntarr-container"], ("docker", "my-huntarr"))
+        self.assertEqual(sources["music-scout-container"], ("docker", "my-music-scout"))
         self.assertEqual(sources["slskd-container"], ("docker", "my-slskd"))
         self.assertEqual(sources["navidrome-container"], ("docker", "my-navi"))
 

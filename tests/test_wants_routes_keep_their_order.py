@@ -15,13 +15,13 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import hunting
-from huntarr.audit import RefusalTally
-from huntarr.db import reset_schema_cache
-from huntarr.state import HuntarrState
-from huntarr.throttle import Throttle
-from huntarr.web.context import Ctx, answer
-from huntarr.web.routes import wants as wants_routes
+from music_scout import hunting
+from music_scout.audit import RefusalTally
+from music_scout.db import reset_schema_cache
+from music_scout.state import MusicScoutState
+from music_scout.throttle import Throttle
+from music_scout.web.context import Ctx, answer
+from music_scout.web.routes import wants as wants_routes
 from tests.support.configs import make_cfg
 
 
@@ -36,7 +36,7 @@ class WantsRoutesKeepTheirOrder(unittest.TestCase):
         return answer(route, ctx)
 
     def test_a_blocked_artist_hears_it_is_blocked_before_a_bad_count(self) -> None:
-        with mock.patch("huntarr.blocklist.is_blocked", return_value=True):
+        with mock.patch("music_scout.blocklist.is_blocked", return_value=True):
             resp = self._post(
                 wants_routes.add, "/api/add", {"artist": "Blocked Band", "album": "X", "tracks": -1}
             )
@@ -49,13 +49,13 @@ class WantsRoutesKeepTheirOrder(unittest.TestCase):
         self.assertEqual(json.loads(resp.body)["error"], "year and tracks must be non-negative")
 
     def test_candidates_closes_the_state_before_the_slskd_search(self) -> None:
-        with HuntarrState(self.cfg.state_db) as st:
+        with MusicScoutState(self.cfg.state_db) as st:
             st.wants.upsert_want("manual:a:b", "A", "B", 0, None, "manual", cfg=self.cfg)
             want_id = st.wants.want_id_by_key("manual:a:b")
         events: list[str] = []
-        real_close = HuntarrState.close
+        real_close = MusicScoutState.close
 
-        def close(state: HuntarrState) -> None:
+        def close(state: MusicScoutState) -> None:
             events.append("state closed")
             real_close(state)
 
@@ -64,9 +64,9 @@ class WantsRoutesKeepTheirOrder(unittest.TestCase):
             return hunting.CandidateSearch([], "q", rejected=None)
 
         with (
-            mock.patch.object(HuntarrState, "close", close),
+            mock.patch.object(MusicScoutState, "close", close),
             mock.patch.object(hunting, "find_candidates", find),
-            mock.patch("huntarr.slskd_client.SlskdClient"),
+            mock.patch("music_scout.slskd_client.SlskdClient"),
         ):
             resp = self._post(wants_routes.candidates, "/api/candidates", {"id": want_id})
         self.assertEqual(resp.code, 200, resp.body)

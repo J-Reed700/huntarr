@@ -10,14 +10,14 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import config, domain, reconcile, spotify_views
-from huntarr.audit import RefusalTally
-from huntarr.db import reset_schema_cache
-from huntarr.state import HuntarrState
-from huntarr.throttle import Throttle
-from huntarr.web.context import Ctx
-from huntarr.web.routes import core as core_routes
-from huntarr.web.routes import spotify as spotify_routes
+from music_scout import config, domain, reconcile, spotify_views
+from music_scout.audit import RefusalTally
+from music_scout.db import reset_schema_cache
+from music_scout.state import MusicScoutState
+from music_scout.throttle import Throttle
+from music_scout.web.context import Ctx
+from music_scout.web.routes import core as core_routes
+from music_scout.web.routes import spotify as spotify_routes
 from tests.support.configs import make_cfg
 from tests.support.mountinfo import ROOT_ONLY_MOUNTINFO
 
@@ -27,7 +27,7 @@ CFG = make_cfg()  # no artist blocklist
 class OpenWantsDefinitionTest(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
-        self.st = HuntarrState(Path(self._tmp.name) / "huntarr.db")
+        self.st = MusicScoutState(Path(self._tmp.name) / "music_scout.db")
         for status in ("wanted", "grabbed", "exhausted", "skipped", "done"):
             key = f"k-{status}"
             self.st.wants.upsert_want(key, "Artist", f"Album {status}", 2020, 10, "manual", cfg=CFG)
@@ -53,9 +53,9 @@ class OpenWantsDefinitionTest(unittest.TestCase):
         self.st.wants.upsert_want("upgrade:beets:abc", "Artist", "Broken", 2020, 10, "upgrade", cfg=CFG)
         lib = mock.MagicMock()
         lib.lookup_owned.return_value.owned = False
-        with mock.patch.dict(os.environ, {"HUNTARR_STATE_DIR": self._tmp.name}):
+        with mock.patch.dict(os.environ, {"MUSIC_SCOUT_STATE_DIR": self._tmp.name}):
             config.clear_config_cache()
-            cfg = config.HuntarrConfig.from_env()
+            cfg = config.MusicScoutConfig.from_env()
         self.addCleanup(config.clear_config_cache)
         first = reconcile.reconcile(cfg, self.st, lib, None, now=time.time())
         again = reconcile.reconcile(cfg, self.st, lib, None, now=time.time())
@@ -90,16 +90,16 @@ class OpenWantsDefinitionTest(unittest.TestCase):
             )
         self.st._conn.commit()
         ctx = Ctx(mock.Mock(), self._cfg(), "GET", "/api/spotify/playlist_tracks", {"id": ["pl-1"]}, {}, throttle=Throttle(), refusals=RefusalTally())
-        with mock.patch("huntarr.library.get_cached_library", return_value=None):
+        with mock.patch("music_scout.library.get_cached_library", return_value=None):
             summary = json.loads(spotify_routes.playlist_tracks(ctx).body)["summary"]
         open_count = len(domain.OPEN_STATUSES)
         self.assertEqual(summary["wanted"], open_count, "R2-3: the playlist's wanted tracks disagree on open")
         self.assertEqual(summary["albums_wanted"], open_count, "R2-3: the playlist's wanted albums disagree on open")
 
-    def _cfg(self) -> config.HuntarrConfig:
-        with mock.patch.dict(os.environ, {"HUNTARR_STATE_DIR": self._tmp.name}):
+    def _cfg(self) -> config.MusicScoutConfig:
+        with mock.patch.dict(os.environ, {"MUSIC_SCOUT_STATE_DIR": self._tmp.name}):
             config.clear_config_cache()
-            cfg = config.HuntarrConfig.from_env()
+            cfg = config.MusicScoutConfig.from_env()
         self.addCleanup(config.clear_config_cache)
         return dataclasses.replace(cfg, mountinfo=ROOT_ONLY_MOUNTINFO)
 
@@ -111,7 +111,7 @@ class OpenWantsDefinitionTest(unittest.TestCase):
         self.assertEqual(body.get("open_statuses"), list(domain.OPEN_STATUSES), "R1-E9: /api/status lacks open_statuses")
 
     def test_cli_status_lists_open_wants_only(self) -> None:
-        """WANT-OPEN (R1-E9): `huntarr status` lists the wants still to be acquired
+        """WANT-OPEN (R1-E9): `music-scout status` lists the wants still to be acquired
         (wanted, grabbed, exhausted), not dropped or finished ones."""
         statuses = sorted(r["status"] for r in self.st.want_queries.recent_open(limit=40))
         self.assertEqual(statuses, sorted(domain.OPEN_STATUSES), "R1-E9: recent_open disagrees on open")

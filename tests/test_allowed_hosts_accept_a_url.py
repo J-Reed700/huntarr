@@ -1,4 +1,4 @@
-"""HUNTARR_ALLOWED_HOSTS takes a URL as its host, and names what it ignores.
+"""MUSIC_SCOUT_ALLOWED_HOSTS takes a URL as its host, and names what it ignores.
 
 An entry such as ``https://nas.example.com`` parsed as no host at all, which
 matches nothing: every request got 400 and nothing said why. A URL now
@@ -11,15 +11,15 @@ import os
 import unittest
 from unittest import mock
 
-from huntarr import config
-from huntarr.netaddr import host_allowed, split_host
+from music_scout import config
+from music_scout.netaddr import host_allowed, split_host
 
 
 def _allowed(value: str) -> tuple[tuple[str, str], ...]:
-    with mock.patch.dict(os.environ, {"HUNTARR_ALLOWED_HOSTS": value}):
+    with mock.patch.dict(os.environ, {"MUSIC_SCOUT_ALLOWED_HOSTS": value}):
         config.clear_config_cache()
         try:
-            return config.HuntarrConfig.from_env().allowed_hosts
+            return config.MusicScoutConfig.from_env().allowed_hosts
         finally:
             config.clear_config_cache()
 
@@ -38,7 +38,7 @@ class AllowedHostsTest(unittest.TestCase):
         self.assertTrue(host_allowed(split_host("[::1]:8686", "http"), allowed))
 
     def test_a_malformed_entry_is_logged_and_matches_nothing(self) -> None:
-        with self.assertLogs("huntarr.config", level="WARNING") as logs:
+        with self.assertLogs("music_scout.config", level="WARNING") as logs:
             allowed = _allowed("nas.lan:http")
         self.assertIn("nas.lan:http", "\n".join(logs.output))
         self.assertFalse(host_allowed(split_host("nas", "http"), allowed))

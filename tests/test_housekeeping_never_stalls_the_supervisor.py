@@ -16,9 +16,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from huntarr import db as huntarr_db
-from huntarr import scheduler
-from huntarr.jobs import Jobs
+from music_scout import db as music_scout_db
+from music_scout import scheduler
+from music_scout.jobs import Jobs
 from tests.job_rows import seed_job
 from tests.scheduler_harness import FakeClock, make_cfg, run_scheduler
 
@@ -65,15 +65,15 @@ class SlowHousekeeping(unittest.TestCase):
 
         with ExitStack() as stack:
             for p in (
-                mock.patch("huntarr.scheduler.HuntarrConfig.from_env", return_value=cfg),
-                mock.patch("huntarr.scheduler.logging.basicConfig"),
-                mock.patch("huntarr.scheduler.signal.signal"),
-                mock.patch("huntarr.downloads.recover_on_startup"),
-                mock.patch("huntarr.web.server.start_ui", return_value=None),
-                mock.patch("huntarr.scheduler.Notifier.send"),
-                mock.patch("huntarr.scheduler._reap_zombies"),
-                mock.patch("huntarr.scheduler._housekeep", side_effect=hung_housekeep),
-                mock.patch("huntarr.scheduler.subprocess.Popen", side_effect=popen),
+                mock.patch("music_scout.scheduler.MusicScoutConfig.from_env", return_value=cfg),
+                mock.patch("music_scout.scheduler.logging.basicConfig"),
+                mock.patch("music_scout.scheduler.signal.signal"),
+                mock.patch("music_scout.downloads.recover_on_startup"),
+                mock.patch("music_scout.web.server.start_ui", return_value=None),
+                mock.patch("music_scout.scheduler.Notifier.send"),
+                mock.patch("music_scout.scheduler._reap_zombies"),
+                mock.patch("music_scout.scheduler._housekeep", side_effect=hung_housekeep),
+                mock.patch("music_scout.scheduler.subprocess.Popen", side_effect=popen),
             ):
                 stack.enter_context(p)
             supervisor = threading.Thread(target=scheduler.run_forever, daemon=True)
@@ -115,7 +115,7 @@ class HousekeeperThread(unittest.TestCase):
                 raise RuntimeError("docker socket went away")
 
         housekeeper = scheduler._Housekeeper(3600.0, flaky)
-        with self.assertLogs("huntarr.scheduler", "ERROR"):
+        with self.assertLogs("music_scout.scheduler", "ERROR"):
             housekeeper.start()
             self.assertTrue(ran.acquire(timeout=5))
         housekeeper.wake()
@@ -139,7 +139,7 @@ class IdleReconcile(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         d = Path(tmp.name)
         cfg = SimpleNamespace(
-            state_db=d / "huntarr.db", log_dir=d / "logs", beets_automation_dir=d / "auto",
+            state_db=d / "music_scout.db", log_dir=d / "logs", beets_automation_dir=d / "auto",
             docker_sock=f"{d}/no.sock", beets_container="beets", beets_exec_user="abc",
         )
         for job_id, kind in (("j_beet", "beet"), ("j_lib", "library")):
@@ -150,9 +150,9 @@ class IdleReconcile(unittest.TestCase):
         writer.execute("BEGIN IMMEDIATE")          # a long write elsewhere, e.g. a pass
 
         def impatient(path: Path) -> sqlite3.Connection:
-            return huntarr_db.open_huntarr_db(path, timeout=0.2)
+            return music_scout_db.open_music_scout_db(path, timeout=0.2)
 
-        with mock.patch("huntarr.jobs._conn", side_effect=impatient):
+        with mock.patch("music_scout.jobs._conn", side_effect=impatient):
             try:
                 Jobs(cfg, finalizers={"library": lambda *_: None}).refresh()
             except sqlite3.OperationalError as exc:

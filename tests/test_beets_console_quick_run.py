@@ -7,11 +7,11 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr.audit import RefusalTally
-from huntarr.auth import Principal
-from huntarr.throttle import Throttle
-from huntarr.web.context import Ctx
-from huntarr.web.routes import beets as beets_routes
+from music_scout.audit import RefusalTally
+from music_scout.auth import Principal
+from music_scout.throttle import Throttle
+from music_scout.web.context import Ctx
+from music_scout.web.routes import beets as beets_routes
 from tests.library_fixture import BeetsLibrary
 
 
@@ -34,7 +34,7 @@ class ConsoleQuickRunTests(unittest.TestCase):
         ctx = Ctx(handler=None, cfg=self.cfg, method="POST", path="/api/beets/run", query={},
                   body={"command": "list", "query": "artist:Band", "quick": True}, user=user, throttle=Throttle(), refusals=RefusalTally())
 
-        with mock.patch("huntarr.beetsops.DockerClient", return_value=docker):
+        with mock.patch("music_scout.beetsops.DockerClient", return_value=docker):
             try:
                 res = beets_routes.run(ctx)
             except AttributeError as exc:

@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from huntarr import removal_runs
+from music_scout import removal_runs
 from tests.library_fixture import BeetsLibrary
 
 

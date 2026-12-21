@@ -13,17 +13,17 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import config, db, domain, spsync
-from huntarr.audit import RefusalTally
-from huntarr.db import reset_schema_cache
-from huntarr.state import HuntarrState
-from huntarr.throttle import Throttle
-from huntarr.web import common
-from huntarr.web.context import Ctx
-from huntarr.web.routes import artists as artists_routes
-from huntarr.web.routes import automation as automation_routes
-from huntarr.web.routes import spotify as spotify_routes
-from huntarr.web.routes import wants as wants_routes
+from music_scout import config, db, domain, spsync
+from music_scout.audit import RefusalTally
+from music_scout.db import reset_schema_cache
+from music_scout.state import MusicScoutState
+from music_scout.throttle import Throttle
+from music_scout.web import common
+from music_scout.web.context import Ctx
+from music_scout.web.routes import artists as artists_routes
+from music_scout.web.routes import automation as automation_routes
+from music_scout.web.routes import spotify as spotify_routes
+from music_scout.web.routes import wants as wants_routes
 
 _BASE_SCHEMA = (Path(__file__).with_name("base_f3384de_schema.sql")).read_text(encoding="utf-8")
 
@@ -109,17 +109,17 @@ class LegacySourceBackfillTest(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.state_dir = Path(self._tmp.name)
-        with mock.patch.dict(os.environ, {"HUNTARR_STATE_DIR": str(self.state_dir)}):
+        with mock.patch.dict(os.environ, {"MUSIC_SCOUT_STATE_DIR": str(self.state_dir)}):
             config.clear_config_cache()
             self.cfg = dataclasses.replace(
-                config.HuntarrConfig.from_env(), state_db=self.state_dir / "huntarr.db"
+                config.MusicScoutConfig.from_env(), state_db=self.state_dir / "music_scout.db"
             )
         _legacy_db(self.cfg.state_db)
         reset_schema_cache()
-        self.st = HuntarrState(self.cfg.state_db)
+        self.st = MusicScoutState(self.cfg.state_db)
         for p in (
             mock.patch.object(common, "request_pass"),
-            mock.patch("huntarr.library.get_cached_library", return_value=None),
+            mock.patch("music_scout.library.get_cached_library", return_value=None),
         ):
             p.start()
             self.addCleanup(p.stop)
@@ -130,7 +130,7 @@ class LegacySourceBackfillTest(unittest.TestCase):
         config.clear_config_cache()
         self._tmp.cleanup()
 
-    def _post(self, handler, body: dict, cfg: config.HuntarrConfig | None = None) -> dict:
+    def _post(self, handler, body: dict, cfg: config.MusicScoutConfig | None = None) -> dict:
         return json.loads(handler(Ctx(mock.Mock(), cfg or self.cfg, "POST", "/", {}, body, throttle=Throttle(), refusals=RefusalTally())).body)
 
     def _toggle_hunt(self, pid: str, value: bool) -> None:
@@ -139,7 +139,7 @@ class LegacySourceBackfillTest(unittest.TestCase):
     def _status(self, key: str) -> str:
         return self.st.wants.want_by_key(key).status
 
-    def _hunted(self, key: str, st: HuntarrState | None = None) -> bool:
+    def _hunted(self, key: str, st: MusicScoutState | None = None) -> bool:
         """Whether the hunter would search for the album now, backoff aside."""
         st = st or self.st
         wid = st.wants.want_id_by_key(key)
@@ -147,17 +147,17 @@ class LegacySourceBackfillTest(unittest.TestCase):
         st._conn.commit()
         return wid in {w.id for w in st.hunt_queue.eligible_for_hunt(1000)}
 
-    def _open_legacy(self, rows: str, name: str = "other.db") -> HuntarrState:
+    def _open_legacy(self, rows: str, name: str = "other.db") -> MusicScoutState:
         """Another DB as the f3384de release left it, holding only ``rows``, upgraded."""
         path = self.state_dir / name
         conn = sqlite3.connect(path)
         conn.executescript(_BASE_SCHEMA + rows)
         conn.close()
-        st = HuntarrState(path)
+        st = MusicScoutState(path)
         self.addCleanup(st.close)
         return st
 
-    def _legacy_by_name(self, name: str, *wants: tuple[str, str, str]) -> HuntarrState:
+    def _legacy_by_name(self, name: str, *wants: tuple[str, str, str]) -> MusicScoutState:
         """Another legacy DB holding wants asked for by name, each (old key, artist, album),
         made in the order given; upgraded."""
         def sql(text: str) -> str:
@@ -170,15 +170,15 @@ class LegacySourceBackfillTest(unittest.TestCase):
             name=name,
         )
 
-    def _ask(self, st: HuntarrState, artist: str, album: str) -> tuple[bool, str]:
-        """Ask for an album by name, as ``huntarr add`` does: whether that queued it (a new
+    def _ask(self, st: MusicScoutState, artist: str, album: str) -> tuple[bool, str]:
+        """Ask for an album by name, as ``music-scout add`` does: whether that queued it (a new
         want, or a dropped one revived), and the title of the want the name reaches."""
         key = domain.manual_key(artist, album)
         new = st.wants.upsert_want(key, artist, album, 0, None, "manual", resurrect=True, cfg=self.cfg)
         return new, st.wants.want_by_key(key).album
 
     @staticmethod
-    def _titled(st: HuntarrState, album: str) -> int:
+    def _titled(st: MusicScoutState, album: str) -> int:
         return st._conn.execute("SELECT id FROM wants WHERE album = ?", (album,)).fetchone()[0]
 
     def test_legacy_playlist_labels_become_playlist_links(self) -> None:
@@ -521,7 +521,7 @@ class LegacySourceBackfillTest(unittest.TestCase):
         writer = sqlite3.connect(self.cfg.state_db)
         writer.execute("BEGIN IMMEDIATE")
         try:
-            conn = db.open_huntarr_db(self.cfg.state_db, timeout=0.2)
+            conn = db.open_music_scout_db(self.cfg.state_db, timeout=0.2)
         except sqlite3.OperationalError as exc:
             self.fail(f"ACQ-3: opening a migrated DB waited for the write lock: {exc}")
         else:
@@ -543,20 +543,20 @@ class LegacySourceBackfillTest(unittest.TestCase):
 
     def test_upgrade_backs_up_the_legacy_db_once(self) -> None:
         """ACQ-3 (R1-E5): the upgrade first copies the legacy DB beside it, once."""
-        backup = self.cfg.state_db.with_name("huntarr.db.pre-want-sources")
+        backup = self.cfg.state_db.with_name("music_scout.db.pre-want-sources")
         self.assertTrue(backup.exists(), "R1-E5: no backup of the legacy DB")
         self.assertIn("source", _columns(backup), "R1-E5: the backup is not the legacy DB")
         before = backup.read_bytes()
         self.st.close()
         reset_schema_cache()
-        self.st = HuntarrState(self.cfg.state_db)
+        self.st = MusicScoutState(self.cfg.state_db)
         self.assertEqual(backup.read_bytes(), before, "R1-E5: reopening rewrote the backup")
 
     def test_backup_is_the_legacy_db_before_any_change(self) -> None:
         """ACQ-3 (R1-E5): the backup is taken before the upgrade changes the schema."""
         reference = self.state_dir / "reference.db"
         _legacy_db(reference)
-        backup = self.cfg.state_db.with_name("huntarr.db.pre-want-sources")
+        backup = self.cfg.state_db.with_name("music_scout.db.pre-want-sources")
         self.assertEqual(_schema(backup), _schema(reference), "R1-E5: the backup holds upgraded schema")
 
     def test_upgrade_never_overwrites_a_backup(self) -> None:
@@ -565,15 +565,15 @@ class LegacySourceBackfillTest(unittest.TestCase):
         _legacy_db(other)
         backup = other.with_name("other.db.pre-want-sources")
         backup.write_bytes(b"kept")
-        db.open_huntarr_db(other).close()
+        db.open_music_scout_db(other).close()
         self.assertNotIn("source", _columns(other))
         self.assertEqual(backup.read_bytes(), b"kept", "R1-E5: the upgrade overwrote a backup")
 
     def test_pruning_backups_keeps_the_upgrade_backup(self) -> None:
         """ACQ-3 (R2-3): pruning old daily and manual backups never deletes the backup the
         upgrade took."""
-        backup = self.cfg.state_db.with_name("huntarr.db.pre-want-sources")
-        manual = self.cfg.state_db.with_name("huntarr.db.20260101_000000.manual")
+        backup = self.cfg.state_db.with_name("music_scout.db.pre-want-sources")
+        manual = self.cfg.state_db.with_name("music_scout.db.20260101_000000.manual")
         manual.write_bytes(b"old")
         old = time.time() - 365 * 86_400
         for path in (backup, manual):
@@ -589,9 +589,9 @@ class LegacySourceBackfillTest(unittest.TestCase):
         before = other.read_bytes()
         with mock.patch.object(sqlite3, "sqlite_version_info", (3, 34, 1)):
             with self.assertRaisesRegex(RuntimeError, r"SQLite ≥ 3\.35 \(found 3\.34\.1\)"):
-                db.open_huntarr_db(other)
+                db.open_music_scout_db(other)
             fresh = self.state_dir / "fresh.db"
-            db.open_huntarr_db(fresh).close()
+            db.open_music_scout_db(fresh).close()
         self.assertEqual(other.read_bytes(), before, "R1-E5: the refused upgrade changed the DB")
         self.assertFalse(other.with_name("other.db.pre-want-sources").exists())
 
@@ -610,7 +610,7 @@ class LegacySourceBackfillTest(unittest.TestCase):
             return conn
 
         with mock.patch.object(db, "_connect_rw", side_effect=traced):
-            db.open_huntarr_db(other).close()
+            db.open_music_scout_db(other).close()
         reads = [s for s in statements if "sp_playlist_tracks" in s and s.lstrip().upper().startswith("SELECT")]
         self.assertEqual(len(reads), 1, f"R1-E11: {len(reads)} playlist membership queries")
 

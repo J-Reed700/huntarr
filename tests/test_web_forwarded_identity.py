@@ -12,10 +12,10 @@ import unittest
 from typing import ClassVar
 from unittest import mock
 
-from huntarr import auth as authmod
-from huntarr.config import HuntarrConfig, clear_config_cache
-from huntarr.netaddr import host_allowed, split_host
-from huntarr.web.server import start_ui
+from music_scout import auth as authmod
+from music_scout.config import MusicScoutConfig, clear_config_cache
+from music_scout.netaddr import host_allowed, split_host
+from music_scout.web.server import start_ui
 from tests.test_web_request_gating import _http_req, _LiveServer, _WithUsers
 
 
@@ -65,7 +65,7 @@ class _HostCase(_LiveServer):
 
 
 class DefaultPortEntryTests(_HostCase):
-    extra_env: ClassVar[dict[str, str]] = {"HUNTARR_ALLOWED_HOSTS": "nas.lan:80, secure.lan:443, any.lan"}
+    extra_env: ClassVar[dict[str, str]] = {"MUSIC_SCOUT_ALLOWED_HOSTS": "nas.lan:80, secure.lan:443, any.lan"}
 
     def test_an_entry_with_the_default_port_matches_a_host_without_one(self) -> None:
         """A-11: 'nas.lan:80' accepts 'Host: nas.lan' over http, and the reverse."""
@@ -123,7 +123,7 @@ class SplitHostTests(unittest.TestCase):
 
 
 class MalformedHostTests(_HostCase):
-    extra_env: ClassVar[dict[str, str]] = {"HUNTARR_ALLOWED_HOSTS": "any.lan, [::1]"}
+    extra_env: ClassVar[dict[str, str]] = {"MUSIC_SCOUT_ALLOWED_HOSTS": "any.lan, [::1]"}
 
     def test_a_host_followed_by_anything_but_a_port_is_refused(self) -> None:
         """A-35: an allowed host followed by text that is no port is refused."""
@@ -136,17 +136,17 @@ class MalformedHostTests(_HostCase):
 
 
 class DuplicateHostTests(_HostCase):
-    extra_env: ClassVar[dict[str, str]] = {"HUNTARR_ALLOWED_HOSTS": "huntarr.example.com, nas.lan"}
+    extra_env: ClassVar[dict[str, str]] = {"MUSIC_SCOUT_ALLOWED_HOSTS": "music-scout.example.com, nas.lan"}
 
     def test_two_allowed_host_headers_are_still_refused(self) -> None:
         """A-19: a request with two Host headers is refused even when both are allowed."""
         self._start()
         self.assertEqual(
-            self._healthz("Host: huntarr.example.com", "Host: nas.lan"),
+            self._healthz("Host: music-scout.example.com", "Host: nas.lan"),
             400,
             "A-19: duplicate Host headers accepted",
         )
-        self.assertEqual(self._healthz("Host: huntarr.example.com", "Host: huntarr.example.com"), 400)
+        self.assertEqual(self._healthz("Host: music-scout.example.com", "Host: music-scout.example.com"), 400)
 
 
 class _ListHandler(logging.Handler):
@@ -165,23 +165,23 @@ class BroadProxyTrustWarningTests(unittest.TestCase):
         self.state_dir = tmp.name
 
     def _startup_messages(self, trusted: str | None) -> list[str]:
-        env = {"HUNTARR_STATE_DIR": self.state_dir}
+        env = {"MUSIC_SCOUT_STATE_DIR": self.state_dir}
         if trusted is not None:
-            env["HUNTARR_TRUSTED_PROXIES"] = trusted
+            env["MUSIC_SCOUT_TRUSTED_PROXIES"] = trusted
         handler = _ListHandler()
-        logger = logging.getLogger("huntarr")
+        logger = logging.getLogger("music_scout")
         logger.addHandler(handler)
         try:
             with mock.patch.dict(os.environ, env, clear=True):
                 clear_config_cache()
-                srv = start_ui(HuntarrConfig.from_env, host="127.0.0.1", port=0)
+                srv = start_ui(MusicScoutConfig.from_env, host="127.0.0.1", port=0)
                 assert srv is not None
                 srv.shutdown()
                 srv.server_close()
         finally:
             logger.removeHandler(handler)
             clear_config_cache()
-        return [m for m in handler.messages if "HUNTARR_TRUSTED_PROXIES" in m]
+        return [m for m in handler.messages if "MUSIC_SCOUT_TRUSTED_PROXIES" in m]
 
     def test_rfc1918_or_wider_trust_is_warned_at_startup(self) -> None:
         """A-03: the old shipped default (all of RFC1918) and any network wider
@@ -195,7 +195,7 @@ class BroadProxyTrustWarningTests(unittest.TestCase):
         ):
             with self.subTest(trusted=trusted):
                 messages = self._startup_messages(trusted)
-                self.assertTrue(messages, f"A-03: no warning for HUNTARR_TRUSTED_PROXIES={trusted}")
+                self.assertTrue(messages, f"A-03: no warning for MUSIC_SCOUT_TRUSTED_PROXIES={trusted}")
                 for net in named:
                     self.assertIn(net, messages[0])
                 self.assertNotIn("127.0.0.0/8", messages[0])

@@ -8,7 +8,7 @@ import tomllib
 import unittest
 from pathlib import Path
 
-import huntarr
+import music_scout
 from tests.support.repo_files import (
     REPO_ROOT,
     read,
@@ -134,8 +134,8 @@ class TestMatrixTests(unittest.TestCase):
                 self.assertEqual(len(runner), 1)
                 self.assertRegex(
                     runner[0],
-                    r"(?m)^        env:\n(?:          .*\n)*?          HUNTARR_REQUIRE_NODE: [\"']1[\"']",
-                    "CI-9: the unittest step must set HUNTARR_REQUIRE_NODE=1 so JS tests cannot skip",
+                    r"(?m)^        env:\n(?:          .*\n)*?          MUSIC_SCOUT_REQUIRE_NODE: [\"']1[\"']",
+                    "CI-9: the unittest step must set MUSIC_SCOUT_REQUIRE_NODE=1 so JS tests cannot skip",
                 )
 
 
@@ -146,16 +146,16 @@ class SingleVersionSourceTests(unittest.TestCase):
         self.assertIn("version", meta["project"].get("dynamic", []))
         self.assertEqual(
             meta.get("tool", {}).get("setuptools", {}).get("dynamic", {}).get("version"),
-            {"attr": "huntarr.__version__"},
+            {"attr": "music_scout.__version__"},
         )
 
     def test_docs_do_not_repeat_the_version(self) -> None:
         # G-7: the whole version only, so "15.0.0" or "5.0.0.1" do not count as a repeat of
         # "5.0.0"; a sentence-ending "5.0.0." still does.
-        version = re.compile(rf"(?<![\d.])v?{re.escape(huntarr.__version__)}(?!\.?\d)")
+        version = re.compile(rf"(?<![\d.])v?{re.escape(music_scout.__version__)}(?!\.?\d)")
         for rel in ("README.md", ".env.example"):
             with self.subTest(doc=rel):
-                self.assertIsNone(version.search(read(rel)), f"CI-9: {rel} duplicates huntarr.__version__")
+                self.assertIsNone(version.search(read(rel)), f"CI-9: {rel} duplicates music_scout.__version__")
 
 
 if __name__ == "__main__":

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import unittest
 
-from huntarr.prowlarr import _parse
+from music_scout.prowlarr import _parse
 
 
 def _lossless(title: str) -> bool:

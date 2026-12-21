@@ -15,7 +15,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from huntarr.spotify import SpotifyClient
+from music_scout.spotify import SpotifyClient
 from tests.support.clients import client_cfg
 
 

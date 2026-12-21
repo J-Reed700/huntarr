@@ -216,7 +216,7 @@ test("Add playlist by URL refreshes list and tracks sync_started; Mirror toggle 
   });
   b.route("/api/playlist_toggle", () => ({ added: 0, moved: 0, pass_request: "not_needed", sync_started: false, mirror_started: true }));
   b.route("/api/spotify/artists", () => ({
-    artists: [{ name: "Artist 1", genres: "electronic", library_albums: 2, huntarr_followed: false }],
+    artists: [{ name: "Artist 1", genres: "electronic", library_albums: 2, music_scout_followed: false }],
     total: 450,
   }));
 

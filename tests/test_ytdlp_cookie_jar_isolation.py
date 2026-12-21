@@ -21,14 +21,14 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import (
+from music_scout import (
     ytdlp,
     ytmusic_account,
     ytmusic_cookies,
     ytmusic_download,
     ytmusic_search,
 )
-from huntarr.config import HuntarrConfig
+from music_scout.config import MusicScoutConfig
 from tests.fake_ytdlp import WRITE_ONE_TRACK, install_fake_ytdlp
 
 OLD_JAR = "# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t2000000000\tSAPISID\told-sapisid\n"
@@ -95,12 +95,12 @@ class YtDlpCookieJarIsolationTests(unittest.TestCase):
         self.drop.mkdir()
         self.record = self.tmp / "record.json"
         self.base_env = {
-            "HUNTARR_STATE_DIR": str(self.tmp),
-            "HUNTARR_YTMUSIC_DROP_DIR": str(self.drop),
-            "HUNTARR_YTMUSIC_SLEEP_SECONDS": "0",
+            "MUSIC_SCOUT_STATE_DIR": str(self.tmp),
+            "MUSIC_SCOUT_YTMUSIC_DROP_DIR": str(self.drop),
+            "MUSIC_SCOUT_YTMUSIC_SLEEP_SECONDS": "0",
         }
         with mock.patch.dict(os.environ, self.base_env, clear=True):
-            self.cfg = HuntarrConfig.from_env()
+            self.cfg = MusicScoutConfig.from_env()
         self.jar = self.cfg.ytmusic_cookies_file
         assert self.jar is not None
         ytmusic_cookies.save_cookies(self.jar, OLD_JAR)
@@ -149,9 +149,9 @@ class YtDlpCookieJarIsolationTests(unittest.TestCase):
     def _orphan_a_cookie_copy(self) -> Path:
         """SIGKILL a probe job mid-run and return the cookie copy it left behind."""
         script = (
-            "from huntarr import ytmusic_account\n"
-            "from huntarr.config import HuntarrConfig\n"
-            "ytmusic_account.probe_account(HuntarrConfig.from_env())\n"
+            "from music_scout import ytmusic_account\n"
+            "from music_scout.config import MusicScoutConfig\n"
+            "ytmusic_account.probe_account(MusicScoutConfig.from_env())\n"
         )
         env = {
             **self.base_env,

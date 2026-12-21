@@ -1,4 +1,4 @@
-"""Tests for huntarr.libquery (path confinement, multi-disc, exact fmt, LIKE escape, overview/junk)."""
+"""Tests for music_scout.libquery (path confinement, multi-disc, exact fmt, LIKE escape, overview/junk)."""
 from __future__ import annotations
 
 import sqlite3
@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from huntarr import libquery
+from music_scout import libquery
 
 
 def _create_beets_db(db_path: Path, music_root: Path) -> None:

@@ -11,9 +11,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import reconcile
-from huntarr.library import BeetsLibrary
-from huntarr.state import HuntarrState
+from music_scout import reconcile
+from music_scout.library import BeetsLibrary
+from music_scout.state import MusicScoutState
 from tests.test_pipeline import _create_beets_db, _make_cfg
 
 _PEER, _DIR = "peer1", "music/Some Folder"
@@ -26,7 +26,7 @@ class BrowseDownloadTest(unittest.TestCase):
         self.cfg = _make_cfg(Path(self._tmp.name))
         _create_beets_db(self.cfg.beets_db)
         self.lib = BeetsLibrary(self.cfg.beets_db)
-        self.st = HuntarrState(self.cfg.state_db)
+        self.st = MusicScoutState(self.cfg.state_db)
         self.st.wants.upsert_want(_KEY, "search label", "Some Folder", 0, 0, "browse", cfg=self.cfg)
         want = self.st.wants.want_by_key(_KEY)
         assert want is not None

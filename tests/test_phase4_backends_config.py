@@ -7,16 +7,16 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from huntarr import config, readiness, seeding
-from huntarr.dockerctl import DockerClient
-from huntarr.library_backends import get_backend
-from huntarr.library_backends.beets import BeetsLibraryBackend
-from huntarr.library_backends.navidrome import (
+from music_scout import config, readiness, seeding
+from music_scout.dockerctl import DockerClient
+from music_scout.library_backends import get_backend
+from music_scout.library_backends.beets import BeetsLibraryBackend
+from music_scout.library_backends.navidrome import (
     NavidromeLibraryBackend,
     NavidromePlayCountReader,
     album_play_counts,
 )
-from huntarr.library_backends.sql_helpers import (
+from music_scout.library_backends.sql_helpers import (
     ADDED_WINDOWS,
     chunked_in,
     letter_clause,
@@ -24,7 +24,7 @@ from huntarr.library_backends.sql_helpers import (
     split_filters,
     year_decade_clauses,
 )
-from huntarr.ports import (
+from music_scout.ports import (
     DockerPort,
     LibraryBackend,
     LibraryBrowseCatalog,
@@ -37,12 +37,12 @@ from huntarr.ports import (
     SubsonicPort,
     TransferClient,
 )
-from huntarr.slskd_client import SlskdClient
-from huntarr.state import HuntarrState
-from huntarr.subsonic import SubsonicClient
+from music_scout.slskd_client import SlskdClient
+from music_scout.state import MusicScoutState
+from music_scout.subsonic import SubsonicClient
 
 
-def _test_cfg(root: Path, **overrides) -> config.HuntarrConfig:
+def _test_cfg(root: Path, **overrides) -> config.MusicScoutConfig:
     base = dict(
         spotify_client_id="",
         spotify_client_secret="",
@@ -88,7 +88,7 @@ def _test_cfg(root: Path, **overrides) -> config.HuntarrConfig:
         audiomuse_token="",
         quarantine_dir=root / "quarantine",
         state_dir=root,
-        state_db=root / "huntarr.db",
+        state_db=root / "music_scout.db",
         log_dir=root / "logs",
         log_keep_days=30,
         pass_deadline=1200,
@@ -99,7 +99,7 @@ def _test_cfg(root: Path, **overrides) -> config.HuntarrConfig:
         music_root=root / "music",
     )
     base.update(overrides)
-    return config.HuntarrConfig(**base)
+    return config.MusicScoutConfig(**base)
 
 
 class PortSegregationTests(unittest.TestCase):
@@ -163,7 +163,7 @@ class SeedingDipTests(unittest.TestCase):
                 for a in node.names:
                     imported.add(f"{node.module}.{a.name}")
         self.assertNotIn("sqlite3", imported)
-        self.assertNotIn("huntarr.db", imported)
+        self.assertNotIn("music_scout.db", imported)
         self.assertNotIn("SELECT", src)
 
     def test_apply_play_weights_uses_injected_play_count_reader(self) -> None:
@@ -175,7 +175,7 @@ class SeedingDipTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             cfg = _test_cfg(root)
-            with HuntarrState(cfg.state_db) as st:
+            with MusicScoutState(cfg.state_db) as st:
                 st.wants.upsert_want("g1", "Daft Punk", "Discovery", 2001, 14, "gapfill", cfg=cfg)
                 st.wants.upsert_want("g2", "Other Artist", "Other Album", 2001, 10, "gapfill", cfg=cfg)
                 changed = seeding.apply_play_weights(cfg, st, play_reader=_StubPlayReader())

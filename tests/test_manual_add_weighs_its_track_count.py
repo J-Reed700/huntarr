@@ -14,12 +14,12 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from huntarr.audit import RefusalTally
-from huntarr.db import reset_schema_cache
-from huntarr.throttle import Throttle
-from huntarr.web import common
-from huntarr.web.context import Ctx
-from huntarr.web.routes import wants as wants_routes
+from music_scout.audit import RefusalTally
+from music_scout.db import reset_schema_cache
+from music_scout.throttle import Throttle
+from music_scout.web import common
+from music_scout.web.context import Ctx
+from music_scout.web.routes import wants as wants_routes
 from tests.support.configs import make_cfg
 
 
@@ -39,7 +39,7 @@ class ManualAddWeighsItsTrackCount(unittest.TestCase):
         self.cfg = make_cfg(state_dir=Path(tmp))
         self.addCleanup(reset_schema_cache)
         self.enterContext(mock.patch.object(common, "request_pass", return_value=True))
-        self.enterContext(mock.patch("huntarr.library.get_cached_library",
+        self.enterContext(mock.patch("music_scout.library.get_cached_library",
                                      return_value=_EightTrackLibrary()))
 
     def _add(self, **body: object) -> dict:

@@ -9,29 +9,29 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import config, mb, pipeline, reconcile
-from huntarr.audit import RefusalTally
-from huntarr.db import reset_schema_cache
-from huntarr.state import HuntarrState
-from huntarr.throttle import Throttle
-from huntarr.web import common
-from huntarr.web.context import Ctx
-from huntarr.web.routes import artists as artists_routes
-from huntarr.web.routes import wants as wants_routes
+from music_scout import config, mb, pipeline, reconcile
+from music_scout.audit import RefusalTally
+from music_scout.db import reset_schema_cache
+from music_scout.state import MusicScoutState
+from music_scout.throttle import Throttle
+from music_scout.web import common
+from music_scout.web.context import Ctx
+from music_scout.web.routes import artists as artists_routes
+from music_scout.web.routes import wants as wants_routes
 
 
 class UnfollowParksWantsTest(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         state_dir = Path(self._tmp.name)
-        with mock.patch.dict(os.environ, {"HUNTARR_STATE_DIR": str(state_dir)}):
+        with mock.patch.dict(os.environ, {"MUSIC_SCOUT_STATE_DIR": str(state_dir)}):
             config.clear_config_cache()
             self.cfg = dataclasses.replace(
-                config.HuntarrConfig.from_env(),
-                state_db=state_dir / "huntarr.db",
+                config.MusicScoutConfig.from_env(),
+                state_db=state_dir / "music_scout.db",
                 drop_window_hours=48,
             )
-        self.st = HuntarrState(self.cfg.state_db)
+        self.st = MusicScoutState(self.cfg.state_db)
         spawn = mock.patch.object(common, "request_pass")
         spawn.start()
         self.addCleanup(spawn.stop)

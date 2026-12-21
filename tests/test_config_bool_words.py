@@ -1,7 +1,7 @@
 """G-1 (review of CI-2): boolean settings read the same yes/no words everywhere.
 
 Before the CI-2 warnings, every word that was not a "true" word meant False, so
-``HUNTARR_SYNC_PLAYLISTS=n`` or ``HUNTARR_PROWLARR_FALLBACK=disabled`` turned a feature off.
+``MUSIC_SCOUT_SYNC_PLAYLISTS=n`` or ``MUSIC_SCOUT_PROWLARR_FALLBACK=disabled`` turned a feature off.
 Those words must still mean False; only a word that is neither true nor false falls back
 to the default, with a warning. Web forms (``Ctx.bb``) accept the same words.
 """
@@ -12,15 +12,15 @@ import tempfile
 import unittest
 from unittest import mock
 
-from huntarr import config
-from huntarr.audit import RefusalTally
-from huntarr.throttle import Throttle
-from huntarr.web.context import Ctx
+from music_scout import config
+from music_scout.audit import RefusalTally
+from music_scout.throttle import Throttle
+from music_scout.web.context import Ctx
 
 _ON_BY_DEFAULT = (
-    ("HUNTARR_SYNC_PLAYLISTS", "sync_playlists"),
-    ("HUNTARR_PROWLARR_FALLBACK", "prowlarr_fallback"),
-    ("HUNTARR_PREFER_LOSSLESS", "prefer_lossless"),
+    ("MUSIC_SCOUT_SYNC_PLAYLISTS", "sync_playlists"),
+    ("MUSIC_SCOUT_PROWLARR_FALLBACK", "prowlarr_fallback"),
+    ("MUSIC_SCOUT_PREFER_LOSSLESS", "prefer_lossless"),
 )
 
 
@@ -31,10 +31,10 @@ class EnvBoolWordTests(unittest.TestCase):
         self.state_dir = tmp.name
         self.addCleanup(config.clear_config_cache)
 
-    def _build(self, **env: str) -> config.HuntarrConfig:
+    def _build(self, **env: str) -> config.MusicScoutConfig:
         config.clear_config_cache()
-        with mock.patch.dict(os.environ, {"HUNTARR_STATE_DIR": self.state_dir, **env}, clear=True):
-            return config.HuntarrConfig.from_env()
+        with mock.patch.dict(os.environ, {"MUSIC_SCOUT_STATE_DIR": self.state_dir, **env}, clear=True):
+            return config.MusicScoutConfig.from_env()
 
     def test_false_words_turn_a_default_on_setting_off(self) -> None:
         for word in ("n", "N", "disabled", "Disable", "no", "off", "false", "0"):
@@ -45,14 +45,14 @@ class EnvBoolWordTests(unittest.TestCase):
     def test_true_words_turn_a_default_off_setting_on(self) -> None:
         for word in ("y", "Y", "enable", "Enabled", "yes", "on", "true", "1"):
             with self.subTest(word=word):
-                cfg = self._build(HUNTARR_YTMUSIC_FALLBACK=word)
-                self.assertIs(cfg.ytmusic_fallback, True, f"G-1: HUNTARR_YTMUSIC_FALLBACK={word!r}")
+                cfg = self._build(MUSIC_SCOUT_YTMUSIC_FALLBACK=word)
+                self.assertIs(cfg.ytmusic_fallback, True, f"G-1: MUSIC_SCOUT_YTMUSIC_FALLBACK={word!r}")
 
     def test_only_unrecognised_words_keep_the_default_and_warn(self) -> None:
-        with self.assertLogs("huntarr.config", "WARNING") as logs:
-            cfg = self._build(HUNTARR_SYNC_PLAYLISTS="maybe")
+        with self.assertLogs("music_scout.config", "WARNING") as logs:
+            cfg = self._build(MUSIC_SCOUT_SYNC_PLAYLISTS="maybe")
         self.assertIs(cfg.sync_playlists, True)
-        self.assertIn("HUNTARR_SYNC_PLAYLISTS", "\n".join(logs.output))
+        self.assertIn("MUSIC_SCOUT_SYNC_PLAYLISTS", "\n".join(logs.output))
 
 
 class WebFormBoolWordTests(unittest.TestCase):

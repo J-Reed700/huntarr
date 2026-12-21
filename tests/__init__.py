@@ -1,4 +1,4 @@
-"""Huntarr's tests. Run them as CI does: ``python -m unittest discover -s tests -t .``
+"""Music Scout's tests. Run them as CI does: ``python -m unittest discover -s tests -t .``
 
 With the repo root as the top-level directory, discovery imports this package before any
 test module, as module runs (``python -m unittest tests.test_x``) do, so the guard below is

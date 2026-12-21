@@ -1,4 +1,4 @@
-"""SEC-1: the image runs huntarr unprivileged by default (PUID/PGID), and the docs stop calling
+"""SEC-1: the image runs music-scout unprivileged by default (PUID/PGID), and the docs stop calling
 the Docker socket "read-only".
 
 The entrypoint and the operator CLI wrapper are exercised for real against fixture
@@ -27,7 +27,7 @@ from pathlib import Path
 from tests.support.repo_files import REPO_ROOT, read
 
 ENTRYPOINT = REPO_ROOT / "docker" / "entrypoint.sh"
-CLI_WRAPPER = REPO_ROOT / "docker" / "huntarr-cli.sh"
+CLI_WRAPPER = REPO_ROOT / "docker" / "music-scout-cli.sh"
 _SH = shutil.which("sh")
 _REAL_AWK = shutil.which("awk")
 _REAL_SED = shutil.which("sed")
@@ -39,7 +39,7 @@ _REAL_REALPATH = shutil.which("realpath")
 _FIXTURE_PASSWD = """\
 root:x:0:0:root:/root:/bin/sh
 guest:x:405:100:guest:/dev/null:/sbin/nologin
-huntarr:x:1000:1000:Linux User,,,:{home}:/sbin/nologin
+music-scout:x:1000:1000:Linux User,,,:{home}:/sbin/nologin
 """
 _FIXTURE_GROUP = """\
 root:x:0:root
@@ -48,7 +48,7 @@ disk:x:6:root,adm
 wheel:x:10:root
 users:x:100:games
 ping:x:999:
-huntarr:x:1000:huntarr
+music-scout:x:1000:music-scout
 """
 # The kernel's supplementary list (/proc/self/status `Groups:`) of a root container with no
 # group_add, as Docker builds it: root's primary gid, then every fixture group listing root.
@@ -162,7 +162,7 @@ class DockerfileTests(unittest.TestCase):
         self.assertEqual(len(entry), 1, "SEC-1: exactly one ENTRYPOINT")
         self.assertEqual(len(entry[0]), 1, f"SEC-1: ENTRYPOINT must be the privilege-dropping script, got {entry[0]}")
         self.assertIn(f"docker/entrypoint.sh {entry[0][0]}", copies, "SEC-1: ENTRYPOINT must be docker/entrypoint.sh")
-        self.assertEqual(cmd, [["python3", "-m", "huntarr.scheduler"]], "SEC-1: the scheduler is the CMD the entrypoint execs")
+        self.assertEqual(cmd, [["python3", "-m", "music_scout.scheduler"]], "SEC-1: the scheduler is the CMD the entrypoint execs")
 
     def test_su_exec_installed_and_ids_declared(self) -> None:
         instr = _dockerfile_instructions()
@@ -174,14 +174,14 @@ class DockerfileTests(unittest.TestCase):
         self.assertNotIn(("USER", "root"), instr)
 
     def test_app_account_home_is_its_own_directory(self) -> None:
-        """R3-6: the entrypoint hands huntarr's home to PUID:PGID, so it must be a directory of
+        """R3-6: the entrypoint hands music-scout's home to PUID:PGID, so it must be a directory of
         its own; the entrypoint refuses / or anything else that is not one."""
         runs = " ".join(rest for word, rest in _dockerfile_instructions() if word == "RUN")
-        self.assertRegex(runs, r"adduser [^&]*-h /home/huntarr ", "R3-6: huntarr's home must be /home/huntarr")
+        self.assertRegex(runs, r"adduser [^&]*-h /home/music-scout ", "R3-6: music-scout's home must be /home/music-scout")
 
     def test_operator_cli_wrapper_is_the_shipped_script(self) -> None:
         copies = " ".join(rest for word, rest in _dockerfile_instructions() if word == "COPY")
-        self.assertIn("docker/huntarr-cli.sh /usr/local/bin/huntarr", copies, "SEC-1: `huntarr` CLI must drop root too")
+        self.assertIn("docker/music-scout-cli.sh /usr/local/bin/music-scout", copies, "SEC-1: `music-scout` CLI must drop root too")
 
 
 class ScriptStaticTests(unittest.TestCase):
@@ -195,7 +195,7 @@ class ScriptStaticTests(unittest.TestCase):
     def test_entrypoint_execs_su_exec_and_never_chowns_recursively(self) -> None:
         self.assertTrue(ENTRYPOINT.is_file(), "SEC-1: docker/entrypoint.sh is missing")
         text = ENTRYPOINT.read_text(encoding="utf-8")
-        self.assertRegex(text, r'(?m)^\s*exec su-exec huntarr "\$@"\s*$', "SEC-1: must exec su-exec (app stays PID 1)")
+        self.assertRegex(text, r'(?m)^\s*exec su-exec music-scout "\$@"\s*$', "SEC-1: must exec su-exec (app stays PID 1)")
         self.assertNotRegex(text, r"chown\s+(-\w*\s+)*-\w*R", "SEC-1: no recursive chown (could reach the library)")
 
     @unittest.skipIf(_SH is None, "no POSIX sh on this host")
@@ -291,9 +291,9 @@ class EntrypointBehaviourTests(unittest.TestCase):
             "FAKE_ETC_READONLY": "1" if etc_readonly else "",
             "PUID": puid,
             "PGID": pgid,
-            "HUNTARR_STATE_DIR": str(self.state),
-            "HUNTARR_MUSIC_ROOT": str(self.music),
-            "HUNTARR_BEETS_DB": str(self.beets_dir / "musiclibrary.db"),
+            "MUSIC_SCOUT_STATE_DIR": str(self.state),
+            "MUSIC_SCOUT_MUSIC_ROOT": str(self.music),
+            "MUSIC_SCOUT_BEETS_DB": str(self.beets_dir / "musiclibrary.db"),
             "DOCKER_SOCK": str(self.sock),
         }
         proc = subprocess.Popen(
@@ -328,14 +328,14 @@ class EntrypointBehaviourTests(unittest.TestCase):
         proc, out, err, calls = self._run()
         self.assertEqual(proc.returncode, 0, err)
         self.assertEqual(out.strip(), f"app pid {proc.pid}", "SEC-1: the app must replace the entrypoint (PID 1)")
-        self.assertEqual(calls[-1], f"su-exec huntarr {_SH} -c echo \"app pid $$\"", "SEC-1: last step drops to huntarr")
+        self.assertEqual(calls[-1], f"su-exec music-scout {_SH} -c echo \"app pid $$\"", "SEC-1: last step drops to music-scout")
         self.assertTrue(self.state.is_dir(), "the state dir is created for the unprivileged app")
 
     def test_puid_and_pgid_renumber_the_app_account(self) -> None:
         proc, _out, err, _calls = self._run(puid="1234", pgid="1234", with_socket=False)
         self.assertEqual(proc.returncode, 0, err)
-        self.assertIn("huntarr:x:1234:1234:Linux User", (self.etc / "passwd").read_text(encoding="utf-8"))
-        self.assertIn("huntarr:x:1234:huntarr", (self.etc / "group").read_text(encoding="utf-8"))
+        self.assertIn("music-scout:x:1234:1234:Linux User", (self.etc / "passwd").read_text(encoding="utf-8"))
+        self.assertIn("music-scout:x:1234:music-scout", (self.etc / "group").read_text(encoding="utf-8"))
 
     def test_state_dir_is_chowned_without_following_links_or_reaching_the_library(self) -> None:
         """N2-5: the host's find walks a real tree. A link out of the state dir is chowned
@@ -438,10 +438,10 @@ class EntrypointBehaviourTests(unittest.TestCase):
                     [args[0] for args in self._argvs(calls, "find")], [str(self.state)],
                     "R3-6: only the state dir may be walked",
                 )
-                self.assertIn(f"WARNING: huntarr has no usable home ({home})", err, "R3-6: say why")
+                self.assertIn(f"WARNING: music-scout has no usable home ({home})", err, "R3-6: say why")
 
     def test_state_dir_of_root_is_not_walked(self) -> None:
-        """R3-6: the same check guards HUNTARR_STATE_DIR."""
+        """R3-6: the same check guards MUSIC_SCOUT_STATE_DIR."""
         self.state = Path("/")
         proc, _out, err, calls = self._run(with_socket=False)
         self.assertEqual(proc.returncode, 0, err)
@@ -452,29 +452,29 @@ class EntrypointBehaviourTests(unittest.TestCase):
         proc, _out, err, calls = self._run(sock_gid="48151")
         self.assertEqual(proc.returncode, 0, err)
         self.assertEqual(
-            self._addgroups(calls), ["addgroup -S -g 48151 dockersock48151", "addgroup huntarr dockersock48151"]
+            self._addgroups(calls), ["addgroup -S -g 48151 dockersock48151", "addgroup music-scout dockersock48151"]
         )
-        self.assertEqual(self._group("dockersock48151"), ["huntarr"])
+        self.assertEqual(self._group("dockersock48151"), ["music-scout"])
 
     def test_socket_group_is_joined_by_name_when_its_gid_exists(self) -> None:
         proc, _out, err, calls = self._run(sock_gid="999")
         self.assertEqual(proc.returncode, 0, err)
-        self.assertEqual(self._addgroups(calls), ["addgroup huntarr ping"], "G-6: reuse the existing group")
-        self.assertEqual(self._group("ping"), ["huntarr"])
+        self.assertEqual(self._addgroups(calls), ["addgroup music-scout ping"], "G-6: reuse the existing group")
+        self.assertEqual(self._group("ping"), ["music-scout"])
 
     def test_socket_owned_by_the_app_group_needs_no_change(self) -> None:
         proc, _out, err, calls = self._run(sock_gid="1000")
         self.assertEqual(proc.returncode, 0, err)
-        self.assertEqual(self._addgroups(calls), [], "G-6: huntarr's own group is already its primary group")
+        self.assertEqual(self._addgroups(calls), [], "G-6: music-scout's own group is already its primary group")
 
     def test_group_writable_socket_owned_by_gid_0_is_joined_with_a_warning(self) -> None:
         """R2-2: a root:root 0660 socket already makes group root root-equivalent, so refusing
         to join buys nothing; join, and say so."""
         proc, _out, err, calls = self._run(sock_gid="0")
         self.assertEqual(proc.returncode, 0, err)
-        self.assertEqual(self._addgroups(calls), ["addgroup huntarr root"], "R2-2: join the socket's group")
-        self.assertEqual(self._group("root"), ["root", "huntarr"])
-        self.assertIn(f"WARNING: huntarr joins group root (gid 0) for Docker access ({self.sock} belongs to it)", err)
+        self.assertEqual(self._addgroups(calls), ["addgroup music-scout root"], "R2-2: join the socket's group")
+        self.assertEqual(self._group("root"), ["root", "music-scout"])
+        self.assertIn(f"WARNING: music-scout joins group root (gid 0) for Docker access ({self.sock} belongs to it)", err)
         self.assertNotIn("stays off", err)
 
     def test_pgid_0_already_reaches_a_gid_0_socket(self) -> None:
@@ -482,8 +482,8 @@ class EntrypointBehaviourTests(unittest.TestCase):
         proc, _out, err, calls = self._run(pgid="0", sock_gid="0")
         self.assertEqual(proc.returncode, 0, err)
         self.assertEqual(self._addgroups(calls), [])
-        self.assertNotIn("stays off", err, "N2-2: huntarr can use this socket")
-        self.assertNotIn("joins group root", err, "R3-3: huntarr's primary group is already root; it joins nothing")
+        self.assertNotIn("stays off", err, "N2-2: music-scout can use this socket")
+        self.assertNotIn("joins group root", err, "R3-3: music-scout's primary group is already root; it joins nothing")
 
     def test_world_writable_socket_needs_no_group(self) -> None:
         """N2-2: anyone may connect to an o+w socket; joining or warning would both be wrong."""
@@ -509,17 +509,17 @@ class EntrypointBehaviourTests(unittest.TestCase):
 
     def test_group_add_gids_become_the_app_accounts_groups(self) -> None:
         """G-5: su-exec drops the root process's supplementary groups (compose `group_add`), so
-        huntarr joins them itself; root's own system groups and gid 0 are not passed on."""
+        music-scout joins them itself; root's own system groups and gid 0 are not passed on."""
         proc, _out, err, calls = self._run(groups=f"{_ROOT_GROUPS} 999 1000 2000", with_socket=False)
         self.assertEqual(proc.returncode, 0, err)
         self.assertEqual(
             self._addgroups(calls),
-            ["addgroup huntarr ping", "addgroup -S -g 2000 extra2000", "addgroup huntarr extra2000"],
-            "G-5: group_add gids 999 and 2000 must be huntarr's after the drop",
+            ["addgroup music-scout ping", "addgroup -S -g 2000 extra2000", "addgroup music-scout extra2000"],
+            "G-5: group_add gids 999 and 2000 must be music-scout's after the drop",
         )
         for name in ("root", "bin", "disk", "wheel"):
             with self.subTest(group=name):
-                self.assertNotIn("huntarr", self._group(name) or [], f"G-5: root's {name} group is not passed on")
+                self.assertNotIn("music-scout", self._group(name) or [], f"G-5: root's {name} group is not passed on")
 
     def test_default_start_is_quiet(self) -> None:
         """R3-7: nothing to report on a default start, root's own groups included."""
@@ -532,10 +532,10 @@ class EntrypointBehaviourTests(unittest.TestCase):
         groups do; that repeat is the group_add one."""
         proc, _out, err, calls = self._run(groups=f"{_ROOT_GROUPS} 10", with_socket=False)
         self.assertEqual(proc.returncode, 0, err)
-        self.assertEqual(self._addgroups(calls), ["addgroup huntarr wheel"], "R3-7: group_add 10 is huntarr's too")
+        self.assertEqual(self._addgroups(calls), ["addgroup music-scout wheel"], "R3-7: group_add 10 is music-scout's too")
         for name in ("root", "bin", "disk"):
             with self.subTest(group=name):
-                self.assertNotIn("huntarr", self._group(name) or [], f"R3-7: root's {name} group is not passed on")
+                self.assertNotIn("music-scout", self._group(name) or [], f"R3-7: root's {name} group is not passed on")
         self.assertEqual(err, "")
 
     def test_group_add_gid_0_joins_root_with_a_warning(self) -> None:
@@ -543,9 +543,9 @@ class EntrypointBehaviourTests(unittest.TestCase):
         `group_add: ["0"]`: pass it on, never silently. busybox `id -G` would hide it."""
         proc, _out, err, calls = self._run(groups=f"0 {_ROOT_GROUPS}", with_socket=False)
         self.assertEqual(proc.returncode, 0, err)
-        self.assertEqual(self._addgroups(calls), ["addgroup huntarr root"], "R3-7: group_add 0 is huntarr's too")
+        self.assertEqual(self._addgroups(calls), ["addgroup music-scout root"], "R3-7: group_add 0 is music-scout's too")
         self.assertIn(
-            "WARNING: huntarr joins group root (gid 0) because the container gave it to root (compose group_add or user:)",
+            "WARNING: music-scout joins group root (gid 0) because the container gave it to root (compose group_add or user:)",
             err, "R4-2: the log cannot know which of the two gave it",
         )
 
@@ -555,11 +555,11 @@ class EntrypointBehaviourTests(unittest.TestCase):
         group = self.etc / "group"
         group.write_text(_FIXTURE_GROUP.replace("disk:x:6:root,adm", "disk:x:6:root,root,adm"), encoding="utf-8")
         self.assertEqual(self._group("disk"), ["root", "root", "adm"])
-        for groups, joined in ((_ROOT_GROUPS, []), (f"{_ROOT_GROUPS} 6", ["addgroup huntarr disk"])):
+        for groups, joined in ((_ROOT_GROUPS, []), (f"{_ROOT_GROUPS} 6", ["addgroup music-scout disk"])):
             with self.subTest(groups=groups):
                 proc, _out, err, calls = self._run(groups=groups, with_socket=False)
                 self.assertEqual(proc.returncode, 0, err)
-                self.assertEqual(self._addgroups(calls), joined, "R4-2: group_add 6 is huntarr's, root's own 6 is not")
+                self.assertEqual(self._addgroups(calls), joined, "R4-2: group_add 6 is music-scout's, root's own 6 is not")
 
     def test_user_with_a_group_gives_root_no_image_groups(self) -> None:
         """R4-2: for compose `user: "0:2000"` with `group_add: ["10"]` Docker gives root 10 and 2000
@@ -568,7 +568,7 @@ class EntrypointBehaviourTests(unittest.TestCase):
         proc, _out, err, calls = self._run(groups="10 2000", with_socket=False)
         self.assertEqual(proc.returncode, 0, err)
         self.assertEqual(
-            self._addgroups(calls), ["addgroup -S -g 2000 extra2000", "addgroup huntarr extra2000"],
+            self._addgroups(calls), ["addgroup -S -g 2000 extra2000", "addgroup music-scout extra2000"],
             "R4-2: the documented user: \"0:G\" behaviour",
         )
 
@@ -579,7 +579,7 @@ class EntrypointBehaviourTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 1, err)
         self.assertEqual(out, "")
         self.assertIn(
-            "cannot give huntarr 1234:1234: /etc is read-only; use compose user: instead (see README)", err,
+            "cannot give music-scout 1234:1234: /etc is read-only; use compose user: instead (see README)", err,
             "R3-5: the entrypoint must explain the failure",
         )
         self.assertFalse([c for c in calls if c.startswith("su-exec ")])
@@ -594,7 +594,7 @@ class EntrypointBehaviourTests(unittest.TestCase):
         self.assertTrue(self._addgroups(calls), "the joins were attempted")
         for gid in ("999", "2000"):
             with self.subTest(gid=gid):
-                self.assertIn(f"WARNING: cannot add huntarr to group {gid}", err)
+                self.assertIn(f"WARNING: cannot add music-scout to group {gid}", err)
         self.assertEqual(_FIXTURE_GROUP, (self.etc / "group").read_text(encoding="utf-8"))
 
     def test_restart_changes_nothing_twice(self) -> None:
@@ -603,8 +603,8 @@ class EntrypointBehaviourTests(unittest.TestCase):
         proc, _out, err, calls = self._run(puid="1234", pgid="1234", groups=f"{_ROOT_GROUPS} 2000")
         self.assertEqual(proc.returncode, 0, err)
         self.assertEqual([c for c in calls if c.startswith(("addgroup ", "sed "))], [])
-        self.assertEqual(self._group("extra2000"), ["huntarr"])
-        self.assertEqual(self._group("dockersock48151"), ["huntarr"])
+        self.assertEqual(self._group("extra2000"), ["music-scout"])
+        self.assertEqual(self._group("dockersock48151"), ["music-scout"])
 
     def test_ids_with_leading_zeros_refuse_to_start(self) -> None:
         """G-3: "00" is root but would pass the PUID=0 check unnoticed."""
@@ -616,7 +616,7 @@ class EntrypointBehaviourTests(unittest.TestCase):
                 self.assertFalse([c for c in calls if c.startswith(("su-exec ", "sed "))], err)
 
     def test_pgid_zero_warns(self) -> None:
-        """G-3: PGID=0 gives huntarr the root group; allowed, but never silently."""
+        """G-3: PGID=0 gives music-scout the root group; allowed, but never silently."""
         proc, _out, err, _calls = self._run(pgid="0", with_socket=False)
         self.assertEqual(proc.returncode, 0, err)
         self.assertIn("WARNING: PGID=0", err, "G-3: PGID=0 must be reported")
@@ -628,7 +628,7 @@ class EntrypointBehaviourTests(unittest.TestCase):
         self.addCleanup(self.beets_dir.chmod, 0o755)
         proc, _out, err, calls = self._run(with_socket=False)
         self.assertEqual(proc.returncode, 0, err)
-        self.assertIn(f"su-exec huntarr test -w {self.beets_dir}", calls, "G-2: check as the app account")
+        self.assertIn(f"su-exec music-scout test -w {self.beets_dir}", calls, "G-2: check as the app account")
         self.assertIn(f"WARNING: {self.beets_dir} is not writable", err, "G-2: an unwritable beets dir must be reported")
 
     def test_writable_or_absent_beets_dir_is_quiet(self) -> None:
@@ -667,8 +667,8 @@ class EntrypointBehaviourTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, err)
         self.assertEqual(
             [c for c in calls if not c.startswith("id ")],
-            ["su-exec huntarr python3 -m huntarr.cli health", "python3 -m huntarr.cli health"],
-            "SEC-1: root `docker exec huntarr huntarr ...` must not write root-owned state",
+            ["su-exec music-scout python3 -m music_scout.cli health", "python3 -m music_scout.cli health"],
+            "SEC-1: root `docker exec music-scout music-scout ...` must not write root-owned state",
         )
 
     def test_cli_keeps_the_caller_when_unprivileged_or_opted_out(self) -> None:
@@ -678,7 +678,7 @@ class EntrypointBehaviourTests(unittest.TestCase):
                     uid=uid, puid=puid, script=CLI_WRAPPER, argv=("status",), with_socket=False
                 )
                 self.assertEqual(proc.returncode, 0, err)
-                self.assertEqual([c for c in calls if not c.startswith("id ")], ["python3 -m huntarr.cli status"])
+                self.assertEqual([c for c in calls if not c.startswith("id ")], ["python3 -m music_scout.cli status"])
 
 
 def _comment_blocks(text: str) -> list[str]:
@@ -728,7 +728,7 @@ class DockerSocketDocsTests(unittest.TestCase):
             "GET /exec/{id}/json",
         ):
             with self.subTest(endpoint=endpoint):
-                self.assertIn(endpoint, readme, "SEC-1: list exactly the Docker API calls huntarr makes")
+                self.assertIn(endpoint, readme, "SEC-1: list exactly the Docker API calls music-scout makes")
 
 
 if __name__ == "__main__":

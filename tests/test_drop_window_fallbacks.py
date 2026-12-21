@@ -11,10 +11,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import config, hunting, reconcile, ytdlp
-from huntarr.db import reset_schema_cache
-from huntarr.slskd_client import SlskdClient
-from huntarr.state import HuntarrState
+from music_scout import config, hunting, reconcile, ytdlp
+from music_scout.db import reset_schema_cache
+from music_scout.slskd_client import SlskdClient
+from music_scout.state import MusicScoutState
 
 
 class DropWindowFallbacksTest(unittest.TestCase):
@@ -23,11 +23,11 @@ class DropWindowFallbacksTest(unittest.TestCase):
         state_dir = Path(self._tmp.name)
         drop_dir = state_dir / "yt"
         drop_dir.mkdir()
-        with mock.patch.dict(os.environ, {"HUNTARR_STATE_DIR": str(state_dir)}):
+        with mock.patch.dict(os.environ, {"MUSIC_SCOUT_STATE_DIR": str(state_dir)}):
             config.clear_config_cache()
             self.cfg = dataclasses.replace(
-                config.HuntarrConfig.from_env(),
-                state_db=state_dir / "huntarr.db",
+                config.MusicScoutConfig.from_env(),
+                state_db=state_dir / "music_scout.db",
                 search_miss_cap=3,
                 prowlarr_after_misses=2,
                 ytmusic_after_misses=6,
@@ -35,7 +35,7 @@ class DropWindowFallbacksTest(unittest.TestCase):
                 ytmusic_drop_dir=drop_dir,
                 drop_window_hours=48,
             )
-        self.st = HuntarrState(self.cfg.state_db)
+        self.st = MusicScoutState(self.cfg.state_db)
         self.st.artists.follow_artist("mbid-band", "Band")
         self.st.wants.upsert_want("release:rg:rg-new", "Band", "Brand New", 2026, 10, "drop", source_ref="mbid-band", cfg=self.cfg)
         self.wid = self.st.wants.want_id_by_key("release:rg:rg-new")

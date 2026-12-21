@@ -1,4 +1,4 @@
-"""Portability & standalone-boot tests for Huntarr."""
+"""Portability & standalone-boot tests for Music Scout."""
 from __future__ import annotations
 
 import ast
@@ -14,12 +14,12 @@ from importlib.metadata import packages_distributions
 from pathlib import Path
 from unittest import mock
 
-import huntarr
-from huntarr import beetsops, db, http_client, storage
-from huntarr.config import HuntarrConfig, clear_config_cache
-from huntarr.dockerctl import DockerClient
-from huntarr.jobs import Jobs
-from huntarr.web import server as web_server
+import music_scout
+from music_scout import beetsops, db, http_client, storage
+from music_scout.config import MusicScoutConfig, clear_config_cache
+from music_scout.dockerctl import DockerClient
+from music_scout.jobs import Jobs
+from music_scout.web import server as web_server
 from tests.support.mountinfo import hermetic_from_env
 
 
@@ -62,9 +62,9 @@ class PortabilityTests(unittest.TestCase):
 
     def test_fresh_standalone_boot_with_only_state_and_music_root(self) -> None:
         env = {
-            "HUNTARR_STATE_DIR": str(self.state_dir),
-            "HUNTARR_MUSIC_ROOT": str(self.music_dir),
-            "HUNTARR_UI_PORT": "0",
+            "MUSIC_SCOUT_STATE_DIR": str(self.state_dir),
+            "MUSIC_SCOUT_MUSIC_ROOT": str(self.music_dir),
+            "MUSIC_SCOUT_UI_PORT": "0",
         }
         orig_exists = Path.exists
 
@@ -78,7 +78,7 @@ class PortabilityTests(unittest.TestCase):
             mock.patch.object(Path, "exists", autospec=True, side_effect=_exists_no_quarantine),
             hermetic_from_env(),
         ):
-            cfg = HuntarrConfig.from_env()
+            cfg = MusicScoutConfig.from_env()
 
         self.assertIsNone(cfg.storage_fstype)
         self.assertEqual(cfg.slskd_url, "http://slskd:5030")
@@ -89,7 +89,7 @@ class PortabilityTests(unittest.TestCase):
         self.assertEqual(cfg.beets_python, "python3")
         self.assertEqual(cfg.beets_cli, ("beet",))
         self.assertEqual(cfg.beets_automation_container_dir, "/config/automation")
-        self.assertEqual(cfg.huntarr_container, "huntarr")
+        self.assertEqual(cfg.music_scout_container, "music-scout")
         self.assertEqual(cfg.slskd_container, "slskd")
         self.assertEqual(cfg.navidrome_container, "navidrome")
         self.assertEqual(cfg.prowlarr_container, "prowlarr")
@@ -109,18 +109,18 @@ class PortabilityTests(unittest.TestCase):
 
         # Generic User-Agent with no personal/server branding
         ua = http_client.default_user_agent(cfg)
-        self.assertTrue(ua.startswith(f"Huntarr-huntarr/{huntarr.__version__}"))
+        self.assertTrue(ua.startswith(f"MusicScout-music-scout/{music_scout.__version__}"))
         self.assertNotIn("TheGallows", ua)
 
         # Boot the HTTP server in standalone setup mode and probe core endpoints
-        db.open_huntarr_db(cfg.state_db).close()
+        db.open_music_scout_db(cfg.state_db).close()
         with (
             mock.patch.dict(os.environ, env, clear=True),
             mock.patch.object(Path, "exists", autospec=True, side_effect=_exists_no_quarantine),
             hermetic_from_env(),
         ):
             clear_config_cache()
-            srv = web_server.start_ui(HuntarrConfig.from_env, host="127.0.0.1", port=0)
+            srv = web_server.start_ui(MusicScoutConfig.from_env, host="127.0.0.1", port=0)
             self.assertIsNotNone(srv)
             assert srv is not None
             try:
@@ -154,7 +154,7 @@ class PortabilityTests(unittest.TestCase):
                 self.assertEqual(data_st["music_root"], str(self.music_dir))
                 self.assertIsNone(data_st["quarantine_dir"])
 
-                # /api/services filters absent optional containers (always keeping huntarr_container)
+                # /api/services filters absent optional containers (always keeping music_scout_container)
                 sock_file = self.root / "docker.sock"
                 sock_file.write_text("")
                 with (
@@ -163,7 +163,7 @@ class PortabilityTests(unittest.TestCase):
                         {**env, "DOCKER_SOCK": str(sock_file)},
                         clear=True,
                     ),
-                    mock.patch("huntarr.dockerctl.DockerClient.state") as m_state,
+                    mock.patch("music_scout.dockerctl.DockerClient.state") as m_state,
                 ):
                     clear_config_cache()
                     m_state.side_effect = lambda n: {
@@ -179,7 +179,7 @@ class PortabilityTests(unittest.TestCase):
                     )
                     self.assertEqual(code_sv, 200, body_sv)
                     sv_names = [s["name"] for s in json.loads(body_sv)["services"]]
-                    self.assertEqual(sv_names, ["huntarr", "slskd"])
+                    self.assertEqual(sv_names, ["music-scout", "slskd"])
 
                 with (
                     mock.patch.dict(
@@ -187,11 +187,11 @@ class PortabilityTests(unittest.TestCase):
                         {
                             **env,
                             "DOCKER_SOCK": str(sock_file),
-                            "HUNTARR_SERVICES": "custom-a,custom-b",
+                            "MUSIC_SCOUT_SERVICES": "custom-a,custom-b",
                         },
                         clear=True,
                     ),
-                    mock.patch("huntarr.dockerctl.DockerClient.state") as m_state,
+                    mock.patch("music_scout.dockerctl.DockerClient.state") as m_state,
                 ):
                     clear_config_cache()
                     m_state.side_effect = lambda n: {
@@ -217,9 +217,9 @@ class PortabilityTests(unittest.TestCase):
         with mock.patch.dict(
             os.environ,
             {
-                "HUNTARR_STATE_DIR": str(self.state_dir),
-                "HUNTARR_MUSIC_ROOT": str(self.music_dir),
-                "HUNTARR_QUARANTINE_DIR": "",
+                "MUSIC_SCOUT_STATE_DIR": str(self.state_dir),
+                "MUSIC_SCOUT_MUSIC_ROOT": str(self.music_dir),
+                "MUSIC_SCOUT_QUARANTINE_DIR": "",
             },
             clear=True,
         ), mock.patch.object(
@@ -227,7 +227,7 @@ class PortabilityTests(unittest.TestCase):
             side_effect=lambda p: str(p) != "/quarantine" and orig_exists(p),
         ):
             clear_config_cache()
-            cfg = HuntarrConfig.from_env()
+            cfg = MusicScoutConfig.from_env()
             # Empty means unset (CI-6): disabled because no /quarantine is mounted.
             self.assertFalse(cfg.quarantine_enabled)
 
@@ -236,14 +236,14 @@ class PortabilityTests(unittest.TestCase):
         with mock.patch.dict(
             os.environ,
             {
-                "HUNTARR_STATE_DIR": str(self.state_dir),
-                "HUNTARR_MUSIC_ROOT": str(self.music_dir),
-                "HUNTARR_QUARANTINE_DIR": str(q_dir),
+                "MUSIC_SCOUT_STATE_DIR": str(self.state_dir),
+                "MUSIC_SCOUT_MUSIC_ROOT": str(self.music_dir),
+                "MUSIC_SCOUT_QUARANTINE_DIR": str(q_dir),
             },
             clear=True,
         ):
             clear_config_cache()
-            cfg2 = HuntarrConfig.from_env()
+            cfg2 = MusicScoutConfig.from_env()
             self.assertTrue(cfg2.quarantine_enabled)
             self.assertEqual(cfg2.quarantine_dir, q_dir)
 
@@ -267,8 +267,8 @@ class PortabilityTests(unittest.TestCase):
         self.assertNotIn("User", captured[0])
         self.assertEqual(captured[1]["User"], "1000:1000")
 
-    def test_no_personal_or_server_specific_strings_in_huntarr_package(self) -> None:
-        pkg_root = Path(__file__).resolve().parent.parent / "huntarr"
+    def test_no_personal_or_server_specific_strings_in_music_scout_package(self) -> None:
+        pkg_root = Path(__file__).resolve().parent.parent / "music_scout"
         forbidden = (
             "TheGallows",
             "jreed",
@@ -301,8 +301,8 @@ def _project_name(requirement: str) -> str:
 
 
 class DeclaredDependencyTests(unittest.TestCase):
-    def test_every_package_huntarr_imports_is_declared(self) -> None:
-        """G3: a package huntarr imports itself is declared in requirements.txt
+    def test_every_package_music_scout_imports_is_declared(self) -> None:
+        """G3: a package music_scout imports itself is declared in requirements.txt
         and pyproject.toml, not left to arrive as another one's dependency.
         helpers/ is exempt: it runs in the beets container, on its Python."""
         repo = Path(__file__).resolve().parent.parent
@@ -319,7 +319,7 @@ class DeclaredDependencyTests(unittest.TestCase):
         }
         provided_by = packages_distributions()
         imported: dict[str, str] = {}
-        for path in sorted((repo / "huntarr").rglob("*.py")):
+        for path in sorted((repo / "music_scout").rglob("*.py")):
             rel = path.relative_to(repo)
             if "helpers" in rel.parts:
                 continue
@@ -332,7 +332,7 @@ class DeclaredDependencyTests(unittest.TestCase):
                     continue
                 for module in modules:
                     top = module.split(".")[0]
-                    if top != "huntarr" and top not in sys.stdlib_module_names:
+                    if top != "music_scout" and top not in sys.stdlib_module_names:
                         for dist in provided_by.get(top, [top]):
                             imported.setdefault(_project_name(dist), str(rel))
         self.assertIn("requests", imported)  # the walk found the imports

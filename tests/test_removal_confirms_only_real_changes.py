@@ -12,9 +12,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import blocklist, removal_plan, removal_runs, removal_saga
-from huntarr.helpers import library_remove
-from huntarr.state import HuntarrState
+from music_scout import blocklist, removal_plan, removal_runs, removal_saga
+from music_scout.helpers import library_remove
+from music_scout.state import MusicScoutState
 from tests.library_fixture import BeetsLibrary, FakeJobs
 
 
@@ -27,7 +27,7 @@ class _RemovalOfA(unittest.TestCase):
         album_id = self.lib.add_album("A", "Alb")
         self.paths = [self.lib.add_item(album_id, "A", "Alb", f"0{i}")[1] for i in (1, 2)]
         self.cfg = self.lib.cfg()
-        with HuntarrState(self.cfg.state_db) as st:
+        with MusicScoutState(self.cfg.state_db) as st:
             st.artists.follow_artist("mbid-a", "A")
             st.wants.upsert_want("k1", "A", "Wanted", 2020, 10, "manual", cfg=self.cfg)
         blocklist.invalidate()
@@ -51,7 +51,7 @@ class _RemovalOfA(unittest.TestCase):
         removal_saga.on_library_job(FakeJobs(self.cfg), job)
 
     def _assert_compensated(self) -> None:
-        with HuntarrState(self.cfg.state_db) as st:
+        with MusicScoutState(self.cfg.state_db) as st:
             kinds = {e["kind"]: e["detail"] for e in st.events.events(20)}
             followed = [r["name"] for r in st.artists.followed_artists()]
             want = st._conn.execute("SELECT status FROM wants WHERE spotify_album_id='k1'").fetchone()[0]
@@ -83,7 +83,7 @@ class ConfirmsOnlyRealChangesTests(_RemovalOfA):
         self._finish("failed", with_result=True)
 
         self._assert_compensated()
-        with HuntarrState(self.cfg.state_db) as st:
+        with MusicScoutState(self.cfg.state_db) as st:
             (detail,) = [e["detail"] for e in st.events.events(20) if e["kind"] == "removal_failed"]
         self.assertIn("0 tracks → quarantine", detail)
         self.assertIn("2 missing files kept in beets", detail)
@@ -144,7 +144,7 @@ class KilledRunTests(_RemovalOfA):
 
         self._finalize(started, "killed", -9, None)
 
-        with HuntarrState(self.cfg.state_db) as st:
+        with MusicScoutState(self.cfg.state_db) as st:
             kinds = {e["kind"] for e in st.events.events(20)}
             followed = [r["name"] for r in st.artists.followed_artists()]
             want = st._conn.execute("SELECT status FROM wants WHERE spotify_album_id='k1'").fetchone()[0]
@@ -188,7 +188,7 @@ class DoneMarksTests(unittest.TestCase):
         self._td.cleanup()
 
     def test_a_row_is_marked_done_only_once_its_delete_is_committed(self) -> None:
-        """R3-m1: another connection, as huntarr's finalizer reads beets,
+        """R3-m1: another connection, as Music Scout's finalizer reads beets,
         already misses the row when its done mark is written."""
         real_done, seen = library_remove._Journal.done, {}
 

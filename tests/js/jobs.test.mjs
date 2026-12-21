@@ -24,8 +24,8 @@ test("a #/jobs?id= link opens a drawer that closes and stays closed", async () =
 
 const MERGE_DRY_RUN = { id: "m1", title: "Smart-merge Album", status: "ok", mode: "dry-run", kind: "script", runner: "beets", argv: ["python", "smart_merge_import.py", "/downloads/Album"],
   meta: { script: "smart_merge", dir: "/downloads/Album", source: "downloads", dirname: "Album" }, rerun: true, started_ts: 0, duration: 1, exit_code: 0, command: "smart_merge_import.py /downloads/Album" };
-const GRAB = { id: "g1", title: "YouTube Music grab · want #5", status: "failed", mode: "run", kind: "huntarr", runner: "local", argv: ["python", "-m", "huntarr.cli", "yt-grab", "5"],
-  meta: { exclusive: "ytmusic-grab" }, rerun: true, started_ts: 0, duration: 1, exit_code: 1, command: "huntarr yt-grab 5" };
+const GRAB = { id: "g1", title: "YouTube Music grab · want #5", status: "failed", mode: "run", kind: "music_scout", runner: "local", argv: ["python", "-m", "music_scout.cli", "yt-grab", "5"],
+  meta: { exclusive: "ytmusic-grab" }, rerun: true, started_ts: 0, duration: 1, exit_code: 1, command: "music-scout yt-grab 5" };
 
 for (const [label, job, apply] of [["Run for real", MERGE_DRY_RUN, true], ["Re-run", GRAB, false]]) {
   test(`${label} on a ${job.meta.script || job.argv[3]} job asks the server to run that job again`, async () => {

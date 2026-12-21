@@ -11,9 +11,9 @@ from collections.abc import Callable
 from pathlib import Path
 from unittest import mock
 
-from huntarr.web import router
-from huntarr.web.router import Perm
-from huntarr.web.routes import recovery as recovery_routes
+from music_scout.web import router
+from music_scout.web.router import Perm
+from music_scout.web.routes import recovery as recovery_routes
 from tests.http_harness import TOKEN, LiveServer
 
 
@@ -47,7 +47,7 @@ class BusyDatabaseAnswers503Tests(unittest.TestCase):
         self.addCleanup(self.live.__exit__)
 
     def _call(self, method: str, path: str, body: dict | None = None) -> http.client.HTTPResponse:
-        headers = {"X-Huntarr-Token": TOKEN, "Origin": f"http://127.0.0.1:{self.live.port}"}
+        headers = {"X-Music-Scout-Token": TOKEN, "Origin": f"http://127.0.0.1:{self.live.port}"}
         raw = None
         if body is not None:
             raw = json.dumps(body).encode()
@@ -74,7 +74,7 @@ class BusyDatabaseAnswers503Tests(unittest.TestCase):
         self.assertTrue(resp.getheader("Retry-After", "").isdigit(), resp.getheaders())
 
     def test_a_locked_table_stays_a_server_error(self) -> None:
-        """SQLITE_LOCKED is a conflict on one connection (huntarr shares no cache):
+        """SQLITE_LOCKED is a conflict on one connection (Music Scout shares no cache):
         a bug a retry repeats, so it is logged as one, not answered as busy."""
         resp = self._route_raising(_locked_table_error())
         self.assertEqual(resp.status, 500, "a code bug was answered as a busy DB to retry")

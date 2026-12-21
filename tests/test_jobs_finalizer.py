@@ -5,9 +5,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import jobs as jobs_mod
-from huntarr import proc_registry
-from huntarr.jobs import Jobs
+from music_scout import jobs as jobs_mod
+from music_scout import proc_registry
+from music_scout.jobs import Jobs
 from tests.job_rows import seed_job
 from tests.support.configs import make_cfg
 
@@ -32,7 +32,7 @@ class FinalizerTests(unittest.TestCase):
 
     def _insert_finished_local_job(self, job_id="j1", rc=3):
         log = Path(self.tmp.name) / f"{job_id}.log"
-        log.write_text(f"# huntarr job {job_id}\nRESULT {{\"ok\": false}}\n# finished\nexit={rc}\n")
+        log.write_text(f"# music-scout job {job_id}\nRESULT {{\"ok\": false}}\n# finished\nexit={rc}\n")
         seed_job(self.cfg.state_db, id=job_id, kind="library", argv=["x"], mode="apply",
                  runner="local", log=str(log), started_ts=1, meta={"op": "remove"})
         return job_id
@@ -168,7 +168,7 @@ class FinalizerTests(unittest.TestCase):
                 return set(tracked)
 
         j = Jobs(self.cfg)
-        res = j.start_local(kind="huntarr", title="sleeper",
+        res = j.start_local(kind="music_scout", title="sleeper",
                             argv=[sys.executable, "-c", "import time; time.sleep(0.3)"])
         self.assertTrue(res["ok"])
         pid = res["job"]["pid"]

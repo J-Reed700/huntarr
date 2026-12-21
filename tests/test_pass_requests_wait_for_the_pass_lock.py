@@ -16,7 +16,7 @@ from contextlib import ExitStack
 from pathlib import Path
 from unittest import mock
 
-from huntarr import lock, proc_registry, scheduler
+from music_scout import lock, proc_registry, scheduler
 from tests.scheduler_harness import FakeClock, make_cfg, run_scheduler
 
 _MARKER = "pass_requested"
@@ -67,7 +67,7 @@ class RequestsSurviveABusyPassLock(unittest.TestCase):
         """R1 MAJOR-1: no requested pass starts until the lock holder lets go."""
         holder = ExitStack()
         self.addCleanup(holder.close)
-        pass_lock = self.cfg.state_dir / "huntarr.lock"
+        pass_lock = self.cfg.state_dir / "music_scout.lock"
         started_at: dict[int, int] = {}
 
         def on_pass(n: int) -> int:
@@ -92,7 +92,7 @@ class RequestsSurviveABusyPassLock(unittest.TestCase):
                 raise OSError(11, "Resource temporarily unavailable")
             return real_spawn(*args, **kwargs)
 
-        with mock.patch("huntarr.scheduler.proc_registry.spawn", side_effect=flaky_spawn):
+        with mock.patch("music_scout.scheduler.proc_registry.spawn", side_effect=flaky_spawn):
             run_scheduler(self.cfg, cycles=99, idle_wait=self._idle({3: self.marker.touch}))
         self.assertEqual(len(attempts), 2, "a failed request is retried at once")
         self.assertTrue(self.marker.exists(), "R1 MAJOR-1: request lost when its pass failed to spawn")

@@ -7,11 +7,11 @@ from collections.abc import Callable
 from pathlib import Path
 from unittest import mock
 
-from huntarr import config, scheduler
+from music_scout import config, scheduler
 from tests.support import configs
 
 
-def make_cfg(root: Path, **overrides) -> config.HuntarrConfig:
+def make_cfg(root: Path, **overrides) -> config.MusicScoutConfig:
     """``tests.support.configs.make_cfg`` with every host path under *root*."""
     fields = {
         "state_dir": root / "state",
@@ -49,7 +49,7 @@ class FakeClock:
 
 
 def run_scheduler(
-    cfg: config.HuntarrConfig,
+    cfg: config.MusicScoutConfig,
     *,
     cycles: int = 1,
     on_pass: Callable[[int], int] = lambda _n: 0,
@@ -72,21 +72,21 @@ def run_scheduler(
         return rc
 
     patches = [
-        mock.patch("huntarr.scheduler.HuntarrConfig.from_env", return_value=cfg),
-        mock.patch("huntarr.scheduler.logging.basicConfig"),
-        mock.patch("huntarr.scheduler.signal.signal"),
-        mock.patch("huntarr.downloads.recover_on_startup"),
-        mock.patch("huntarr.web.server.start_ui", return_value=None),
-        mock.patch("huntarr.scheduler.Notifier.send", alerts or mock.MagicMock()),
-        mock.patch("huntarr.scheduler._wait_for_pass", side_effect=fake_wait_for_pass),
-        mock.patch("huntarr.scheduler._reap_zombies"),
+        mock.patch("music_scout.scheduler.MusicScoutConfig.from_env", return_value=cfg),
+        mock.patch("music_scout.scheduler.logging.basicConfig"),
+        mock.patch("music_scout.scheduler.signal.signal"),
+        mock.patch("music_scout.downloads.recover_on_startup"),
+        mock.patch("music_scout.web.server.start_ui", return_value=None),
+        mock.patch("music_scout.scheduler.Notifier.send", alerts or mock.MagicMock()),
+        mock.patch("music_scout.scheduler._wait_for_pass", side_effect=fake_wait_for_pass),
+        mock.patch("music_scout.scheduler._reap_zombies"),
     ]
     if clock is not None:
         idle_wait = clock.wait
-        patches.append(mock.patch("huntarr.scheduler.time.monotonic", side_effect=clock.monotonic))
+        patches.append(mock.patch("music_scout.scheduler.time.monotonic", side_effect=clock.monotonic))
     if idle_wait is not None:
         patches.append(mock.patch.object(scheduler._stop_event, "wait", side_effect=idle_wait))
-    popen = mock.patch("huntarr.scheduler.subprocess.Popen")
+    popen = mock.patch("music_scout.scheduler.subprocess.Popen")
     for p in patches:
         p.start()
     spawned = popen.start()

@@ -8,9 +8,9 @@ import time
 import unittest
 from unittest import mock
 
-from huntarr import mb, pipeline
-from huntarr.config import HuntarrConfig
-from huntarr.state import HuntarrState
+from music_scout import mb, pipeline
+from music_scout.config import MusicScoutConfig
+from music_scout.state import MusicScoutState
 from tests.support.configs import make_cfg
 
 MBID = "a74b1b7f-71a5-4011-9441-d0b5e4122711"
@@ -20,8 +20,8 @@ class ArtistWatchReleaseTypeTests(unittest.TestCase):
     def setUp(self) -> None:
         self._td = tempfile.TemporaryDirectory()
         self.addCleanup(self._td.cleanup)
-        with mock.patch.dict(os.environ, {"HUNTARR_STATE_DIR": self._td.name}, clear=True):
-            self.cfg = HuntarrConfig.from_env()
+        with mock.patch.dict(os.environ, {"MUSIC_SCOUT_STATE_DIR": self._td.name}, clear=True):
+            self.cfg = MusicScoutConfig.from_env()
         self.queries: list[dict] = []
         today = time.strftime("%Y-%m-%d")
         self.catalogue = [
@@ -35,8 +35,8 @@ class ArtistWatchReleaseTypeTests(unittest.TestCase):
         page = [rg for rg in self.catalogue if rg["primary-type"].lower() in types]
         return {"release-groups": page, "release-group-count": len(page)}
 
-    def _watch(self, want_types: str) -> HuntarrState:
-        st = HuntarrState(self.cfg.state_db)
+    def _watch(self, want_types: str) -> MusicScoutState:
+        st = MusicScoutState(self.cfg.state_db)
         self.addCleanup(st.close)
         st.artists.follow_artist(MBID, "Band")
         st.artists.set_artist_option(MBID, want_types=want_types)

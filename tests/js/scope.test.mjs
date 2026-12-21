@@ -1,7 +1,7 @@
-/* View lifecycle scope (huntarr/web/static/core/scope.js). */
+/* View lifecycle scope (music_scout/web/static/core/scope.js). */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createScope } from "../../huntarr/web/static/core/scope.js";
+import { createScope } from "../../music_scout/web/static/core/scope.js";
 import { until } from "./support/browser.mjs";
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));

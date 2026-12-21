@@ -1,4 +1,4 @@
--- huntarr state DB schema at commit f3384de (huntarr/db.py _SCHEMA, verbatim): the
+-- Music Scout state DB schema at commit f3384de (music_scout/db.py _SCHEMA, verbatim): the
 -- last schema with the legacy wants.source label. Legacy-upgrade tests build from it.
 CREATE TABLE IF NOT EXISTS wants (
     id INTEGER PRIMARY KEY,

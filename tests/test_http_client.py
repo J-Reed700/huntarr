@@ -1,4 +1,4 @@
-"""Tests for huntarr.http_client and huntarr.notify."""
+"""Tests for music_scout.http_client and music_scout.notify."""
 from __future__ import annotations
 
 import email.utils
@@ -11,17 +11,17 @@ from unittest import mock
 
 import requests
 
-import huntarr
-from huntarr.http_client import (
+import music_scout
+from music_scout.http_client import (
     HttpError,
     HttpSession,
     RateLimitError,
     default_user_agent,
     parse_retry_after,
 )
-from huntarr.notify import Notifier
+from music_scout.notify import Notifier
 
-_UA = "huntarr-tests"
+_UA = "music-scout-tests"
 
 
 class RetryAfterAndUaTests(unittest.TestCase):
@@ -40,14 +40,14 @@ class RetryAfterAndUaTests(unittest.TestCase):
 
     def test_default_user_agent_uses_version_and_optional_contact(self):
         blank = SimpleNamespace(app_name="", user_agent_contact="")
-        self.assertEqual(default_user_agent(blank, "mb"), f"Huntarr-mb/{huntarr.__version__}")
-        cfg = SimpleNamespace(app_name="Huntarr", user_agent_contact="admin@example.org")
+        self.assertEqual(default_user_agent(blank, "mb"), f"MusicScout-mb/{music_scout.__version__}")
+        cfg = SimpleNamespace(app_name="MusicScout", user_agent_contact="admin@example.org")
         self.assertEqual(
-            default_user_agent(cfg, "huntarr"),
-            f"Huntarr-huntarr/{huntarr.__version__} (admin@example.org)",
+            default_user_agent(cfg, "music-scout"),
+            f"MusicScout-music-scout/{music_scout.__version__} (admin@example.org)",
         )
         custom = SimpleNamespace(app_name="CustomApp", user_agent_contact="")
-        self.assertEqual(default_user_agent(custom, "mb"), f"CustomApp-mb/{huntarr.__version__}")
+        self.assertEqual(default_user_agent(custom, "mb"), f"CustomApp-mb/{music_scout.__version__}")
 
 
 class HttpSessionTests(unittest.TestCase):
@@ -81,8 +81,8 @@ class HttpSessionTests(unittest.TestCase):
         with (
             HttpSession(user_agent=_UA, min_interval=1.0, max_retries=1) as s,
             mock.patch.object(s._session, "request", side_effect=[resp_429, resp_200]),
-            mock.patch("huntarr.http_client.time.sleep", side_effect=sleeps.append),
-            mock.patch("huntarr.http_client.time.monotonic", side_effect=[10.0, 12.0, 12.0]),
+            mock.patch("music_scout.http_client.time.sleep", side_effect=sleeps.append),
+            mock.patch("music_scout.http_client.time.monotonic", side_effect=[10.0, 12.0, 12.0]),
         ):
             self.assertEqual(s.get_json("http://example.test/api"), {"done": 1})
         self.assertEqual(sleeps, [2.0])

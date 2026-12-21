@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import beets_watcher, db
+from music_scout import beets_watcher, db
 from tests.http_harness import LiveServer
 from tests.scheduler_harness import make_cfg, run_scheduler
 
@@ -27,9 +27,9 @@ class NoInvalidationAtStart(unittest.TestCase):
         """OPS-4: starting a mutating beet job must not invalidate the library cache."""
         with LiveServer() as srv:
             (srv.root / "no-docker.sock").write_text("")
-            with mock.patch("huntarr.web.common.jobs", return_value=_fake_jobs()), \
-                 mock.patch("huntarr.beetsops.guard_mutation", return_value=None), \
-                 mock.patch("huntarr.library.invalidate_library_cache") as inval:
+            with mock.patch("music_scout.web.common.jobs", return_value=_fake_jobs()), \
+                 mock.patch("music_scout.beetsops.guard_mutation", return_value=None), \
+                 mock.patch("music_scout.library.invalidate_library_cache") as inval:
                 for path, body in (
                     ("/api/library/beet", {"action": "write", "item_id": 1}),
                     ("/api/library/modify", {"item_ids": [1], "mods": {"genre": "Rock"}, "apply": True}),
@@ -46,7 +46,7 @@ class InvalidationWhenJobSettles(unittest.TestCase):
                                ) -> tuple[mock.MagicMock, mock.MagicMock]:
         with tempfile.TemporaryDirectory() as d:
             cfg = make_cfg(Path(d))
-            con = db.open_huntarr_db(cfg.state_db)
+            con = db.open_music_scout_db(cfg.state_db)
             try:
                 con.execute(
                     "INSERT INTO jobs(id, kind, title, argv, mode, runner, log, status, exit_code,"
@@ -57,7 +57,7 @@ class InvalidationWhenJobSettles(unittest.TestCase):
                 con.commit()
             finally:
                 con.close()
-            with mock.patch("huntarr.library.invalidate_library_cache") as lib_inval, \
+            with mock.patch("music_scout.library.invalidate_library_cache") as lib_inval, \
                  mock.patch.object(beets_watcher.cache, "clear") as watcher_clear:
                 run_scheduler(cfg)
             db.reset_schema_cache()

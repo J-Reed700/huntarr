@@ -10,15 +10,15 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import spsync
-from huntarr.audit import RefusalTally
-from huntarr.config import HuntarrConfig
-from huntarr.spotify import SpAlbum
-from huntarr.state import HuntarrState
-from huntarr.throttle import Throttle
-from huntarr.web.context import Ctx
-from huntarr.web.routes import core as core_routes
-from huntarr.web.routes import wants as wants_routes
+from music_scout import spsync
+from music_scout.audit import RefusalTally
+from music_scout.config import MusicScoutConfig
+from music_scout.spotify import SpAlbum
+from music_scout.state import MusicScoutState
+from music_scout.throttle import Throttle
+from music_scout.web.context import Ctx
+from music_scout.web.routes import core as core_routes
+from music_scout.web.routes import wants as wants_routes
 
 
 class SpotifyOAuthOnlyContractTests(unittest.TestCase):
@@ -26,12 +26,12 @@ class SpotifyOAuthOnlyContractTests(unittest.TestCase):
         self._td = tempfile.TemporaryDirectory()
         self.addCleanup(self._td.cleanup)
         env = {
-            "HUNTARR_STATE_DIR": self._td.name,
+            "MUSIC_SCOUT_STATE_DIR": self._td.name,
             "SPOTIFY_CLIENT_ID": "app-id",
             "SPOTIFY_CLIENT_SECRET": "app-secret",
         }
         with mock.patch.dict(os.environ, env, clear=True):
-            self.cfg = HuntarrConfig.from_env()
+            self.cfg = MusicScoutConfig.from_env()
 
     def _token(self, **fields: str) -> None:
         Path(self.cfg.token_file).write_text(json.dumps(fields), encoding="utf-8")
@@ -49,14 +49,14 @@ class SpotifyOAuthOnlyContractTests(unittest.TestCase):
     def test_spotify_tab_reports_not_connected_for_oauth_only(self) -> None:
         """ACQ-8: the Spotify overview shows "not connected" for OAuth-only."""
         self._token(refresh_token="rt")
-        with HuntarrState(self.cfg.state_db) as st:
+        with MusicScoutState(self.cfg.state_db) as st:
             self.assertFalse(spsync.overview(st, self.cfg)["sync_ready"], "ACQ-8: OAuth-only shown as connected")
 
     def test_spotify_readiness_has_no_connected_alias(self) -> None:
         """Spotify readiness is ``sync_ready``; ``connected`` was a copy of it.
         (YouTube Music's own ``connected``, its cookie state, stays.)"""
         self._token(sp_dc="cookie")
-        with HuntarrState(self.cfg.state_db) as st:
+        with MusicScoutState(self.cfg.state_db) as st:
             overview = spsync.overview(st, self.cfg)
         resp = core_routes.settings(Ctx(None, self.cfg, "GET", "/api/settings", {}, {}, throttle=Throttle(), refusals=RefusalTally()))
         settings = json.loads(resp.body)
@@ -73,7 +73,7 @@ class SpotifyOAuthOnlyContractTests(unittest.TestCase):
         job = spsync.run_sync_job(self.cfg, scope="all")
         self.assertEqual(job["status"], "error")
         self.assertIn("sp_dc", job["detail"])
-        with HuntarrState(self.cfg.state_db) as st:
+        with MusicScoutState(self.cfg.state_db) as st:
             self.assertIsNone(spsync.get_job(st), "ACQ-8: OAuth-only sync persisted an error job")
 
     def test_oauth_only_still_resolves_spotify_album_links(self) -> None:
@@ -84,9 +84,9 @@ class SpotifyOAuthOnlyContractTests(unittest.TestCase):
         client.__enter__.return_value = client
         client.album.return_value = SpAlbum("alb1", "Band", "Record", 2024, 10)
         body = {"url": "https://open.spotify.com/album/alb1"}
-        with mock.patch("huntarr.spotify.SpotifyClient", return_value=client), \
-             mock.patch("huntarr.mb.search", return_value=[]), \
-             mock.patch("huntarr.album_requests.already_have", return_value=None), \
+        with mock.patch("music_scout.spotify.SpotifyClient", return_value=client), \
+             mock.patch("music_scout.mb.search", return_value=[]), \
+             mock.patch("music_scout.album_requests.already_have", return_value=None), \
              mock.patch.object(wants_routes.common, "request_pass"):
             resp = wants_routes.resolve_url(Ctx(None, self.cfg, "POST", "/api/resolve_url", {}, body, throttle=Throttle(), refusals=RefusalTally()))
         self.assertEqual(resp.code, 200, resp.body)

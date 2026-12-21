@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import ytdlp, ytmusic_download, ytmusic_errors, ytmusic_search
+from music_scout import ytdlp, ytmusic_download, ytmusic_errors, ytmusic_search
 from tests.scheduler_harness import make_cfg
 
 

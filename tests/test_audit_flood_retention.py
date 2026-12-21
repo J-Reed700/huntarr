@@ -13,12 +13,12 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import audit, throttle
-from huntarr import auth as authmod
-from huntarr.audit import AuditLog
-from huntarr.auth import Principal
-from huntarr.db import open_huntarr_db, reset_schema_cache
-from huntarr.web import router
+from music_scout import audit, throttle
+from music_scout import auth as authmod
+from music_scout.audit import AuditLog
+from music_scout.auth import Principal
+from music_scout.db import open_music_scout_db, reset_schema_cache
+from music_scout.web import router
 from tests.test_web_request_gating import _http_req, _WithUsers
 
 
@@ -30,7 +30,7 @@ class AnonymousRetentionTests(unittest.TestCase):
         reset_schema_cache()
         self.addCleanup(reset_schema_cache)
         admin = Principal(1, "admin1", "admin1", "admin", "cookie", "", False)
-        conn = open_huntarr_db(Path(tmp.name) / "state.db")
+        conn = open_music_scout_db(Path(tmp.name) / "state.db")
         self.addCleanup(conn.close)
         trail = AuditLog(conn, audit.RefusalTally())
         with (
@@ -93,7 +93,7 @@ class RefusalTallyTests(_WithUsers):
         """A refusal is counted in memory; the store is opened only to write a
         window that has run its course, so a flood costs no database work."""
         evil = "http://evil.example"
-        with mock.patch.object(audit, "open_huntarr_db", wraps=audit.open_huntarr_db) as store:
+        with mock.patch.object(audit, "open_music_scout_db", wraps=audit.open_music_scout_db) as store:
             self.assertEqual({self._login(evil, "x") for _ in range(10)}, {403})
         self.assertEqual(store.call_count, 0, "each refusal opened the state DB")
 
@@ -102,7 +102,7 @@ class RefusalTallyTests(_WithUsers):
         only counted, so the state DB is opened for its Auth alone, never for
         an audit log beside it (e6f6411: two connections on one thread)."""
         own = f"http://127.0.0.1:{self.port}"
-        with mock.patch.object(audit, "open_huntarr_db", wraps=audit.open_huntarr_db) as store:
+        with mock.patch.object(audit, "open_music_scout_db", wraps=audit.open_music_scout_db) as store:
             self.assertEqual(self._login(own, 12345), 400)
         self.assertEqual(store.call_count, 0, "a refused sign-in opened an audit log it never wrote")
 
@@ -159,7 +159,7 @@ class ShutdownSummaryTests(unittest.TestCase):
 
     def test_nothing_counted_opens_no_store(self) -> None:
         """A-04: a stop with no refusal counted does not open the store."""
-        with mock.patch.object(audit, "open_huntarr_db") as store:
+        with mock.patch.object(audit, "open_music_scout_db") as store:
             audit.write_refusal_tally(self.db_path, self.refusals)
         store.assert_not_called()
 
@@ -169,8 +169,8 @@ class ShutdownSummaryTests(unittest.TestCase):
         self.refusals.count("cross-origin refused", time.monotonic())
         locked = sqlite3.OperationalError("database is locked")
         with (
-            mock.patch.object(audit, "open_huntarr_db", side_effect=locked),
-            self.assertLogs("huntarr.audit", "ERROR") as logs,
+            mock.patch.object(audit, "open_music_scout_db", side_effect=locked),
+            self.assertLogs("music_scout.audit", "ERROR") as logs,
         ):
             audit.write_refusal_tally(self.db_path, self.refusals)
         self.assertIn("cross-origin refused=1", "\n".join(logs.output))
@@ -180,7 +180,7 @@ class ShutdownSummaryTests(unittest.TestCase):
         inside Docker's 10 s stop grace, so the summary cannot get the
         process killed mid-shutdown."""
         self.refusals.count("cross-origin refused", time.monotonic())
-        with mock.patch.object(audit, "open_huntarr_db", wraps=open_huntarr_db) as store:
+        with mock.patch.object(audit, "open_music_scout_db", wraps=open_music_scout_db) as store:
             audit.write_refusal_tally(self.db_path, self.refusals)
         self.assertLessEqual(
             store.call_args.kwargs["timeout"], 3.0, "R2 risk 2: the shutdown write may outwait the stop grace"
@@ -189,7 +189,7 @@ class ShutdownSummaryTests(unittest.TestCase):
     def test_a_store_still_locked_when_the_wait_ends_is_logged_with_the_counts(self) -> None:
         """R2 risk 2: a write that gives up on a locked store costs a logged
         error naming the counts, as a store that will not open does."""
-        open_huntarr_db(self.db_path).close()
+        open_music_scout_db(self.db_path).close()
         holder = sqlite3.connect(self.db_path)
         self.addCleanup(holder.close)
         holder.execute("BEGIN IMMEDIATE")
@@ -197,7 +197,7 @@ class ShutdownSummaryTests(unittest.TestCase):
         self.refusals.count("cross-origin refused", time.monotonic())
         with (
             mock.patch.object(audit, "_SHUTDOWN_WAIT_S", 0.1),
-            self.assertLogs("huntarr.audit", "ERROR") as logs,
+            self.assertLogs("music_scout.audit", "ERROR") as logs,
         ):
             audit.write_refusal_tally(self.db_path, self.refusals)
         self.assertIn(
@@ -317,7 +317,7 @@ class PerActorRefusalTests(_WithUsers):
             logins = [self._login_status("admin1", "wrong-pass-0000") for _ in range(throttle.LOCKOUT_AFTER + 3)]
         self.assertEqual(logins[-3:], [429] * 3)
         tokens = [
-            _http_req(self.port, "GET", "/api/transfers", headers={"X-Huntarr-Token": "wrong"})[0]
+            _http_req(self.port, "GET", "/api/transfers", headers={"X-Music-Scout-Token": "wrong"})[0]
             for _ in range(throttle.LOCKOUT_AFTER + 2)
         ]
         self.assertEqual(tokens[-2:], [429] * 2)

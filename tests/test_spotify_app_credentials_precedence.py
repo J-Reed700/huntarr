@@ -10,12 +10,12 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr.audit import RefusalTally
-from huntarr.config import HuntarrConfig, clear_config_cache
-from huntarr.spotify_creds import save_spotify_app
-from huntarr.throttle import Throttle
-from huntarr.web.context import Ctx
-from huntarr.web.routes import spotify as spotify_routes
+from music_scout.audit import RefusalTally
+from music_scout.config import MusicScoutConfig, clear_config_cache
+from music_scout.spotify_creds import save_spotify_app
+from music_scout.throttle import Throttle
+from music_scout.web.context import Ctx
+from music_scout.web.routes import spotify as spotify_routes
 
 
 class SpotifyAppCredentialPrecedenceTests(unittest.TestCase):
@@ -25,12 +25,12 @@ class SpotifyAppCredentialPrecedenceTests(unittest.TestCase):
         self.addCleanup(clear_config_cache)
         self.state_dir = Path(self._td.name)
 
-    def _cfg(self, **env: str) -> HuntarrConfig:
+    def _cfg(self, **env: str) -> MusicScoutConfig:
         clear_config_cache()
-        with mock.patch.dict(os.environ, {"HUNTARR_STATE_DIR": str(self.state_dir), **env}, clear=True):
-            return HuntarrConfig.from_env()
+        with mock.patch.dict(os.environ, {"MUSIC_SCOUT_STATE_DIR": str(self.state_dir), **env}, clear=True):
+            return MusicScoutConfig.from_env()
 
-    def _creds(self, cfg: HuntarrConfig) -> tuple[str, str]:
+    def _creds(self, cfg: MusicScoutConfig) -> tuple[str, str]:
         return cfg.spotify_client_id, cfg.spotify_client_secret
 
     def test_ui_saved_credentials_take_effect_over_env(self) -> None:

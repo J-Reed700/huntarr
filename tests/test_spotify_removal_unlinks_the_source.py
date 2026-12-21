@@ -13,9 +13,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import library as lib_mod
-from huntarr import spsync
-from huntarr.state import HuntarrState
+from music_scout import library as lib_mod
+from music_scout import spsync
+from music_scout.state import MusicScoutState
 from tests.support.configs import make_cfg
 from tests.test_spotify_sync import _make_cfg
 
@@ -27,7 +27,7 @@ _PID = "pl1"
 class SpotifyRemovalTest(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
-        self.st = HuntarrState(Path(self._tmp.name) / "huntarr.db")
+        self.st = MusicScoutState(Path(self._tmp.name) / "music_scout.db")
         self.st.spotify.upsert_playlist(_PID, "Mix", 1)
         self.st.spotify.set_playlist_flag(_PID, "hunt", True)
 
@@ -107,7 +107,7 @@ class SyncUnlinksTest(unittest.TestCase):
             cfg = _make_cfg(Path(d))
             cfg.token_file.write_text(json.dumps({"sp_dc": "cookie"}), encoding="utf-8")
             for library in ([album], []):
-                with mock.patch("huntarr.spgql.SpotifyGQL") as gql_cls, mock.patch.object(
+                with mock.patch("music_scout.spgql.SpotifyGQL") as gql_cls, mock.patch.object(
                     lib_mod, "get_cached_library", return_value=None
                 ):
                     gql = gql_cls.return_value.__enter__.return_value
@@ -115,7 +115,7 @@ class SyncUnlinksTest(unittest.TestCase):
                     gql.library_page.return_value = (library, len(library))
                     job = spsync.run_sync_job(cfg, scope="albums", ignore_cooldown=True)
                     self.assertEqual(job["status"], "done")
-            with HuntarrState(cfg.state_db) as st:
+            with MusicScoutState(cfg.state_db) as st:
                 wid = st.wants.want_id_by_key("alb1")
                 self.assertIsNotNone(wid)
                 self.assertFalse(st.sources.hunted(wid), "the sync left an unsaved album hunted")

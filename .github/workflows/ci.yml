@@ -31,9 +31,9 @@ jobs:
       - name: Install the package with the pinned linters
         run: pip install -e ".[dev]"
       - name: Ruff
-        run: ruff check huntarr tests
+        run: ruff check music_scout tests
       - name: Mypy
-        run: mypy huntarr
+        run: mypy music_scout
 
   test:
     runs-on: ubuntu-latest
@@ -52,10 +52,10 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
       - name: Lint the container's shell scripts
-        run: shellcheck -s sh docker/entrypoint.sh docker/huntarr-cli.sh
+        run: shellcheck -s sh docker/entrypoint.sh docker/music-scout-cli.sh
       - name: Run test suite
         env:
-          HUNTARR_REQUIRE_NODE: "1"
+          MUSIC_SCOUT_REQUIRE_NODE: "1"
         run: python -m unittest discover -s tests -t . -v
 
   image:
@@ -80,13 +80,13 @@ jobs:
           context: .
           platforms: linux/amd64
           load: true
-          tags: huntarr:smoke
+          tags: music-scout:smoke
           cache-from: type=gha
 
       - name: Smoke-test the privilege drop and the healthcheck
         run: |
           set -eu
-          img=huntarr:smoke
+          img=music-scout:smoke
           state="$RUNNER_TEMP/state"
           music="$RUNNER_TEMP/music"
           mkdir -p "$state" "$music"
@@ -106,13 +106,13 @@ jobs:
             case " $groups " in *" $gid "*) ;; *) echo "gid $gid missing from: $groups"; exit 1 ;; esac
           done
 
-          # `docker exec` starts as root, like the HEALTHCHECK: the `huntarr` wrapper must
-          # drop to PUID:PGID itself. The entrypoint execs `sleep` as huntarr to keep the
+          # `docker exec` starts as root, like the HEALTHCHECK: the `music-scout` wrapper must
+          # drop to PUID:PGID itself. The entrypoint execs `sleep` as music-scout to keep the
           # container up. Nothing under the state dir may end up owned by root.
           cid="$(docker run -d -e PUID=1234 -e PGID=1234 -v "$state:/state" -v "$music:/music:ro" \
             "$img" sleep 300)"
-          docker exec "$cid" huntarr health                # root -> wrapper -> su-exec, as HEALTHCHECK runs it
-          docker exec "$cid" huntarr user list >/dev/null  # writes huntarr.db and logs/ under /state
+          docker exec "$cid" music-scout health                # root -> wrapper -> su-exec, as HEALTHCHECK runs it
+          docker exec "$cid" music-scout user list >/dev/null  # writes music_scout.db and logs/ under /state
           docker rm -f "$cid" >/dev/null
           test -z "$(sudo find "$state" -user 0)" || { echo "root-owned files under the state dir"; exit 1; }
 

@@ -11,15 +11,15 @@ import unittest
 from email.message import Message
 from unittest import mock
 
-from huntarr.config import HuntarrConfig, clear_config_cache
-from huntarr.web.identity import RequestIdentity
+from music_scout.config import MusicScoutConfig, clear_config_cache
+from music_scout.web.identity import RequestIdentity
 
 PROXY = "10.0.0.3"
 
 
 def _headers(**values: str) -> Message:
     msg = Message()
-    msg["Host"] = "huntarr.internal:8080"
+    msg["Host"] = "music-scout.internal:8080"
     for name, value in values.items():
         msg[name.replace("_", "-")] = value
     return msg
@@ -29,10 +29,10 @@ class ForwardedProtoHostTest(unittest.TestCase):
     def setUp(self) -> None:
         td = tempfile.TemporaryDirectory()
         self.addCleanup(td.cleanup)
-        env = {"HUNTARR_STATE_DIR": td.name, "HUNTARR_TRUSTED_PROXIES": "10.0.0.0/24"}
+        env = {"MUSIC_SCOUT_STATE_DIR": td.name, "MUSIC_SCOUT_TRUSTED_PROXIES": "10.0.0.0/24"}
         with mock.patch.dict(os.environ, env, clear=True):
             clear_config_cache()
-            self.cfg = HuntarrConfig.from_env()
+            self.cfg = MusicScoutConfig.from_env()
         self.addCleanup(clear_config_cache)
 
     def _who(self, **values: str) -> RequestIdentity:
@@ -50,7 +50,7 @@ class ForwardedProtoHostTest(unittest.TestCase):
         who = self._who(
             X_Forwarded_For="203.0.113.9, 10.0.0.2",
             X_Forwarded_Proto="http, https, http",
-            X_Forwarded_Host="evil.example, music.example, huntarr.internal",
+            X_Forwarded_Host="evil.example, music.example, music-scout.internal",
         )
         self.assertTrue(who.https)
         self.assertEqual(who.host, "music.example")
@@ -65,7 +65,7 @@ class ForwardedProtoHostTest(unittest.TestCase):
             "198.51.100.1", tls=False, cfg=self.cfg,
         )
         self.assertFalse(who.https)
-        self.assertEqual(who.host, "huntarr.internal:8080")
+        self.assertEqual(who.host, "music-scout.internal:8080")
 
 
 if __name__ == "__main__":

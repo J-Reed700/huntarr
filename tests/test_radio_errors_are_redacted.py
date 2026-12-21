@@ -13,11 +13,11 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 
-from huntarr.audit import RefusalTally
-from huntarr.auth import Principal
-from huntarr.throttle import Throttle
-from huntarr.web.context import Ctx, answer
-from huntarr.web.routes import spotify as spotify_routes
+from music_scout.audit import RefusalTally
+from music_scout.auth import Principal
+from music_scout.throttle import Throttle
+from music_scout.web.context import Ctx, answer
+from music_scout.web.routes import spotify as spotify_routes
 from tests.scheduler_harness import make_cfg
 
 

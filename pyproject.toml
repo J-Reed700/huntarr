@@ -3,7 +3,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "huntarr"
+name = "music-scout"
 dynamic = ["version"]
 description = "Self-hosted music acquisition orchestrator and library console for Spotify, MusicBrainz, Soulseek (slskd), Prowlarr, beets, and Navidrome."
 readme = "README.md"
@@ -19,16 +19,16 @@ dependencies = [
 ]
 
 [project.scripts]
-huntarr = "huntarr.cli:main"
+music-scout = "music_scout.cli:main"
 
 [tool.setuptools.dynamic]
-version = { attr = "huntarr.__version__" }
+version = { attr = "music_scout.__version__" }
 
 [tool.setuptools.packages.find]
-include = ["huntarr*"]
+include = ["music_scout*"]
 
 [tool.setuptools.package-data]
-huntarr = ["web/static/*", "web/static/core/*", "web/static/views/*"]
+music_scout = ["web/static/*", "web/static/core/*", "web/static/views/*"]
 
 [project.optional-dependencies]
 # The lint gate's pins. CI installs exactly these, so a new ruff or mypy

@@ -15,7 +15,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import db
+from music_scout import db
 
 _LEGACY_JOBS = (
     "CREATE TABLE jobs (id TEXT PRIMARY KEY, kind TEXT NOT NULL, title TEXT NOT NULL,"
@@ -31,7 +31,7 @@ class OutboxMigrationCrash(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.addCleanup(db.reset_schema_cache)
-        self.path = Path(self.tmp.name) / "huntarr.db"
+        self.path = Path(self.tmp.name) / "music_scout.db"
         con = sqlite3.connect(self.path)
         con.execute(_LEGACY_JOBS)
         for job_id, meta in (("j_done", {"op": "remove", "finalized_ts": 5}),
@@ -50,9 +50,9 @@ class OutboxMigrationCrash(unittest.TestCase):
         crash = {("jobs", "finalize_state"): "SELECT crash_mid_migration()"}
         with mock.patch.dict(db._COLUMN_BACKFILLS, crash), \
              self.assertRaises(sqlite3.OperationalError):
-            db.open_huntarr_db(self.path).close()
+            db.open_music_scout_db(self.path).close()
         db.reset_schema_cache()
-        con = db.open_huntarr_db(self.path)
+        con = db.open_music_scout_db(self.path)
         try:
             states = dict(con.execute("SELECT id, finalize_state FROM jobs").fetchall())
         finally:

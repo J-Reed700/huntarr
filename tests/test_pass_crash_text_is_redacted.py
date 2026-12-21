@@ -15,13 +15,13 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from huntarr import pipeline
-from huntarr.audit import RefusalTally
-from huntarr.auth import Principal
-from huntarr.state import HuntarrState
-from huntarr.throttle import Throttle
-from huntarr.web.context import Ctx
-from huntarr.web.routes import core as core_routes
+from music_scout import pipeline
+from music_scout.audit import RefusalTally
+from music_scout.auth import Principal
+from music_scout.state import MusicScoutState
+from music_scout.throttle import Throttle
+from music_scout.web.context import Ctx
+from music_scout.web.routes import core as core_routes
 from tests.test_pipeline import _make_cfg
 
 _BOOM = "POST https://admin:hunter2@slskd.lan/api/v0?apikey=k3y failed"
@@ -32,7 +32,7 @@ class CrashTextTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.cfg = _make_cfg(Path(tmp.name), apply=False)
-        with patch("huntarr.pipeline.storage.summary", side_effect=RuntimeError(_BOOM)):
+        with patch("music_scout.pipeline.storage.summary", side_effect=RuntimeError(_BOOM)):
             self.assertEqual(pipeline.run_pass(self.cfg, apply=False), 1)
 
     def _ctx(self, role: str) -> Ctx:
@@ -41,7 +41,7 @@ class CrashTextTest(unittest.TestCase):
 
     def test_the_recorded_crash_is_redacted(self) -> None:
         heartbeat = (self.cfg.state_dir / "heartbeat.json").read_text(encoding="utf-8")
-        with HuntarrState(self.cfg.state_db) as st:
+        with MusicScoutState(self.cfg.state_db) as st:
             stored = json.dumps(st.events.recent_passes_parsed(1))
         for where, text in (("heartbeat.json", heartbeat), ("pass history", stored)):
             self.assertNotIn("hunter2", text, f"{where} kept the URL's password")
@@ -74,8 +74,8 @@ class MirrorErrorTextTest(unittest.TestCase):
             _make_cfg(Path(tmp.name), apply=False), sync_playlists=True, navidrome_user="admin"
         )
         cfg.token_file.write_text(json.dumps({"sp_dc": "cookie"}), encoding="utf-8")
-        with patch("huntarr.pipeline.mirror", side_effect=RuntimeError(_MIRROR_BOOM)), \
-                self.assertLogs("huntarr.pipeline", "ERROR") as logs:
+        with patch("music_scout.pipeline.mirror", side_effect=RuntimeError(_MIRROR_BOOM)), \
+                self.assertLogs("music_scout.pipeline", "ERROR") as logs:
             pipeline.run_pass(cfg, apply=False, skip_spotify=True, skip_hunt=True, skip_artists=True)
         heartbeat = json.loads((cfg.state_dir / "heartbeat.json").read_text(encoding="utf-8"))
         for where, text in (("the pass summary", heartbeat["mirror"]["error"]), ("the log", "\n".join(logs.output))):

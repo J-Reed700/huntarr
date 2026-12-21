@@ -9,7 +9,7 @@ import io
 import unittest
 from types import SimpleNamespace
 
-from huntarr.web import framing
+from music_scout.web import framing
 
 
 def _headers(raw: bytes) -> http.client.HTTPMessage:

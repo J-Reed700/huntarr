@@ -1,4 +1,4 @@
-"""Tests for huntarr.auth (atomic setup, timing resistance, bounded lockout, cookies)."""
+"""Tests for music_scout.auth (atomic setup, timing resistance, bounded lockout, cookies)."""
 from __future__ import annotations
 
 import sqlite3
@@ -8,18 +8,18 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import throttle
-from huntarr.audit import AuditLog, RefusalTally, open_audit_log, summarize_body
-from huntarr.auth import Auth
-from huntarr.db import open_huntarr_db, reset_schema_cache
-from huntarr.refusal import Refusal, Refused
-from huntarr.web.cookies import clear_cookie, session_cookie
+from music_scout import throttle
+from music_scout.audit import AuditLog, RefusalTally, open_audit_log, summarize_body
+from music_scout.auth import Auth
+from music_scout.db import open_music_scout_db, reset_schema_cache
+from music_scout.refusal import Refusal, Refused
+from music_scout.web.cookies import clear_cookie, session_cookie
 
 
 class AuthTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.db_path = Path(self.tmp.name) / "huntarr.db"
+        self.db_path = Path(self.tmp.name) / "music_scout.db"
         reset_schema_cache()
         self.throttle = throttle.Throttle()
 
@@ -75,7 +75,7 @@ class AuthTests(unittest.TestCase):
             a.create_user("bob", "correct-horse-99", role="viewer")
             a.update_user(u["id"] + 1, disabled=True)
 
-            with mock.patch("huntarr.auth.time.sleep"):
+            with mock.patch("music_scout.auth.time.sleep"):
                 with self.assertRaises(Refused) as e_missing:
                     a.authenticate("nobody", "pw", throttle=self.throttle)
                 with self.assertRaises(Refused) as e_badpw:
@@ -107,14 +107,14 @@ class AuthTests(unittest.TestCase):
 
     def test_audit_is_best_effort(self):
         """SEC-9: a failing audit insert is logged and leaves no open transaction."""
-        conn = open_huntarr_db(self.db_path)
+        conn = open_music_scout_db(self.db_path)
         self.addCleanup(conn.close)
         conn.execute(
             "CREATE TRIGGER audit_broken BEFORE INSERT ON audit"
             " BEGIN SELECT RAISE(ABORT, 'audit broken'); END"
         )
         conn.commit()
-        with self.assertLogs("huntarr.audit", level="ERROR"):
+        with self.assertLogs("music_scout.audit", level="ERROR"):
             try:
                 AuditLog(conn, RefusalTally()).record(None, "auth.login", "alice", "", "127.0.0.1")
             except sqlite3.Error as exc:

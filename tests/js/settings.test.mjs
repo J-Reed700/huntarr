@@ -17,7 +17,7 @@ before(async () => {
   b = await bootApp({ hash: "#/settings?tab=spotify", routes: {
     "/api/settings": () => (settingsDown ? reply(500, { error: "settings unavailable" }) : { ...SYSTEM, spotify }),
     "/api/spotify/spdc": () => ({ sync_ready: true, api_ready: true, user: "listener", pass_request: "queued" }),
-    "/api/backups": () => ({ state_db_size: 0, beets_db_size: 0, huntarr: [], beets: [] }),
+    "/api/backups": () => ({ state_db_size: 0, beets_db_size: 0, music_scout: [], beets: [] }),
     "/api/automation": () => AUTOMATION(),
   } });
 });

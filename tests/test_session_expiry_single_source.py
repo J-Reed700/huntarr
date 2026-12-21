@@ -10,8 +10,8 @@ from pathlib import Path
 from typing import ClassVar
 from unittest import mock
 
-from huntarr import auth as authmod
-from huntarr.repos.auth import AuthRepo
+from music_scout import auth as authmod
+from music_scout.repos.auth import AuthRepo
 from tests.test_web_request_gating import _http_req, _WithUsers
 
 _DAY = 86_400
@@ -24,7 +24,7 @@ class SessionClampFailureTests(unittest.TestCase):
         conn = mock.Mock()
         locked = sqlite3.OperationalError("database is locked")
         with (
-            mock.patch.object(authmod, "open_huntarr_db", return_value=conn),
+            mock.patch.object(authmod, "open_music_scout_db", return_value=conn),
             mock.patch.object(AuthRepo, "clamp_session_expiry", side_effect=locked),
             self.assertRaises(sqlite3.OperationalError),
         ):
@@ -33,7 +33,7 @@ class SessionClampFailureTests(unittest.TestCase):
 
 
 class SessionExpirySingleSourceTests(_WithUsers):
-    extra_env: ClassVar[dict[str, str]] = {"HUNTARR_SESSION_LIFETIME_DAYS": "1"}
+    extra_env: ClassVar[dict[str, str]] = {"MUSIC_SCOUT_SESSION_LIFETIME_DAYS": "1"}
 
     def _login(self, username: str, password: str, *, remember: bool = False) -> tuple[str, str]:
         st, hdrs, data = _http_req(

@@ -1,4 +1,4 @@
-"""DATA-10: recording that huntarr owns a Navidrome playlist is an atomic
+"""DATA-10: recording that Music Scout owns a Navidrome playlist is an atomic
 read-modify-write of the ``nd_playlists`` map, so the pass mirror and
 playlists created from the web UI never drop each other's entries."""
 from __future__ import annotations
@@ -12,14 +12,14 @@ import time
 import unittest
 from unittest import mock
 
-from huntarr import pipeline, playlist_sync
-from huntarr.config import HuntarrConfig
-from huntarr.spotify import SpAlbum, SpPlaylist, SpTrack
-from huntarr.state import HuntarrState
+from music_scout import pipeline, playlist_sync
+from music_scout.config import MusicScoutConfig
+from music_scout.spotify import SpAlbum, SpPlaylist, SpTrack
+from music_scout.state import MusicScoutState
 
 
-def _owned(cfg: HuntarrConfig) -> dict[str, str]:
-    with HuntarrState(cfg.state_db) as st:
+def _owned(cfg: MusicScoutConfig) -> dict[str, str]:
+    with MusicScoutState(cfg.state_db) as st:
         return json.loads(st.events.get_meta("nd_playlists", "{}"))
 
 
@@ -27,9 +27,9 @@ class NavidromeOwnershipRaceTests(unittest.TestCase):
     def setUp(self) -> None:
         self._td = tempfile.TemporaryDirectory()
         self.addCleanup(self._td.cleanup)
-        env = {"HUNTARR_STATE_DIR": self._td.name, "NAVIDROME_USER": "nd", "NAVIDROME_PASS": "pw"}
+        env = {"MUSIC_SCOUT_STATE_DIR": self._td.name, "NAVIDROME_USER": "nd", "NAVIDROME_PASS": "pw"}
         with mock.patch.dict(os.environ, env, clear=True):
-            self.cfg = HuntarrConfig.from_env()
+            self.cfg = MusicScoutConfig.from_env()
 
     def test_mirror_keeps_a_playlist_created_from_the_web_mid_pass(self) -> None:
         """DATA-10: the mirror's stale ownership snapshot must not erase a
@@ -46,13 +46,13 @@ class NavidromeOwnershipRaceTests(unittest.TestCase):
 
         def create_or_replace(name: str, _ids: list[str], _existing: str | None) -> str:
             # The web UI records its own playlist while the mirror is mid-write.
-            with HuntarrState(self.cfg.state_db) as web:
+            with MusicScoutState(self.cfg.state_db) as web:
                 web.events.set_meta("nd_playlists", json.dumps({**json.loads(web.events.get_meta("nd_playlists", "{}")), "Web Mix": "nd-web"}))
             return "nd-road"
 
         sub.create_or_replace.side_effect = create_or_replace
-        with HuntarrState(self.cfg.state_db) as st, \
-             mock.patch("huntarr.playlist_sync.SubsonicClient", return_value=sub):
+        with MusicScoutState(self.cfg.state_db) as st, \
+             mock.patch("music_scout.playlist_sync.SubsonicClient", return_value=sub):
             st.spotify.upsert_playlist("p1", "Road Trip", 1)
             st.spotify.set_playlist_flag("p1", "mirror", True)
             pipeline.mirror(self.cfg, spotify, st, True, time.time() + 60)
@@ -76,7 +76,7 @@ class NavidromeOwnershipRaceTests(unittest.TestCase):
         barrier = threading.Barrier(2, timeout=0.2)
         real_save = playlist_sync._save_owned_playlists
 
-        def save_after_rendezvous(state: HuntarrState, owned: dict[str, str]) -> None:
+        def save_after_rendezvous(state: MusicScoutState, owned: dict[str, str]) -> None:
             with contextlib.suppress(threading.BrokenBarrierError):
                 barrier.wait()
             real_save(state, owned)
@@ -86,8 +86,8 @@ class NavidromeOwnershipRaceTests(unittest.TestCase):
         def create(name: str) -> None:
             results.append(playlist_sync.create_navidrome_playlist(self.cfg, name, song_ids=["s1"]))
 
-        with mock.patch("huntarr.playlist_sync.SubsonicClient", side_effect=client), \
-             mock.patch("huntarr.playlist_sync._save_owned_playlists", side_effect=save_after_rendezvous):
+        with mock.patch("music_scout.playlist_sync.SubsonicClient", side_effect=client), \
+             mock.patch("music_scout.playlist_sync._save_owned_playlists", side_effect=save_after_rendezvous):
             threads = [threading.Thread(target=create, args=(n,)) for n in ("Alpha", "Beta")]
             for t in threads:
                 t.start()
@@ -107,7 +107,7 @@ class NavidromeOwnershipRaceTests(unittest.TestCase):
         sub.__enter__.return_value = sub
         sub.playlists_multi.return_value = {}
         sub.create_or_replace.return_value = "nd-solo"
-        with mock.patch("huntarr.playlist_sync.SubsonicClient", return_value=sub):
+        with mock.patch("music_scout.playlist_sync.SubsonicClient", return_value=sub):
             result = playlist_sync.create_navidrome_playlist(self.cfg, "Solo", song_ids=["s1"])
         self.assertTrue(result["ok"])
         self.assertEqual(_owned(self.cfg), {"Solo": "nd-solo"})

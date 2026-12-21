@@ -11,8 +11,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import blocklist
-from huntarr.repos.wants import WantsRepo
+from music_scout import blocklist
+from music_scout.repos.wants import WantsRepo
 from tests.support.configs import make_cfg
 
 PUBLIC = ("uses_external", "path", "snapshot", "entries", "size", "available",

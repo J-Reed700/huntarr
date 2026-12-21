@@ -12,8 +12,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import libquery_ops, removal_plan
-from huntarr.helpers import library_remove
+from music_scout import libquery_ops, removal_plan
+from music_scout.helpers import library_remove
 from tests.library_fixture import BeetsLibrary
 
 _WHOLE_ROW = re.compile(r"SELECT\s+\*\s+FROM\s+(items|albums)\b", re.IGNORECASE)
@@ -120,7 +120,7 @@ class RowReadTests(unittest.TestCase):
         self.assertEqual(self._library(), before, "R3-m2: undo did not put every column back")
 
     def test_a_track_gone_from_beets_since_the_run_began_is_left_alone(self) -> None:
-        """Only something outside huntarr's jobs can delete a row mid-run;
+        """Only something outside Music Scout's jobs can delete a row mid-run;
         the job then leaves that track's file where it is."""
         (first, _), (second, second_path) = self.tracks
         real_done = library_remove._Journal.done

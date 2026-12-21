@@ -1,4 +1,4 @@
-"""`huntarr health` passes while a freshly booted scheduler runs its first pass (CI-5).
+"""`music-scout health` passes while a freshly booted scheduler runs its first pass (CI-5).
 
 There is no fresh heartbeat until the first pass ends. The scheduler records
 that it is "starting" with a grace deadline; health waives only the heartbeat
@@ -15,7 +15,7 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-from huntarr import cli
+from music_scout import cli
 from tests.scheduler_harness import make_cfg, run_scheduler
 
 
@@ -25,7 +25,7 @@ class HealthDuringBoot(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.cfg = make_cfg(Path(self.tmp.name))
         self.cfg.state_dir.mkdir(parents=True)
-        storage_ok = mock.patch("huntarr.cli.storage.summary", return_value={"ok": True})
+        storage_ok = mock.patch("music_scout.cli.storage.summary", return_value={"ok": True})
         storage_ok.start()
         self.addCleanup(storage_ok.stop)
 

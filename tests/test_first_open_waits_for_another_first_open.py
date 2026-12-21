@@ -1,6 +1,6 @@
 """A first open waits for another process's first open (R3 NIT-5).
 
-Two processes create ``huntarr.db`` together. One's switch to WAL is refused
+Two processes create ``music_scout.db`` together. One's switch to WAL is refused
 while the other is switching to WAL itself: its header write is a
 rollback-journal write transaction holding RESERVED. The refusal comes at
 once, without consulting busy_timeout, since waiting could deadlock. The
@@ -16,14 +16,14 @@ import time
 import unittest
 from pathlib import Path
 
-from huntarr import db
+from music_scout import db
 
 
 class FirstOpenRace(unittest.TestCase):
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.path = Path(tmp.name) / "huntarr.db"
+        self.path = Path(tmp.name) / "music_scout.db"
         db.reset_schema_cache()
         self.addCleanup(db.reset_schema_cache)
         # The other process's first open, while it is switching to WAL itself:
@@ -50,7 +50,7 @@ class FirstOpenRace(unittest.TestCase):
     def test_the_switch_to_wal_waits_for_the_other_open_to_commit(self) -> None:
         self._other_commits_after(0.1)
         try:
-            conn = db.open_huntarr_db(self.path, timeout=5)
+            conn = db.open_music_scout_db(self.path, timeout=5)
         except sqlite3.OperationalError as exc:
             self.fail(f"R3 NIT-5: a first open failed beside another one: {exc}")
         try:
@@ -62,7 +62,7 @@ class FirstOpenRace(unittest.TestCase):
         self._other_commits_after(2.0)
         started = time.monotonic()
         with self.assertRaisesRegex(sqlite3.OperationalError, "locked"):
-            db.open_huntarr_db(self.path, timeout=0.3)
+            db.open_music_scout_db(self.path, timeout=0.3)
         self.assertGreaterEqual(time.monotonic() - started, 0.3, "gave up before its timeout")
 
 
@@ -72,14 +72,14 @@ class _AFaultyFirstOpen(unittest.TestCase):
 
     def setUp(self) -> None:
         tmp = self.enterContext(tempfile.TemporaryDirectory())
-        self.path = Path(tmp) / "huntarr.db"
+        self.path = Path(tmp) / "music_scout.db"
         db.reset_schema_cache()
         self.addCleanup(db.reset_schema_cache)
 
     def _fails_at_once(self, error: type[sqlite3.Error], message: str, why: str) -> None:
         started = time.monotonic()
         with self.assertRaisesRegex(error, message):
-            db.open_huntarr_db(self.path, timeout=5)
+            db.open_music_scout_db(self.path, timeout=5)
         self.assertLess(time.monotonic() - started, 1, why)
 
 

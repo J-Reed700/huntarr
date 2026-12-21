@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from huntarr.state import HuntarrState
+from music_scout.state import MusicScoutState
 from tests.support.configs import make_cfg
 
 CFG = make_cfg()  # no artist blocklist
@@ -21,7 +21,7 @@ class RerequestTest(unittest.TestCase):
     def setUp(self) -> None:
         td = tempfile.TemporaryDirectory()
         self.addCleanup(td.cleanup)
-        self.st = HuntarrState(Path(td.name) / "huntarr.db")
+        self.st = MusicScoutState(Path(td.name) / "music_scout.db")
         self.addCleanup(self.st.close)
 
     def _want(self, status: str, source: str = "request") -> int:

@@ -10,10 +10,10 @@ import time
 import unittest
 from unittest import mock
 
-from huntarr import hunting
-from huntarr.config import HuntarrConfig
-from huntarr.slskd_client import SlskdError
-from huntarr.state import HuntarrState
+from music_scout import hunting
+from music_scout.config import MusicScoutConfig
+from music_scout.slskd_client import SlskdError
+from music_scout.state import MusicScoutState
 
 
 def _peer(folder: str) -> dict:
@@ -61,9 +61,9 @@ class TransportStreakTests(unittest.TestCase):
     def _hunt(self, script: list[str], wants: int) -> tuple[dict[str, int], list[str]]:
         slskd = _ScriptedSlskd(script)
         with tempfile.TemporaryDirectory() as td:
-            with mock.patch.dict(os.environ, {"HUNTARR_STATE_DIR": td}, clear=True):
-                cfg = HuntarrConfig.from_env()
-            with HuntarrState(cfg.state_db) as st:
+            with mock.patch.dict(os.environ, {"MUSIC_SCOUT_STATE_DIR": td}, clear=True):
+                cfg = MusicScoutConfig.from_env()
+            with MusicScoutState(cfg.state_db) as st:
                 for i in range(1, wants + 1):
                     st.wants.upsert_want(f"req:{i}", f"Artist{i}", f"Album{i}", 2000, 3, "request", cfg=cfg)
                 stats = hunting.hunt(cfg, st, slskd, None, False, 10, time.time() + 60)

@@ -15,8 +15,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import jobs as jobs_mod
-from huntarr.jobs import Jobs
+from music_scout import jobs as jobs_mod
+from music_scout.jobs import Jobs
 from tests.job_rows import seed_job
 from tests.support.configs import make_cfg
 
@@ -37,7 +37,7 @@ class FinalizerClaims(unittest.TestCase):
             docker_sock=f"{d}/no.sock", beets_exec_user="abc",
         )
         self.now = int(time.time())
-        clock = mock.patch("huntarr.jobs.time.time", side_effect=lambda: self.now)
+        clock = mock.patch("music_scout.jobs.time.time", side_effect=lambda: self.now)
         clock.start()
         self.addCleanup(clock.stop)
         seed_job(self.cfg.state_db, id="j1", kind="library", mode="apply", runner="beets",

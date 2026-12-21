@@ -1,4 +1,4 @@
-"""Unit tests for huntarr.scheduler."""
+"""Unit tests for music_scout.scheduler."""
 from __future__ import annotations
 
 import json
@@ -9,12 +9,12 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from huntarr import scheduler
-from huntarr.config import HuntarrConfig, clear_config_cache
+from music_scout import scheduler
+from music_scout.config import MusicScoutConfig, clear_config_cache
 
 
-def _make_cfg(tmp: Path) -> HuntarrConfig:
-    return HuntarrConfig(
+def _make_cfg(tmp: Path) -> MusicScoutConfig:
+    return MusicScoutConfig(
         spotify_client_id="",
         spotify_client_secret="",
         spotify_creds_saved=False,
@@ -59,7 +59,7 @@ def _make_cfg(tmp: Path) -> HuntarrConfig:
         audiomuse_token="",
         quarantine_dir=tmp / "q",
         state_dir=tmp / "nested_state",
-        state_db=tmp / "nested_state" / "huntarr.db",
+        state_db=tmp / "nested_state" / "music_scout.db",
         log_dir=tmp / "logs",
         log_keep_days=7,
         pass_deadline=60,
@@ -78,7 +78,7 @@ class TestScheduler(unittest.TestCase):
 
     def test_signal_handler_only_sets_event(self) -> None:
         scheduler._stop_event.clear()
-        with patch("huntarr.scheduler.log") as mock_log:
+        with patch("music_scout.scheduler.log") as mock_log:
             scheduler._handle_signal(signal.SIGTERM, None)
             self.assertTrue(scheduler._stop_event.is_set())
             mock_log.info.assert_not_called()
@@ -102,8 +102,8 @@ class TestScheduler(unittest.TestCase):
         def advance(dt: float) -> None:
             clock["t"] += dt
 
-        with patch("huntarr.scheduler.time.monotonic", side_effect=lambda: clock["t"]), \
-             patch("huntarr.scheduler.time.sleep", side_effect=advance):
+        with patch("music_scout.scheduler.time.monotonic", side_effect=lambda: clock["t"]), \
+             patch("music_scout.scheduler.time.sleep", side_effect=advance):
             rc2 = scheduler._wait_for_pass(proc2, 0.0)
         self.assertEqual(rc2, -9)
         proc2.terminate.assert_called_once()
@@ -112,20 +112,20 @@ class TestScheduler(unittest.TestCase):
     def test_reap_zombies_preserves_tracked_local_job_exit_codes(self) -> None:
         from types import SimpleNamespace
 
-        from huntarr import proc_registry
+        from music_scout import proc_registry
 
         child = MagicMock(spec=subprocess.Popen, pid=4242, returncode=None)
         child.wait.return_value = 0
-        with patch("huntarr.proc_registry.subprocess.Popen", return_value=child):
+        with patch("music_scout.proc_registry.subprocess.Popen", return_value=child):
             proc_registry.spawn(["job"], tag=("local_job", "j1"))
         self.addCleanup(proc_registry.unregister, child)
 
         # Case 1: exited PID is tracked -> collected through its own Popen (which
         # keeps the exit code for its owner), never by a raw waitpid
         tracked_res = SimpleNamespace(si_pid=4242)
-        with patch("huntarr.scheduler.os.waitid", side_effect=[tracked_res, None],
+        with patch("music_scout.scheduler.os.waitid", side_effect=[tracked_res, None],
                    create=True) as mock_waitid, \
-             patch("huntarr.scheduler.os.waitpid") as mock_waitpid:
+             patch("music_scout.scheduler.os.waitpid") as mock_waitpid:
             scheduler._reap_zombies()
         self.assertEqual(mock_waitid.call_count, 2)
         child.wait.assert_called_once_with(timeout=scheduler.TRACKED_REAP_TIMEOUT)
@@ -133,8 +133,8 @@ class TestScheduler(unittest.TestCase):
 
         # Case 2: exited PID is NOT tracked -> waitpid reaps it cleanly
         orphan_res = SimpleNamespace(si_pid=9999)
-        with patch("huntarr.scheduler.os.waitid", side_effect=[orphan_res, None], create=True), \
-             patch("huntarr.scheduler.os.waitpid", return_value=(9999, 0)) as mock_waitpid:
+        with patch("music_scout.scheduler.os.waitid", side_effect=[orphan_res, None], create=True), \
+             patch("music_scout.scheduler.os.waitpid", return_value=(9999, 0)) as mock_waitpid:
             scheduler._reap_zombies()
         mock_waitpid.assert_called_once_with(9999, scheduler.os.WNOHANG)
 
@@ -153,14 +153,14 @@ class TestScheduler(unittest.TestCase):
                 # 3 failed passes, 4th lock-busy (rc=3) -> failure alert fires ONCE at 3, NOT on rc=3!
                 return 3 if cycles["n"] == 4 else 1
 
-            with patch("huntarr.scheduler.HuntarrConfig.from_env", return_value=cfg), \
-                 patch("huntarr.downloads.recover_on_startup") as mock_rec, \
-                 patch("huntarr.web.server.start_ui", return_value=http_srv), \
-                 patch("huntarr.jobs.Jobs", return_value=fake_jobs), \
-                 patch("huntarr.scheduler.subprocess.Popen", return_value=MagicMock()), \
-                 patch("huntarr.scheduler._wait_for_pass", side_effect=fake_wait), \
-                 patch("huntarr.scheduler.Notifier.send") as mock_send, \
-                 patch("huntarr.scheduler._reap_zombies") as mock_reap:
+            with patch("music_scout.scheduler.MusicScoutConfig.from_env", return_value=cfg), \
+                 patch("music_scout.downloads.recover_on_startup") as mock_rec, \
+                 patch("music_scout.web.server.start_ui", return_value=http_srv), \
+                 patch("music_scout.jobs.Jobs", return_value=fake_jobs), \
+                 patch("music_scout.scheduler.subprocess.Popen", return_value=MagicMock()), \
+                 patch("music_scout.scheduler._wait_for_pass", side_effect=fake_wait), \
+                 patch("music_scout.scheduler.Notifier.send") as mock_send, \
+                 patch("music_scout.scheduler._reap_zombies") as mock_reap:
                 rc = scheduler.run_forever()
 
             self.assertEqual(rc, 0)

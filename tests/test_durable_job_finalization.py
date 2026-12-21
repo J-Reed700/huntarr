@@ -14,10 +14,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import db
-from huntarr import jobs as jobs_mod
-from huntarr.jobs import Jobs
-from huntarr.web import common
+from music_scout import db
+from music_scout import jobs as jobs_mod
+from music_scout.jobs import Jobs
+from music_scout.web import common
 from tests.support.configs import make_cfg
 
 _DAY = 86_400
@@ -25,7 +25,7 @@ _DAY = 86_400
 
 def _insert_terminal(cfg, job_id: str, *, kind: str = "library", meta: dict | None = None,
                      started_ts: int = 1) -> None:
-    con = db.open_huntarr_db(cfg.state_db)
+    con = db.open_music_scout_db(cfg.state_db)
     try:
         con.execute(
             "INSERT INTO jobs(id, kind, title, argv, mode, runner, log, status, exit_code,"
@@ -48,7 +48,7 @@ class DurableFinalization(unittest.TestCase):
             docker_sock=f"{d}/no.sock", beets_exec_user="abc",
         )
         self.now = int(time.time())
-        clock = mock.patch("huntarr.jobs.time.time", side_effect=lambda: self.now)
+        clock = mock.patch("music_scout.jobs.time.time", side_effect=lambda: self.now)
         clock.start()
         self.addCleanup(clock.stop)
 
@@ -120,7 +120,7 @@ class DurableFinalization(unittest.TestCase):
 
     def test_kinds_without_a_finalizer_complete_immediately(self) -> None:
         """DATA-6: a job kind with no hook is done once settled, not pending forever."""
-        _insert_terminal(self.cfg, "j_h", kind="huntarr", meta={})
+        _insert_terminal(self.cfg, "j_h", kind="music_scout", meta={})
         self._refresh(lambda _j, _job: None)
         self.assertEqual(Jobs(self.cfg).get("j_h").get("finalize_state"), "done")
 
@@ -129,7 +129,7 @@ class DurableFinalization(unittest.TestCase):
         finished rows, but never a row whose finalizer is still owed."""
         _insert_terminal(self.cfg, "j_old", started_ts=1)
         extra = 5
-        con = db.open_huntarr_db(self.cfg.state_db)
+        con = db.open_music_scout_db(self.cfg.state_db)
         try:
             con.executemany(
                 "INSERT INTO jobs(id, kind, title, argv, mode, runner, log, status, started_ts,"
@@ -145,7 +145,7 @@ class DurableFinalization(unittest.TestCase):
         j.docker.exec_run.return_value = {"exec_id": "e_new"}
         self.assertTrue(j.start_beets(kind="beet", title="t", argv=["beet", "ls"])["ok"])
 
-        con = db.open_huntarr_db(self.cfg.state_db)
+        con = db.open_music_scout_db(self.cfg.state_db)
         try:
             done = con.execute("SELECT COUNT(*) FROM jobs WHERE finalize_state='done'").fetchone()[0]
         finally:
@@ -188,7 +188,7 @@ class DurableFinalization(unittest.TestCase):
 class OneRegistryEach(unittest.TestCase):
     def test_one_finalizer_registry(self) -> None:
         """OPS-REG: finalizers come from one registry module, not three ad-hoc maps."""
-        self.assertIsNotNone(importlib.util.find_spec("huntarr.job_finalizers"),
+        self.assertIsNotNone(importlib.util.find_spec("music_scout.job_finalizers"),
                              "OPS-REG: no single finalizer registry module")
         self.assertFalse(hasattr(jobs_mod, "register_finalizer"), "OPS-REG: jobs-global registry")
         self.assertFalse(hasattr(jobs_mod, "_finalizers"), "OPS-REG: jobs-global registry")

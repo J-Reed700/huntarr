@@ -17,7 +17,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr.helpers import library_remove
+from music_scout.helpers import library_remove
 from tests.library_fixture import BeetsLibrary
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -28,7 +28,7 @@ _KILLED_MID_COPY = """
 import errno, os, shutil, signal, sys
 sys.path.insert(0, sys.argv.pop(1))
 music = sys.argv.pop(1)
-from huntarr.helpers import library_remove
+from music_scout.helpers import library_remove
 
 def across(real):
     def call(a, b, *args, **kw):
@@ -58,7 +58,7 @@ _KILLED_IN_A_SYMLINK_ANSWER = """
 import errno, os, signal, sys
 sys.path.insert(0, sys.argv.pop(1))
 music = sys.argv.pop(1)
-from huntarr.helpers import library_remove
+from music_scout.helpers import library_remove
 
 real_link, real_rename = os.link, os.rename
 

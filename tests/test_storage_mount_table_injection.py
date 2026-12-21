@@ -8,8 +8,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from huntarr import storage
-from huntarr.config import HuntarrConfig, clear_config_cache
+from music_scout import storage
+from music_scout.config import MusicScoutConfig, clear_config_cache
 from tests.support.mountinfo import ROOT_FSTYPE, ROOT_ONLY_MOUNTINFO, HostMountTableRead
 
 
@@ -39,7 +39,7 @@ class MountTableInjectionTests(unittest.TestCase):
         )
 
     def test_summary_takes_the_fstype_from_cfg_not_the_environment(self) -> None:
-        """N2-1: storage_fstype=None means any filesystem, whatever HUNTARR_STORAGE_FSTYPE says."""
+        """N2-1: storage_fstype=None means any filesystem, whatever MUSIC_SCOUT_STORAGE_FSTYPE says."""
         cfg = SimpleNamespace(
             music_root=self.root,
             quarantine_dir=self.root,
@@ -47,7 +47,7 @@ class MountTableInjectionTests(unittest.TestCase):
             storage_fstype=None,
             mountinfo=ROOT_ONLY_MOUNTINFO,
         )
-        with mock.patch.dict(os.environ, {"HUNTARR_STORAGE_FSTYPE": "fuse.mergerfs"}):
+        with mock.patch.dict(os.environ, {"MUSIC_SCOUT_STORAGE_FSTYPE": "fuse.mergerfs"}):
             got = storage.summary(cfg)
         self.assertIsNone(got["required_fstype"], "N2-1: summary must not read the env var behind cfg's back")
         self.assertTrue(got["ok"], got.get("error"))
@@ -68,10 +68,10 @@ class MountTableInjectionTests(unittest.TestCase):
 
     def test_the_mount_table_is_not_an_environment_setting(self) -> None:
         """N-7: the mount table is a constructor-only test seam; no env var reaches it."""
-        env = {"HUNTARR_STATE_DIR": str(self.root), "HUNTARR_MOUNTINFO": ROOT_ONLY_MOUNTINFO}
+        env = {"MUSIC_SCOUT_STATE_DIR": str(self.root), "MUSIC_SCOUT_MOUNTINFO": ROOT_ONLY_MOUNTINFO}
         with mock.patch.dict(os.environ, env, clear=True):
-            cfg = HuntarrConfig.from_env()
-        self.assertEqual(cfg.mountinfo, storage.MOUNTINFO, "N-7: from_env() must not read HUNTARR_MOUNTINFO")
+            cfg = MusicScoutConfig.from_env()
+        self.assertEqual(cfg.mountinfo, storage.MOUNTINFO, "N-7: from_env() must not read MUSIC_SCOUT_MOUNTINFO")
 
 
 if __name__ == "__main__":

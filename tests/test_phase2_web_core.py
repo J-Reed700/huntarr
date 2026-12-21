@@ -9,22 +9,22 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from huntarr import beetsops, cover_art, system_status
-from huntarr.auth import Principal
-from huntarr.config import HuntarrConfig
-from huntarr.dockerctl import DockerError
-from huntarr.mb import MBUnavailable
-from huntarr.refusal import Refusal, Refused
-from huntarr.slskd_client import SlskdError
-from huntarr.web import errors as web_errors
-from huntarr.web import http_streaming
-from huntarr.web.identity import RequestIdentity
-from huntarr.web.router import Perm
-from huntarr.web.security import AuthGuard, sanitize_path
-from huntarr.web.static_assets import StaticAssetStore
-from huntarr.ytmusic_errors import YtMusicError
+from music_scout import beetsops, cover_art, system_status
+from music_scout.auth import Principal
+from music_scout.config import MusicScoutConfig
+from music_scout.dockerctl import DockerError
+from music_scout.mb import MBUnavailable
+from music_scout.refusal import Refusal, Refused
+from music_scout.slskd_client import SlskdError
+from music_scout.web import errors as web_errors
+from music_scout.web import http_streaming
+from music_scout.web.identity import RequestIdentity
+from music_scout.web.router import Perm
+from music_scout.web.security import AuthGuard, sanitize_path
+from music_scout.web.static_assets import StaticAssetStore
+from music_scout.ytmusic_errors import YtMusicError
 
-PKG_ROOT = Path(__file__).resolve().parent.parent / "huntarr"
+PKG_ROOT = Path(__file__).resolve().parent.parent / "music_scout"
 
 
 def _imported_names(path: Path) -> set[str]:
@@ -45,12 +45,12 @@ def _imported_names(path: Path) -> set[str]:
 class ThinRouteAndContextAstTests(unittest.TestCase):
     def test_routes_library_core_beets_have_no_forbidden_infra_imports(self) -> None:
         forbidden = (
-            "huntarr.libquery",
-            "huntarr.db",
-            "huntarr.dockerctl",
-            "huntarr.slskd_client",
-            "huntarr.storage",
-            "huntarr.ytmusic_account",
+            "music_scout.libquery",
+            "music_scout.db",
+            "music_scout.dockerctl",
+            "music_scout.slskd_client",
+            "music_scout.storage",
+            "music_scout.ytmusic_account",
             "mutagen",
             "sqlite3",
             "requests",
@@ -70,11 +70,11 @@ class ThinRouteAndContextAstTests(unittest.TestCase):
     def test_context_has_no_domain_upstream_error_imports(self) -> None:
         imports = _imported_names(PKG_ROOT / "web" / "context.py")
         for bad in (
-            "huntarr.dockerctl",
-            "huntarr.mb",
-            "huntarr.slskd_client",
-            "huntarr.ytmusic_errors",
-            "huntarr.refusal",
+            "music_scout.dockerctl",
+            "music_scout.mb",
+            "music_scout.slskd_client",
+            "music_scout.ytmusic_errors",
+            "music_scout.refusal",
         ):
             self.assertFalse(
                 any(imp == bad or imp.startswith(bad + ".") for imp in imports),
@@ -145,7 +145,7 @@ class StaticAssetAndSecurityTests(unittest.TestCase):
 
     def test_security_redaction_and_auth_guard(self) -> None:
         self.assertEqual(sanitize_path("/calendar.ics?token=secret123&x=1"), "/calendar.ics?token=***&x=1")
-        headers = {"X-Huntarr-Token": "tok"}
+        headers = {"X-Music-Scout-Token": "tok"}
         self.assertEqual(AuthGuard.token_supplied(headers, "GET", "/api/status", {}), "tok")
         self.assertEqual(AuthGuard.token_supplied({}, "GET", "/api/status", {"token": ["qtok"]}), "")
         self.assertEqual(AuthGuard.token_supplied({}, "GET", "/calendar.ics", {"token": ["qtok"]}), "qtok")
@@ -164,9 +164,9 @@ class StaticAssetAndSecurityTests(unittest.TestCase):
         self.assertIsNone(resp_me)
 
 
-def _cfg(state_dir: Path, **env: str) -> HuntarrConfig:
-    with mock.patch.dict(os.environ, {"HUNTARR_STATE_DIR": str(state_dir), **env}, clear=True):
-        return HuntarrConfig.from_env()
+def _cfg(state_dir: Path, **env: str) -> MusicScoutConfig:
+    with mock.patch.dict(os.environ, {"MUSIC_SCOUT_STATE_DIR": str(state_dir), **env}, clear=True):
+        return MusicScoutConfig.from_env()
 
 
 class ServicesAndBeetsopsTests(unittest.TestCase):
@@ -200,12 +200,12 @@ class ServicesAndBeetsopsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             db_path = Path(td) / "musiclibrary.db"
             db_path.write_bytes(b"abc")
-            cfg = _cfg(Path(td), HUNTARR_BEETS_DB=str(db_path))
+            cfg = _cfg(Path(td), MUSIC_SCOUT_BEETS_DB=str(db_path))
             stats = beetsops.db_stats(cfg)
             self.assertEqual(stats["db"], 3)
             with (
                 mock.patch.object(beetsops.cache, "drop") as m_drop,
-                mock.patch("huntarr.beetsops.quarantine_tree", return_value={"ok": True, "total": 0}) as m_tree,
+                mock.patch("music_scout.beetsops.quarantine_tree", return_value={"ok": True, "total": 0}) as m_tree,
             ):
                 res = beetsops.quarantine_view(cfg, refresh=True)
             self.assertTrue(res["ok"])

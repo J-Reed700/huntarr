@@ -1,4 +1,4 @@
-"""`huntarr user` never takes a password from argv (SEC-12, CLI part)."""
+"""`music-scout user` never takes a password from argv (SEC-12, CLI part)."""
 from __future__ import annotations
 
 import io
@@ -11,11 +11,11 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-from huntarr import cli
-from huntarr.auth import Auth
-from huntarr.config import clear_config_cache
-from huntarr.db import reset_schema_cache
-from huntarr.passwords import verify_password
+from music_scout import cli
+from music_scout.auth import Auth
+from music_scout.config import clear_config_cache
+from music_scout.db import reset_schema_cache
+from music_scout.passwords import verify_password
 
 
 class _Stdin(io.StringIO):
@@ -32,7 +32,7 @@ class CliPasswordInputTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.state_dir = Path(tmp.name)
-        env = mock.patch.dict(os.environ, {"HUNTARR_STATE_DIR": tmp.name})
+        env = mock.patch.dict(os.environ, {"MUSIC_SCOUT_STATE_DIR": tmp.name})
         env.start()
         self.addCleanup(env.stop)
         clear_config_cache()
@@ -45,7 +45,7 @@ class CliPasswordInputTests(unittest.TestCase):
     def _restore_root_logger(root: logging.Logger) -> Callable[[], None]:
         """Undo cli._setup_logging (handlers, level, configured flag)."""
         level, handlers = root.level, list(root.handlers)
-        configured = getattr(root, "_huntarr_configured", None)
+        configured = getattr(root, "_music_scout_configured", None)
 
         def restore() -> None:
             for h in root.handlers:
@@ -54,9 +54,9 @@ class CliPasswordInputTests(unittest.TestCase):
             root.handlers[:] = handlers
             root.setLevel(level)
             if configured is None:
-                root.__dict__.pop("_huntarr_configured", None)
+                root.__dict__.pop("_music_scout_configured", None)
             else:
-                root._huntarr_configured = configured
+                root._music_scout_configured = configured
 
         return restore
 
@@ -73,7 +73,7 @@ class CliPasswordInputTests(unittest.TestCase):
                 return exc.code
 
     def _pw_ok(self, username: str, password: str) -> bool:
-        with Auth(self.state_dir / "huntarr.db") as a:
+        with Auth(self.state_dir / "music_scout.db") as a:
             row = a._conn.execute("SELECT pw FROM users WHERE username=?", (username,)).fetchone()
         return bool(row) and verify_password(password, row[0])
 
@@ -115,7 +115,7 @@ class CliPasswordInputTests(unittest.TestCase):
 
     def test_tty_prompts_with_getpass_twice(self) -> None:
         """SEC-12: on a terminal the password comes from getpass (typed twice)."""
-        with mock.patch("huntarr.cli.getpass.getpass", side_effect=["Passw0rd-tty", "Passw0rd-tty"]) as gp:
+        with mock.patch("music_scout.cli.getpass.getpass", side_effect=["Passw0rd-tty", "Passw0rd-tty"]) as gp:
             rc = self._run(["user", "add", "alice", "--role", "admin"], _Stdin("", tty=True))
         self.assertEqual(rc, 0)
         self.assertEqual(gp.call_count, 2)

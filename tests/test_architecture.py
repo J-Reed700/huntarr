@@ -1,11 +1,11 @@
-"""Strict AST architecture enforcement tests for huntarr.
+"""Strict AST architecture enforcement tests for music_scout.
 
-Verifies across ALL ``huntarr/**/*.py`` (including lazy/function-level and relative imports):
-  1. Every module is registered in ``huntarr.LAYER_MAP``.
+Verifies across ALL ``music_scout/**/*.py`` (including lazy/function-level and relative imports):
+  1. Every module is registered in ``music_scout.LAYER_MAP``.
   2. Zero upward layer imports (``tgt_layer > src_layer``).
   3. Zero circular imports (full directed-graph cycle detection).
-  4. Zero ``web/routes/*`` imports of ``huntarr.web.server``.
-  5. Zero sideways ``scheduler.py`` imports of ``huntarr.web.common``.
+  4. Zero ``web/routes/*`` imports of ``music_scout.web.server``.
+  5. Zero sideways ``scheduler.py`` imports of ``music_scout.web.common``.
   6. Zero raw beets SQL (``FROM items`` / ``FROM albums``) outside the beets
      backend modules (``libquery_*``, ``library_backends.beets*``) and
      standalone ``helpers/library_remove.py``.
@@ -19,15 +19,15 @@ import re
 import unittest
 from pathlib import Path
 
-import huntarr
+import music_scout
 
-PKG_ROOT = Path(huntarr.__file__).resolve().parent
+PKG_ROOT = Path(music_scout.__file__).resolve().parent
 
 _RAW_BEETS_SQL_RE = re.compile(r"\bFROM\s+(?:items|albums)\b", re.IGNORECASE)
 _BEETS_SQL_ALLOWED_PREFIXES = (
-    "huntarr.libquery_",
-    "huntarr.library_backends.beets",
-    "huntarr.helpers.library_remove",
+    "music_scout.libquery_",
+    "music_scout.library_backends.beets",
+    "music_scout.helpers.library_remove",
 )
 
 
@@ -39,11 +39,11 @@ def _discover_modules() -> dict[str, Path]:
         rel = py.relative_to(PKG_ROOT).with_suffix("")
         parts = list(rel.parts)
         if parts == ["__init__"]:
-            mod = "huntarr"
+            mod = "music_scout"
         elif parts[-1] == "__init__":
-            mod = "huntarr." + ".".join(parts[:-1])
+            mod = "music_scout." + ".".join(parts[:-1])
         else:
-            mod = "huntarr." + ".".join(parts)
+            mod = "music_scout." + ".".join(parts)
         mods[mod] = py
     return mods
 
@@ -65,7 +65,7 @@ def _resolve_import_targets(
                 name = alias.name
                 if name in known_modules:
                     targets.add(name)
-                elif name.startswith("huntarr."):
+                elif name.startswith("music_scout."):
                     # Walk up to deepest known module
                     parts = name.split(".")
                     while parts:
@@ -84,7 +84,7 @@ def _resolve_import_targets(
             else:
                 base = node.module or ""
 
-            if not (base == "huntarr" or base.startswith("huntarr.")):
+            if not (base == "music_scout" or base.startswith("music_scout.")):
                 continue
 
             matched_sub = False
@@ -95,16 +95,16 @@ def _resolve_import_targets(
                 if cand in known_modules:
                     targets.add(cand)
                     matched_sub = True
-            # Don't add package root 'huntarr' when importing e.g. `from huntarr import domain`
+            # Don't add package root 'music_scout' when importing e.g. `from music_scout import domain`
             package_root = matched_sub and base in (
-                "huntarr",
-                "huntarr.web",
-                "huntarr.repos",
-                "huntarr.web.routes",
-                "huntarr.library_backends",
-                "huntarr.library_backends.navidrome",
+                "music_scout",
+                "music_scout.web",
+                "music_scout.repos",
+                "music_scout.web.routes",
+                "music_scout.library_backends",
+                "music_scout.library_backends.navidrome",
             )
-            if base in known_modules and (not matched_sub or base != "huntarr") and not package_root:
+            if base in known_modules and (not matched_sub or base != "music_scout") and not package_root:
                 targets.add(base)
 
     targets.discard(src_mod)
@@ -122,17 +122,17 @@ class ArchitectureTests(unittest.TestCase):
         }
 
     def test_all_modules_registered_in_layer_map(self) -> None:
-        unregistered = sorted(self.known - set(huntarr.LAYER_MAP))
-        stale = sorted(set(huntarr.LAYER_MAP) - self.known)
+        unregistered = sorted(self.known - set(music_scout.LAYER_MAP))
+        stale = sorted(set(music_scout.LAYER_MAP) - self.known)
         self.assertEqual(unregistered, [], f"Unregistered modules: {unregistered}")
         self.assertEqual(stale, [], f"Stale LAYER_MAP entries: {stale}")
 
     def test_no_upward_layer_imports(self) -> None:
         violations: list[str] = []
         for src, deps in sorted(self.graph.items()):
-            src_layer = huntarr.LAYER_MAP[src]
+            src_layer = music_scout.LAYER_MAP[src]
             for tgt in sorted(deps):
-                tgt_layer = huntarr.LAYER_MAP[tgt]
+                tgt_layer = music_scout.LAYER_MAP[tgt]
                 if tgt_layer > src_layer:
                     violations.append(
                         f"{src} (L{src_layer}) -> {tgt} (L{tgt_layer})"
@@ -177,12 +177,12 @@ class ArchitectureTests(unittest.TestCase):
         bad = [
             mod
             for mod, deps in sorted(self.graph.items())
-            if mod.startswith("huntarr.web.routes.") and "huntarr.web.server" in deps
+            if mod.startswith("music_scout.web.routes.") and "music_scout.web.server" in deps
         ]
         self.assertEqual(bad, [], f"Route modules importing web.server: {bad}")
 
     def test_scheduler_does_not_import_web_common(self) -> None:
-        self.assertNotIn("huntarr.web.common", self.graph.get("huntarr.scheduler", set()))
+        self.assertNotIn("music_scout.web.common", self.graph.get("music_scout.scheduler", set()))
 
     def test_no_raw_beets_sql_outside_library_layer(self) -> None:
         leaks: list[str] = []
@@ -207,19 +207,19 @@ class ArchitectureTests(unittest.TestCase):
     def test_upper_layers_do_not_couple_directly_to_beets_data_backend(self) -> None:
         violations: list[str] = []
         for mod, path in sorted(self.modules.items()):
-            if huntarr.LAYER_MAP[mod] < 4:
+            if music_scout.LAYER_MAP[mod] < 4:
                 continue
             deps = self.graph.get(mod, set())
             for tgt in sorted(deps):
                 if (
-                    tgt.startswith("huntarr.library_backends.beets")
-                    or tgt.startswith("huntarr.library_backends.navidrome")
-                    or tgt.startswith("huntarr.libquery_")
+                    tgt.startswith("music_scout.library_backends.beets")
+                    or tgt.startswith("music_scout.library_backends.navidrome")
+                    or tgt.startswith("music_scout.libquery_")
                 ):
                     violations.append(f"{mod} -> {tgt}")
             tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
             for node in ast.walk(tree):
-                if isinstance(node, ast.ImportFrom) and node.module == "huntarr.library":
+                if isinstance(node, ast.ImportFrom) and node.module == "music_scout.library":
                     for alias in node.names:
                         if alias.name == "BeetsLibrary":
                             violations.append(f"{mod}:{node.lineno} imports BeetsLibrary directly")
@@ -232,31 +232,31 @@ class ArchitectureTests(unittest.TestCase):
 
     def test_no_raw_sql_outside_persistence_layer(self) -> None:
         sql_exec_allowed_prefixes = (
-            "huntarr.db",
-            "huntarr.repos.",
-            "huntarr.libquery_",
-            "huntarr.library_backends.",
-            "huntarr.helpers.library_remove",
+            "music_scout.db",
+            "music_scout.repos.",
+            "music_scout.libquery_",
+            "music_scout.library_backends.",
+            "music_scout.helpers.library_remove",
         )
         # Non-persistence modules that catch sqlite3.Error / OperationalError only;
         # zero SQL execution or connection creation is permitted outside persistence.
         sqlite_catch_only = frozenset({
-            "huntarr.audit",
-            "huntarr.auth",
-            "huntarr.backup_service",
-            "huntarr.count_backfill",
-            "huntarr.cover_art",
-            "huntarr.discover_service",
-            "huntarr.job_queue",
-            "huntarr.job_runners",
-            "huntarr.jobs",
-            "huntarr.library",
-            "huntarr.pipeline",
-            "huntarr.reconcile",
-            "huntarr.recovery",
-            "huntarr.removal_plan",
-            "huntarr.scheduler",
-            "huntarr.system_status",
+            "music_scout.audit",
+            "music_scout.auth",
+            "music_scout.backup_service",
+            "music_scout.count_backfill",
+            "music_scout.cover_art",
+            "music_scout.discover_service",
+            "music_scout.job_queue",
+            "music_scout.job_runners",
+            "music_scout.jobs",
+            "music_scout.library",
+            "music_scout.pipeline",
+            "music_scout.reconcile",
+            "music_scout.recovery",
+            "music_scout.removal_plan",
+            "music_scout.scheduler",
+            "music_scout.system_status",
         })
         exec_violations: list[str] = []
         sqlite_import_violations: list[str] = []
@@ -315,7 +315,7 @@ class ArchitectureTests(unittest.TestCase):
         )
         violations: list[str] = []
         for mod, path in sorted(self.modules.items()):
-            if not mod.startswith("huntarr.web.routes."):
+            if not mod.startswith("music_scout.web.routes."):
                 continue
             tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
             for node in ast.walk(tree):
@@ -323,15 +323,15 @@ class ArchitectureTests(unittest.TestCase):
                     for alias in node.names:
                         top = alias.name.split(".")[0]
                         if top in forbidden_modules or alias.name in {
-                            f"huntarr.{m}" for m in forbidden_modules
+                            f"music_scout.{m}" for m in forbidden_modules
                         }:
                             violations.append(f"{mod}:{node.lineno} imports {alias.name}")
                 elif isinstance(node, ast.ImportFrom):
                     target = node.module or ""
                     if (
                         target in forbidden_modules
-                        or target in {f"huntarr.{m}" for m in forbidden_modules}
-                        or target.startswith("huntarr.libquery_")
+                        or target in {f"music_scout.{m}" for m in forbidden_modules}
+                        or target.startswith("music_scout.libquery_")
                     ):
                         violations.append(f"{mod}:{node.lineno} imports from {target}")
                     for alias in node.names:
@@ -354,12 +354,12 @@ class ArchitectureTests(unittest.TestCase):
 
     def test_no_private_cache_or_conn_breaches(self) -> None:
         conn_owners = frozenset({
-            "huntarr.audit",
-            "huntarr.db",
-            "huntarr.dockerctl",
-            "huntarr.helpers.library_remove",
-            "huntarr.repos.audit",
-            "huntarr.state",
+            "music_scout.audit",
+            "music_scout.db",
+            "music_scout.dockerctl",
+            "music_scout.helpers.library_remove",
+            "music_scout.repos.audit",
+            "music_scout.state",
         })
         violations: list[str] = []
         for mod, path in sorted(self.modules.items()):
@@ -367,12 +367,12 @@ class ArchitectureTests(unittest.TestCase):
             for node in ast.walk(tree):
                 if not isinstance(node, ast.Attribute):
                     continue
-                if node.attr in ("_d", "_evict_locked") and mod != "huntarr.ttl_cache":
+                if node.attr in ("_d", "_evict_locked") and mod != "music_scout.ttl_cache":
                     violations.append(f"{mod}:{node.lineno} accesses .{node.attr}")
                 elif (
                     node.attr == "_conn"
                     and mod not in conn_owners
-                    and not mod.startswith("huntarr.repos.")
+                    and not mod.startswith("music_scout.repos.")
                 ):
                     violations.append(f"{mod}:{node.lineno} accesses ._conn")
         self.assertEqual(
@@ -383,14 +383,14 @@ class ArchitectureTests(unittest.TestCase):
 
     def test_no_unregistered_background_threads(self) -> None:
         allowed_thread_mods = frozenset({
-            "huntarr.count_backfill",
-            "huntarr.downloads",
-            "huntarr.job_runners",
-            "huntarr.playlist_sync",
-            "huntarr.scheduler",
-            "huntarr.spsync",
-            "huntarr.ttl_cache",
-            "huntarr.web.server",
+            "music_scout.count_backfill",
+            "music_scout.downloads",
+            "music_scout.job_runners",
+            "music_scout.playlist_sync",
+            "music_scout.scheduler",
+            "music_scout.spsync",
+            "music_scout.ttl_cache",
+            "music_scout.web.server",
         })
         violations: list[str] = []
         for mod, path in sorted(self.modules.items()):
@@ -413,13 +413,13 @@ class ArchitectureTests(unittest.TestCase):
 
     def test_function_and_module_complexity_budgets(self) -> None:
         func_budgets = (
-            ("huntarr.reconcile", "reconcile", 70),
-            ("huntarr.hunting", "hunt", 70),
-            ("huntarr.pipeline", "run_pass", 90),
+            ("music_scout.reconcile", "reconcile", 70),
+            ("music_scout.hunting", "hunt", 70),
+            ("music_scout.pipeline", "run_pass", 90),
         )
         mod_budgets = (
-            ("huntarr.library_backends.navidrome", 200),
-            ("huntarr.web.routes.core", 200),
+            ("music_scout.library_backends.navidrome", 200),
+            ("music_scout.web.routes.core", 200),
         )
         violations: list[str] = []
         for mod, func_name, max_loc in func_budgets:

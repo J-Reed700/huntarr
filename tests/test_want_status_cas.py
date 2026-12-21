@@ -11,23 +11,23 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import config, hunting, reconcile
-from huntarr.audit import RefusalTally
-from huntarr.db import reset_schema_cache
-from huntarr.slskd_client import SlskdClient, SlskdError
-from huntarr.state import HuntarrState
-from huntarr.throttle import Throttle
-from huntarr.web.context import Ctx
-from huntarr.web.routes import wants as wants_routes
+from music_scout import config, hunting, reconcile
+from music_scout.audit import RefusalTally
+from music_scout.db import reset_schema_cache
+from music_scout.slskd_client import SlskdClient, SlskdError
+from music_scout.state import MusicScoutState
+from music_scout.throttle import Throttle
+from music_scout.web.context import Ctx
+from music_scout.web.routes import wants as wants_routes
 
 
-def _cfg(state_dir: Path) -> config.HuntarrConfig:
-    with mock.patch.dict(os.environ, {"HUNTARR_STATE_DIR": str(state_dir)}):
+def _cfg(state_dir: Path) -> config.MusicScoutConfig:
+    with mock.patch.dict(os.environ, {"MUSIC_SCOUT_STATE_DIR": str(state_dir)}):
         config.clear_config_cache()
-        cfg = config.HuntarrConfig.from_env()
+        cfg = config.MusicScoutConfig.from_env()
     return dataclasses.replace(
         cfg,
-        state_db=state_dir / "huntarr.db",
+        state_db=state_dir / "music_scout.db",
         slskd_url="http://slskd:5030",
         slskd_api_key="key",
         min_candidate_ratio=0.8,
@@ -58,7 +58,7 @@ class WantStatusCasTest(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.cfg = _cfg(Path(self._tmp.name))
-        self.st = HuntarrState(self.cfg.state_db)
+        self.st = MusicScoutState(self.cfg.state_db)
         self.st.wants.upsert_want("req:u2", "U2", "War", 1983, 2, "request", cfg=self.cfg)
         self.wid = self.st.wants.want_id_by_key("req:u2")
         self.other = sqlite3.connect(self.cfg.state_db)
@@ -126,7 +126,7 @@ class WantStatusCasTest(unittest.TestCase):
         self.cfg = dataclasses.replace(self.cfg, max_attempts=1)
         self._stale_grab()
         snapshot = self.st.want_queries.all_open()
-        with HuntarrState(self.cfg.state_db) as ui:
+        with MusicScoutState(self.cfg.state_db) as ui:
             self.assertTrue(ui.want_status.retry_now(self.wid))
         with mock.patch.object(self.st.want_queries, "all_open", return_value=snapshot):
             reconcile.reconcile(self.cfg, self.st, self.lib, None, now=time.time())
@@ -136,7 +136,7 @@ class WantStatusCasTest(unittest.TestCase):
         """DATA-8: a stale reconcile snapshot must not revert a grab made after it."""
         self._stale_grab()
         snapshot = self.st.want_queries.all_open()
-        with HuntarrState(self.cfg.state_db) as ui:
+        with MusicScoutState(self.cfg.state_db) as ui:
             self.assertTrue(ui.want_status.retry_now(self.wid))
             self.assertTrue(ui.grabs.mark_grabbed(self.wid, "p2", "U2/War (p2)"))
         with mock.patch.object(self.st.want_queries, "all_open", return_value=snapshot):
@@ -180,9 +180,9 @@ class WantStatusCasTest(unittest.TestCase):
             self._ui_drop()
             return [cand]
 
-        with mock.patch("huntarr.ytdlp.ytdlp_available", return_value=True), \
-             mock.patch("huntarr.ytmusic_search.search_albums", side_effect=search_albums), \
-             mock.patch("huntarr.ytmusic_download.download_album") as download:
+        with mock.patch("music_scout.ytdlp.ytdlp_available", return_value=True), \
+             mock.patch("music_scout.ytmusic_search.search_albums", side_effect=search_albums), \
+             mock.patch("music_scout.ytmusic_download.download_album") as download:
             stats = hunting.hunt(self.cfg, self.st, slskd, None, True, 2, time.time() + 60)
         self.assertFalse(download.called, "DATA-8: downloaded a want dropped mid-search")
         self.assertEqual(stats["ytmusic"], 0, "DATA-8: counted a grab for a dropped want")
@@ -192,7 +192,7 @@ class WantStatusCasTest(unittest.TestCase):
         """DATA-8: /api/grab racing the pass must leave exactly one grab on the want."""
 
         def pass_grabs_meanwhile(username: str, files: list) -> None:
-            with HuntarrState(self.cfg.state_db) as pass_state:
+            with MusicScoutState(self.cfg.state_db) as pass_state:
                 pass_state.grabs.mark_grabbed(self.wid, "passpeer", "Pass/Dir")
 
         client = mock.MagicMock()
@@ -203,7 +203,7 @@ class WantStatusCasTest(unittest.TestCase):
             "dir": "Ui/Dir",
             "files": [{"filename": "Ui/Dir/01.flac", "size": 1}],
         }
-        with mock.patch("huntarr.slskd_client.SlskdClient", client):
+        with mock.patch("music_scout.slskd_client.SlskdClient", client):
             wants_routes.grab(Ctx(mock.Mock(), self.cfg, "POST", "/api/grab", {}, body, throttle=Throttle(), refusals=RefusalTally()))
         w = self.st.wants.get_want(self.wid)
         self.assertEqual(w.attempts, 1, "DATA-8: one want grabbed twice")

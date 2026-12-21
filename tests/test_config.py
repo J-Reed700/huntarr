@@ -1,4 +1,4 @@
-"""Tests for huntarr.config (env parsing, validation, tunables, secrets, cache)."""
+"""Tests for music_scout.config (env parsing, validation, tunables, secrets, cache)."""
 from __future__ import annotations
 
 import ipaddress
@@ -10,9 +10,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr.config import HuntarrConfig, clear_config_cache, parse_tunable
-from huntarr.spotify_creds import save_spotify_app, save_spotify_token
-from huntarr.ui_settings import save_apply_override, save_tunables
+from music_scout.config import MusicScoutConfig, clear_config_cache, parse_tunable
+from music_scout.spotify_creds import save_spotify_app, save_spotify_token
+from music_scout.ui_settings import save_apply_override, save_tunables
 
 
 class ConfigTests(unittest.TestCase):
@@ -27,7 +27,7 @@ class ConfigTests(unittest.TestCase):
 
     def _env(self, **extra):
         base = {
-            "HUNTARR_STATE_DIR": str(self.state_dir),
+            "MUSIC_SCOUT_STATE_DIR": str(self.state_dir),
         }
         base.update(extra)
         return mock.patch.dict(os.environ, base, clear=True)
@@ -35,17 +35,17 @@ class ConfigTests(unittest.TestCase):
     def test_env_str_strips_whitespace_and_reads_new_vars(self):
         with self._env(
             SPOTIFY_PROXY="  http://proxy.local:8888  ",
-            HUNTARR_STORAGE_FSTYPE="   ",
-            HUNTARR_TRUSTED_PROXIES=" 10.0.0.0/8 , 192.168.0.0/16 ",
-            HUNTARR_USER_AGENT_CONTACT=" ops@example.com ",
-            HUNTARR_BACKOFF_SECONDS="60, 120, 300",
-            HUNTARR_MISS_RETRY_SECONDS="3600",
-            HUNTARR_DL_MAX_GB="10",
-            HUNTARR_DL_KEEP_GB="20",
-            HUNTARR_DL_TTL_HOURS="12",
-            HUNTARR_DL_MAX_FILES="500",
+            MUSIC_SCOUT_STORAGE_FSTYPE="   ",
+            MUSIC_SCOUT_TRUSTED_PROXIES=" 10.0.0.0/8 , 192.168.0.0/16 ",
+            MUSIC_SCOUT_USER_AGENT_CONTACT=" ops@example.com ",
+            MUSIC_SCOUT_BACKOFF_SECONDS="60, 120, 300",
+            MUSIC_SCOUT_MISS_RETRY_SECONDS="3600",
+            MUSIC_SCOUT_DL_MAX_GB="10",
+            MUSIC_SCOUT_DL_KEEP_GB="20",
+            MUSIC_SCOUT_DL_TTL_HOURS="12",
+            MUSIC_SCOUT_DL_MAX_FILES="500",
         ):
-            cfg = HuntarrConfig.from_env()
+            cfg = MusicScoutConfig.from_env()
             self.assertEqual(cfg.spotify_proxy, "http://proxy.local:8888")
             self.assertIsNone(cfg.storage_fstype)
             self.assertEqual(
@@ -65,21 +65,21 @@ class ConfigTests(unittest.TestCase):
         (self.state_dir / "spotify_app.json").write_text('"str"')
         (self.state_dir / "spotify_token.json").write_text("12345")
         with self._env():
-            cfg = HuntarrConfig.from_env()
+            cfg = MusicScoutConfig.from_env()
             self.assertEqual(cfg.interval, 1800)
             self.assertEqual(cfg.spotify_client_id, "")
             self.assertFalse(cfg.spotify_configured)
 
     def test_pair_consistent_spotify_creds(self):
         with self._env():
-            save_spotify_app(HuntarrConfig.from_env(), "file_id", "file_secret")
+            save_spotify_app(MusicScoutConfig.from_env(), "file_id", "file_secret")
         # Incomplete env pair must NOT mix env id with file secret
         with self._env(SPOTIFY_CLIENT_ID="env_only_id"):
-            cfg = HuntarrConfig.from_env()
+            cfg = MusicScoutConfig.from_env()
             self.assertEqual((cfg.spotify_client_id, cfg.spotify_client_secret), ("file_id", "file_secret"))
         # The pair saved from the UI beats a complete env pair (CI-3)
         with self._env(SPOTIFY_CLIENT_ID="env_id", SPOTIFY_CLIENT_SECRET="env_secret"):
-            cfg = HuntarrConfig.from_env()
+            cfg = MusicScoutConfig.from_env()
             self.assertEqual((cfg.spotify_client_id, cfg.spotify_client_secret), ("file_id", "file_secret"))
 
     def test_parse_tunable_rejects_bool_and_non_int_float(self):
@@ -98,7 +98,7 @@ class ConfigTests(unittest.TestCase):
 
     def test_atomic_savers_and_token_merge(self):
         with self._env():
-            cfg = HuntarrConfig.from_env()
+            cfg = MusicScoutConfig.from_env()
             applied = save_tunables(cfg, {"interval": 600, "max_grabs_per_pass": True, "bogus": 1})
             self.assertEqual(applied, {"interval": 600})
             save_apply_override(cfg, True)
@@ -111,31 +111,31 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(tok, {"sp_dc": "dc_secret", "refresh_token": "rt_secret", "access_token": "acc"})
             self.assertEqual(stat.S_IMODE(cfg.token_file.stat().st_mode), 0o600)
 
-            cfg2 = HuntarrConfig.from_env()
+            cfg2 = MusicScoutConfig.from_env()
             self.assertEqual(cfg2.interval, 600)
             self.assertTrue(cfg2.apply)
             self.assertTrue(cfg2.spotify_configured)
 
     def test_cache_hits_without_reparsing_until_file_changes(self):
         with self._env():
-            cfg1 = HuntarrConfig.from_env()
-            with mock.patch("huntarr.domain.read_json_dict", side_effect=AssertionError("should hit cache")):
-                cfg2 = HuntarrConfig.from_env()
+            cfg1 = MusicScoutConfig.from_env()
+            with mock.patch("music_scout.domain.read_json_dict", side_effect=AssertionError("should hit cache")):
+                cfg2 = MusicScoutConfig.from_env()
             self.assertIs(cfg1, cfg2)
             save_apply_override(cfg1, True)
-            cfg3 = HuntarrConfig.from_env()
+            cfg3 = MusicScoutConfig.from_env()
             self.assertTrue(cfg3.apply)
 
     def test_invalid_dl_byte_overrides_use_gb_hours_fallback(self):
         with self._env(
-            HUNTARR_DL_MAX_BUNDLE_BYTES="invalid",
-            HUNTARR_DL_KEEP_BYTES="bogus",
-            HUNTARR_DL_TTL_SECONDS="nope",
-            HUNTARR_DL_MAX_GB="12",
-            HUNTARR_DL_KEEP_GB="24",
-            HUNTARR_DL_TTL_HOURS="6",
+            MUSIC_SCOUT_DL_MAX_BUNDLE_BYTES="invalid",
+            MUSIC_SCOUT_DL_KEEP_BYTES="bogus",
+            MUSIC_SCOUT_DL_TTL_SECONDS="nope",
+            MUSIC_SCOUT_DL_MAX_GB="12",
+            MUSIC_SCOUT_DL_KEEP_GB="24",
+            MUSIC_SCOUT_DL_TTL_HOURS="6",
         ):
-            cfg = HuntarrConfig.from_env()
+            cfg = MusicScoutConfig.from_env()
             self.assertEqual(cfg.dl_max_bundle_bytes, 12 * (1 << 30))
             self.assertEqual(cfg.dl_keep_bytes, 24 * (1 << 30))
             self.assertEqual(cfg.dl_ttl_seconds, 6 * 3600)

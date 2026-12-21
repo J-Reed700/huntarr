@@ -1,4 +1,4 @@
-"""Unit tests for huntarr.playlist_sync, huntarr.mb, and huntarr.listenbrainz."""
+"""Unit tests for music_scout.playlist_sync, music_scout.mb, and music_scout.listenbrainz."""
 from __future__ import annotations
 
 import dataclasses
@@ -11,11 +11,11 @@ from unittest.mock import MagicMock, patch
 
 import requests
 
-from huntarr import listenbrainz as lb
-from huntarr import mb
-from huntarr.db import reset_schema_cache
-from huntarr.http_client import HttpError
-from huntarr.playlist_sync import (
+from music_scout import listenbrainz as lb
+from music_scout import mb
+from music_scout.db import reset_schema_cache
+from music_scout.http_client import HttpError
+from music_scout.playlist_sync import (
     SubsonicClient,
     SubsonicError,
     _artist_set,
@@ -23,8 +23,8 @@ from huntarr.playlist_sync import (
     mirror_playlists,
     resolve_track,
 )
-from huntarr.spotify import SpAlbum, SpPlaylist, SpTrack
-from huntarr.state import HuntarrState
+from music_scout.spotify import SpAlbum, SpPlaylist, SpTrack
+from music_scout.state import MusicScoutState
 from tests.support.clients import client_cfg
 from tests.support.configs import make_cfg
 
@@ -96,7 +96,7 @@ class TestPlaylistSync(unittest.TestCase):
         )
 
     def test_resolve_track_title_fallback_when_title_artist_has_non_matching_results(self) -> None:
-        with tempfile.TemporaryDirectory() as d, HuntarrState(Path(d) / "huntarr.db") as st:
+        with tempfile.TemporaryDirectory() as d, MusicScoutState(Path(d) / "music_scout.db") as st:
             sub = MagicMock(spec=SubsonicClient)
             sub.search_songs.side_effect = [
                 [{"id": "wrong", "title": "Other Song", "artist": "Artist", "duration": 200}],
@@ -109,7 +109,7 @@ class TestPlaylistSync(unittest.TestCase):
             self.assertEqual(sub.search_songs.call_count, 2)
 
     def test_mirror_playlists_skips_truncated_and_isolates_errors(self) -> None:
-        with tempfile.TemporaryDirectory() as d, HuntarrState(Path(d) / "huntarr.db") as st:
+        with tempfile.TemporaryDirectory() as d, MusicScoutState(Path(d) / "music_scout.db") as st:
             spotify = MagicMock()
             spotify.playlists.return_value = [
                 SpPlaylist("p_trunc", "Truncated", 2),
@@ -149,7 +149,7 @@ class TestPlaylistSync(unittest.TestCase):
             sub.create_or_replace.assert_called_once_with("Working", ["nd-3"], None)
 
     def test_mirror_playlists_skips_overwrite_on_transient_subsonic_error_and_passes_miss_retry(self) -> None:
-        with tempfile.TemporaryDirectory() as d, HuntarrState(Path(d) / "huntarr.db") as st:
+        with tempfile.TemporaryDirectory() as d, MusicScoutState(Path(d) / "music_scout.db") as st:
             spotify = MagicMock()
             spotify.playlists.return_value = [SpPlaylist("p1", "Mix", 2)]
             t1 = SpTrack("t1", "One", "Art", 180, SpAlbum("a1", "Art", "Alb", 2020, 1))
@@ -279,8 +279,8 @@ class TestMusicBrainz(unittest.TestCase):
                 "get",
                 return_value=_resp(503, headers={"Retry-After": "999"}),
             ),
-            patch("huntarr.http_client.time.sleep", side_effect=fake_sleep),
-            patch("huntarr.http_client.time.monotonic", side_effect=lambda: clock["now"]),
+            patch("music_scout.http_client.time.sleep", side_effect=fake_sleep),
+            patch("music_scout.http_client.time.monotonic", side_effect=lambda: clock["now"]),
             self.assertRaises(mb.MBUnavailable),
         ):
             mb.mb_get("/artist", {"query": "test_no_sleep"}, cfg=self.cfg)
@@ -320,13 +320,13 @@ class TestListenBrainz(unittest.TestCase):
         batch2_resp = _resp(500, text="server error")
 
         with patch.object(lb._client.session(self.cfg), "post", side_effect=[batch1_resp, batch2_resp]), \
-             patch("huntarr.http_client.time.sleep"):
+             patch("music_scout.http_client.time.sleep"):
             scored, complete = lb.canon_scores_checked(rgs, cfg=self.cfg)
         self.assertFalse(complete)
         self.assertEqual(len(scored), 1)
 
         with patch.object(lb._client.session(self.cfg), "post", side_effect=[batch1_resp, batch2_resp]), \
-             patch("huntarr.http_client.time.sleep"):
+             patch("music_scout.http_client.time.sleep"):
             self.assertEqual(lb.canon_scores(rgs, cfg=self.cfg), [])
 
     def test_empty_mbids_filtered_and_complete_batch_succeeds(self) -> None:
@@ -343,7 +343,7 @@ class TestListenBrainz(unittest.TestCase):
             ],
         )
         with patch.object(lb._client.session(self.cfg), "post", return_value=ok_resp) as mock_post, \
-             patch("huntarr.http_client.time.sleep"):
+             patch("music_scout.http_client.time.sleep"):
             out = lb.canon_scores(rgs, cfg=self.cfg)
         self.assertEqual(len(out), 2)
         self.assertEqual(out[0]["score"], 1.0)

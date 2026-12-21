@@ -15,7 +15,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import lock
+from music_scout import lock
 
 
 def _fake_proc_locks(text: str):
@@ -26,7 +26,7 @@ def _fake_proc_locks(text: str):
             return io.StringIO(text)
         return real_open(path, *args, **kwargs)
 
-    return mock.patch("huntarr.lock.open", create=True, side_effect=fake_open)
+    return mock.patch("music_scout.lock.open", create=True, side_effect=fake_open)
 
 
 class LockProbeDeviceMismatchTest(unittest.TestCase):
@@ -34,7 +34,7 @@ class LockProbeDeviceMismatchTest(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.lock_file = Path(self._tmp.name) / "pass.lock"
-        self.lock_file.write_text("pid=4242 ts=1 cmd=huntarr pass\n", encoding="utf-8")
+        self.lock_file.write_text("pid=4242 ts=1 cmd=music-scout pass\n", encoding="utf-8")
         st = self.lock_file.stat()
         self.ino = st.st_ino
         self.dev = f"{os.major(st.st_dev):02x}:{os.minor(st.st_dev):02x}"

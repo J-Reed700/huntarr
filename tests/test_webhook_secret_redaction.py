@@ -8,9 +8,9 @@ from unittest import mock
 
 import requests
 
-from huntarr.http_client import HttpError, HttpSession
-from huntarr.notify import Notifier
-from huntarr.subsonic import SubsonicClient, SubsonicError
+from music_scout.http_client import HttpError, HttpSession
+from music_scout.notify import Notifier
+from music_scout.subsonic import SubsonicClient, SubsonicError
 from tests.support.clients import client_cfg
 
 # (webhook URL, the secret parts it carries)
@@ -49,9 +49,9 @@ class WebhookRedactionTests(unittest.TestCase):
             with self.subTest(url=url):
                 with (
                     mock.patch("requests.Session.request", side_effect=_transport_error(url)),
-                    self.assertLogs("huntarr.notify", level="WARNING") as logs,
+                    self.assertLogs("music_scout.notify", level="WARNING") as logs,
                 ):
-                    self.assertFalse(Notifier(url, 0, self.state_dir, user_agent="huntarr-tests").send("hi", force=True))
+                    self.assertFalse(Notifier(url, 0, self.state_dir, user_agent="music-scout-tests").send("hi", force=True))
                 self._assert_clean("\n".join(logs.output), secrets, url)
                 self.assertIn("notification failed", logs.output[0])
 
@@ -62,7 +62,7 @@ class WebhookRedactionTests(unittest.TestCase):
                 resp = mock.Mock(status_code=401, headers={})
                 with (
                     mock.patch("requests.Session.request", return_value=resp),
-                    HttpSession(user_agent="huntarr-tests") as http,
+                    HttpSession(user_agent="music-scout-tests") as http,
                     self.assertRaises(HttpError) as caught,
                 ):
                     http.post(url, json={})
@@ -76,7 +76,7 @@ class WebhookRedactionTests(unittest.TestCase):
         url, secrets = _WEBHOOKS[0]
         with (
             mock.patch("requests.Session.request", side_effect=_transport_error(url)),
-            HttpSession(user_agent="huntarr-tests") as http,
+            HttpSession(user_agent="music-scout-tests") as http,
             self.assertRaises(HttpError) as caught,
         ):
             http.post(url, json={})
@@ -87,13 +87,13 @@ class WebhookRedactionTests(unittest.TestCase):
 
     def test_schemeless_url_echo_is_redacted(self) -> None:
         """SEC-6: requests echoes a URL without a scheme verbatim (MissingSchema)."""
-        with HttpSession(user_agent="huntarr-tests") as http, self.assertRaises(HttpError) as caught:
+        with HttpSession(user_agent="music-scout-tests") as http, self.assertRaises(HttpError) as caught:
             http.post("ntfy.sh/my-private-topic-77", data=b"x")
         self.assertNotIn("my-private-topic-77", str(caught.exception))
 
     def test_schemeless_url_with_whitespace_is_redacted(self) -> None:
         """SEC-6: requests strips the URL before echoing it; redaction must match."""
-        with HttpSession(user_agent="huntarr-tests") as http, self.assertRaises(HttpError) as caught:
+        with HttpSession(user_agent="music-scout-tests") as http, self.assertRaises(HttpError) as caught:
             http.post("  ntfy.sh/my-private-topic-77\n", data=b"x")
         self.assertNotIn(
             "my-private-topic-77", str(caught.exception), "SEC-6: padded scheme-less URL echoed"
@@ -101,7 +101,7 @@ class WebhookRedactionTests(unittest.TestCase):
 
     def test_invalid_header_value_is_not_echoed(self) -> None:
         """SEC-6: requests echoes an invalid header value (e.g. a padded API key)."""
-        with HttpSession(user_agent="huntarr-tests") as http, self.assertRaises(HttpError) as caught:
+        with HttpSession(user_agent="music-scout-tests") as http, self.assertRaises(HttpError) as caught:
             http.get("http://nd:4533/api", headers={"X-Api-Key": " SECRETKEY123"})
         self.assertNotIn("SECRETKEY123", str(caught.exception), "SEC-6: header value echoed")
         self.assertIn("invalid header value", str(caught.exception))

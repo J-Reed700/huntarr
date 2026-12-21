@@ -21,7 +21,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import scheduler
+from music_scout import scheduler
 from tests.scheduler_harness import make_cfg, run_scheduler
 
 DOCKER_STOP_TIMEOUT_S = 10.0
@@ -68,7 +68,7 @@ class ShutdownBudget(unittest.TestCase):
             reaper["mock"] = scheduler._reap_zombies    # the harness's stand-in
             return -15
 
-        with mock.patch("huntarr.scheduler._housekeep"):   # it reaps on its own thread
+        with mock.patch("music_scout.scheduler._housekeep"):   # it reaps on its own thread
             run_scheduler(make_cfg(Path(tmp.name)), cycles=1, on_pass=interrupted)
         self.assertEqual(reaper["mock"].call_count, 0,
                          "R3 NIT-3: shutdown reaped, outside the budget above")

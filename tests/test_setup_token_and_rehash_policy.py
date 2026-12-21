@@ -11,11 +11,11 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import auth as authmod
-from huntarr import passwords
-from huntarr.auth import Auth
-from huntarr.db import reset_schema_cache
-from huntarr.throttle import Throttle
+from music_scout import auth as authmod
+from music_scout import passwords
+from music_scout.auth import Auth
+from music_scout.db import reset_schema_cache
+from music_scout.throttle import Throttle
 from tests.test_web_request_gating import _http_req, _LiveServer
 
 
@@ -25,7 +25,7 @@ class SetupTokenIssueTests(_LiveServer):
         (setup stays possible); it is only discarded when users are known to exist."""
         with (
             mock.patch.object(Auth, "user_count", side_effect=sqlite3.OperationalError("locked")),
-            self.assertLogs("huntarr.webui", "WARNING"),
+            self.assertLogs("music_scout.webui", "WARNING"),
         ):
             self._start()
         self.assertTrue(
@@ -51,14 +51,14 @@ class SetupTokenIssueTests(_LiveServer):
         with (
             mock.patch.object(threading, "Thread", Recording),
             mock.patch.object(authmod.SetupToken, "issue", issue),
-            self.assertLogs("huntarr.webui", "WARNING"),
+            self.assertLogs("music_scout.webui", "WARNING"),
         ):
             self._start()
         self.assertEqual(events, ["issue", "serve"], "A-23: the server served before the token existed")
 
     def test_a_missing_setup_token_file_refuses_setup(self) -> None:
         """A-19: SetupToken.matches fails closed when the token file is unreadable."""
-        with self.assertLogs("huntarr.webui", "WARNING"):
+        with self.assertLogs("music_scout.webui", "WARNING"):
             self._start()
         token_file = self.state_dir / "setup-token"
         token = token_file.read_text(encoding="utf-8").strip()

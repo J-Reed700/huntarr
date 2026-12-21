@@ -6,16 +6,16 @@ import tempfile
 import unittest
 from unittest import mock
 
-from huntarr.config import HuntarrConfig, clear_config_cache
+from music_scout.config import MusicScoutConfig, clear_config_cache
 
 # variable -> (bad value, expected field, field value after fallback, default text in the log)
 _BAD = {
-    "HUNTARR_INTERVAL": ("60", "interval", 1800, "1800"),
-    "HUNTARR_PASS_DEADLINE": ("abc", "pass_deadline", 1200, "1200"),
-    "HUNTARR_OWNED_COVERAGE": ("nan", "owned_coverage", 0.8, "0.8"),
-    "HUNTARR_MAX_CANDIDATE_RATIO": ("lots", "max_candidate_ratio", 2.5, "2.5"),
-    "HUNTARR_BACKOFF_SECONDS": ("60,soon", "backoff_seconds", (86_400, 259_200, 604_800), "86400"),
-    "HUNTARR_PREFER_LOSSLESS": ("maybe", "prefer_lossless", True, "True"),
+    "MUSIC_SCOUT_INTERVAL": ("60", "interval", 1800, "1800"),
+    "MUSIC_SCOUT_PASS_DEADLINE": ("abc", "pass_deadline", 1200, "1200"),
+    "MUSIC_SCOUT_OWNED_COVERAGE": ("nan", "owned_coverage", 0.8, "0.8"),
+    "MUSIC_SCOUT_MAX_CANDIDATE_RATIO": ("lots", "max_candidate_ratio", 2.5, "2.5"),
+    "MUSIC_SCOUT_BACKOFF_SECONDS": ("60,soon", "backoff_seconds", (86_400, 259_200, 604_800), "86400"),
+    "MUSIC_SCOUT_PREFER_LOSSLESS": ("maybe", "prefer_lossless", True, "True"),
     "BEETS_CLI": ('beet "unterminated', "beets_cli", ("beet",), "beet"),
 }
 
@@ -28,14 +28,14 @@ class InvalidEnvWarningTests(unittest.TestCase):
         self.addCleanup(clear_config_cache)
 
     def _env(self, **extra: str):
-        return mock.patch.dict(os.environ, {"HUNTARR_STATE_DIR": self.tmp.name, **extra}, clear=True)
+        return mock.patch.dict(os.environ, {"MUSIC_SCOUT_STATE_DIR": self.tmp.name, **extra}, clear=True)
 
     def test_each_bad_value_warns_with_variable_and_default(self) -> None:
         with (
             self._env(**{name: bad for name, (bad, *_rest) in _BAD.items()}),
-            self.assertLogs("huntarr.config", "WARNING") as logs,
+            self.assertLogs("music_scout.config", "WARNING") as logs,
         ):
-            cfg = HuntarrConfig.from_env()
+            cfg = MusicScoutConfig.from_env()
         for name, (bad, field, value, default_text) in _BAD.items():
             with self.subTest(variable=name):
                 self.assertEqual(getattr(cfg, field), value)
@@ -47,14 +47,14 @@ class InvalidEnvWarningTests(unittest.TestCase):
 
     def test_valid_values_stay_quiet(self) -> None:
         with self._env(
-            HUNTARR_INTERVAL="600",
-            HUNTARR_OWNED_COVERAGE="0.9",
-            HUNTARR_BACKOFF_SECONDS="60,120",
-            HUNTARR_PREFER_LOSSLESS="off",
-            HUNTARR_APPLY="yes",
+            MUSIC_SCOUT_INTERVAL="600",
+            MUSIC_SCOUT_OWNED_COVERAGE="0.9",
+            MUSIC_SCOUT_BACKOFF_SECONDS="60,120",
+            MUSIC_SCOUT_PREFER_LOSSLESS="off",
+            MUSIC_SCOUT_APPLY="yes",
             BEETS_CLI="beet -c /config/config.yaml",
-        ), self.assertNoLogs("huntarr.config", "WARNING"):
-            cfg = HuntarrConfig.from_env()
+        ), self.assertNoLogs("music_scout.config", "WARNING"):
+            cfg = MusicScoutConfig.from_env()
         self.assertEqual(
             (cfg.interval, cfg.owned_coverage, cfg.backoff_seconds, cfg.prefer_lossless, cfg.apply),
             (600, 0.9, (60, 120), False, True),

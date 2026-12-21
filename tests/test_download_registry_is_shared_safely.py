@@ -15,7 +15,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import config, downloads
+from music_scout import config, downloads
 from tests.support.bundles import seed_bundles
 
 _ROUNDS = 150
@@ -23,22 +23,22 @@ _ROUNDS = 150
 
 class SharedRegistryTest(unittest.TestCase):
     def test_concurrent_edits_from_two_processes_all_land(self) -> None:
-        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"HUNTARR_STATE_DIR": d}):
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"MUSIC_SCOUT_STATE_DIR": d}):
             config.clear_config_cache()
-            cfg = config.HuntarrConfig.from_env()
+            cfg = config.MusicScoutConfig.from_env()
             seed_bundles(cfg, [
                 {"id": "b1", "status": "ready", "created_ts": 1, "served": 0},
                 {"id": "b2", "status": "building", "created_ts": 2, "bytes_done": 0},
             ])
             other = subprocess.Popen(
                 [sys.executable, "-c", textwrap.dedent(f"""
-                    from huntarr import config, downloads
-                    cfg = config.HuntarrConfig.from_env()
+                    from music_scout import config, downloads
+                    cfg = config.MusicScoutConfig.from_env()
                     for _ in range({_ROUNDS}):
                         downloads.mark_served(cfg, "b1")
                 """)],
                 cwd=Path(__file__).resolve().parent.parent,
-                env={**os.environ, "HUNTARR_STATE_DIR": d},
+                env={**os.environ, "MUSIC_SCOUT_STATE_DIR": d},
             )
             for i in range(1, _ROUNDS + 1):
                 downloads._update(cfg, "b2", bytes_done=i)
@@ -48,9 +48,9 @@ class SharedRegistryTest(unittest.TestCase):
             config.clear_config_cache()
 
     def test_a_json_registry_is_imported_once(self) -> None:
-        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"HUNTARR_STATE_DIR": d}):
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"MUSIC_SCOUT_STATE_DIR": d}):
             config.clear_config_cache()
-            cfg = config.HuntarrConfig.from_env()
+            cfg = config.MusicScoutConfig.from_env()
             legacy = downloads._dir(cfg) / "index.json"
             legacy.write_text('[{"id": "old", "status": "ready", "created_ts": 5}]', encoding="utf-8")
             (downloads._dir(cfg) / "old.zip").write_bytes(b"zip")

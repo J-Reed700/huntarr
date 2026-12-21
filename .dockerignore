@@ -1,4 +1,4 @@
-# The image needs only: Dockerfile, requirements.txt, huntarr/ and docker/.
+# The image needs only: Dockerfile, requirements.txt, music_scout/ and docker/.
 # Docker anchors patterns at the context root, so nested matches need **/.
 
 # VCS, CI, agent worktrees, docs and local deployment files

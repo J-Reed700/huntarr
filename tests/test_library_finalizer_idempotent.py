@@ -16,9 +16,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import blocklist, db, job_finalizers, removal_plan, removal_saga
-from huntarr.jobs import Jobs
-from huntarr.state import HuntarrState
+from music_scout import blocklist, db, job_finalizers, removal_plan, removal_saga
+from music_scout.jobs import Jobs
+from music_scout.state import MusicScoutState
 from tests.job_rows import seed_job
 from tests.library_fixture import BeetsLibrary, FakeJobs
 
@@ -45,13 +45,13 @@ class LibraryFinalizationLedger(unittest.TestCase):
         album_id = self.lib.add_album("A", "Alb")
         self.lib.add_item(album_id, "A", "Alb", "01")
         self.cfg = self.lib.cfg()
-        with HuntarrState(self.cfg.state_db) as st:
+        with MusicScoutState(self.cfg.state_db) as st:
             st.artists.follow_artist("mbid-a", "A")
             st.wants.upsert_want("k1", "A", "Wanted", 2020, 10, "manual", cfg=self.cfg)
         blocklist.invalidate()
         self.addCleanup(blocklist.invalidate)
         self.now = int(time.time())
-        clock = mock.patch("huntarr.jobs.time.time", side_effect=lambda: self.now)
+        clock = mock.patch("music_scout.jobs.time.time", side_effect=lambda: self.now)
         clock.start()
         self.addCleanup(clock.stop)
 
@@ -90,23 +90,23 @@ class LibraryFinalizationLedger(unittest.TestCase):
         return Jobs(self.cfg).get(job_id) or {}
 
     def _ledger_rows(self) -> list[str]:
-        with HuntarrState(self.cfg.state_db) as st:
+        with MusicScoutState(self.cfg.state_db) as st:
             return [r[0] for r in st._conn.execute(
                 "SELECT key FROM meta WHERE key GLOB 'library_job_finalized:*'")]
 
     def _events(self, kind: str) -> list[str]:
-        with HuntarrState(self.cfg.state_db) as st:
+        with MusicScoutState(self.cfg.state_db) as st:
             return [r["detail"] for r in st.events.events(50) if r["kind"] == kind]
 
     def _followed(self) -> list[str]:
-        with HuntarrState(self.cfg.state_db) as st:
+        with MusicScoutState(self.cfg.state_db) as st:
             return [r["name"] for r in st.artists.followed_artists()]
 
     def test_a_removal_crashed_after_its_commit_lands_once(self) -> None:
         job_id = self._removal("ok", _CONFIRMED)
         self._crash_after_the_commit(job_id)
         self.assertEqual(self._followed(), [])
-        with HuntarrState(self.cfg.state_db) as st:
+        with MusicScoutState(self.cfg.state_db) as st:
             st.artists.follow_artist("mbid-a", "A")        # the operator follows A again
 
         self.now += _DAY
@@ -164,7 +164,7 @@ class LegacyLedgerRows(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.addCleanup(db.reset_schema_cache)
-        path = Path(tmp.name) / "huntarr.db"
+        path = Path(tmp.name) / "music_scout.db"
         for job_id in ("j_claimed", "j_owed"):
             seed_job(path, id=job_id, kind="library", status="ok", started_ts=1, meta={"op": "remove"})
         con = sqlite3.connect(path)
@@ -173,7 +173,7 @@ class LegacyLedgerRows(unittest.TestCase):
         con.close()
         db.reset_schema_cache()
 
-        con = db.open_huntarr_db(path)
+        con = db.open_music_scout_db(path)
         try:
             states = dict(con.execute("SELECT id, finalize_state FROM jobs").fetchall())
             ledger = con.execute("SELECT key FROM meta").fetchall()

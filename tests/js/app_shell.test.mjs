@@ -1,26 +1,26 @@
-/* App core (huntarr/web/static/app.js) booted in the fake browser. */
+/* App core (music_scout/web/static/app.js) booted in the fake browser. */
 import { test, before, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { bootApp, until, tick, sameNode, reply } from "./support/browser.mjs";
 
 // what an older version left in this browser's storage
-const LEGACY = { huntarr_token: "stale-token", beet_hist: JSON.stringify([{ cmd: "beet ls", ts: 1 }]), lib_view: "list" };
+const LEGACY = { music_scout_token: "stale-token", beet_hist: JSON.stringify([{ cmd: "beet ls", ts: 1 }]), lib_view: "list" };
 let b;
 before(async () => {
   b = await bootApp({ hash: "#/jobs", storage: LEGACY, routes: { "/api/jobs": () => ({ jobs: [] }) } });
 });
 afterEach(() => b.overlay.closeAllOverlays());   // a failed test must not leak its overlay
 
-test("SEC-11: a stale huntarr_token is never sent as X-Huntarr-Token and is removed at boot", () => {
+test("SEC-11: a stale music_scout_token is never sent as X-Music-Scout-Token and is removed at boot", () => {
   assert.ok(b.requests.length >= 2, "boot made no requests");
-  for (const r of b.requests) assert.equal(r.headers["X-Huntarr-Token"], undefined, `SEC-11: ${r.path} sent X-Huntarr-Token`);
-  assert.equal(b.localStorage.getItem("huntarr_token"), null, "SEC-11: the stale huntarr_token key must be removed at boot");
+  for (const r of b.requests) assert.equal(r.headers["X-Music-Scout-Token"], undefined, `SEC-11: ${r.path} sent X-Music-Scout-Token`);
+  assert.equal(b.localStorage.getItem("music_scout_token"), null, "SEC-11: the stale music_scout_token key must be removed at boot");
   assert.equal(b.app.token, undefined, "SEC-11: token() must be gone");
   assert.equal(b.app.setToken, undefined, "SEC-11: setToken() must be gone");
 });
 
 test("R2-8: boot drops the stale credential and the shared console history, and keeps current preferences", () => {
-  assert.equal(b.localStorage.getItem("huntarr_token"), null, "R2-8: the old API credential must not survive a boot");
+  assert.equal(b.localStorage.getItem("music_scout_token"), null, "R2-8: the old API credential must not survive a boot");
   assert.equal(b.localStorage.getItem("beet_hist"), null, "R2-8: the console history shared across accounts must not survive a boot");
   assert.equal(b.localStorage.getItem("lib_view"), "list", "R2-8: only legacy keys may be dropped");
 });

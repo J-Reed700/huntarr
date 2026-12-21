@@ -13,8 +13,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import lock, ytmusic_download, ytmusic_search
-from huntarr.config import HuntarrConfig
+from music_scout import lock, ytmusic_download, ytmusic_search
+from music_scout.config import MusicScoutConfig
 from tests.fake_ytdlp import WRITE_ONE_TRACK, install_fake_ytdlp
 
 
@@ -45,26 +45,26 @@ class DropWithoutFlockTests(unittest.TestCase):
             drop = tmp / "incoming"
             drop.mkdir()
             env = {
-                "HUNTARR_STATE_DIR": td,
-                "HUNTARR_YTMUSIC_FALLBACK": "1",
-                "HUNTARR_YTMUSIC_DROP_DIR": str(drop),
-                "HUNTARR_YTMUSIC_SLEEP_SECONDS": "0",
+                "MUSIC_SCOUT_STATE_DIR": td,
+                "MUSIC_SCOUT_YTMUSIC_FALLBACK": "1",
+                "MUSIC_SCOUT_YTMUSIC_DROP_DIR": str(drop),
+                "MUSIC_SCOUT_YTMUSIC_SLEEP_SECONDS": "0",
                 **install_fake_ytdlp(tmp / "bin", WRITE_ONE_TRACK),
             }
-            orphan = drop / ".huntarr_yt_deadbeef0000"
+            orphan = drop / ".music_scout_yt_deadbeef0000"
             orphan.mkdir()
             (orphan / "part.m4a").write_bytes(b"x")
             old = time.time() - 7200
             os.utime(orphan, (old, old))
             no_locks = OSError(errno.ENOLCK, os.strerror(errno.ENOLCK))
             with mock.patch.dict(os.environ, env, clear=True):
-                cfg = HuntarrConfig.from_env()
-                with mock.patch("huntarr.lock.fcntl.flock", side_effect=no_locks), \
-                        self.assertLogs("huntarr", "WARNING") as logs:
+                cfg = MusicScoutConfig.from_env()
+                with mock.patch("music_scout.lock.fcntl.flock", side_effect=no_locks), \
+                        self.assertLogs("music_scout", "WARNING") as logs:
                     results = [ytmusic_download.download_album(cfg, _candidate(), deadline=time.time() + 600) for _ in range(2)]
             self.assertEqual([len(r.files) for r in results], [1, 1])
             self.assertFalse(orphan.exists(), "D-23: the old orphan was not swept")
-            warnings = [r.getMessage() for r in logs.records if r.name == "huntarr.lock"]
+            warnings = [r.getMessage() for r in logs.records if r.name == "music_scout.lock"]
             self.assertEqual(len(warnings), 1, warnings)
             self.assertIn(os.strerror(errno.ENOLCK), warnings[0])
 

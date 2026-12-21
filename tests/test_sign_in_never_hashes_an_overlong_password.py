@@ -11,8 +11,8 @@ import hashlib
 import unittest
 from unittest import mock
 
-from huntarr import passwords, throttle
-from huntarr.refusal import Refusal, Refused
+from music_scout import passwords, throttle
+from music_scout.refusal import Refusal, Refused
 
 
 class OverlongPasswordTest(unittest.TestCase):
@@ -25,7 +25,7 @@ class OverlongPasswordTest(unittest.TestCase):
             seen.append(len(password))
             return hashlib.sha256(password + salt).digest()
 
-        patch = mock.patch("huntarr.passwords.hashlib.scrypt", side_effect=scrypt)
+        patch = mock.patch("music_scout.passwords.hashlib.scrypt", side_effect=scrypt)
         patch.start()
         self.addCleanup(patch.stop)
         self.stored = passwords.hash_password("correct-horse-99")

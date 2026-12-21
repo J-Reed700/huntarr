@@ -5,8 +5,8 @@ import dataclasses
 from pathlib import Path
 from unittest import mock
 
-from huntarr import storage
-from huntarr.config import HuntarrConfig
+from music_scout import storage
+from music_scout.config import MusicScoutConfig
 
 # root_only.mountinfo has a single entry, ``/`` with this fstype. Every absolute path
 # (macOS ``/private/var`` temp dirs included) lands on that one mount, so storage health
@@ -38,19 +38,19 @@ def forbid_host_mount_table() -> None:
 
 
 def hermetic_from_env() -> mock._patch:
-    """Patch ``HuntarrConfig.from_env`` so every config it builds reads ROOT_ONLY_MOUNTINFO.
+    """Patch ``MusicScoutConfig.from_env`` so every config it builds reads ROOT_ONLY_MOUNTINFO.
 
     The mount table is a constructor-only field, and the web server and CLI build their
     config with from_env(), so tests swap the table in here. While from_env() returns its
     cached config, the patched call returns one patched object, as production would.
     """
-    real_from_env = HuntarrConfig.from_env
-    last: list[HuntarrConfig] = []
+    real_from_env = MusicScoutConfig.from_env
+    last: list[MusicScoutConfig] = []
 
-    def from_env() -> HuntarrConfig:
+    def from_env() -> MusicScoutConfig:
         built = real_from_env()
         if not last or last[0] is not built:
             last[:] = [built, dataclasses.replace(built, mountinfo=ROOT_ONLY_MOUNTINFO)]
         return last[1]
 
-    return mock.patch.object(HuntarrConfig, "from_env", staticmethod(from_env))
+    return mock.patch.object(MusicScoutConfig, "from_env", staticmethod(from_env))

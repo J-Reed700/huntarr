@@ -1,4 +1,4 @@
-"""End-to-end HTTP security & protocol tests for huntarr.web.{router,common,server,routes.auth}."""
+"""End-to-end HTTP security & protocol tests for music_scout.web.{router,common,server,routes.auth}."""
 from __future__ import annotations
 
 import http.client
@@ -11,16 +11,16 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import audit, throttle
-from huntarr import auth as authmod
-from huntarr.audit import RefusalTally
-from huntarr.auth import Auth
-from huntarr.config import HuntarrConfig, clear_config_cache
-from huntarr.db import reset_schema_cache
-from huntarr.throttle import Throttle
-from huntarr.web import common, router
-from huntarr.web.identity import RequestIdentity
-from huntarr.web.server import Ctx, start_ui
+from music_scout import audit, throttle
+from music_scout import auth as authmod
+from music_scout.audit import RefusalTally
+from music_scout.auth import Auth
+from music_scout.config import MusicScoutConfig, clear_config_cache
+from music_scout.db import reset_schema_cache
+from music_scout.throttle import Throttle
+from music_scout.web import common, router
+from music_scout.web.identity import RequestIdentity
+from music_scout.web.server import Ctx, start_ui
 
 
 def _http_req(
@@ -55,15 +55,15 @@ class WebSecurityTests(unittest.TestCase):
         self.env_patch = mock.patch.dict(
             os.environ,
             {
-                "HUNTARR_STATE_DIR": str(self.state_dir),
-                "HUNTARR_UI_TOKEN": "top-secret-api-token",
-                "HUNTARR_TRUSTED_PROXIES": "127.0.0.1/32,10.0.0.0/8",
+                "MUSIC_SCOUT_STATE_DIR": str(self.state_dir),
+                "MUSIC_SCOUT_UI_TOKEN": "top-secret-api-token",
+                "MUSIC_SCOUT_TRUSTED_PROXIES": "127.0.0.1/32,10.0.0.0/8",
             },
             clear=False,
         )
         self.env_patch.start()
-        self.cfg = HuntarrConfig.from_env()
-        self.server = start_ui(HuntarrConfig.from_env, host="127.0.0.1", port=0)
+        self.cfg = MusicScoutConfig.from_env()
+        self.server = start_ui(MusicScoutConfig.from_env, host="127.0.0.1", port=0)
         assert self.server is not None
         self.port = self.server.server_address[1]
 
@@ -141,7 +141,7 @@ class WebSecurityTests(unittest.TestCase):
             self.assertEqual(row["ip"], "203.0.113.55")
 
         # Untrusted peer: clear trusted_proxies so 127.0.0.1 is NOT trusted -> ignores XFF & XFP
-        with mock.patch.dict(os.environ, {"HUNTARR_TRUSTED_PROXIES": "192.0.2.0/24"}):
+        with mock.patch.dict(os.environ, {"MUSIC_SCOUT_TRUSTED_PROXIES": "192.0.2.0/24"}):
             clear_config_cache()
             st2, h2, _d2 = _http_req(
                 self.port,
@@ -256,17 +256,15 @@ class WebSecurityTests(unittest.TestCase):
         )
         self.assertEqual(st6, 200)
 
-    def test_a_session_cookie_of_either_name_denies_a_sign_in_without_origin(self):
+    def test_a_session_cookie_denies_a_sign_in_without_origin(self):
         """G4: a sign-in POST without Origin or Sec-Fetch-Site passes only
-        when it carries no session cookie (a script, not a browser). The
-        pre-rename hunter_session cookie is still a session cookie, so a
-        stale one denies that pass as a stale huntarr_session does."""
+        when it carries no session cookie (a script, not a browser). A stale
+        music_scout_session cookie denies that pass."""
         self._setup_admin()
         login = json.dumps({"username": "admin", "password": "correct-horse-99"}).encode()
         for cookie, want in (
             (None, 200),
-            ("huntarr_session=stale-token", 403),
-            ("hunter_session=stale-token", 403),
+            ("music_scout_session=stale-token", 403),
         ):
             with self.subTest(cookie=cookie):
                 headers = {"Content-Type": "application/json"}
@@ -430,7 +428,7 @@ class WebSecurityTests(unittest.TestCase):
         self._setup_admin()
 
         # Static traversal blocked
-        self.assertEqual(_http_req(self.port, "GET", "/static/../../huntarr/__init__.py")[0], 404)
+        self.assertEqual(_http_req(self.port, "GET", "/static/../../music_scout/__init__.py")[0], 404)
         self.assertEqual(_http_req(self.port, "GET", "/static/index.html")[0], 200)
 
         # 405 Method Not Allowed & OPTIONS
@@ -456,13 +454,13 @@ class WebSecurityTests(unittest.TestCase):
                 self.port,
                 "GET",
                 "/api/audit",
-                headers={"X-Huntarr-Token": "wrong-token"},
+                headers={"X-Music-Scout-Token": "wrong-token"},
             )
         st_locked, _h, _d = _http_req(
             self.port,
             "GET",
             "/api/audit",
-            headers={"X-Huntarr-Token": "top-secret-api-token"},
+            headers={"X-Music-Scout-Token": "top-secret-api-token"},
         )
         self.assertEqual(st_locked, 429)
 
@@ -549,10 +547,10 @@ class WebSecurityTests(unittest.TestCase):
             headers={
                 "Content-Type": "application/json",
                 "Cookie": cookie,
-                "Host": "huntarr:8080",
-                "X-Forwarded-Host": "huntarr.example.com:443",
+                "Host": "music-scout:8080",
+                "X-Forwarded-Host": "music-scout.example.com:443",
                 "X-Forwarded-Proto": "https",
-                "Origin": "https://huntarr.example.com",
+                "Origin": "https://music-scout.example.com",
             },
         )
         self.assertEqual(st_xfh, 200)

@@ -1,5 +1,5 @@
-"""Tests for huntarr.domain (constants, normalization, tokens, paths, SQL, atomic I/O)
-and huntarr.lock."""
+"""Tests for music_scout.domain (constants, normalization, tokens, paths, SQL, atomic I/O)
+and music_scout.lock."""
 from __future__ import annotations
 
 import errno
@@ -12,7 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from huntarr import domain, lock
+from music_scout import domain, lock
 
 
 class ConstantsTests(unittest.TestCase):
@@ -194,8 +194,8 @@ class LockTests(unittest.TestCase):
             with self.subTest(errno=errno.errorcode[code]), tempfile.TemporaryDirectory() as d:
                 lock._warn_no_flock.cache_clear()
                 ran = []
-                with mock.patch("huntarr.lock.fcntl.flock", side_effect=OSError(code, os.strerror(code))), \
-                        self.assertLogs("huntarr.lock", "WARNING") as logs:
+                with mock.patch("music_scout.lock.fcntl.flock", side_effect=OSError(code, os.strerror(code))), \
+                        self.assertLogs("music_scout.lock", "WARNING") as logs:
                     for run in ("a", "b"):
                         with lock.hold_advisory(Path(d) / run / ".lock"):
                             ran.append(run)
@@ -212,7 +212,7 @@ class LockTests(unittest.TestCase):
                 with self.assertRaises(lock.LockBusy), lock.hold_advisory(lf):
                     pass
             with (
-                mock.patch("huntarr.lock.fcntl.flock", side_effect=OSError(errno.EIO, os.strerror(errno.EIO))),
+                mock.patch("music_scout.lock.fcntl.flock", side_effect=OSError(errno.EIO, os.strerror(errno.EIO))),
                 self.assertRaises(OSError),
                 lock.hold_advisory(lf),
             ):

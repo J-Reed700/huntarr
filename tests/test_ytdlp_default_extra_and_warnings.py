@@ -11,8 +11,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import ytmusic_download, ytmusic_search
-from huntarr.config import HuntarrConfig
+from music_scout import ytmusic_download, ytmusic_search
+from music_scout.config import MusicScoutConfig
 from tests.fake_ytdlp import WRITE_ONE_TRACK, install_fake_ytdlp
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -56,7 +56,7 @@ class YtDlpPackagingAndWarningsTests(unittest.TestCase):
 
     def _download(self, body: str) -> tuple[list[str], list[str]]:
         """Run ``download_album`` against a fake yt-dlp running *body*; return
-        the argv it got and the huntarr.ytmusic WARNING log lines."""
+        the argv it got and the music_scout.ytmusic WARNING log lines."""
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
             drop = tmp / "incoming"
@@ -65,13 +65,13 @@ class YtDlpPackagingAndWarningsTests(unittest.TestCase):
             with mock.patch.dict(
                 os.environ,
                 {
-                    "HUNTARR_STATE_DIR": str(tmp),
-                    "HUNTARR_YTMUSIC_DROP_DIR": str(drop),
-                    "HUNTARR_YTMUSIC_SLEEP_SECONDS": "0",
+                    "MUSIC_SCOUT_STATE_DIR": str(tmp),
+                    "MUSIC_SCOUT_YTMUSIC_DROP_DIR": str(drop),
+                    "MUSIC_SCOUT_YTMUSIC_SLEEP_SECONDS": "0",
                 },
                 clear=True,
             ):
-                cfg = HuntarrConfig.from_env()
+                cfg = MusicScoutConfig.from_env()
             cand = ytmusic_search.YtAlbumCandidate(
                 browse_id="MPREb_w",
                 playlist_id="OLAK5uy_warn01",
@@ -87,7 +87,7 @@ class YtDlpPackagingAndWarningsTests(unittest.TestCase):
                 **install_fake_ytdlp(tmp / "bin", body),
                 "FAKE_YTDLP_RECORD": str(record),
             }
-            with mock.patch.dict(os.environ, env), self.assertLogs("huntarr.ytmusic", "WARNING") as logs:
+            with mock.patch.dict(os.environ, env), self.assertLogs("music_scout.ytmusic", "WARNING") as logs:
                 ytmusic_download.download_album(cfg, cand)
             return json.loads(record.read_text()), logs.output
 

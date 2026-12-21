@@ -22,7 +22,7 @@ from contextlib import ExitStack, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-from huntarr import cli, jobs, lock, proc_registry, scheduler
+from music_scout import cli, jobs, lock, proc_registry, scheduler
 from tests.job_rows import seed_job
 from tests.scheduler_harness import FakeClock, make_cfg, run_scheduler
 
@@ -57,7 +57,7 @@ class StreakCountsOnlyUnknownHolders(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.cfg = make_cfg(Path(self.tmp.name), interval=_INTERVAL)
         self.cfg.state_dir.mkdir(parents=True)
-        self.pass_lock = self.cfg.state_dir / "huntarr.lock"
+        self.pass_lock = self.cfg.state_dir / "music_scout.lock"
         self.holder = ExitStack()
         self.addCleanup(self.holder.close)
 
@@ -73,12 +73,12 @@ class StreakCountsOnlyUnknownHolders(unittest.TestCase):
     def _healthy(self) -> bool:
         (self.cfg.state_dir / "heartbeat.json").write_text(
             json.dumps({"ts": time.time(), "status": "ok"}))
-        with mock.patch("huntarr.cli.storage.summary", return_value={"ok": True}), \
+        with mock.patch("music_scout.cli.storage.summary", return_value={"ok": True}), \
              redirect_stdout(io.StringIO()):
             return cli.cmd_health(self.cfg) == 0
 
     def _seed_pass_job(self, job_id: str, **cols) -> None:
-        seed_job(self.cfg.state_db, id=job_id, kind="huntarr",
+        seed_job(self.cfg.state_db, id=job_id, kind="music_scout",
                  meta={"exclusive": jobs.PASS_EXCLUSIVE}, **cols)
 
     def _live_pass_job(self, job_id: str, **cols):
@@ -133,10 +133,10 @@ class StreakCountsOnlyUnknownHolders(unittest.TestCase):
         of its own that ignores both its deadline and SIGTERM."""
         clock = FakeClock(stop_at=float("inf"))
         child = _PassIgnoringSigterm(clock)
-        with mock.patch("huntarr.scheduler.proc_registry.spawn", return_value=child), \
-             mock.patch("huntarr.scheduler.proc_registry.unregister"), \
-             mock.patch("huntarr.scheduler.time.monotonic", side_effect=clock.monotonic), \
-             mock.patch("huntarr.scheduler.time.sleep", side_effect=clock.wait), \
+        with mock.patch("music_scout.scheduler.proc_registry.spawn", return_value=child), \
+             mock.patch("music_scout.scheduler.proc_registry.unregister"), \
+             mock.patch("music_scout.scheduler.time.monotonic", side_effect=clock.monotonic), \
+             mock.patch("music_scout.scheduler.time.sleep", side_effect=clock.wait), \
              mock.patch.object(scheduler._stop_event, "wait", side_effect=clock.wait):
             self.assertEqual(scheduler._run_pass_child(self.cfg), -9)
         self.assertAlmostEqual(child.killed_at, scheduler._pass_budget_s(self.cfg), delta=1.0)
@@ -159,7 +159,7 @@ class StreakCountsOnlyUnknownHolders(unittest.TestCase):
         busy lock, so every cycle spawns its pass and the streak builds."""
         self._seed_pass_job("j_gone", pid=None)
         self._hold_the_pass_lock()
-        with mock.patch("huntarr.scheduler._housekeep"):   # leave the stale row 'running'
+        with mock.patch("music_scout.scheduler._housekeep"):   # leave the stale row 'running'
             spawned = run_scheduler(self.cfg, cycles=99, on_pass=self._lock_busy_rc,
                                     clock=FakeClock(stop_at=5 * _INTERVAL - 1))
         self.assertEqual(spawned.call_count, 5)
@@ -170,7 +170,7 @@ class StreakCountsOnlyUnknownHolders(unittest.TestCase):
         """R3 NIT-1: when the jobs table cannot be read the holder is
         unknown, so every cycle spawns its pass and the streak builds."""
         self._hold_the_pass_lock()
-        with mock.patch("huntarr.jobs.Jobs.exclusive_running",
+        with mock.patch("music_scout.jobs.Jobs.exclusive_running",
                         side_effect=sqlite3.OperationalError("database is locked")):
             spawned = run_scheduler(self.cfg, cycles=99, on_pass=self._lock_busy_rc,
                                     clock=FakeClock(stop_at=5 * _INTERVAL - 1))

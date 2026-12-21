@@ -13,13 +13,13 @@ from contextlib import closing
 from pathlib import Path
 from unittest import mock
 
-from huntarr import auth as auth_mod
-from huntarr import passwords, throttle
-from huntarr.auth import Auth
-from huntarr.db import reset_schema_cache
-from huntarr.refusal import Refused
-from huntarr.throttle import Throttle
-from huntarr.web.context import refusal_status
+from music_scout import auth as auth_mod
+from music_scout import passwords, throttle
+from music_scout.auth import Auth
+from music_scout.db import reset_schema_cache
+from music_scout.refusal import Refused
+from music_scout.throttle import Throttle
+from music_scout.web.context import refusal_status
 
 
 def _fast_scrypt(password: bytes, *, salt: bytes, n: int, r: int, p: int, maxmem: int, dklen: int) -> bytes:
@@ -30,7 +30,7 @@ class _AuthCase(unittest.TestCase):
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.db_path = Path(tmp.name) / "huntarr.db"
+        self.db_path = Path(tmp.name) / "music_scout.db"
         reset_schema_cache()
         self.addCleanup(reset_schema_cache)
         self.throttle = Throttle()
@@ -52,7 +52,7 @@ class _AuthCase(unittest.TestCase):
 class ThrottleTests(_AuthCase):
     def setUp(self) -> None:
         super().setUp()
-        scrypt = mock.patch("huntarr.passwords.hashlib.scrypt", side_effect=_fast_scrypt)
+        scrypt = mock.patch("music_scout.passwords.hashlib.scrypt", side_effect=_fast_scrypt)
         self.scrypt = scrypt.start()
         self.addCleanup(scrypt.stop)
         with Auth(self.db_path) as a:
@@ -210,7 +210,7 @@ class UiTokenBucketTests(_AuthCase):
 class LoginRaceTests(_AuthCase):
     def setUp(self) -> None:
         super().setUp()
-        scrypt = mock.patch("huntarr.passwords.hashlib.scrypt", side_effect=_fast_scrypt)
+        scrypt = mock.patch("music_scout.passwords.hashlib.scrypt", side_effect=_fast_scrypt)
         scrypt.start()
         self.addCleanup(scrypt.stop)
         with Auth(self.db_path) as a:
@@ -282,7 +282,7 @@ class HashLimitTests(_AuthCase):
 
         n_threads = 8
         with (
-            mock.patch("huntarr.passwords.hashlib.scrypt", side_effect=blocking_scrypt),
+            mock.patch("music_scout.passwords.hashlib.scrypt", side_effect=blocking_scrypt),
             mock.patch.object(passwords, "HASH_WAIT_S", 0.05),
         ):
             threads = [threading.Thread(target=hash_one) for _ in range(n_threads)]
@@ -302,7 +302,7 @@ class HashLimitTests(_AuthCase):
     def test_login_when_hashing_is_saturated_returns_503_and_charges_nothing(self) -> None:
         """SEC-4/SEC-2: a busy refusal is not a failed guess and never locks the user out."""
         with (
-            mock.patch("huntarr.passwords.hashlib.scrypt", side_effect=_fast_scrypt),
+            mock.patch("music_scout.passwords.hashlib.scrypt", side_effect=_fast_scrypt),
             Auth(self.db_path) as a,
         ):
             a.create_first_admin("alice", "correct-horse-99")
@@ -326,7 +326,7 @@ class HashLimitTests(_AuthCase):
 
         n_holders = 4
         with (
-            mock.patch("huntarr.passwords.hashlib.scrypt", side_effect=scrypt),
+            mock.patch("music_scout.passwords.hashlib.scrypt", side_effect=scrypt),
             mock.patch.object(passwords, "HASH_WAIT_S", 0.02),
         ):
             holders = [threading.Thread(target=hold, name=f"holder{i}") for i in range(n_holders)]
@@ -360,12 +360,12 @@ class HashLimitTests(_AuthCase):
     def test_setup_checks_setup_required_before_hashing(self) -> None:
         """SEC-4: a refused setup (users exist) runs no scrypt at all."""
         with (
-            mock.patch("huntarr.passwords.hashlib.scrypt", side_effect=_fast_scrypt),
+            mock.patch("music_scout.passwords.hashlib.scrypt", side_effect=_fast_scrypt),
             Auth(self.db_path) as a,
         ):
             a.create_first_admin("alice", "correct-horse-99")
         with (
-            mock.patch("huntarr.passwords.hashlib.scrypt", side_effect=_fast_scrypt) as m_scrypt,
+            mock.patch("music_scout.passwords.hashlib.scrypt", side_effect=_fast_scrypt) as m_scrypt,
             Auth(self.db_path) as a,
         ):
             self.assertEqual(self._codes(a.create_first_admin, "mallory", "correct-horse-99"), 409)

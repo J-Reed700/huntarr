@@ -15,7 +15,7 @@ import time
 import unittest
 from pathlib import Path
 
-from huntarr.jobs import Jobs
+from music_scout.jobs import Jobs
 from tests.job_rows import seed_job
 from tests.support.configs import make_cfg
 
@@ -30,11 +30,11 @@ class PidIdentity(unittest.TestCase):
             docker_sock=f"{d}/no.sock", beets_exec_user="abc",
         )
         self.log = d / "j.log"
-        self.log.write_text("# huntarr job j\n", encoding="utf-8")
+        self.log.write_text("# music-scout job j\n", encoding="utf-8")
 
     def _insert_orphan_row(self, **extra) -> None:
-        seed_job(self.cfg.state_db, id="j", kind="huntarr", title="huntarr pass",
-                 argv=[sys.executable, "-m", "huntarr.cli", "pass"], runner="local",
+        seed_job(self.cfg.state_db, id="j", kind="music_scout", title="music-scout pass",
+                 argv=[sys.executable, "-m", "music_scout.cli", "pass"], runner="local",
                  pid=os.getpid(), log=str(self.log), started_ts=int(time.time()), **extra)
 
     def _require_probe_injection(self) -> None:
@@ -61,7 +61,7 @@ class PidIdentity(unittest.TestCase):
         """OPS-3: start_local stores the child's identity for later comparison."""
         self._require_probe_injection()
         j = Jobs(self.cfg, pid_identity=lambda pid: f"boot-A:{pid}")
-        res = j.start_local(kind="huntarr", title="t", argv=[sys.executable, "-c", "pass"])
+        res = j.start_local(kind="music_scout", title="t", argv=[sys.executable, "-c", "pass"])
         self.assertTrue(res["ok"], res)
         self.assertEqual(res["job"]["pid_identity"], f"boot-A:{res['job']['pid']}")
         deadline = time.monotonic() + 5
@@ -70,9 +70,9 @@ class PidIdentity(unittest.TestCase):
 
     def test_probe_reads_boot_id_and_start_time_from_proc(self) -> None:
         """OPS-3: identity = boot_id + /proc/<pid>/stat field 22 (comm may hold ') ')."""
-        self.assertIsNotNone(importlib.util.find_spec("huntarr.proc_identity"),
+        self.assertIsNotNone(importlib.util.find_spec("music_scout.proc_identity"),
                              "OPS-3: no process-identity probe module")
-        proc_identity = importlib.import_module("huntarr.proc_identity")
+        proc_identity = importlib.import_module("music_scout.proc_identity")
         root = Path(self.tmp.name) / "proc"
         (root / "sys" / "kernel" / "random").mkdir(parents=True)
         (root / "sys" / "kernel" / "random" / "boot_id").write_text("b00t-1d\n")

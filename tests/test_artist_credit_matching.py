@@ -15,9 +15,9 @@ import time
 import unittest
 from unittest import mock
 
-from huntarr import hunting, matching, ytmusic_search
-from huntarr.config import HuntarrConfig
-from huntarr.state import HuntarrState
+from music_scout import hunting, matching, ytmusic_search
+from music_scout.config import MusicScoutConfig
+from music_scout.state import MusicScoutState
 
 # (wanted artist, YouTube Music credits, same artist?)
 CREDIT_TABLE = [
@@ -240,8 +240,8 @@ class YtMusicCreditScoringTests(unittest.TestCase):
 
     def _search(self, hits: list[dict], artist: str, album: str) -> list[ytmusic_search.YtAlbumCandidate]:
         with tempfile.TemporaryDirectory() as td:
-            with mock.patch.dict(os.environ, {"HUNTARR_STATE_DIR": td}, clear=True):
-                cfg = HuntarrConfig.from_env()
+            with mock.patch.dict(os.environ, {"MUSIC_SCOUT_STATE_DIR": td}, clear=True):
+                cfg = MusicScoutConfig.from_env()
             return ytmusic_search.search_albums(cfg, artist, album, ytm_client=_FakeYtm(hits))
 
     def test_search_never_offers_a_band_that_contains_the_artist(self) -> None:
@@ -288,8 +288,8 @@ class ArtistMatchesPathTests(unittest.TestCase):
         ]:
             with self.subTest(want=want_artist):
                 with tempfile.TemporaryDirectory() as td:
-                    with mock.patch.dict(os.environ, {"HUNTARR_STATE_DIR": td}, clear=True):
-                        cfg = HuntarrConfig.from_env()
+                    with mock.patch.dict(os.environ, {"MUSIC_SCOUT_STATE_DIR": td}, clear=True):
+                        cfg = MusicScoutConfig.from_env()
                     slskd = mock.MagicMock()
                     files = [
                         {"filename": f"Music\\{folder}\\{i:02d} - Song.flac", "size": 30_000_000}
@@ -297,7 +297,7 @@ class ArtistMatchesPathTests(unittest.TestCase):
                     ]
                     peer = {"username": "peer", "hasFreeUploadSlot": True, "files": files}
                     slskd.search.side_effect = lambda text, _t, a=album, p=peer: [p] if text == a.lower() else []
-                    with HuntarrState(cfg.state_db) as st:
+                    with MusicScoutState(cfg.state_db) as st:
                         st.wants.upsert_want("req:1", want_artist, album, 2000, 3, "request", cfg=cfg)
                         stats = hunting.hunt(cfg, st, slskd, None, False, 1, time.time() + 60)
                 self.assertEqual(stats["would_grab"], 1)

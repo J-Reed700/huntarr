@@ -2,7 +2,7 @@
 import { test, before } from "node:test";
 import assert from "node:assert/strict";
 import { bootApp, until, tick } from "./support/browser.mjs";
-import { createScope } from "../../huntarr/web/static/core/scope.js";
+import { createScope } from "../../music_scout/web/static/core/scope.js";
 
 let b, prim;
 before(async () => {

@@ -12,29 +12,29 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import spsync
-from huntarr.audit import RefusalTally
-from huntarr.config import HuntarrConfig
-from huntarr.lock import hold
-from huntarr.state import HuntarrState
-from huntarr.throttle import Throttle
-from huntarr.web.context import Ctx
-from huntarr.web.routes import spotify as spotify_routes
+from music_scout import spsync
+from music_scout.audit import RefusalTally
+from music_scout.config import MusicScoutConfig
+from music_scout.lock import hold
+from music_scout.state import MusicScoutState
+from music_scout.throttle import Throttle
+from music_scout.web.context import Ctx
+from music_scout.web.routes import spotify as spotify_routes
 
 
 class SpotifySyncBusyTests(unittest.TestCase):
     def setUp(self) -> None:
         self._td = tempfile.TemporaryDirectory()
         self.addCleanup(self._td.cleanup)
-        with mock.patch.dict(os.environ, {"HUNTARR_STATE_DIR": self._td.name}, clear=True):
-            self.cfg = HuntarrConfig.from_env()
+        with mock.patch.dict(os.environ, {"MUSIC_SCOUT_STATE_DIR": self._td.name}, clear=True):
+            self.cfg = MusicScoutConfig.from_env()
         Path(self.cfg.token_file).write_text(json.dumps({"sp_dc": "cookie"}), encoding="utf-8")
         self.release = threading.Event()
         self.calls: list[str] = []
         self.addCleanup(self._join_workers)
         self.addCleanup(self.release.set)
 
-        def fake_run(cfg: HuntarrConfig, scope: str, *_a: object, **_k: object) -> dict:
+        def fake_run(cfg: MusicScoutConfig, scope: str, *_a: object, **_k: object) -> dict:
             self.calls.append(scope)
             self.release.wait(5)
             return {"status": "done"}
@@ -54,7 +54,7 @@ class SpotifySyncBusyTests(unittest.TestCase):
         return resp.code, json.loads(resp.body)
 
     def _stale_running_row(self) -> None:
-        with HuntarrState(self.cfg.state_db) as st:
+        with MusicScoutState(self.cfg.state_db) as st:
             st.events.set_meta(spsync.JOB_META, json.dumps({
                 "status": "running", "scope": "all", "plan": ["playlists"], "requests": 3,
                 "new_wants": 0, "updated_ts": int(time.time()),
@@ -76,7 +76,7 @@ class SpotifySyncBusyTests(unittest.TestCase):
     def test_overview_reconciles_a_stale_running_row(self) -> None:
         """OPS-5: with no lock holder, a ``running`` row is shown as interrupted, not live."""
         self._stale_running_row()
-        with HuntarrState(self.cfg.state_db) as st:
+        with MusicScoutState(self.cfg.state_db) as st:
             ov = spsync.overview(st, self.cfg)
             self.assertFalse(ov["busy"])
             self.assertNotEqual(ov["job"]["status"], "running", "OPS-5: a dead sync is shown as running")
@@ -85,7 +85,7 @@ class SpotifySyncBusyTests(unittest.TestCase):
     def test_running_row_under_the_lock_stays_running(self) -> None:
         """OPS-5: while ``sp_sync.lock`` is held the job is live and the UI is busy."""
         self._stale_running_row()
-        with hold(self.cfg.state_dir / "sp_sync.lock"), HuntarrState(self.cfg.state_db) as st:
+        with hold(self.cfg.state_dir / "sp_sync.lock"), MusicScoutState(self.cfg.state_db) as st:
             ov = spsync.overview(st, self.cfg)
             self.assertTrue(ov["busy"])
             self.assertEqual(ov["job"]["status"], "running")
@@ -105,7 +105,7 @@ class SpotifySyncBusyTests(unittest.TestCase):
 
     def test_post_sync_forwards_reset_to_clear_stale_partial_job(self) -> None:
         """POST /api/spotify/sync with reset=true clears stale partial job before starting."""
-        with HuntarrState(self.cfg.state_db) as st:
+        with MusicScoutState(self.cfg.state_db) as st:
             st.events.set_meta(spsync.JOB_META, json.dumps({
                 "status": "partial", "scope": "all",
                 "plan": ["playlist_tracks"], "requests": 10, "updated_ts": int(time.time()),
@@ -115,12 +115,12 @@ class SpotifySyncBusyTests(unittest.TestCase):
         self.release.set()
         self._join_workers()
         self.assertEqual((code, body), (200, {"status": "started", "scope": "all"}))
-        with HuntarrState(self.cfg.state_db) as st:
+        with MusicScoutState(self.cfg.state_db) as st:
             self.assertIsNone(spsync.get_job(st))
 
     def test_playlist_toggle_pending_triggers_crawl_and_ignores_busy(self) -> None:
         """Turning Hunt/Mirror ON for a pending playlist triggers single-playlist sync non-blockingly."""
-        with HuntarrState(self.cfg.state_db) as st, st.transaction():
+        with MusicScoutState(self.cfg.state_db) as st, st.transaction():
             st.spotify.upsert_playlist("pl_pend", "Best of 2026", 0)
             st.spotify.upsert_playlist("pl_ok", "Already Cached", 12)
             st.db.execute(

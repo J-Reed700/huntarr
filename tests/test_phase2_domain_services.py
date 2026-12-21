@@ -8,28 +8,28 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import (
+from music_scout import (
     artist_service,
     backup_service,
     discover_service,
     spotify_service,
     ytmusic_service,
 )
-from huntarr.domain import library_want_key, request_key
-from huntarr.ports import OwnedResult
-from huntarr.state import HuntarrState
+from music_scout.domain import library_want_key, request_key
+from music_scout.ports import OwnedResult
+from music_scout.state import MusicScoutState
 from tests.support.configs import make_cfg
 
-PKG_ROOT = Path(__file__).resolve().parent.parent / "huntarr"
+PKG_ROOT = Path(__file__).resolve().parent.parent / "music_scout"
 THIN_ROUTES = ("spotify", "wants", "artists", "discover", "automation", "ytmusic")
 FORBIDDEN_IN_ROUTES = frozenset(
     {"libquery", "db", "dockerctl", "mutagen", "sqlite3", "BeetsLibrary"}
 )
 FORBIDDEN_L5_TARGETS = (
-    "huntarr.pipeline",
-    "huntarr.scheduler",
-    "huntarr.cli",
-    "huntarr.web",
+    "music_scout.pipeline",
+    "music_scout.scheduler",
+    "music_scout.cli",
+    "music_scout.web",
 )
 
 
@@ -51,7 +51,7 @@ class RouteAndServiceArchitectureTests(unittest.TestCase):
                         )
                         self.assertNotIn(
                             alias.name,
-                            {f"huntarr.{m}" for m in FORBIDDEN_IN_ROUTES},
+                            {f"music_scout.{m}" for m in FORBIDDEN_IN_ROUTES},
                             f"{name}.py imports {alias.name}",
                         )
                 elif isinstance(node, ast.ImportFrom):
@@ -59,7 +59,7 @@ class RouteAndServiceArchitectureTests(unittest.TestCase):
                     for bad in FORBIDDEN_IN_ROUTES:
                         self.assertNotEqual(mod, bad, f"{name}.py imports from {mod}")
                         self.assertNotEqual(
-                            mod, f"huntarr.{bad}", f"{name}.py imports from {mod}"
+                            mod, f"music_scout.{bad}", f"{name}.py imports from {mod}"
                         )
                     for alias in node.names:
                         self.assertNotIn(
@@ -102,7 +102,7 @@ class DomainServicesBehaviorTests(unittest.TestCase):
         self.root = Path(self.tmp.name)
         self.cfg = make_cfg(
             state_dir=self.root,
-            state_db=self.root / "huntarr.db",
+            state_db=self.root / "music_scout.db",
             music_root=self.root / "music",
             slskd_url="http://slskd:5030",
             slskd_api_key="key",
@@ -121,7 +121,7 @@ class DomainServicesBehaviorTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_spotify_service_toggle_request_and_resolve(self) -> None:
-        with HuntarrState(self.cfg.state_db) as st, st.transaction():
+        with MusicScoutState(self.cfg.state_db) as st, st.transaction():
             st.spotify.upsert_playlist("pl1", "Mix 1", 2)
             st.spotify.sp_upsert_track("t1", "Song 1", "Artist 1", "Alb 1", "a1", 2024, 180)
             st.spotify.sp_link_track("pl1", "t1", 0, 1)
@@ -130,7 +130,7 @@ class DomainServicesBehaviorTests(unittest.TestCase):
         self.assertIsNone(
             spotify_service.toggle_playlist_and_sync(self.cfg, "missing", "hunt", True)
         )
-        with mock.patch("huntarr.playlist_sync.start_mirror_playlist", return_value=True) as mock_m:
+        with mock.patch("music_scout.playlist_sync.start_mirror_playlist", return_value=True) as mock_m:
             res = spotify_service.toggle_playlist_and_sync(self.cfg, "pl1", "mirror", True)
         self.assertIsNotNone(res)
         self.assertTrue(res["mirror_started"])
@@ -141,7 +141,7 @@ class DomainServicesBehaviorTests(unittest.TestCase):
         fake_lib.lookup_owned.return_value = OwnedResult(
             owned=False, item_count=0, album_id=None, coverage=0.0, expected=0
         )
-        with mock.patch("huntarr.library.open_library", return_value=fake_lib):
+        with mock.patch("music_scout.library.open_library", return_value=fake_lib):
             req_res = spotify_service.request_spotify_items(
                 self.cfg,
                 [{"artist": "Artist 2", "album": "Album 2", "album_id": "alb2", "year": 2024}],
@@ -149,7 +149,7 @@ class DomainServicesBehaviorTests(unittest.TestCase):
             )
         self.assertEqual(req_res["added"], 1)
 
-        from huntarr.spsync import SyncStart
+        from music_scout.spsync import SyncStart
 
         fake_resolved = mock.MagicMock(
             album=None, artist=None, kind="playlist", detail="ok", playlist_id="pl9"
@@ -161,8 +161,8 @@ class DomainServicesBehaviorTests(unittest.TestCase):
                 new_callable=mock.PropertyMock,
                 return_value=True,
             ),
-            mock.patch("huntarr.link_resolver.resolve", return_value=fake_resolved),
-            mock.patch("huntarr.spsync.start_ui_sync", return_value=(SyncStart.STARTED, 0)),
+            mock.patch("music_scout.link_resolver.resolve", return_value=fake_resolved),
+            mock.patch("music_scout.spsync.start_ui_sync", return_value=(SyncStart.STARTED, 0)),
         ):
             rres = spotify_service.resolve_and_sync_url(
                 self.cfg, "https://open.spotify.com/playlist/pl9"
@@ -175,14 +175,14 @@ class DomainServicesBehaviorTests(unittest.TestCase):
         fake_lib.lookup_owned.return_value = OwnedResult(
             owned=True, item_count=10, album_id=42, coverage=1.0, expected=10
         )
-        with HuntarrState(self.cfg.state_db) as st, st.transaction():
+        with MusicScoutState(self.cfg.state_db) as st, st.transaction():
             st.wants.upsert_want(request_key("rg-1"), "Artist A", "Canon Alb", 2020, 10, "ui", cfg=self.cfg)
 
         with (
-            mock.patch("huntarr.mb.search", return_value=[{"id": "mbid-1", "name": "Artist A"}]),
-            mock.patch("huntarr.mb.artist_release_groups", return_value=[{"id": "rg-1", "title": "Canon Alb"}]),
+            mock.patch("music_scout.mb.search", return_value=[{"id": "mbid-1", "name": "Artist A"}]),
+            mock.patch("music_scout.mb.artist_release_groups", return_value=[{"id": "rg-1", "title": "Canon Alb"}]),
             mock.patch(
-                "huntarr.listenbrainz.canon_scores_checked",
+                "music_scout.listenbrainz.canon_scores_checked",
                 return_value=([{"rgid": "rg-1", "name": "Canon Alb", "year": 2020, "score": 95.0}], True),
             ),
         ):
@@ -198,7 +198,7 @@ class DomainServicesBehaviorTests(unittest.TestCase):
         slskd_cm = mock.MagicMock()
         slskd_cm.__enter__.return_value = slskd_cm
         files = [{"filename": "01.flac", "size": 1234}]
-        with mock.patch("huntarr.slskd_client.SlskdClient", return_value=slskd_cm):
+        with mock.patch("music_scout.slskd_client.SlskdClient", return_value=slskd_cm):
             res = discover_service.slskd_download(
                 self.cfg, username="peer1", dir_="/music/Alb", label="Artist", files=files
             )
@@ -212,20 +212,20 @@ class DomainServicesBehaviorTests(unittest.TestCase):
 
     def test_backup_service_cooldown_listing_and_candidates(self) -> None:
         backup_service._LAST_BACKUP_MONO = 0.0
-        with HuntarrState(self.cfg.state_db):
+        with MusicScoutState(self.cfg.state_db):
             pass
-        name = backup_service.create_huntarr_backup(self.cfg)
-        self.assertTrue(name.startswith("huntarr.db."))
+        name = backup_service.create_music_scout_backup(self.cfg)
+        self.assertTrue(name.startswith("music_scout.db."))
         with self.assertRaises(backup_service.BackupCooldownError):
-            backup_service.create_huntarr_backup(self.cfg)
+            backup_service.create_music_scout_backup(self.cfg)
 
         listing = backup_service.list_backups(self.cfg)
-        self.assertEqual(len(listing["huntarr"]), 1)
+        self.assertEqual(len(listing["music_scout"]), 1)
         self.assertGreater(listing["state_db_size"], 0)
 
         with (
-            mock.patch("huntarr.seeding.lossy_rows", side_effect=sqlite3.OperationalError("down")),
-            mock.patch("huntarr.seeding.gap_rows", return_value=[(1,)]),
+            mock.patch("music_scout.seeding.lossy_rows", side_effect=sqlite3.OperationalError("down")),
+            mock.patch("music_scout.seeding.gap_rows", return_value=[(1,)]),
         ):
             upg, gap = backup_service.candidate_counts(
                 self.cfg, need_upgrade=True, need_gapfill=True
@@ -235,18 +235,18 @@ class DomainServicesBehaviorTests(unittest.TestCase):
 
     def test_ytmusic_service_validates_and_enqueues(self) -> None:
         upg_key = library_want_key("upgrade", self.cfg.library_backend, 77)
-        with HuntarrState(self.cfg.state_db) as st, st.transaction():
+        with MusicScoutState(self.cfg.state_db) as st, st.transaction():
             st.wants.upsert_want("k_lossy", "Art", "Alb", 2022, 10, "ui", cfg=self.cfg)
             st.wants.upsert_want(upg_key, "Art", "Upg", 2022, 10, "upgrade", cfg=self.cfg)
             w_ok = st.wants.want_by_key("k_lossy").id
             w_upg = st.wants.want_by_key(upg_key).id
 
-        with mock.patch("huntarr.ytdlp.ytdlp_available", return_value=False):
+        with mock.patch("music_scout.ytdlp.ytdlp_available", return_value=False):
             with self.assertRaises(ytmusic_service.YTMusicPreconditionError) as ctx:
                 ytmusic_service.ytmusic_grab(self.cfg, ids=[w_ok])
             self.assertEqual(ctx.exception.status, 503)
 
-        with mock.patch("huntarr.ytdlp.ytdlp_available", return_value=True):
+        with mock.patch("music_scout.ytdlp.ytdlp_available", return_value=True):
             with self.assertRaises(ytmusic_service.YTMusicValidationError):
                 ytmusic_service.ytmusic_grab(self.cfg, ids=[w_upg])
 
@@ -265,7 +265,7 @@ class DomainServicesBehaviorTests(unittest.TestCase):
     def test_spotify_service_registers_post_sync_hook_without_pipeline(self) -> None:
         import importlib
 
-        from huntarr import spsync
+        from music_scout import spsync
 
         spsync.register_playlist_synced_hook(None)
         self.assertIsNone(spsync._PLAYLIST_SYNCED_HOOK)
@@ -275,7 +275,7 @@ class DomainServicesBehaviorTests(unittest.TestCase):
     def test_artist_service_canon_never_holds_state_across_network_io(self) -> None:
         open_states = 0
         observed_during_network: list[int] = []
-        orig_state = artist_service.HuntarrState
+        orig_state = artist_service.MusicScoutState
 
         class _TrackedState:
             def __init__(self, path):
@@ -308,10 +308,10 @@ class DomainServicesBehaviorTests(unittest.TestCase):
             owned=False, item_count=0, album_id=None, coverage=0.0, expected=0
         )
         with (
-            mock.patch.object(artist_service, "HuntarrState", _TrackedState),
-            mock.patch("huntarr.mb.search", side_effect=_mb_search),
-            mock.patch("huntarr.mb.artist_release_groups", side_effect=_mb_rgs),
-            mock.patch("huntarr.listenbrainz.canon_scores_checked", side_effect=_lb_scores),
+            mock.patch.object(artist_service, "MusicScoutState", _TrackedState),
+            mock.patch("music_scout.mb.search", side_effect=_mb_search),
+            mock.patch("music_scout.mb.artist_release_groups", side_effect=_mb_rgs),
+            mock.patch("music_scout.listenbrainz.canon_scores_checked", side_effect=_lb_scores),
         ):
             out = artist_service.canon(self.cfg, name="IO Artist", allow_refresh=True, lib=fake_lib)
 
@@ -325,7 +325,7 @@ class DomainServicesBehaviorTests(unittest.TestCase):
             owned=True, item_count=9, album_id=101, coverage=1.0, expected=9
         )
         # 1) Non-stale cache hit skips all MusicBrainz / ListenBrainz network calls.
-        with HuntarrState(self.cfg.state_db) as st, st.transaction():
+        with MusicScoutState(self.cfg.state_db) as st, st.transaction():
             st.artists.upsert_canon(
                 "rg-cached", "mbid-cached", "Cached Artist", "Cached Album", 2021, 91.5, ""
             )
@@ -333,14 +333,14 @@ class DomainServicesBehaviorTests(unittest.TestCase):
                 request_key("rg-cached"), "Cached Artist", "Cached Album", 2021, 9, "ui", cfg=self.cfg
             )
         with (
-            mock.patch("huntarr.mb.search", side_effect=AssertionError("unexpected mb.search")),
-            mock.patch("huntarr.mb.mb_get", side_effect=AssertionError("unexpected mb.mb_get")),
+            mock.patch("music_scout.mb.search", side_effect=AssertionError("unexpected mb.search")),
+            mock.patch("music_scout.mb.mb_get", side_effect=AssertionError("unexpected mb.mb_get")),
             mock.patch(
-                "huntarr.mb.artist_release_groups",
+                "music_scout.mb.artist_release_groups",
                 side_effect=AssertionError("unexpected release_groups"),
             ),
             mock.patch(
-                "huntarr.listenbrainz.canon_scores_checked",
+                "music_scout.listenbrainz.canon_scores_checked",
                 side_effect=AssertionError("unexpected canon_scores"),
             ),
         ):
@@ -358,13 +358,13 @@ class DomainServicesBehaviorTests(unittest.TestCase):
         # 2) mbid provided with empty name fetches artist name via mb.mb_get.
         fake_lib.reset_mock()
         with (
-            mock.patch("huntarr.mb.mb_get", return_value={"name": "Fetched Artist"}) as m_get,
+            mock.patch("music_scout.mb.mb_get", return_value={"name": "Fetched Artist"}) as m_get,
             mock.patch(
-                "huntarr.mb.artist_release_groups",
+                "music_scout.mb.artist_release_groups",
                 return_value=[{"id": "rg-fetched", "title": "Fetched Album"}],
             ),
             mock.patch(
-                "huntarr.listenbrainz.canon_scores_checked",
+                "music_scout.listenbrainz.canon_scores_checked",
                 return_value=(
                     [{"rgid": "rg-fetched", "name": "Fetched Album", "year": 2023, "score": 82.0}],
                     True,
@@ -385,13 +385,13 @@ class DomainServicesBehaviorTests(unittest.TestCase):
 
         # 3) name + allow_refresh=True skips the redundant pre-network state open (1 open total).
         with (
-            mock.patch.object(artist_service, "HuntarrState", wraps=HuntarrState) as m_state,
+            mock.patch.object(artist_service, "MusicScoutState", wraps=MusicScoutState) as m_state,
             mock.patch(
-                "huntarr.mb.artist_release_groups",
+                "music_scout.mb.artist_release_groups",
                 return_value=[{"id": "rg-fast", "title": "Fast Album"}],
             ),
             mock.patch(
-                "huntarr.listenbrainz.canon_scores_checked",
+                "music_scout.listenbrainz.canon_scores_checked",
                 return_value=(
                     [{"rgid": "rg-fast", "name": "Fast Album", "year": 2024, "score": 77.0}],
                     True,
@@ -405,24 +405,24 @@ class DomainServicesBehaviorTests(unittest.TestCase):
         self.assertEqual(m_state.call_count, 1)
 
         # 4) Defensive: None id in search hit does not stringify to "None".
-        with mock.patch("huntarr.mb.search", return_value=[{"id": None, "name": "Ghost"}]):
+        with mock.patch("music_scout.mb.search", return_value=[{"id": None, "name": "Ghost"}]):
             miss = artist_service.canon(self.cfg, name="Ghost", lib=fake_lib)
         self.assertEqual(miss, {"canon": [], "note": "no MusicBrainz artist match"})
 
     def test_library_catalogue_avoids_redundant_state_opens(self) -> None:
-        from huntarr import blocklist, library_catalogue
+        from music_scout import blocklist, library_catalogue
 
         with (
-            mock.patch.object(library_catalogue, "HuntarrState", wraps=HuntarrState) as m_state,
-            mock.patch("huntarr.libquery.albums", return_value={"albums": [], "total": 0}),
+            mock.patch.object(library_catalogue, "MusicScoutState", wraps=MusicScoutState) as m_state,
+            mock.patch("music_scout.libquery.albums", return_value={"albums": [], "total": 0}),
         ):
             library_catalogue.albums(self.cfg)
             self.assertEqual(m_state.call_count, 0)
 
         with (
-            mock.patch.object(library_catalogue, "HuntarrState", wraps=HuntarrState) as m_state,
+            mock.patch.object(library_catalogue, "MusicScoutState", wraps=MusicScoutState) as m_state,
             mock.patch(
-                "huntarr.libquery.artist",
+                "music_scout.libquery.artist",
                 return_value={"name": "Art", "albums": [{"id": 1, "rgid": ""}]},
             ),
         ):
@@ -430,11 +430,11 @@ class DomainServicesBehaviorTests(unittest.TestCase):
             self.assertIsNotNone(res)
             self.assertEqual(m_state.call_count, 1)
 
-        # artists() with empty result skips opening HuntarrState and blocklist lookup.
+        # artists() with empty result skips opening MusicScoutState and blocklist lookup.
         with (
-            mock.patch.object(library_catalogue, "HuntarrState", wraps=HuntarrState) as m_state,
+            mock.patch.object(library_catalogue, "MusicScoutState", wraps=MusicScoutState) as m_state,
             mock.patch.object(blocklist, "blocked_set", wraps=blocklist.blocked_set) as m_blk,
-            mock.patch("huntarr.libquery.artists", return_value={"artists": [], "total": 0}),
+            mock.patch("music_scout.libquery.artists", return_value={"artists": [], "total": 0}),
         ):
             empty_res = library_catalogue.artists(self.cfg, offset=0, limit=50, sort="name")
             self.assertEqual(empty_res["artists"], [])
@@ -442,18 +442,18 @@ class DomainServicesBehaviorTests(unittest.TestCase):
             self.assertEqual(m_blk.call_count, 0)
 
         # artists(filt="followed") reuses the single state + blocklist snapshot (1 open, not 2).
-        with HuntarrState(self.cfg.state_db) as st:
+        with MusicScoutState(self.cfg.state_db) as st:
             st.artists.follow_artist("mbid-f1", "Followed Art")
         with (
-            mock.patch.object(library_catalogue, "HuntarrState", wraps=HuntarrState) as m_state,
+            mock.patch.object(library_catalogue, "MusicScoutState", wraps=MusicScoutState) as m_state,
             mock.patch.object(blocklist, "snapshot", wraps=blocklist.snapshot) as m_snap,
             mock.patch.object(blocklist, "blocked_set", wraps=blocklist.blocked_set) as m_blk,
             mock.patch(
-                "huntarr.libquery.artist_names",
+                "music_scout.libquery.artist_names",
                 return_value={"artists": [{"name": "Followed Art"}, {"name": "Other Art"}]},
             ),
             mock.patch(
-                "huntarr.libquery.artists",
+                "music_scout.libquery.artists",
                 return_value={"artists": [{"name": "Followed Art"}], "total": 1},
             ),
         ):
@@ -469,7 +469,7 @@ class DomainServicesBehaviorTests(unittest.TestCase):
             self.assertFalse(followed_res["artists"][0]["blocked"])
 
     def test_backup_service_program_actions_overview_and_peers(self) -> None:
-        from huntarr.refusal import Refusal, Refused
+        from music_scout.refusal import Refusal, Refused
 
         with self.assertRaises(Refused) as bad_ban:
             backup_service.ban_peer(self.cfg, "   ")
@@ -478,7 +478,7 @@ class DomainServicesBehaviorTests(unittest.TestCase):
         self.assertTrue(backup_service.ban_peer(self.cfg, "badpeer", "flaky"))
         self.assertFalse(backup_service.ban_peer(self.cfg, "badpeer", "duplicate"))
         self.assertTrue(backup_service.ban_peer(self.cfg, "uipeer"))
-        with HuntarrState(self.cfg.state_db) as st:
+        with MusicScoutState(self.cfg.state_db) as st:
             st.peers.record_peer_grab("badpeer")
         peers_res = backup_service.list_peers(self.cfg)
         self.assertEqual(len(peers_res["banned"]), 2)
@@ -491,7 +491,7 @@ class DomainServicesBehaviorTests(unittest.TestCase):
         self.assertTrue(backup_service.unban_peer(self.cfg, "uipeer"))
         self.assertFalse(backup_service.unban_peer(self.cfg, "uipeer"))
 
-        with HuntarrState(self.cfg.state_db) as st:
+        with MusicScoutState(self.cfg.state_db) as st:
             st.wants.upsert_want("k_gap", "Art", "Alb", 2020, 10, "gapfill", cfg=self.cfg)
         paused = backup_service.run_program_action(self.cfg, "gapfill", "pause")
         self.assertEqual(paused, {"paused": 1})
@@ -500,7 +500,7 @@ class DomainServicesBehaviorTests(unittest.TestCase):
 
         cleared = backup_service.run_program_action(self.cfg, "gapfill", "clear")
         self.assertEqual(cleared, {"cleared": 1})
-        with HuntarrState(self.cfg.state_db) as st:
+        with MusicScoutState(self.cfg.state_db) as st:
             self.assertFalse(st.sources.program_paused("gapfill"))
             w = st.wants.want_by_key("k_gap")
             self.assertIsNotNone(w)
@@ -511,8 +511,8 @@ class DomainServicesBehaviorTests(unittest.TestCase):
         self.assertEqual(resumed, {"resumed": 0})
 
         with (
-            mock.patch("huntarr.seeding.seed_gaps", return_value=3) as m_gaps,
-            mock.patch("huntarr.seeding.seed_upgrades", return_value=2) as m_upgs,
+            mock.patch("music_scout.seeding.seed_gaps", return_value=3) as m_gaps,
+            mock.patch("music_scout.seeding.seed_upgrades", return_value=2) as m_upgs,
         ):
             self.assertEqual(
                 backup_service.run_program_action(self.cfg, "gapfill", "seed", limit=5),
@@ -524,7 +524,7 @@ class DomainServicesBehaviorTests(unittest.TestCase):
             )
         self.assertEqual(m_gaps.call_args.kwargs, {"limit": 5, "apply": True})
         self.assertEqual(m_upgs.call_args.kwargs, {"limit": 0, "apply": True})
-        with HuntarrState(self.cfg.state_db) as st:
+        with MusicScoutState(self.cfg.state_db) as st:
             self.assertGreater(float(st.events.get_meta("last_reseed", "0")), 0.0)
 
         for bad_prog, bad_action in (("bogus", "pause"), ("gapfill", "bogus")):
@@ -533,8 +533,8 @@ class DomainServicesBehaviorTests(unittest.TestCase):
             self.assertEqual(ctx.exception.kind, Refusal.INVALID)
 
     def test_recovery_requeue_missing_refuses_unhealthy_and_untrusted(self) -> None:
-        from huntarr import domain, recovery
-        from huntarr.refusal import Refusal, Refused
+        from music_scout import domain, recovery
+        from music_scout.refusal import Refusal, Refused
 
         with self.assertRaises(Refused) as ctx1:
             recovery.requeue_missing(
@@ -584,7 +584,7 @@ class DomainServicesBehaviorTests(unittest.TestCase):
         )
 
         # 1) All selected files returned on disk: uses injected storage_summary inside verify
-        #    and returns without opening HuntarrState.
+        #    and returns without opening MusicScoutState.
         summary_calls: list[Path] = []
 
         def _fake_summary(cfg):
@@ -594,12 +594,12 @@ class DomainServicesBehaviorTests(unittest.TestCase):
         state_factory = mock.MagicMock()
         with (
             mock.patch(
-                "huntarr.storage.summary",
+                "music_scout.storage.summary",
                 side_effect=AssertionError("real storage.summary leaked"),
             ),
             mock.patch.object(recovery, "scan", return_value={"trusted": True}),
             mock.patch(
-                "huntarr.libquery.recovery_items_by_ids",
+                "music_scout.libquery.recovery_items_by_ids",
                 return_value=([present_row], {10: 8}),
             ),
         ):
@@ -626,12 +626,12 @@ class DomainServicesBehaviorTests(unittest.TestCase):
         summary_calls.clear()
         with (
             mock.patch(
-                "huntarr.storage.summary",
+                "music_scout.storage.summary",
                 side_effect=AssertionError("real storage.summary leaked"),
             ),
             mock.patch.object(recovery, "scan", return_value={"trusted": True}),
             mock.patch(
-                "huntarr.libquery.recovery_items_by_ids",
+                "music_scout.libquery.recovery_items_by_ids",
                 return_value=([present_row, missing_row], {10: 8}),
             ),
         ):
@@ -645,7 +645,7 @@ class DomainServicesBehaviorTests(unittest.TestCase):
             {"ok": True, "queued": 1, "skipped": 0, "tracks": 1, "returned": 1},
         )
         self.assertEqual(len(summary_calls), 2)
-        with HuntarrState(self.cfg.state_db) as st:
+        with MusicScoutState(self.cfg.state_db) as st:
             w = st.wants.want_by_key("recovery:a10")
             self.assertIsNotNone(w)
             assert w is not None
@@ -653,7 +653,7 @@ class DomainServicesBehaviorTests(unittest.TestCase):
             self.assertEqual(w.track_count, 8)
 
     def test_sql_helpers_build_duplicate_groups_and_shared_clauses(self) -> None:
-        from huntarr.library_backends.sql_helpers import (
+        from music_scout.library_backends.sql_helpers import (
             ArtistSqlDialect,
             build_artist_clauses,
             build_duplicate_groups,

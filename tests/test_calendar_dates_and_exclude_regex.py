@@ -17,22 +17,22 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import domain, mb, pipeline, playlist_sync
-from huntarr.audit import RefusalTally
-from huntarr.config import HuntarrConfig
-from huntarr.spotify import SpAlbum, SpPlaylist, SpTrack
-from huntarr.state import HuntarrState
-from huntarr.throttle import Throttle
-from huntarr.web.context import Ctx
-from huntarr.web.routes import discover
+from music_scout import domain, mb, pipeline, playlist_sync
+from music_scout.audit import RefusalTally
+from music_scout.config import MusicScoutConfig
+from music_scout.spotify import SpAlbum, SpPlaylist, SpTrack
+from music_scout.state import MusicScoutState
+from music_scout.throttle import Throttle
+from music_scout.web.context import Ctx
+from music_scout.web.routes import discover
 
 MBID = "5b11f4ce-a62d-471e-81fc-a69a8278c7da"
 
 
-def _cfg(tmp: str, **extra: str) -> HuntarrConfig:
-    env = {"HUNTARR_STATE_DIR": tmp, "NAVIDROME_USER": "nd", "NAVIDROME_PASS": "pw", **extra}
+def _cfg(tmp: str, **extra: str) -> MusicScoutConfig:
+    env = {"MUSIC_SCOUT_STATE_DIR": tmp, "NAVIDROME_USER": "nd", "NAVIDROME_PASS": "pw", **extra}
     with mock.patch.dict(os.environ, env, clear=True):
-        return HuntarrConfig.from_env()
+        return MusicScoutConfig.from_env()
 
 
 class CalendarDatePrecisionTests(unittest.TestCase):
@@ -47,7 +47,7 @@ class CalendarDatePrecisionTests(unittest.TestCase):
         ]
         with tempfile.TemporaryDirectory() as td:
             cfg = _cfg(td)
-            with HuntarrState(cfg.state_db) as st:
+            with MusicScoutState(cfg.state_db) as st:
                 st.artists.follow_artist(MBID, "Band")
                 with mock.patch.object(mb, "artist_release_groups", return_value=rgs), \
                      mock.patch.object(mb, "rg_track_count", return_value=None):
@@ -64,7 +64,7 @@ class CalendarRouteDatePrecisionTests(unittest.TestCase):
         self.addCleanup(self._td.cleanup)
         self.cfg = _cfg(self._td.name)
         year = int(time.strftime("%Y"))
-        with HuntarrState(self.cfg.state_db) as st:
+        with MusicScoutState(self.cfg.state_db) as st:
             for rgid, date in [
                 ("rg-year", str(year)),
                 ("rg-month", time.strftime("%Y-%m")),
@@ -72,7 +72,7 @@ class CalendarRouteDatePrecisionTests(unittest.TestCase):
                 ("rg-gone", str(year - 2)),
             ]:
                 st.artists.upsert_calendar(rgid, MBID, "Band", rgid, date, "album")
-        patcher = mock.patch("huntarr.web.common.annotate_owned", lambda *_a, **_k: None)
+        patcher = mock.patch("music_scout.web.common.annotate_owned", lambda *_a, **_k: None)
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -100,7 +100,7 @@ class CalendarRouteDatePrecisionTests(unittest.TestCase):
         later period starts on its first day; the summary says the day is
         unknown unless the date is a full one."""
         next_year = int(time.strftime("%Y")) + 1
-        with HuntarrState(self.cfg.state_db) as st:
+        with MusicScoutState(self.cfg.state_db) as st:
             st.artists.upsert_calendar("rg-day", MBID, "Band", "rg-day", f"{next_year}-03-15", "album")
         body = discover.calendar_ics(Ctx(None, self.cfg, "GET", "/calendar.ics", {}, {}, throttle=Throttle(), refusals=RefusalTally())).body.decode()
         events = {}
@@ -130,14 +130,14 @@ class PlaylistExcludeHomeTests(unittest.TestCase):
         tree = ast.parse(Path(playlist_sync.__file__).read_text())
         imported = {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
         imported |= {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
-        self.assertNotIn("huntarr.spsync", imported)
+        self.assertNotIn("music_scout.spsync", imported)
 
 
 class InvalidExcludeRegexTests(unittest.TestCase):
     def test_invalid_exclude_regex_is_logged_and_ignored(self) -> None:
-        """ACQ-9: HUNTARR_PLAYLIST_EXCLUDE="[" no longer aborts the mirror."""
+        """ACQ-9: MUSIC_SCOUT_PLAYLIST_EXCLUDE="[" no longer aborts the mirror."""
         with tempfile.TemporaryDirectory() as td:
-            cfg = _cfg(td, HUNTARR_PLAYLIST_EXCLUDE="[unclosed")
+            cfg = _cfg(td, MUSIC_SCOUT_PLAYLIST_EXCLUDE="[unclosed")
             spotify = mock.MagicMock()
             spotify.playlists.return_value = [SpPlaylist("p1", "Mix", 1)]
             spotify.playlist_tracks.return_value = [
@@ -148,9 +148,9 @@ class InvalidExcludeRegexTests(unittest.TestCase):
             sub.playlists_multi.return_value = {}
             sub.search_songs.return_value = [{"id": "nd-1", "title": "One", "artist": "Art", "duration": 180}]
             sub.create_or_replace.return_value = "nd-pl-1"
-            with HuntarrState(cfg.state_db) as st, \
-                 mock.patch("huntarr.playlist_sync.SubsonicClient", return_value=sub), \
-                 self.assertLogs("huntarr", "WARNING") as logs:
+            with MusicScoutState(cfg.state_db) as st, \
+                 mock.patch("music_scout.playlist_sync.SubsonicClient", return_value=sub), \
+                 self.assertLogs("music_scout", "WARNING") as logs:
                 st.spotify.upsert_playlist("p1", "Mix", 1)
                 st.spotify.set_playlist_flag("p1", "mirror", True)
                 try:

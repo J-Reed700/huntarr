@@ -92,7 +92,7 @@ test("R2-5: running maintenance refreshes the facets once it is done", async () 
 
 test("R2-5: applying a beets script refreshes the facets once it is done, and its dry-run does not", async () => {
   b.route("/api/beets/scripts", () => ({ scripts: [SCRIPT] }));
-  b.route("/api/huntarr/commands", () => ({ commands: [] }));
+  b.route("/api/music-scout/commands", () => ({ commands: [] }));
   b.route("/api/jobs/tail", jobTail);
   b.route("/api/beets/scripts/run", (url, body) => ({ ok: true, job: { id: body.apply ? "real1" : "dry1", mode: body.apply ? "apply" : "dry-run" } }));
   await b.navigate("#/beets?tab=scripts&r25=script", () => b.button("Apply", b.$("#view")));
@@ -111,19 +111,19 @@ test("R2-5: applying a beets script refreshes the facets once it is done, and it
   assert.equal(dry.after, dry.during, "R2-5: a dry-run changes nothing, so the facets must stay cached");
 });
 
-test("a huntarr command leaves out an optional number left blank", async () => {
-  const SEED = { name: "seed-gaps", title: "huntarr seed-gaps", blurb: "", flags: ["--dry-run"], ints: { "--seed-limit": [0, 5000], "--min-missing": [1, 50] } };
+test("a Music Scout command leaves out an optional number left blank", async () => {
+  const SEED = { name: "seed-gaps", title: "music-scout seed-gaps", blurb: "", flags: ["--dry-run"], ints: { "--seed-limit": [0, 5000], "--min-missing": [1, 50] } };
   b.route("/api/beets/scripts", () => ({ scripts: [] }));
-  b.route("/api/huntarr/commands", () => ({ commands: [SEED] }));
+  b.route("/api/music-scout/commands", () => ({ commands: [SEED] }));
   b.route("/api/jobs/tail", jobTail);
-  b.route("/api/huntarr/run", () => ({ ok: true, job: { id: "h1", mode: "run" } }));
-  await b.navigate("#/beets?tab=scripts&cli=1", () => /huntarr seed-gaps/.test(b.$("#view").textContent));
+  b.route("/api/music-scout/run", () => ({ ok: true, job: { id: "h1", mode: "run" } }));
+  await b.navigate("#/beets?tab=scripts&cli=1", () => /music-scout seed-gaps/.test(b.$("#view").textContent));
   const field = (name) => b.$$("#view input").find((el) => (el.getAttribute("placeholder") || "").startsWith(name));
   b.input(field("seed-limit"), "10");
   b.button("Run", b.$("#view")).click();
-  await until(() => b.calls("/api/huntarr/run").length, { what: "the huntarr run" });
+  await until(() => b.calls("/api/music-scout/run").length, { what: "the Music Scout run" });
   b.overlay.closeAllOverlays();
-  assert.deepEqual(b.calls("/api/huntarr/run")[0].body.ints, { "--seed-limit": 10 }, "a blank --min-missing went out as 0, which the server refuses");
+  assert.deepEqual(b.calls("/api/music-scout/run")[0].body.ints, { "--seed-limit": 10 }, "a blank --min-missing went out as 0, which the server refuses");
 });
 
 test("R3-8: a beets run refreshes the facets when the server says it applies, not when it was asked to", async () => {
@@ -158,7 +158,7 @@ test("beets pipeline/scripts fall back to queued_ts and toast queued status on M
 
   const scriptQueued = { ...SCRIPT, last: { id: "sq1", status: "cancelled", started_ts: 0, queued_ts: Math.floor(Date.now() / 1000) - 10 } };
   b.route("/api/beets/scripts", () => ({ scripts: [scriptQueued] }));
-  b.route("/api/huntarr/commands", () => ({ commands: [] }));
+  b.route("/api/music-scout/commands", () => ({ commands: [] }));
   await b.navigate("#/beets?tab=scripts&q3b=2", () => /Prune orphan rows/.test(b.$("#view").textContent));
   assert.ok(!b.$("#view").textContent.includes("never"), "Scripts last run must fall back to queued_ts when started_ts is 0");
 });

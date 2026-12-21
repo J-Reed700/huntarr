@@ -10,15 +10,15 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import pipeline, playlist_sync, recovery, spsync
-from huntarr.lock import hold
-from huntarr.pass_budget import (
+from music_scout import pipeline, playlist_sync, recovery, spsync
+from music_scout.lock import hold
+from music_scout.pass_budget import (
     SYNC_MAX_BUDGET_S,
     PassBudget,
     plan_pass_budget,
 )
-from huntarr.state import HuntarrState
-from huntarr.ttl_cache import TTLCache
+from music_scout.state import MusicScoutState
+from music_scout.ttl_cache import TTLCache
 from tests.support.configs import make_cfg
 
 
@@ -193,8 +193,8 @@ class DecouplingAndLockTests(unittest.TestCase):
     def test_cached_spotify_is_pure_and_unmirrored_sorting_lives_in_playlist_sync(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            cfg = make_cfg(state_dir=root, state_db=root / "huntarr.db")
-            with HuntarrState(cfg.state_db) as st, st.transaction():
+            cfg = make_cfg(state_dir=root, state_db=root / "music_scout.db")
+            with MusicScoutState(cfg.state_db) as st, st.transaction():
                 st.spotify.upsert_playlist("p1", "Already", 1)
                 st.spotify.sp_upsert_track("t1", "Song One", "Art One", "Alb", "al1", 2020, 180)
                 st.spotify.sp_link_track("p1", "t1", 0, 1)
@@ -207,7 +207,7 @@ class DecouplingAndLockTests(unittest.TestCase):
 
                 st.events.set_meta("nd_playlists", '{"Already": "nd-1"}')
 
-            with HuntarrState(cfg.state_db) as st:
+            with MusicScoutState(cfg.state_db) as st:
                 cached = spsync.CachedSpotify(st)
                 names = [p.name for p in cached.playlists()]
                 # CachedSpotify preserves DB order without consulting nd_playlists
@@ -218,7 +218,7 @@ class DecouplingAndLockTests(unittest.TestCase):
             root = Path(tmp)
             cfg = make_cfg(
                 state_dir=root,
-                state_db=root / "huntarr.db",
+                state_db=root / "music_scout.db",
                 navidrome_url="http://nd:4533",
                 navidrome_user="admin",
                 navidrome_pass="pw",
@@ -226,8 +226,8 @@ class DecouplingAndLockTests(unittest.TestCase):
             )
             lock_path = root / "mirror.lock"
             with (
-                HuntarrState(cfg.state_db) as st,
-                mock.patch("huntarr.playlist_sync.hold", wraps=hold) as wrap_hold,
+                MusicScoutState(cfg.state_db) as st,
+                mock.patch("music_scout.playlist_sync.hold", wraps=hold) as wrap_hold,
             ):
                 sub = mock.MagicMock()
                 sub.playlists_multi.return_value = {}
@@ -249,11 +249,11 @@ class DecouplingAndLockTests(unittest.TestCase):
             root = Path(tmp)
             cfg = make_cfg(
                 state_dir=root,
-                state_db=root / "huntarr.db",
+                state_db=root / "music_scout.db",
                 spotify_client_id="cid",
                 spotify_client_secret="csec",
             )
-            with HuntarrState(cfg.state_db) as st, st.transaction():
+            with MusicScoutState(cfg.state_db) as st, st.transaction():
                 st.events.set_meta(spsync.JOB_META, '{"status":"partial","gen":5}')
 
             with hold(root / "sp_sync.lock", blocking=False):
@@ -261,7 +261,7 @@ class DecouplingAndLockTests(unittest.TestCase):
                 self.assertEqual(res, spsync.SyncStart.RESET_REFUSED)
                 self.assertEqual(cool, 0)
 
-            with HuntarrState(cfg.state_db) as st:
+            with MusicScoutState(cfg.state_db) as st:
                 job = spsync.get_job(st)
                 self.assertIsNotNone(job)
                 self.assertEqual(job["gen"], 5)
@@ -319,7 +319,7 @@ class DecouplingAndLockTests(unittest.TestCase):
                     "music_root": str(music_root),
                 }
 
-            with mock.patch("huntarr.recovery._run_scan", side_effect=slow_scan):
+            with mock.patch("music_scout.recovery._run_scan", side_effect=slow_scan):
                 t0 = time.monotonic()
                 cold = recovery.query(cfg, wait_s=0.04)
                 elapsed = time.monotonic() - t0
@@ -346,7 +346,7 @@ class DecouplingAndLockTests(unittest.TestCase):
             music.mkdir()
             cfg = make_cfg(
                 state_dir=root,
-                state_db=root / "huntarr.db",
+                state_db=root / "music_scout.db",
                 music_root=music,
                 slskd_url="http://slskd:5030",
                 slskd_api_key="key",
@@ -356,12 +356,12 @@ class DecouplingAndLockTests(unittest.TestCase):
             fake_slskd = mock.MagicMock()
             fake_slskd.__enter__.return_value = fake_slskd
             with (
-                mock.patch("huntarr.pipeline.storage.summary", return_value={"ok": True}),
-                mock.patch("huntarr.pipeline.reconcile", return_value={"done": 0}),
-                mock.patch("huntarr.pipeline.apply_play_weights"),
-                mock.patch("huntarr.pipeline.hunt", return_value={"searched": 0}),
-                mock.patch("huntarr.pipeline.watch_artists", return_value={"checked": 0}),
-                mock.patch("huntarr.pipeline.auto_reseed", return_value={}),
+                mock.patch("music_scout.pipeline.storage.summary", return_value={"ok": True}),
+                mock.patch("music_scout.pipeline.reconcile", return_value={"done": 0}),
+                mock.patch("music_scout.pipeline.apply_play_weights"),
+                mock.patch("music_scout.pipeline.hunt", return_value={"searched": 0}),
+                mock.patch("music_scout.pipeline.watch_artists", return_value={"checked": 0}),
+                mock.patch("music_scout.pipeline.auto_reseed", return_value={}),
             ):
                 rc = pipeline.run_pass(
                     cfg,
@@ -371,7 +371,7 @@ class DecouplingAndLockTests(unittest.TestCase):
             self.assertEqual(rc, 0)
 
     def test_quarantine_swr_refresh_uses_full_unlimited_scan(self) -> None:
-        from huntarr import beets_quarantine
+        from music_scout import beets_quarantine
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -382,7 +382,7 @@ class DecouplingAndLockTests(unittest.TestCase):
 
             cfg = make_cfg(
                 state_dir=root,
-                state_db=root / "huntarr.db",
+                state_db=root / "music_scout.db",
                 quarantine_dir=qroot,
             )
             beets_quarantine.cache.clear()

@@ -14,13 +14,13 @@ import tempfile
 import unittest
 from unittest import mock
 
-from huntarr.audit import RefusalTally
-from huntarr.config import HuntarrConfig
-from huntarr.slskd_client import SlskdError
-from huntarr.state import HuntarrState
-from huntarr.throttle import Throttle
-from huntarr.web.context import Ctx
-from huntarr.web.routes import wants as wants_routes
+from music_scout.audit import RefusalTally
+from music_scout.config import MusicScoutConfig
+from music_scout.slskd_client import SlskdError
+from music_scout.state import MusicScoutState
+from music_scout.throttle import Throttle
+from music_scout.web.context import Ctx
+from music_scout.web.routes import wants as wants_routes
 
 
 def _peer(user: str, folder: str, ext: str, tracks: int = 3) -> dict:
@@ -38,21 +38,21 @@ class CandidateRouteFilterTests(unittest.TestCase):
     def setUp(self) -> None:
         self._td = tempfile.TemporaryDirectory()
         env = {
-            "HUNTARR_STATE_DIR": self._td.name,
+            "MUSIC_SCOUT_STATE_DIR": self._td.name,
             "SLSKD_URL": "http://slskd.invalid:5030",
             "SLSKD_API_KEY": "k",
         }
         with mock.patch.dict(os.environ, env, clear=True):
-            self.cfg = HuntarrConfig.from_env()
+            self.cfg = MusicScoutConfig.from_env()
         self.slskd = mock.MagicMock()
         self.slskd.__enter__.return_value = self.slskd
-        patcher = mock.patch("huntarr.slskd_client.SlskdClient", return_value=self.slskd)
+        patcher = mock.patch("music_scout.slskd_client.SlskdClient", return_value=self.slskd)
         patcher.start()
         self.addCleanup(patcher.stop)
         self.addCleanup(self._td.cleanup)
 
     def _want(self, artist: str, album: str, source: str) -> int:
-        with HuntarrState(self.cfg.state_db) as st:
+        with MusicScoutState(self.cfg.state_db) as st:
             st.wants.upsert_want(f"{source}:1", artist, album, 1992, 3, source, cfg=self.cfg)
             want_id = st.wants.want_id_by_key(f"{source}:1")
         assert want_id is not None

@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import unittest
 
-from huntarr import matching
+from music_scout import matching
 
 # (wanted artist, haystack, matches?)
 PATH_CASES = [

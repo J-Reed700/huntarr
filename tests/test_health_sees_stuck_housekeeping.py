@@ -1,4 +1,4 @@
-"""``huntarr health`` notices stuck housekeeping (review R2 NIT-3, R3 NIT-1).
+"""``music-scout health`` notices stuck housekeeping (review R2 NIT-3, R3 NIT-1).
 
 Housekeeping reaps zombies, settles jobs and drains their finalizers on its
 own thread, so a hung run no longer delays the supervisor, and so nothing
@@ -18,7 +18,7 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-from huntarr import cli, domain, scheduler
+from music_scout import cli, domain, scheduler
 from tests.scheduler_harness import make_cfg, run_scheduler
 
 
@@ -52,7 +52,7 @@ class HousekeepingStamp(_StateDir):
             seen["mid_pass"] = self._supervisor()
             return 0
 
-        with mock.patch("huntarr.scheduler.time.time", side_effect=lambda: wall["t"]), \
+        with mock.patch("music_scout.scheduler.time.time", side_effect=lambda: wall["t"]), \
              mock.patch.object(scheduler, "JOB_REFRESH_EVERY", 0.01):
             run_scheduler(self.cfg, on_pass=on_pass)
         mid = seen["mid_pass"]
@@ -68,8 +68,8 @@ class HousekeepingStamp(_StateDir):
         5 s, so a run's stamp is stored only once the stored one is a minute
         old. Cycle writes are not held back, and carry the newest stamp."""
         wall = {"t": 0.0}
-        with mock.patch("huntarr.scheduler.time.time", side_effect=lambda: wall["t"]), \
-             mock.patch("huntarr.scheduler.domain.atomic_write_json",
+        with mock.patch("music_scout.scheduler.time.time", side_effect=lambda: wall["t"]), \
+             mock.patch("music_scout.scheduler.domain.atomic_write_json",
                         wraps=domain.atomic_write_json) as write:
             supervisor = scheduler._SupervisorFile(self.cfg)
             supervisor.set_cycle({"status": "starting"})
@@ -98,11 +98,11 @@ class HousekeepingStamp(_StateDir):
                 raise failures.pop()
             real_write(*args, **kwargs)
 
-        with mock.patch("huntarr.scheduler.time.time", side_effect=lambda: wall["t"]):
+        with mock.patch("music_scout.scheduler.time.time", side_effect=lambda: wall["t"]):
             supervisor = scheduler._SupervisorFile(self.cfg)
             supervisor.set_cycle({"status": "running"})
-            with mock.patch("huntarr.scheduler.domain.atomic_write_json", side_effect=write), \
-                 self.assertLogs("huntarr.scheduler", "WARNING"):
+            with mock.patch("music_scout.scheduler.domain.atomic_write_json", side_effect=write), \
+                 self.assertLogs("music_scout.scheduler", "WARNING"):
                 wall["t"] = float(scheduler.HOUSEKEEPING_STAMP_EVERY_S)
                 supervisor.housekeeping_done()          # due; its write fails
                 wall["t"] += 5
@@ -124,7 +124,7 @@ class HousekeepingStamp(_StateDir):
             seen["mid_pass"] = self._supervisor()
             return 0
 
-        with mock.patch("huntarr.scheduler._housekeep", side_effect=lambda _cfg: release.wait(30)):
+        with mock.patch("music_scout.scheduler._housekeep", side_effect=lambda _cfg: release.wait(30)):
             run_scheduler(self.cfg, on_pass=on_pass)
         release.set()
         for thread in threading.enumerate():
@@ -148,7 +148,7 @@ class HealthFlagsStaleHousekeeping(_StateDir):
             {"status": "running", "ts": int(now),
              "housekeeping_ts": int(now - housekeeping_age_s)}))
         buf = io.StringIO()
-        with mock.patch("huntarr.cli.storage.summary", return_value={"ok": True}), \
+        with mock.patch("music_scout.cli.storage.summary", return_value={"ok": True}), \
              redirect_stdout(buf):
             rc = cli.cmd_health(self.cfg)
         return rc, json.loads(buf.getvalue())

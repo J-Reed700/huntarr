@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import (
+from music_scout import (
     config,
     hunting,
     reconcile,
@@ -19,9 +19,9 @@ from huntarr import (
     ytmusic_download,
     ytmusic_search,
 )
-from huntarr.db import reset_schema_cache
-from huntarr.slskd_client import SlskdClient, SlskdError, norm_dir
-from huntarr.state import HuntarrState
+from music_scout.db import reset_schema_cache
+from music_scout.slskd_client import SlskdClient, SlskdError, norm_dir
+from music_scout.state import MusicScoutState
 
 _RESPONSE = [
     {
@@ -39,11 +39,11 @@ class UnsentClaimsTest(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         state_dir = Path(self._tmp.name)
-        with mock.patch.dict(os.environ, {"HUNTARR_STATE_DIR": str(state_dir)}):
+        with mock.patch.dict(os.environ, {"MUSIC_SCOUT_STATE_DIR": str(state_dir)}):
             config.clear_config_cache()
             self.cfg = dataclasses.replace(
-                config.HuntarrConfig.from_env(),
-                state_db=state_dir / "huntarr.db",
+                config.MusicScoutConfig.from_env(),
+                state_db=state_dir / "music_scout.db",
                 min_candidate_ratio=0.8,
                 max_candidate_ratio=2.5,
                 prefer_lossless=True,
@@ -51,7 +51,7 @@ class UnsentClaimsTest(unittest.TestCase):
                 ytmusic_fallback=False,
                 prowlarr_after_misses=1,
             )
-        self.st = HuntarrState(self.cfg.state_db)
+        self.st = MusicScoutState(self.cfg.state_db)
         self.st.wants.upsert_want("request:u2-war", "U2", "War", 1983, 2, "request", cfg=self.cfg)
         self.wid = self.st.wants.want_id_by_key("request:u2-war")
         self.slskd = mock.MagicMock(spec=SlskdClient)

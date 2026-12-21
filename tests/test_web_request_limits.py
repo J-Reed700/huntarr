@@ -13,11 +13,11 @@ import time
 import unittest
 from unittest import mock
 
-from huntarr.web import router
-from huntarr.web import server as server_mod
-from huntarr.web.context import Response
-from huntarr.web.framing import RequestReader
-from huntarr.web.router import Perm
+from music_scout.web import router
+from music_scout.web import server as server_mod
+from music_scout.web.context import Response
+from music_scout.web.framing import RequestReader
+from music_scout.web.router import Perm
 from tests.test_web_request_gating import _WithUsers
 
 
@@ -268,7 +268,7 @@ class PeerCausedErrorTests(_WithUsers):
     def setUp(self) -> None:
         super().setUp()
         self.logs = _Records()
-        logger = logging.getLogger("huntarr.webui")
+        logger = logging.getLogger("music_scout.webui")
         logger.addHandler(self.logs)
         self.addCleanup(logger.removeHandler, self.logs)
 

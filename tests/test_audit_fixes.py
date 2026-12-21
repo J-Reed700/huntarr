@@ -1,4 +1,4 @@
-"""Focused regression tests for the Huntarr backend audit fixes."""
+"""Focused regression tests for the Music Scout backend audit fixes."""
 from __future__ import annotations
 
 import json
@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import (
+from music_scout import (
     beets_quarantine,
     libquery_albums,
     libquery_stats,
@@ -20,10 +20,10 @@ from huntarr import (
     spotify_creds,
     spsync,
 )
-from huntarr.slskd_client import SlskdClient
-from huntarr.spotify import SpPlaylist
-from huntarr.state import HuntarrState
-from huntarr.web import framing
+from music_scout.slskd_client import SlskdClient
+from music_scout.spotify import SpPlaylist
+from music_scout.state import MusicScoutState
+from music_scout.web import framing
 from tests.http_harness import LiveServer
 from tests.support.configs import make_cfg
 
@@ -63,9 +63,9 @@ class AuditBackendFixesTests(unittest.TestCase):
         ):
             spotify_creds.save_spotify_token(srv.cfg, {"sp_dc": "cookie", "refresh_token": "r"})
             with (
-                mock.patch("huntarr.link_resolver.spotify.SpotifyClient", return_value=client_cm),
+                mock.patch("music_scout.link_resolver.spotify.SpotifyClient", return_value=client_cm),
                 mock.patch(
-                    "huntarr.spsync.start_ui_sync",
+                    "music_scout.spsync.start_ui_sync",
                     return_value=(spsync.SyncStart.STARTED, 0),
                 ) as mock_sync,
             ):
@@ -81,7 +81,7 @@ class AuditBackendFixesTests(unittest.TestCase):
             self.assertTrue(out["sync_started"])
             mock_sync.assert_called_once_with(srv.cfg, "playlist", "pl_manual", reset=False)
 
-            with HuntarrState(srv.cfg.state_db) as st:
+            with MusicScoutState(srv.cfg.state_db) as st:
                 st.spotify.upsert_playlist("pl_lib", "In Library", 5)
                 st.spotify.sp_mark_playlist("pl_lib", gen=77, owner="me")
                 removed = st.spotify.sp_sweep_playlists(gen=77)
@@ -96,8 +96,8 @@ class AuditBackendFixesTests(unittest.TestCase):
     def test_mirror_playlists_prioritizes_unmirrored_before_existing(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            cfg = make_cfg(state_dir=root, state_db=root / "huntarr.db")
-            with HuntarrState(cfg.state_db) as st:
+            cfg = make_cfg(state_dir=root, state_db=root / "music_scout.db")
+            with MusicScoutState(cfg.state_db) as st:
                 st.events.set_meta("nd_playlists", json.dumps({"Already": "nd-1"}))
                 st.spotify.upsert_playlist("p1", "Already", 1)
                 st.spotify.sp_upsert_track("t1", "Song One", "Art One", "Alb1", "a1", 2020, 180)
@@ -139,19 +139,19 @@ class AuditBackendFixesTests(unittest.TestCase):
                     "NAVIDROME_URL": "http://nd:4533",
                     "NAVIDROME_USER": "admin",
                     "NAVIDROME_PASS": "pw",
-                    "HUNTARR_SYNC_PLAYLISTS": "1",
+                    "MUSIC_SCOUT_SYNC_PLAYLISTS": "1",
                 },
             ),
             LiveServer() as srv,
         ):
-            with HuntarrState(srv.cfg.state_db) as st:
+            with MusicScoutState(srv.cfg.state_db) as st:
                 st.spotify.upsert_playlist("pl_cached", "Best of 2026", 1)
                 st.spotify.sp_upsert_track("tk1", "Track 1", "Art", "Alb", "al1", 2026, 200)
                 st.spotify.sp_link_track("pl_cached", "tk1", 0, 1)
                 st.spotify.sp_playlist_done("pl_cached", gen=1, track_count=1)
 
             with mock.patch(
-                "huntarr.playlist_sync.start_mirror_playlist", return_value=True
+                "music_scout.playlist_sync.start_mirror_playlist", return_value=True
             ) as mock_bg:
                 status, raw = srv.request(
                     "POST",
@@ -169,9 +169,9 @@ class AuditBackendFixesTests(unittest.TestCase):
             fake_gql.pace = 1.0
             fake_sp = mock.MagicMock()
             with (
-                HuntarrState(srv.cfg.state_db) as st,
-                mock.patch("huntarr.spsync.spgql.SpotifyGQL", return_value=fake_gql),
-                mock.patch("huntarr.playlist_sync.mirror_one_playlist") as mock_one,
+                MusicScoutState(srv.cfg.state_db) as st,
+                mock.patch("music_scout.spsync.spgql.SpotifyGQL", return_value=fake_gql),
+                mock.patch("music_scout.playlist_sync.mirror_one_playlist") as mock_one,
             ):
                 job = {
                     "gen": 2,
@@ -190,7 +190,7 @@ class AuditBackendFixesTests(unittest.TestCase):
                 spsync._stage_one_playlist(ctx)
                 mock_one.assert_called_once()
 
-            with mock.patch("huntarr.playlist_sync.mirror_one_playlist") as mock_one:
+            with mock.patch("music_scout.playlist_sync.mirror_one_playlist") as mock_one:
                 shadow_cfg = make_cfg(
                     state_dir=srv.cfg.state_dir,
                     state_db=srv.cfg.state_db,
@@ -211,7 +211,7 @@ class AuditBackendFixesTests(unittest.TestCase):
 
     def test_saved_album_sorts_and_artists_total_and_limit(self) -> None:
         with LiveServer() as srv:
-            with HuntarrState(srv.cfg.state_db) as st, st.transaction():
+            with MusicScoutState(srv.cfg.state_db) as st, st.transaction():
                 st.spotify.sp_upsert_saved_album("al1", "Zebra", "Alpha Name", 2010, 10, gen=1, saved_pos=3)
                 st.spotify.sp_upsert_saved_album("al2", "Aaron", "Middle Name", 2025, 10, gen=1, saved_pos=2)
                 st.spotify.sp_upsert_saved_album("al3", "Mid", "Zulu Name", 2018, 10, gen=1, saved_pos=1)
@@ -229,7 +229,7 @@ class AuditBackendFixesTests(unittest.TestCase):
             self.assertEqual(ids, ["al3", "al2", "al1"])
 
             # Verify incremental sync placing a brand-new saved album at saved_pos=1 puts it first.
-            with HuntarrState(srv.cfg.state_db) as st, st.transaction():
+            with MusicScoutState(srv.cfg.state_db) as st, st.transaction():
                 st.spotify.sp_upsert_saved_album("al4", "New", "Brand New", 2026, 8, gen=2, saved_pos=1)
                 st.spotify.sp_upsert_saved_album("al3", "Mid", "Zulu Name", 2018, 10, gen=2, saved_pos=2)
                 st.spotify.sp_upsert_saved_album("al2", "Aaron", "Middle Name", 2025, 10, gen=2, saved_pos=3)
@@ -258,7 +258,7 @@ class AuditBackendFixesTests(unittest.TestCase):
             (root / "quarantine").mkdir()
             cfg = make_cfg(
                 state_dir=root,
-                state_db=root / "huntarr.db",
+                state_db=root / "music_scout.db",
                 beets_db=root / "beets.db",
                 music_root=root / "merged",
                 quarantine_dir=root / "quarantine",
@@ -293,19 +293,19 @@ class AuditBackendFixesTests(unittest.TestCase):
                 return {"checked": 0}
 
             with (
-                mock.patch("huntarr.pipeline.open_library", return_value=mock.MagicMock()),
-                mock.patch("huntarr.pipeline.reconcile", return_value={"done": 0}),
-                mock.patch("huntarr.pipeline.apply_play_weights"),
-                mock.patch("huntarr.pipeline.SlskdClient", return_value=slskd_cm),
-                mock.patch("huntarr.pipeline.hunt", side_effect=fake_hunt),
-                mock.patch("huntarr.spsync.needs_sync", return_value=True),
+                mock.patch("music_scout.pipeline.open_library", return_value=mock.MagicMock()),
+                mock.patch("music_scout.pipeline.reconcile", return_value={"done": 0}),
+                mock.patch("music_scout.pipeline.apply_play_weights"),
+                mock.patch("music_scout.pipeline.SlskdClient", return_value=slskd_cm),
+                mock.patch("music_scout.pipeline.hunt", side_effect=fake_hunt),
+                mock.patch("music_scout.spsync.needs_sync", return_value=True),
                 mock.patch(
-                    "huntarr.spsync.run_sync_job",
+                    "music_scout.spsync.run_sync_job",
                     return_value={"status": "done", "requests": 1, "new_wants": 0},
                 ) as mock_sync,
-                mock.patch("huntarr.pipeline.watch_artists", side_effect=fake_watch),
-                mock.patch("huntarr.pipeline.mirror", return_value={"playlists": 1}) as mock_mirror,
-                mock.patch("huntarr.pipeline.auto_reseed", return_value={}),
+                mock.patch("music_scout.pipeline.watch_artists", side_effect=fake_watch),
+                mock.patch("music_scout.pipeline.mirror", return_value={"playlists": 1}) as mock_mirror,
+                mock.patch("music_scout.pipeline.auto_reseed", return_value={}),
             ):
                 rc = pipeline.run_pass(cfg)
             self.assertEqual(rc, 0)
@@ -321,7 +321,7 @@ class AuditBackendFixesTests(unittest.TestCase):
             seen_deadlines.clear()
             short_cfg = make_cfg(
                 state_dir=root,
-                state_db=root / "huntarr.db",
+                state_db=root / "music_scout.db",
                 beets_db=root / "beets.db",
                 music_root=root / "merged",
                 quarantine_dir=root / "quarantine",
@@ -338,19 +338,19 @@ class AuditBackendFixesTests(unittest.TestCase):
                 prowlarr_fallback=False,
             )
             with (
-                mock.patch("huntarr.pipeline.open_library", return_value=mock.MagicMock()),
-                mock.patch("huntarr.pipeline.reconcile", return_value={"done": 0}),
-                mock.patch("huntarr.pipeline.apply_play_weights"),
-                mock.patch("huntarr.pipeline.SlskdClient", return_value=slskd_cm),
-                mock.patch("huntarr.pipeline.hunt", side_effect=fake_hunt),
-                mock.patch("huntarr.spsync.needs_sync", return_value=True),
+                mock.patch("music_scout.pipeline.open_library", return_value=mock.MagicMock()),
+                mock.patch("music_scout.pipeline.reconcile", return_value={"done": 0}),
+                mock.patch("music_scout.pipeline.apply_play_weights"),
+                mock.patch("music_scout.pipeline.SlskdClient", return_value=slskd_cm),
+                mock.patch("music_scout.pipeline.hunt", side_effect=fake_hunt),
+                mock.patch("music_scout.spsync.needs_sync", return_value=True),
                 mock.patch(
-                    "huntarr.spsync.run_sync_job",
+                    "music_scout.spsync.run_sync_job",
                     return_value={"status": "done", "requests": 1, "new_wants": 0},
                 ) as mock_sync_short,
-                mock.patch("huntarr.pipeline.watch_artists", return_value={"checked": 0}),
-                mock.patch("huntarr.pipeline.mirror", return_value={"playlists": 1}),
-                mock.patch("huntarr.pipeline.auto_reseed", return_value={}),
+                mock.patch("music_scout.pipeline.watch_artists", return_value={"checked": 0}),
+                mock.patch("music_scout.pipeline.mirror", return_value={"playlists": 1}),
+                mock.patch("music_scout.pipeline.auto_reseed", return_value={}),
             ):
                 self.assertEqual(pipeline.run_pass(short_cfg), 0)
             self.assertGreaterEqual(mock_sync_short.call_args.kwargs["budget_s"], 60.0)
@@ -453,7 +453,7 @@ class AuditBackendFixesTests(unittest.TestCase):
 
             cfg = make_cfg(
                 state_dir=root,
-                state_db=root / "huntarr.db",
+                state_db=root / "music_scout.db",
                 beets_db=beets_db,
                 music_root=music_root,
                 quarantine_dir=quarantine,
@@ -505,8 +505,8 @@ class AuditBackendFixesTests(unittest.TestCase):
                 "partial": True,
             }
             with (
-                mock.patch("huntarr.beets_quarantine._build_quarantine_tree", return_value=partial_res),
-                mock.patch("huntarr.beets_quarantine._trigger_bg_tree_refresh"),
+                mock.patch("music_scout.beets_quarantine._build_quarantine_tree", return_value=partial_res),
+                mock.patch("music_scout.beets_quarantine._trigger_bg_tree_refresh"),
             ):
                 out_p = beets_quarantine.quarantine_tree(cfg, ttl=120, force=True)
                 self.assertTrue(out_p["partial"])

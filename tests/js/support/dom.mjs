@@ -1,5 +1,5 @@
 /* A small in-memory DOM for exercising the zero-build SPA under `node --test`.
-   It implements only what huntarr/web/static uses: element trees, attributes,
+   It implements only what music_scout/web/static uses: element trees, attributes,
    classList/dataset/style, events with bubbling, focus, and a CSS selector
    subset (tag, #id, .class, [attr], [attr=v], :not(), :scope, :first-of-type, descendant and
    child combinators, selector lists). */

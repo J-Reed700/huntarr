@@ -1,6 +1,6 @@
-"""Opening an up-to-date ``huntarr.db`` takes no write lock (review R2 MINOR-A).
+"""Opening an up-to-date ``music_scout.db`` takes no write lock (review R2 MINOR-A).
 
-A process's first ``open_huntarr_db`` runs the column migrations. When no
+A process's first ``open_music_scout_db`` runs the column migrations. When no
 column is missing, that must stay read-only: every pass child, CLI job and
 ``docker exec`` would otherwise queue behind whichever writer is busy, and
 fail with "database is locked" once ``busy_timeout`` ran out.
@@ -14,7 +14,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import db
+from music_scout import db
 
 
 class OpenWhileAWriterHoldsTheLock(unittest.TestCase):
@@ -22,8 +22,8 @@ class OpenWhileAWriterHoldsTheLock(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.addCleanup(db.reset_schema_cache)
-        path = Path(tmp.name) / "huntarr.db"
-        db.open_huntarr_db(path).close()
+        path = Path(tmp.name) / "music_scout.db"
+        db.open_music_scout_db(path).close()
         writer = sqlite3.connect(path, timeout=0)
         self.addCleanup(writer.close)
         writer.execute("BEGIN IMMEDIATE")
@@ -31,7 +31,7 @@ class OpenWhileAWriterHoldsTheLock(unittest.TestCase):
         self.addCleanup(writer.rollback)
         db.reset_schema_cache()
         try:
-            db.open_huntarr_db(path, timeout=0.2).close()
+            db.open_music_scout_db(path, timeout=0.2).close()
         except sqlite3.OperationalError as exc:
             self.fail(f"R2 MINOR-A: first open of a migrated DB waited on the writer: {exc}")
 
@@ -41,8 +41,8 @@ class OpenWhileAWriterHoldsTheLock(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.addCleanup(db.reset_schema_cache)
-        path = Path(tmp.name) / "huntarr.db"
-        db.open_huntarr_db(path).close()
+        path = Path(tmp.name) / "music_scout.db"
+        db.open_music_scout_db(path).close()
         con = sqlite3.connect(path)
         con.execute("ALTER TABLE jobs DROP COLUMN finalize_error")
         con.commit()
@@ -63,7 +63,7 @@ class OpenWhileAWriterHoldsTheLock(unittest.TestCase):
 
         def first_open():
             try:
-                db.open_huntarr_db(path, timeout=5).close()
+                db.open_music_scout_db(path, timeout=5).close()
             except sqlite3.Error as exc:
                 errors.append(exc)
 

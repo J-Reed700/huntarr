@@ -22,7 +22,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import db
+from music_scout import db
 
 _REPO = Path(__file__).resolve().parents[1]
 _BASE_SCHEMA = Path(__file__).with_name("base_f3384de_schema.sql").read_text(encoding="utf-8")
@@ -60,7 +60,7 @@ _CRASH_POINTS = (
 _CRASHING_OPEN = """
 import os, sys
 from pathlib import Path
-from huntarr import db
+from music_scout import db
 
 point = sys.argv[2]
 connect = db._connect_rw
@@ -71,7 +71,7 @@ def crashing(path, timeout):
     return conn
 
 db._connect_rw = crashing
-db.open_huntarr_db(Path(sys.argv[1])).close()
+db.open_music_scout_db(Path(sys.argv[1])).close()
 """
 
 
@@ -125,7 +125,7 @@ def _traced_open(path: Path) -> list[str]:
 
     db.reset_schema_cache()
     with mock.patch.object(db, "_connect_rw", side_effect=traced):
-        db.open_huntarr_db(path).close()
+        db.open_music_scout_db(path).close()
     return statements
 
 
@@ -135,7 +135,7 @@ class _BaseDbCase(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.addCleanup(db.reset_schema_cache)
         self.dir = Path(tmp.name)
-        self.path = self.dir / "huntarr.db"
+        self.path = self.dir / "music_scout.db"
         _base_db(self.path)
         db.reset_schema_cache()
 
@@ -158,7 +158,7 @@ class OneRunner(_BaseDbCase):
     def test_reopening_an_upgraded_db_runs_no_step(self) -> None:
         """Once upgraded, a first open only reads: every step's check says
         there is nothing to do."""
-        db.open_huntarr_db(self.path).close()
+        db.open_music_scout_db(self.path).close()
         statements = _traced_open(self.path)
         changes = [s for s in statements if _verb(s) in (*_WRITES, "BEGIN", "COMMIT")]
         self.assertEqual(changes, [], "reopening an upgraded DB ran migration statements")
@@ -166,14 +166,14 @@ class OneRunner(_BaseDbCase):
     def test_an_upgraded_db_opens_while_a_writer_holds_the_lock(self) -> None:
         """No step's check takes the write lock, so the first open of an
         up-to-date DB never waits on a busy writer."""
-        db.open_huntarr_db(self.path).close()
+        db.open_music_scout_db(self.path).close()
         writer = sqlite3.connect(self.path, timeout=0, isolation_level=None)
         self.addCleanup(writer.close)
         writer.execute("BEGIN IMMEDIATE")
         self.addCleanup(writer.execute, "ROLLBACK")
         db.reset_schema_cache()
         try:
-            db.open_huntarr_db(self.path, timeout=0).close()
+            db.open_music_scout_db(self.path, timeout=0).close()
         except sqlite3.OperationalError as exc:
             self.fail(f"the first open of an up-to-date DB waited on the writer: {exc}")
 
@@ -195,7 +195,7 @@ class OneRunner(_BaseDbCase):
 
         def first_open() -> None:
             try:
-                db.open_huntarr_db(self.path, timeout=5).close()
+                db.open_music_scout_db(self.path, timeout=5).close()
             except sqlite3.Error as exc:
                 errors.append(exc)
 
@@ -219,7 +219,7 @@ class OneRunner(_BaseDbCase):
         )
         with mock.patch.object(db, "_MIGRATIONS", interrupted):
             try:
-                db.open_huntarr_db(self.path)
+                db.open_music_scout_db(self.path)
             except KeyboardInterrupt as exc:
                 # Its traceback keeps the opener's connection alive, as a caller's would.
                 interrupt = exc
@@ -243,14 +243,14 @@ class CrashMidUpgrade(_BaseDbCase):
         self.before = _dump(self.path)
         clean = self.dir / "clean.db"
         _base_db(clean)
-        db.open_huntarr_db(clean).close()
+        db.open_music_scout_db(clean).close()
         self.after = _dump(clean)
         self.pristine = self.dir / "pristine.db"
         shutil.copy(self.path, self.pristine)
 
     def _crash_at(self, point: str) -> None:
         shutil.copy(self.pristine, self.path)
-        for leftover in self.dir.glob("huntarr.db?*"):
+        for leftover in self.dir.glob("music_scout.db?*"):
             leftover.unlink()
         proc = subprocess.run(
             [sys.executable, "-c", _CRASHING_OPEN, str(self.path), point],
@@ -269,12 +269,12 @@ class CrashMidUpgrade(_BaseDbCase):
     def test_a_crash_reopens_to_the_state_of_a_clean_upgrade(self) -> None:
         """The next open redoes what the crash undid, and the backup is the
         DB before the upgrade."""
-        backup = self.path.with_name("huntarr.db.pre-want-sources")
+        backup = self.path.with_name("music_scout.db.pre-want-sources")
         for point in _CRASH_POINTS:
             with self.subTest(crash_at=point):
                 self._crash_at(point)
                 db.reset_schema_cache()
-                db.open_huntarr_db(self.path).close()
+                db.open_music_scout_db(self.path).close()
                 self.assertEqual(_dump(self.path), self.after,
                                  f"a crash at {point!r} reopened to another state")
                 self.assertEqual(_dump(backup), self.before, "the backup is not the base DB")

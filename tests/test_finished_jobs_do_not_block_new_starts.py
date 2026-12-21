@@ -12,8 +12,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import jobs as jobs_mod
-from huntarr.jobs import Jobs
+from music_scout import jobs as jobs_mod
+from music_scout.jobs import Jobs
 from tests.support.configs import make_cfg
 
 _EXITED = {"running": False, "exit_code": 0}

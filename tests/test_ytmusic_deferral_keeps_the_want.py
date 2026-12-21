@@ -9,9 +9,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import hunting, ytmusic_download, ytmusic_errors, ytmusic_search
-from huntarr.db import reset_schema_cache
-from huntarr.state import HuntarrState
+from music_scout import hunting, ytmusic_download, ytmusic_errors, ytmusic_search
+from music_scout.db import reset_schema_cache
+from music_scout.state import MusicScoutState
 from tests.scheduler_harness import make_cfg
 
 PLAYLIST_ID = "OLAK5uy_deferred01"
@@ -37,7 +37,7 @@ class YtMusicDeferralKeepsTheWant(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.cfg = make_cfg(Path(self._tmp.name))
         self.cfg.state_dir.mkdir(parents=True)
-        self.st = HuntarrState(self.cfg.state_db)
+        self.st = MusicScoutState(self.cfg.state_db)
         self.addCleanup(reset_schema_cache)
         self.addCleanup(self.st.close)
         self.st.wants.upsert_want("request:u2-war", "U2", "War", 1983, 2, "request", cfg=self.cfg)

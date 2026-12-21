@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from huntarr.state import HuntarrState
+from music_scout.state import MusicScoutState
 from tests.support.configs import make_cfg
 
 CFG = make_cfg()  # no artist blocklist
@@ -20,7 +20,7 @@ class StatusMapActiveTest(unittest.TestCase):
     def setUp(self) -> None:
         td = tempfile.TemporaryDirectory()
         self.addCleanup(td.cleanup)
-        self.st = HuntarrState(Path(td.name) / "huntarr.db")
+        self.st = MusicScoutState(Path(td.name) / "music_scout.db")
         self.addCleanup(self.st.close)
 
     def test_each_entry_says_whether_a_source_hunts_it(self) -> None:

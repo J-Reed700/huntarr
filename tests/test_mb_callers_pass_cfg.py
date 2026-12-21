@@ -1,6 +1,6 @@
 """D-11: MusicBrainz and ListenBrainz lookups run on the caller's config.
 
-A lookup without a config fell back to ``HuntarrConfig.from_env()``, so a web
+A lookup without a config fell back to ``MusicScoutConfig.from_env()``, so a web
 route's lookup used the environment's state dir (its rate-limit slot) and
 User-Agent instead of the server's own config."""
 from __future__ import annotations
@@ -14,14 +14,14 @@ from pathlib import Path
 from types import MappingProxyType
 from unittest import mock
 
-from huntarr import listenbrainz, mb
-from huntarr.audit import RefusalTally
-from huntarr.config import HuntarrConfig
-from huntarr.http_client import HttpSession
-from huntarr.throttle import Throttle
-from huntarr.web import common
-from huntarr.web.context import Ctx
-from huntarr.web.routes import discover
+from music_scout import listenbrainz, mb
+from music_scout.audit import RefusalTally
+from music_scout.config import MusicScoutConfig
+from music_scout.http_client import HttpSession
+from music_scout.throttle import Throttle
+from music_scout.web import common
+from music_scout.web.context import Ctx
+from music_scout.web.routes import discover
 from tests.support.configs import make_cfg
 
 PACKAGE = Path(mb.__file__).parent
@@ -76,7 +76,7 @@ class LookupsTakeTheCallersConfig(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             cfg = make_cfg(state_dir=Path(tmp))
             query = {"kind": ["artist"], "q": ["d11 route lookup"]}
-            with mock.patch.object(HuntarrConfig, "from_env",
+            with mock.patch.object(MusicScoutConfig, "from_env",
                                    side_effect=AssertionError("D-11: read the environment's config")), \
                  mock.patch.object(HttpSession, "get", return_value=_Resp()), \
                  mock.patch.object(common, "annotate_owned", side_effect=lambda _cfg, rows: rows):

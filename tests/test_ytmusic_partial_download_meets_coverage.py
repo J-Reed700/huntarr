@@ -12,8 +12,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import ytmusic_download, ytmusic_errors, ytmusic_search
-from huntarr.config import HuntarrConfig
+from music_scout import ytmusic_download, ytmusic_errors, ytmusic_search
+from music_scout.config import MusicScoutConfig
 from tests.fake_ytdlp import install_fake_ytdlp
 
 
@@ -52,12 +52,12 @@ class PartialDownloadTest(unittest.TestCase):
         self.drop.mkdir()
         self.bin = tmp / "bin"
         env = {
-            "HUNTARR_STATE_DIR": str(tmp),
-            "HUNTARR_YTMUSIC_DROP_DIR": str(self.drop),
-            "HUNTARR_YTMUSIC_SLEEP_SECONDS": "0",
+            "MUSIC_SCOUT_STATE_DIR": str(tmp),
+            "MUSIC_SCOUT_YTMUSIC_DROP_DIR": str(self.drop),
+            "MUSIC_SCOUT_YTMUSIC_SLEEP_SECONDS": "0",
         }
         with mock.patch.dict(os.environ, env, clear=True):
-            self.cfg = HuntarrConfig.from_env()
+            self.cfg = MusicScoutConfig.from_env()
         self.assertEqual(self.cfg.owned_coverage, 0.8)
 
     def tearDown(self) -> None:

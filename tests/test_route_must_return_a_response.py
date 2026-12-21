@@ -8,8 +8,8 @@ from collections.abc import Callable
 from typing import Any
 from unittest import mock
 
-from huntarr.web import router
-from huntarr.web.router import Perm
+from music_scout.web import router
+from music_scout.web.router import Perm
 from tests.http_harness import LiveServer
 
 
@@ -23,7 +23,7 @@ class RouteMustReturnAResponseTests(unittest.TestCase):
             "/api/_test/returns": (lambda _ctx: returned, Perm("viewer", False))
         }
         with mock.patch.dict(router._EXACT["GET"], route), \
-             self.assertLogs("huntarr.webui", "ERROR") as logs:
+             self.assertLogs("music_scout.webui", "ERROR") as logs:
             status, _body = self.live.request("GET", "/api/_test/returns")
         self.assertIn("not a Response", "\n".join(logs.output))
         return status

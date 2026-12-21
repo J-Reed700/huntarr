@@ -15,11 +15,11 @@ import unittest
 from contextlib import ExitStack, suppress
 from unittest import mock
 
-from huntarr.config import clear_config_cache
-from huntarr.web import router
-from huntarr.web import server as server_mod
-from huntarr.web.context import Ctx, Response
-from huntarr.web.router import Perm
+from music_scout.config import clear_config_cache
+from music_scout.web import router
+from music_scout.web import server as server_mod
+from music_scout.web.context import Ctx, Response
+from music_scout.web.router import Perm
 from tests.test_web_request_gating import _LiveServer
 
 _SLOW_LOGIN = (
@@ -145,7 +145,7 @@ class ConnectionCapTests(_AdmissionCase):
 
     def test_untrusted_peer_connections_are_still_capped(self) -> None:
         """A-02: the per-peer connection cap still binds peers that are not proxies."""
-        with mock.patch.dict("os.environ", {"HUNTARR_TRUSTED_PROXIES": "10.9.9.9/32"}):
+        with mock.patch.dict("os.environ", {"MUSIC_SCOUT_TRUSTED_PROXIES": "10.9.9.9/32"}):
             clear_config_cache()
             self._start_with(_MAX_CONNECTIONS_PER_IP=2, _IDLE_TIMEOUT_S=5.0)
             self._connect()
@@ -247,7 +247,7 @@ class GlobalInFlightTests(_AdmissionCase):
         self._route("/api/_test/boom", boom)
         self._route("/api/_test/ok", lambda _ctx: Ctx.json(200, {"ok": True}))
         self._start_with(_MAX_INFLIGHT=1, _MAX_REQUESTS_PER_CLIENT=1)
-        with self.assertLogs("huntarr.webui", "ERROR"):
+        with self.assertLogs("music_scout.webui", "ERROR"):
             for _ in range(3):
                 self.assertEqual(self._get("/api/_test/boom"), 500)
         self.assertEqual(self._get("/api/_test/ok"), 200, "A-19: a raising handler leaked its slot")
@@ -312,7 +312,7 @@ class AdmissionLeakTests(_AdmissionCase):
             except OSError:
                 pass
 
-        with self.assertLogs("huntarr.webui", "DEBUG"):
+        with self.assertLogs("music_scout.webui", "DEBUG"):
             threads = [threading.Thread(target=scenario, args=(i % 10,)) for i in range(60)]
             for t in threads:
                 t.start()

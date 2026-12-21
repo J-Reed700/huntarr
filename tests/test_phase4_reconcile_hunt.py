@@ -11,20 +11,20 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import config, hunting, reconcile
-from huntarr.db import reset_schema_cache
-from huntarr.ports import OwnedResult
-from huntarr.prowlarr import ProwlarrError, Release
-from huntarr.slskd_client import Candidate, SlskdClient, SlskdError
-from huntarr.state import HuntarrState
+from music_scout import config, hunting, reconcile
+from music_scout.db import reset_schema_cache
+from music_scout.ports import OwnedResult
+from music_scout.prowlarr import ProwlarrError, Release
+from music_scout.slskd_client import Candidate, SlskdClient, SlskdError
+from music_scout.state import MusicScoutState
 
 
-def _make_cfg(tmp: Path) -> config.HuntarrConfig:
-    with mock.patch.dict(os.environ, {"HUNTARR_STATE_DIR": str(tmp)}):
+def _make_cfg(tmp: Path) -> config.MusicScoutConfig:
+    with mock.patch.dict(os.environ, {"MUSIC_SCOUT_STATE_DIR": str(tmp)}):
         config.clear_config_cache()
         return dataclasses.replace(
-            config.HuntarrConfig.from_env(),
-            state_db=tmp / "huntarr.db",
+            config.MusicScoutConfig.from_env(),
+            state_db=tmp / "music_scout.db",
             min_candidate_ratio=0.8,
             max_candidate_ratio=2.5,
             prefer_lossless=True,
@@ -52,7 +52,7 @@ class ReconcileDecompositionTests(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.cfg = _make_cfg(Path(self._tmp.name))
-        self.st = HuntarrState(self.cfg.state_db)
+        self.st = MusicScoutState(self.cfg.state_db)
         self.lib = mock.MagicMock()
         self.lib.lookup_owned.return_value = OwnedResult(
             owned=False, album_id=None, item_count=0, coverage=0.0, expected=0
@@ -141,7 +141,7 @@ class HuntingDecompositionTests(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.cfg = _make_cfg(Path(self._tmp.name))
-        self.st = HuntarrState(self.cfg.state_db)
+        self.st = MusicScoutState(self.cfg.state_db)
         self.slskd = mock.MagicMock(spec=SlskdClient)
 
     def tearDown(self) -> None:

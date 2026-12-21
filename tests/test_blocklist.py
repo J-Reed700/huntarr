@@ -1,4 +1,4 @@
-"""Tests for huntarr.blocklist (cfg path, snapshot immutability, no cache poisoning)."""
+"""Tests for music_scout.blocklist (cfg path, snapshot immutability, no cache poisoning)."""
 from __future__ import annotations
 
 import os
@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import blocklist
+from music_scout import blocklist
 from tests.support.configs import make_cfg
 
 

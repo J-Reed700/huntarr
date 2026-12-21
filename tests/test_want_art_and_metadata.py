@@ -9,14 +9,14 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from huntarr import library
-from huntarr.audit import RefusalTally
-from huntarr.state import HuntarrState
-from huntarr.throttle import Throttle
-from huntarr.web.context import Ctx
-from huntarr.web.routes import core as core_routes
-from huntarr.web.routes import library as library_routes
-from huntarr.web.routes import wants as wants_routes
+from music_scout import library
+from music_scout.audit import RefusalTally
+from music_scout.state import MusicScoutState
+from music_scout.throttle import Throttle
+from music_scout.web.context import Ctx
+from music_scout.web.routes import core as core_routes
+from music_scout.web.routes import library as library_routes
+from music_scout.web.routes import wants as wants_routes
 from tests.support.configs import make_cfg
 
 _FAKE_JPEG = b"\xff\xd8\xff\xe0\x00\x10JFIF" + b"\x00" * 32
@@ -194,7 +194,7 @@ class WantArtAndMetadataTests(unittest.TestCase):
         )
 
     def test_want_and_pulse_include_library_art_and_metadata_for_spotify_wants(self) -> None:
-        with HuntarrState(self.cfg.state_db) as st, st.transaction():
+        with MusicScoutState(self.cfg.state_db) as st, st.transaction():
             st.wants.upsert_want(
                 "2DjP7cXRnwyry7ji5iVYcc",
                 "Malaa",
@@ -251,7 +251,7 @@ class WantArtAndMetadataTests(unittest.TestCase):
     def test_album_art_rejects_embedded_path_outside_music_root(self) -> None:
         outside = Path(self.tmp.name) / "outside.m4a"
         outside.write_bytes(b"outside")
-        with mock.patch("huntarr.libquery.album_item_paths", return_value=[str(outside)]):
+        with mock.patch("music_scout.libquery.album_item_paths", return_value=[str(outside)]):
             resp = library_routes.album_art(self._ctx("/api/library/album_art", {"id": ["48393"]}))
         self.assertEqual(resp.code, 404)
 

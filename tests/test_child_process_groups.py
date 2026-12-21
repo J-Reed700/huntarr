@@ -19,7 +19,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import proc_registry
+from music_scout import proc_registry
 from tests.support.processes import gone
 
 _SPAWN_OR_SIGNAL = {
@@ -177,7 +177,7 @@ class RunGroupTests(unittest.TestCase):
 class OneOwnerTests(unittest.TestCase):
     def test_only_proc_registry_spawns_or_signals_a_process(self) -> None:
         """INT-proc 1: every child is spawned, put in its own session and
-        signalled through proc_registry. ``huntarr/helpers/`` runs inside the
+        signalled through proc_registry. ``music_scout/helpers/`` runs inside the
         beets container and is exempt."""
         package = Path(proc_registry.__file__).parent
         offending = []
@@ -218,7 +218,7 @@ class DieWithParentTests(unittest.TestCase):
             return real_popen(*args, **kwargs)
 
         with mock.patch("subprocess.Popen", side_effect=spy), \
-                self.assertLogs("huntarr.proc_registry", "WARNING") as logs:
+                self.assertLogs("music_scout.proc_registry", "WARNING") as logs:
             out = proc_registry.run_group(["sh", "-c", "exit 0"], timeout=30, die_with_parent=True)
         self.assertEqual(out.returncode, 0)
         self.assertIsNone(spawned[0].get("preexec_fn"), "INT-proc 1: a threaded process ran a pre-exec hook")

@@ -12,8 +12,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from huntarr import proc_registry, scheduler, ytdlp, ytmusic_account, ytmusic_errors
-from huntarr.jobs import Jobs
+from music_scout import proc_registry, scheduler, ytdlp, ytmusic_account, ytmusic_errors
+from music_scout.jobs import Jobs
 from tests.scheduler_harness import make_cfg
 
 
@@ -37,7 +37,7 @@ class Pid1Reaper(unittest.TestCase):
             return 0
         fake.wait.side_effect = wait
         with mock.patch("subprocess.Popen", return_value=fake):
-            res = Jobs(self.cfg).start_local(kind="huntarr", title="t", argv=["x"])
+            res = Jobs(self.cfg).start_local(kind="music_scout", title="t", argv=["x"])
         self.assertTrue(res["ok"], res)
         return fake, release, res["job"]["id"]
 

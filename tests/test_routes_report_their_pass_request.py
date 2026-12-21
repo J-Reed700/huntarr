@@ -24,10 +24,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-import huntarr
-from huntarr import spotify_creds, state
-from huntarr.web import common
-from huntarr.web.context import Ctx, Response
+import music_scout
+from music_scout import spotify_creds, state
+from music_scout.web import common
+from music_scout.web.context import Ctx, Response
 from tests.http_harness import LiveServer
 
 _ARTIST_ID = "aaaaaaaa-0000-0000-0000-000000000001"
@@ -68,8 +68,8 @@ def _spotify_client(**answers: object) -> mock.MagicMock:
 class RoutesReportTheirPassRequest(unittest.TestCase):
     def setUp(self) -> None:
         self.srv = self.enterContext(LiveServer())
-        self.enterContext(mock.patch("huntarr.count_backfill.submit"))
-        self.enterContext(mock.patch("huntarr.mb.artist_release_groups",
+        self.enterContext(mock.patch("music_scout.count_backfill.submit"))
+        self.enterContext(mock.patch("music_scout.mb.artist_release_groups",
                                      return_value=_DISCOGRAPHY))
         self.assertEqual(self._post("/api/follow", {"id": _ARTIST_ID, "name": "Artist"})[0], 200)
 
@@ -131,7 +131,7 @@ class RoutesReportTheirPassRequest(unittest.TestCase):
         """An album already owned, or a want or artist that does not exist, is
         not requested, so no pass is either."""
         owned = SimpleNamespace(item_count=10, expected=10, album_id=1)
-        with mock.patch("huntarr.album_requests.already_have", return_value=owned):
+        with mock.patch("music_scout.album_requests.already_have", return_value=owned):
             for route, body, status in (
                 ("/api/add", {"artist": "Artist", "album": "Owned"}, 200),
                 ("/api/request", {"rgid": "dddddddd-0000-0000-0000-000000000001",
@@ -171,7 +171,7 @@ class RoutesReportTheirPassRequest(unittest.TestCase):
     def test_connecting_spotify_by_cookie_asks_for_a_pass(self) -> None:
         """R4-2: a new Spotify login asks for a pass, so the sync runs now."""
         client = _spotify_client(get_access_token="token", me={"display_name": "Listener"})
-        with mock.patch("huntarr.spotify.SpotifyClient", client):
+        with mock.patch("music_scout.spotify.SpotifyClient", client):
             self.assertEqual(self._post("/api/spotify/spdc", {"sp_dc": "cookie"}), (200, {
                 "sync_ready": True, "api_ready": True, "user": "Listener", "pass_request": "queued"}))
             self._marker().unlink()
@@ -182,14 +182,14 @@ class RoutesReportTheirPassRequest(unittest.TestCase):
     def test_connecting_spotify_by_oauth_asks_for_a_pass(self) -> None:
         self.assertEqual(self._post("/api/spotify/creds",
                                     {"client_id": "i", "client_secret": "s"})[0], 200)
-        with mock.patch("huntarr.spotify.oauth_exchange_code",
+        with mock.patch("music_scout.spotify.oauth_exchange_code",
                         return_value={"refresh_token": "r"}):
             self.assertEqual(
                 self._post("/api/spotify/exchange", {"url": "http://127.0.0.1/cb?code=abc"}),
                 (200, {"sync_ready": False, "api_ready": True, "pass_request": "queued"}))
 
     def test_a_playlist_asks_for_a_pass_only_when_its_hunt_is_turned_on(self) -> None:
-        st = state.HuntarrState(self.srv.cfg.state_db)
+        st = state.MusicScoutState(self.srv.cfg.state_db)
         try:
             st.spotify.upsert_playlist("pl1", "Mix", 1)
         finally:
@@ -208,8 +208,8 @@ class RoutesReportTheirPassRequest(unittest.TestCase):
         text, and a pass looks for it."""
         spotify_creds.save_spotify_token(self.srv.cfg, {"sp_dc": "cookie"})
         album = SimpleNamespace(artist="Nobody", name="Unmatched", year=2020, total_tracks=10)
-        with mock.patch("huntarr.spotify.SpotifyClient", _spotify_client(album=album)), \
-             mock.patch("huntarr.mb.search", return_value=[]):
+        with mock.patch("music_scout.spotify.SpotifyClient", _spotify_client(album=album)), \
+             mock.patch("music_scout.mb.search", return_value=[]):
             status, out = self._post("/api/resolve_url",
                                      {"url": "https://open.spotify.com/album/abc123"})
         self.assertEqual(status, 200, out)
@@ -220,11 +220,11 @@ class RoutesReportTheirPassRequest(unittest.TestCase):
         """R4-1: a tracked pass runs as a job of the route's own, so it asks
         the scheduler for nothing, and the client must not read "nothing will
         run". A job that cannot start is refused, and nothing runs."""
-        with mock.patch("huntarr.jobs.Jobs.start_local",
+        with mock.patch("music_scout.jobs.Jobs.start_local",
                         return_value={"ok": True, "job": {"id": "j"}}):
             self.assertEqual(self._post("/api/pass", {"track": True}), (200, {
                 "detail": "pass started", "job": {"id": "j"}, "pass_request": "started"}))
-        with mock.patch("huntarr.jobs.Jobs.start_local",
+        with mock.patch("music_scout.jobs.Jobs.start_local",
                         return_value={"ok": False, "error": "a pass is running"}):
             self.assertEqual(self._post("/api/pass", {"track": True}), (409, {
                 "error": "a pass is running", "detail": "a pass is running",
@@ -306,11 +306,11 @@ class _MarkerWrites(_Scoped):
 
     def __init__(self, module: str) -> None:
         super().__init__(module)
-        self.spellings = {"huntarr.pass_trigger.request"}
+        self.spellings = {"music_scout.pass_trigger.request"}
 
     def visit_Import(self, node: ast.Import) -> None:
         for alias in node.names:
-            if alias.name == "huntarr.pass_trigger" and alias.asname:
+            if alias.name == "music_scout.pass_trigger" and alias.asname:
                 self.spellings.add(f"{alias.asname}.request")
 
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
@@ -327,8 +327,8 @@ class _MarkerWrites(_Scoped):
 
 
 def _find(visitor: type[_Scoped], *args: object) -> list[tuple[str, str, str]]:
-    """What *visitor* finds across the huntarr package, sorted."""
-    package = Path(huntarr.__file__).parent
+    """What *visitor* finds across the Music Scout package, sorted."""
+    package = Path(music_scout.__file__).parent
     found = []
     for path in sorted(package.rglob("*.py")):
         v = visitor(str(path.relative_to(package)), *args)

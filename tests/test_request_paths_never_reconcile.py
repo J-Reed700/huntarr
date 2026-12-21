@@ -18,17 +18,17 @@ from contextlib import contextmanager
 from pathlib import Path
 from unittest import mock
 
-from huntarr import mb
-from huntarr.jobs import Jobs
-from huntarr.web import router
+from music_scout import mb
+from music_scout.jobs import Jobs
+from music_scout.web import router
 from tests.http_harness import LiveServer
 from tests.job_rows import seed_job
 from tests.support.configs import make_cfg
 
 
-def _insert_finished_running_row(cfg, job_id: str, kind: str = "huntarr", meta: dict | None = None) -> None:
+def _insert_finished_running_row(cfg, job_id: str, kind: str = "music_scout", meta: dict | None = None) -> None:
     log = Path(cfg.state_db).parent / f"{job_id}.log"
-    log.write_text(f"# huntarr job {job_id}\n# finished\nexit=0\n", encoding="utf-8")
+    log.write_text(f"# music-scout job {job_id}\n# finished\nexit=0\n", encoding="utf-8")
     seed_job(cfg.state_db, id=job_id, kind=kind, argv=["x"], runner="local", log=str(log),
              meta=meta or {})
 
@@ -49,7 +49,7 @@ _LOOPBACK = ("127.0.0.1", "::1", "localhost")
 
 def _get_routes() -> list[str]:
     """Every registered GET route; a prefix route gets a dummy tail."""
-    from huntarr.web import routes  # noqa: F401  (importing registers the routes)
+    from music_scout.web import routes  # noqa: F401  (importing registers the routes)
     return sorted(path[:-1] + "x" if path.endswith("*") else path
                   for method, path, _role in router.routes() if method == "GET")
 
@@ -74,7 +74,7 @@ def _offline():
     with mock.patch.object(socket.socket, "connect", connect), \
          mock.patch("socket.getaddrinfo", getaddrinfo), \
          mock.patch("subprocess.Popen", side_effect=OSError("no child processes in this test")), \
-         mock.patch("huntarr.mb.mb_get", side_effect=mb.MBUnavailable("offline in this test")):
+         mock.patch("music_scout.mb.mb_get", side_effect=mb.MBUnavailable("offline in this test")):
         yield
 
 
@@ -155,7 +155,7 @@ class JobApiNeverReconciles(unittest.TestCase):
     def test_start_local_does_not_reconcile(self) -> None:
         """OPS-11: launching a local job must not refresh other rows."""
         j = Jobs(self.cfg)
-        res = j.start_local(kind="huntarr", title="t", argv=[sys.executable, "-c", "pass"])
+        res = j.start_local(kind="music_scout", title="t", argv=[sys.executable, "-c", "pass"])
         self.assertTrue(res["ok"], res)
         self._assert_untouched("start_local()")
         deadline = time.monotonic() + 5

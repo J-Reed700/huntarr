@@ -8,7 +8,7 @@ import socket
 import unittest
 from unittest import mock
 
-from huntarr.http_client import HttpError, HttpSession, redact_url
+from music_scout.http_client import HttpError, HttpSession, redact_url
 
 _SECRETS = ("SeCrEt", "TOPIC9", "p4ss")
 
@@ -89,7 +89,7 @@ class TransportErrorTextTests(unittest.TestCase):
         def no_dns(*_args: object, **_kwargs: object) -> None:
             raise socket.gaierror(socket.EAI_NONAME, "name not known")
 
-        with HttpSession(user_agent="huntarr-tests") as http, mock.patch("socket.getaddrinfo", side_effect=no_dns):
+        with HttpSession(user_agent="music-scout-tests") as http, mock.patch("socket.getaddrinfo", side_effect=no_dns):
             for url in (
                 "http://admin:1234/abcd@lidarr:8686/api/v1/system/status",
                 "http://admin:pa?ss@lidarr:8686/api",
@@ -113,7 +113,7 @@ class TransportErrorTextTests(unittest.TestCase):
             ("bad JSON", mock.Mock(status_code=200, headers={}), "request_json"),
         )
         answers[2][1].json.side_effect = ValueError("Expecting value")
-        with HttpSession(user_agent="huntarr-tests") as http:
+        with HttpSession(user_agent="music-scout-tests") as http:
             for url in (
                 "http://admin:pa ssw0rd@lidarr:8686/api",
                 "http://admin:pa'ssw0rd@lidarr:8686/api",

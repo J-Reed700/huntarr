@@ -13,7 +13,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import count_backfill
+from music_scout import count_backfill
 from tests.support.configs import make_cfg
 
 
@@ -32,8 +32,8 @@ class FailedLookup(unittest.TestCase):
             return 0
 
         backfill = count_backfill.CountBackfill(max_pending=8)
-        with mock.patch("huntarr.mb.rg_track_count", side_effect=rg_track_count), \
-             self.assertLogs("huntarr.count_backfill", "ERROR") as logs:
+        with mock.patch("music_scout.mb.rg_track_count", side_effect=rg_track_count), \
+             self.assertLogs("music_scout.count_backfill", "ERROR") as logs:
             backfill.submit(cfg, [("k1", "rg1"), ("k2", "rg2")])
             self.assertTrue(second_fetched.wait(5),
                             "R1 MINOR-5: the worker died on one bad lookup and stranded the queue")

@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from huntarr import LAYER_MAP, config, envparse
+from music_scout import LAYER_MAP, config, envparse
 from tests.support.repo_files import read
 
 # Every config env read goes through one of these; the bounded ones take minimum/maximum.
@@ -20,7 +20,7 @@ Bounds = tuple[int | float, int | float]
 
 
 def _recorded_env_reads() -> dict[str, Bounds | None]:
-    """Every env var ``HuntarrConfig.from_env()`` reads, with the range it accepts, as recorded
+    """Every env var ``MusicScoutConfig.from_env()`` reads, with the range it accepts, as recorded
     while it builds a config from an empty environment (G-8: bounds computed at runtime, such
     as those taken from ``UI_TUNABLE``, are seen exactly as the code applies them)."""
     reads: dict[str, Bounds | None] = {}
@@ -39,11 +39,11 @@ def _recorded_env_reads() -> dict[str, Bounds | None]:
         return reader
 
     with tempfile.TemporaryDirectory() as state_dir, contextlib.ExitStack() as stack:
-        stack.enter_context(mock.patch.dict(os.environ, {"HUNTARR_STATE_DIR": state_dir}, clear=True))
+        stack.enter_context(mock.patch.dict(os.environ, {"MUSIC_SCOUT_STATE_DIR": state_dir}, clear=True))
         for name in _ENV_READERS:
             stack.enter_context(mock.patch.object(envparse, name, recording(getattr(envparse, name))))
         config.clear_config_cache()
-        config.HuntarrConfig.from_env()
+        config.MusicScoutConfig.from_env()
     config.clear_config_cache()
     return reads
 
@@ -88,7 +88,7 @@ def _readme_layers() -> dict[str, tuple[int, int]]:
     for m in re.finditer(r"\*\*Layer (\d)(?:[–-](\d))? — [^(\n]*\(([^)\n]*)\)", read("README.md")):
         lo, hi = int(m.group(1)), int(m.group(2) or m.group(1))
         for name in re.findall(r"`([^`]+)`", m.group(3)):
-            module = "huntarr." + name.removesuffix("/").removesuffix(".py").replace("/", ".")
+            module = "music_scout." + name.removesuffix("/").removesuffix(".py").replace("/", ".")
             out[module] = (lo, hi)
     return out
 
@@ -108,7 +108,7 @@ class LayerListTests(unittest.TestCase):
         )
         wrong = {}
         for mod, layer in LAYER_MAP.items():
-            if mod == "huntarr":  # the package root, home of LAYER_MAP itself
+            if mod == "music_scout":  # the package root, home of LAYER_MAP itself
                 continue
             entry = _covering_entry(mod, listed)
             if entry is None or not listed[entry][0] <= layer <= listed[entry][1]:
@@ -142,7 +142,7 @@ class EnvDocsTests(unittest.TestCase):
     def test_every_config_env_var_is_in_env_example(self) -> None:
         self.assertGreater(len(self.reads), 50, "config env reads not recorded")
         missing = sorted(n for n in self.reads if _comment_block_above(self.lines, n) is None)
-        self.assertEqual(missing, [], "CI-7: env vars read by huntarr/config.py but absent from .env.example")
+        self.assertEqual(missing, [], "CI-7: env vars read by music_scout/config.py but absent from .env.example")
 
     def test_every_bounded_env_var_documents_its_range(self) -> None:
         undocumented = {

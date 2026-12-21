@@ -1,11 +1,11 @@
 """Every HTTP client takes its identity and proxy from the config alone.
 
-``default_user_agent`` read ``HUNTARR_APP_NAME`` and the contact from the
+``default_user_agent`` read ``MUSIC_SCOUT_APP_NAME`` and the contact from the
 environment wherever ``cfg`` was missing or blank, and most clients passed no
 ``cfg`` at all, so the environment was a second config source. ``SpotifyClient``
 read ``SPOTIFY_PROXY`` the same way. Each client now takes ``cfg`` (the
 notifier, like ``HttpSession``, its User-Agent), and the environment is read
-once, by ``HuntarrConfig``.
+once, by ``MusicScoutConfig``.
 """
 from __future__ import annotations
 
@@ -17,17 +17,17 @@ from unittest import mock
 
 import requests
 
-from huntarr import __version__, http_client
-from huntarr.notify import Notifier
-from huntarr.prowlarr import ProwlarrClient
-from huntarr.slskd_client import SlskdClient
-from huntarr.spotify import SpotifyClient
-from huntarr.subsonic import SubsonicClient
+from music_scout import __version__, http_client
+from music_scout.notify import Notifier
+from music_scout.prowlarr import ProwlarrClient
+from music_scout.slskd_client import SlskdClient
+from music_scout.spotify import SpotifyClient
+from music_scout.subsonic import SubsonicClient
 from tests.scheduler_harness import make_cfg
 
 _ENV = {
-    "HUNTARR_APP_NAME": "EnvApp",
-    "HUNTARR_USER_AGENT_CONTACT": "env@example.org",
+    "MUSIC_SCOUT_APP_NAME": "EnvApp",
+    "MUSIC_SCOUT_USER_AGENT_CONTACT": "env@example.org",
     "SPOTIFY_PROXY": "http://env-proxy:1234",
 }
 
@@ -74,7 +74,7 @@ class ClientsNameThemselvesFromCfg(unittest.TestCase):
                             user_agent=http_client.default_user_agent(self.cfg))
         with mock.patch.object(requests.Session, "send", send):
             self.assertTrue(notifier.send("hi", force=True))
-        self.assertEqual([p.headers["User-Agent"] for p in sent], [self._ua("huntarr")])
+        self.assertEqual([p.headers["User-Agent"] for p in sent], [self._ua("music-scout")])
 
     def test_spotify_takes_its_proxy_from_cfg_alone(self) -> None:
         token_file = self.tmp / "spotify_token.json"

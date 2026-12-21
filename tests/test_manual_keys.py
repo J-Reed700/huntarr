@@ -10,28 +10,28 @@ import tempfile
 import unittest
 from unittest import mock
 
-from huntarr import cli, config
-from huntarr.audit import RefusalTally
-from huntarr.db import reset_schema_cache
-from huntarr.spotify import SpAlbum
-from huntarr.state import HuntarrState
-from huntarr.throttle import Throttle
-from huntarr.web import common
-from huntarr.web.context import Ctx
-from huntarr.web.routes import spotify as spotify_routes
-from huntarr.web.routes import wants as wants_routes
+from music_scout import cli, config
+from music_scout.audit import RefusalTally
+from music_scout.db import reset_schema_cache
+from music_scout.spotify import SpAlbum
+from music_scout.state import MusicScoutState
+from music_scout.throttle import Throttle
+from music_scout.web import common
+from music_scout.web.context import Ctx
+from music_scout.web.routes import spotify as spotify_routes
+from music_scout.web.routes import wants as wants_routes
 
 
 class ManualKeysTest(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
-        with mock.patch.dict(os.environ, {"HUNTARR_STATE_DIR": self._tmp.name}):
+        with mock.patch.dict(os.environ, {"MUSIC_SCOUT_STATE_DIR": self._tmp.name}):
             config.clear_config_cache()
-            self.cfg = config.HuntarrConfig.from_env()
-        self.st = HuntarrState(self.cfg.state_db)
+            self.cfg = config.MusicScoutConfig.from_env()
+        self.st = MusicScoutState(self.cfg.state_db)
         for p in (
             mock.patch.object(common, "request_pass"),
-            mock.patch("huntarr.library.get_cached_library", return_value=None),
+            mock.patch("music_scout.library.get_cached_library", return_value=None),
         ):
             p.start()
             self.addCleanup(p.stop)
@@ -61,9 +61,9 @@ class ManualKeysTest(unittest.TestCase):
         client = mock.MagicMock()
         client.__enter__.return_value.album.return_value = SpAlbum("sp1", artist, album, year, 13)
         with (
-            mock.patch.object(config.HuntarrConfig, "spotify_api_ready", new_callable=mock.PropertyMock, return_value=True),
-            mock.patch("huntarr.spotify.SpotifyClient", return_value=client),
-            mock.patch("huntarr.mb.search", return_value=[]),
+            mock.patch.object(config.MusicScoutConfig, "spotify_api_ready", new_callable=mock.PropertyMock, return_value=True),
+            mock.patch("music_scout.spotify.SpotifyClient", return_value=client),
+            mock.patch("music_scout.mb.search", return_value=[]),
         ):
             self._post(wants_routes.resolve_url, {"url": "https://open.spotify.com/album/sp1"})
 

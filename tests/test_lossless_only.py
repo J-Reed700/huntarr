@@ -12,32 +12,32 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import config, hunting, prowlarr, ytdlp, ytmusic_search
-from huntarr.audit import RefusalTally
-from huntarr.db import reset_schema_cache
-from huntarr.slskd_client import SlskdClient
-from huntarr.state import HuntarrState
-from huntarr.throttle import Throttle
-from huntarr.web import common
-from huntarr.web.context import Ctx, answer
-from huntarr.web.routes import automation as automation_routes
-from huntarr.web.routes import wants as wants_routes
-from huntarr.web.routes import ytmusic as ytmusic_routes
+from music_scout import config, hunting, prowlarr, ytdlp, ytmusic_search
+from music_scout.audit import RefusalTally
+from music_scout.db import reset_schema_cache
+from music_scout.slskd_client import SlskdClient
+from music_scout.state import MusicScoutState
+from music_scout.throttle import Throttle
+from music_scout.web import common
+from music_scout.web.context import Ctx, answer
+from music_scout.web.routes import automation as automation_routes
+from music_scout.web.routes import wants as wants_routes
+from music_scout.web.routes import ytmusic as ytmusic_routes
 
 
 class LosslessOnlyTest(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         state_dir = Path(self._tmp.name)
-        with mock.patch.dict(os.environ, {"HUNTARR_STATE_DIR": str(state_dir)}):
+        with mock.patch.dict(os.environ, {"MUSIC_SCOUT_STATE_DIR": str(state_dir)}):
             config.clear_config_cache()
             self.cfg = dataclasses.replace(
-                config.HuntarrConfig.from_env(),
-                state_db=state_dir / "huntarr.db",
+                config.MusicScoutConfig.from_env(),
+                state_db=state_dir / "music_scout.db",
                 min_bitrate=192,
                 ytmusic_fallback=False,
             )
-        self.st = HuntarrState(self.cfg.state_db)
+        self.st = MusicScoutState(self.cfg.state_db)
         self.slskd = mock.MagicMock(spec=SlskdClient)
         lossy = [
             {"filename": f"Band/Record/{n:02}.mp3", "size": 9_000_000, "bitRate": 320}
@@ -83,7 +83,7 @@ class LosslessOnlyTest(unittest.TestCase):
     def _api(self, handler, method: str, query: dict, body: dict) -> dict:
         with (
             mock.patch.object(common, "request_pass"),
-            mock.patch("huntarr.library.get_cached_library", return_value=None),
+            mock.patch("music_scout.library.get_cached_library", return_value=None),
         ):
             return json.loads(handler(Ctx(mock.Mock(), self.cfg, method, "/", query, body, throttle=Throttle(), refusals=RefusalTally())).body)
 
@@ -140,7 +140,7 @@ class LosslessOnlyTest(unittest.TestCase):
         """slskd as the routes reach it: p1 offers the lossy copy, p2 a lossless one."""
         self.cfg = dataclasses.replace(self.cfg, slskd_url="http://slskd.test", slskd_api_key="k")
         self.slskd.search.return_value.append({"username": "p2", "hasFreeUploadSlot": True, "files": self._folder(".flac")})
-        client = mock.patch("huntarr.slskd_client.SlskdClient")
+        client = mock.patch("music_scout.slskd_client.SlskdClient")
         client.start().return_value.__enter__.return_value = self.slskd
         self.addCleanup(client.stop)
 

@@ -16,9 +16,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import hunting, ytmusic_download, ytmusic_errors, ytmusic_search
-from huntarr.config import HuntarrConfig
-from huntarr.state import HuntarrState
+from music_scout import hunting, ytmusic_download, ytmusic_errors, ytmusic_search
+from music_scout.config import MusicScoutConfig
+from music_scout.state import MusicScoutState
 from tests.fake_ytdlp import WRITE_ONE_TRACK, install_fake_ytdlp
 from tests.support.processes import gone
 
@@ -35,12 +35,12 @@ time.sleep(60)
 """
 
 # Makes its own staging folder look hours old (as a wall-clock jump or NAS
-# mtime skew would), has another huntarr process sweep the drop folder, then
+# mtime skew would), has another Music Scout process sweep the drop folder, then
 # finishes the download into it.
 SWEEP_OWN_STAGING = f"""
 import os, pathlib, sys, time
 sys.path.insert(0, {str(ROOT)!r})
-from huntarr import ytdlp, ytmusic_download
+from music_scout import ytdlp, ytmusic_download
 _args = sys.argv[1:]
 _staging = pathlib.Path(_args[_args.index("-o") + 1]).parent
 _old = time.time() - 6 * 3600
@@ -87,16 +87,16 @@ class YtMusicTimeoutBackoffTests(unittest.TestCase):
         self.drop.mkdir()
         self.bin = self.tmp / "bin"
         self.env = {
-            "HUNTARR_STATE_DIR": str(self.tmp),
-            "HUNTARR_YTMUSIC_FALLBACK": "1",
-            "HUNTARR_YTMUSIC_AFTER_MISSES": "1",
-            "HUNTARR_YTMUSIC_MAX_PER_PASS": "2",
-            "HUNTARR_YTMUSIC_DROP_DIR": str(self.drop),
-            "HUNTARR_YTMUSIC_SLEEP_SECONDS": "0",
+            "MUSIC_SCOUT_STATE_DIR": str(self.tmp),
+            "MUSIC_SCOUT_YTMUSIC_FALLBACK": "1",
+            "MUSIC_SCOUT_YTMUSIC_AFTER_MISSES": "1",
+            "MUSIC_SCOUT_YTMUSIC_MAX_PER_PASS": "2",
+            "MUSIC_SCOUT_YTMUSIC_DROP_DIR": str(self.drop),
+            "MUSIC_SCOUT_YTMUSIC_SLEEP_SECONDS": "0",
         }
         with mock.patch.dict(os.environ, self.env, clear=True):
-            self.cfg = HuntarrConfig.from_env()
-        self.st = HuntarrState(self.cfg.state_db)
+            self.cfg = MusicScoutConfig.from_env()
+        self.st = MusicScoutState(self.cfg.state_db)
         self.pids: list[int] = []
 
     def tearDown(self) -> None:
@@ -160,7 +160,7 @@ class YtMusicTimeoutBackoffTests(unittest.TestCase):
         for want_id in (first, second):
             self._assert_backed_off_once(want_id)
             self.assertEqual(self.st.grabs.tried_candidates(want_id), set())
-        self.assertEqual(list(self.drop.glob(".huntarr_yt_*")), [])
+        self.assertEqual(list(self.drop.glob(".music_scout_yt_*")), [])
 
     def test_unrunnable_ytdlp_warns_once_and_skips_the_tier_for_the_pass(self) -> None:
         """Review D-7: yt-dlp that cannot be executed is a misconfiguration,
@@ -174,7 +174,7 @@ class YtMusicTimeoutBackoffTests(unittest.TestCase):
         with (
             mock.patch.dict(os.environ, path_env),
             mock.patch.object(ytmusic_search, "search_albums", return_value=[_candidate()]) as search,
-            self.assertLogs("huntarr", "INFO") as logs,
+            self.assertLogs("music_scout", "INFO") as logs,
         ):
             hunting.hunt(self.cfg, self.st, slskd, None, True, 2, time.time() + 600)
         self.assertEqual(search.call_count, 1, "D-7: the YouTube Music tier ran again after yt-dlp could not start")
@@ -268,7 +268,7 @@ class YtMusicTimeoutBackoffTests(unittest.TestCase):
         )
         self.assertEqual(self.st.grabs.tried_candidates(want_id), set())
         self._assert_backed_off_untried(want_id)
-        self.assertEqual(list(self.drop.glob(".huntarr_yt_*")), [])
+        self.assertEqual(list(self.drop.glob(".music_scout_yt_*")), [])
 
     def test_deadline_capped_timeout_kills_the_whole_process_group(self) -> None:
         """ACQ-1: the timeout is capped at deadline - margin. On expiry yt-dlp's
@@ -290,7 +290,7 @@ class YtMusicTimeoutBackoffTests(unittest.TestCase):
         self.assertLess(elapsed, 10.0, "ACQ-1: yt-dlp outlived the pass deadline")
         self.assertTrue(gone(ytdlp_pid), "ACQ-1: yt-dlp survived its timeout")
         self.assertTrue(gone(grandchild_pid), "ACQ-1: yt-dlp's child survived the timeout")
-        self.assertEqual(list(self.drop.glob(".huntarr_yt_*")), [])
+        self.assertEqual(list(self.drop.glob(".music_scout_yt_*")), [])
         self.assertEqual(self.st.grabs.tried_candidates(want_id), set())
         self._assert_backed_off_untried(want_id)
 
@@ -304,23 +304,23 @@ class YtMusicTimeoutBackoffTests(unittest.TestCase):
         with (
             mock.patch.dict(os.environ, env),
             mock.patch.object(ytmusic_download, "_download_timeout_s", return_value=1.0),
-            self.assertLogs("huntarr", "WARNING") as logs,
+            self.assertLogs("music_scout", "WARNING") as logs,
         ):
             self._hunt(time.time() + 600)
         self.pids += list(_read_pids(pids_file))
         self.assertEqual(self.st.grabs.tried_candidates(want_id), {("ytmusic", PLAYLIST_ID)})
         self.assertTrue(any("timed out" in line for line in logs.output), logs.output)
-        self.assertEqual(list(self.drop.glob(".huntarr_yt_*")), [])
+        self.assertEqual(list(self.drop.glob(".music_scout_yt_*")), [])
 
     def test_stale_staging_folders_are_swept_before_a_download(self) -> None:
         """ACQ-1: staging folders orphaned by a killed run are swept once past
         the janitor threshold; a recent (possibly live) one is kept."""
-        stale = self.drop / ".huntarr_yt_deadbeef0000"
+        stale = self.drop / ".music_scout_yt_deadbeef0000"
         stale.mkdir()
         (stale / "01 - Half.m4a").write_bytes(b"partial")
         old = time.time() - 6 * 3600
         os.utime(stale, (old, old))
-        live = self.drop / ".huntarr_yt_feedface0000"
+        live = self.drop / ".music_scout_yt_feedface0000"
         live.mkdir()
         with mock.patch.dict(os.environ, install_fake_ytdlp(self.bin, WRITE_ONE_TRACK)):
             res = ytmusic_download.download_album(self.cfg, _candidate())
@@ -339,7 +339,7 @@ class YtMusicTimeoutBackoffTests(unittest.TestCase):
                 self.fail(f"D-10: a sweep deleted a live run's staging folder: {exc}")
         self.assertEqual(res.files, ("01 - Track.m4a",))
         self.assertEqual(sorted(p.name for p in Path(res.dir_path).iterdir()), ["01 - Track.m4a"])
-        self.assertEqual(list(self.drop.glob(".huntarr_yt_*")), [])
+        self.assertEqual(list(self.drop.glob(".music_scout_yt_*")), [])
 
     def test_run_lock_is_gone_before_the_album_folder_appears(self) -> None:
         """Review D-30: the run lock is removed while the folder is still
@@ -353,7 +353,7 @@ class YtMusicTimeoutBackoffTests(unittest.TestCase):
             real_replace(src, dst)
 
         with mock.patch.dict(os.environ, install_fake_ytdlp(self.bin, WRITE_ONE_TRACK)), \
-                mock.patch("huntarr.ytmusic_download.os.replace", side_effect=replace):
+                mock.patch("music_scout.ytmusic_download.os.replace", side_effect=replace):
             res = ytmusic_download.download_album(self.cfg, _candidate())
         self.assertEqual(lock_at_rename, [False], "D-30: the album folder appeared with its run lock in it")
         self.assertEqual(sorted(p.name for p in Path(res.dir_path).iterdir()), ["01 - Track.m4a"])
@@ -364,9 +364,9 @@ class YtMusicTimeoutBackoffTests(unittest.TestCase):
         pids_file = self.tmp / "pids"
         script = textwrap.dedent(
             f"""
-            from huntarr import ytmusic_download, ytmusic_search
-            from huntarr.config import HuntarrConfig
-            ytmusic_download.download_album(HuntarrConfig.from_env(), ytmusic_search.YtAlbumCandidate(
+            from music_scout import ytmusic_download, ytmusic_search
+            from music_scout.config import MusicScoutConfig
+            ytmusic_download.download_album(MusicScoutConfig.from_env(), ytmusic_search.YtAlbumCandidate(
                 browse_id="MPREb_t", playlist_id={PLAYLIST_ID!r}, title="Album", credits=("Artist",),
                 year=2024, track_count=2, kind="album",
                 url="https://music.youtube.com/playlist?list={PLAYLIST_ID}", score=95.0))
@@ -395,7 +395,7 @@ class YtMusicTimeoutBackoffTests(unittest.TestCase):
         self.assertTrue(gone(ytdlp_pid), "ACQ-1: yt-dlp outlived the cancelled job")
         self.assertTrue(gone(grandchild_pid), "ACQ-1: yt-dlp's child outlived the cancelled job")
         self.assertEqual(
-            list(self.drop.glob(".huntarr_yt_*")),
+            list(self.drop.glob(".music_scout_yt_*")),
             [],
             "ACQ-1: a cancelled job leaked its staging folder",
         )

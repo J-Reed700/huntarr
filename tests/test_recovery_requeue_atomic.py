@@ -6,8 +6,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import recovery
-from huntarr.state import HuntarrState
+from music_scout import recovery
+from music_scout.state import MusicScoutState
 from tests.library_fixture import BeetsLibrary
 
 
@@ -20,7 +20,7 @@ class RequeueAlbumsAtomicityTests(unittest.TestCase):
     def setUp(self) -> None:
         self._td = tempfile.TemporaryDirectory()
         self.cfg = BeetsLibrary(Path(self._td.name)).cfg()
-        self.st = HuntarrState(self.cfg.state_db)
+        self.st = MusicScoutState(self.cfg.state_db)
         self.addCleanup(self.st.close)
 
     def tearDown(self) -> None:

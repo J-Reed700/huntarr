@@ -68,19 +68,19 @@ class DockerignoreTests(unittest.TestCase):
         rules = _rules()
         for path in (
             "__pycache__/x.cpython-312.pyc",
-            "huntarr/__pycache__/config.cpython-312.pyc",
-            "huntarr/web/routes/__pycache__/core.cpython-312.pyc",
-            "huntarr/stray.pyc",
+            "music_scout/__pycache__/config.cpython-312.pyc",
+            "music_scout/web/routes/__pycache__/core.cpython-312.pyc",
+            "music_scout/stray.pyc",
             "tests/test_config.py",
             ".git/HEAD",
             ".venv/bin/python",
-            "huntarr/.mypy_cache/3.12/x.json",
+            "music_scout/.mypy_cache/3.12/x.json",
             ".ruff_cache/0.1/x",
-            "huntarr/.pytest_cache/v/cache",
+            "music_scout/.pytest_cache/v/cache",
             "htmlcov/index.html",
             ".coverage",
-            "huntarr.egg-info/PKG-INFO",
-            "state/huntarr.db",
+            "music_scout.egg-info/PKG-INFO",
+            "state/music_scout.db",
             ".env",
         ):
             with self.subTest(path=path):
@@ -91,12 +91,12 @@ class DockerignoreTests(unittest.TestCase):
         for path in (
             "Dockerfile",
             "requirements.txt",
-            "huntarr/__init__.py",
-            "huntarr/helpers/library_remove.py",
-            "huntarr/web/static/app.js",
-            "huntarr/web/static/views/settings.js",
+            "music_scout/__init__.py",
+            "music_scout/helpers/library_remove.py",
+            "music_scout/web/static/app.js",
+            "music_scout/web/static/views/settings.js",
             "docker/entrypoint.sh",
-            "docker/huntarr-cli.sh",
+            "docker/music-scout-cli.sh",
         ):
             with self.subTest(path=path):
                 self.assertFalse(_excluded(path, rules), f"{path} is needed by the image build")

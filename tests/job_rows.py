@@ -7,7 +7,7 @@ import json
 import time
 from pathlib import Path
 
-from huntarr import db
+from music_scout import db
 
 _DEFAULTS = {"title": "t", "argv": [], "mode": "run", "runner": "local", "log": "",
              "status": "running", "meta": {}, "origin": "ui"}
@@ -20,7 +20,7 @@ def seed_job(state_db: Path, **cols) -> None:
     for key in ("argv", "meta"):
         if not isinstance(row[key], str):
             row[key] = json.dumps(row[key])
-    con = db.open_huntarr_db(Path(state_db))
+    con = db.open_music_scout_db(Path(state_db))
     try:
         con.execute(
             f"INSERT INTO jobs ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})",

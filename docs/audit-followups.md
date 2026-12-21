@@ -9,12 +9,12 @@ These carry over from the audit work.
 - **Commits:** commit as the repo's configured git user only. No `Co-Authored-By`, no "Generated with", and no AI attribution in commits, PRs or code.
 - **Bug fixes:** write a test that fails on the current code first. Then fix, one commit per item.
 - **Quality bar:** orthogonal, SOLID, no split brain (one mechanism per concern), no god objects, no smells. When you replace something, delete the old one.
-- **Layers:** keep `tests/test_architecture.py` green. It enforces the 6-layer `LAYER_MAP` in `huntarr/__init__.py`. Don't move a module across layers without saying why.
+- **Layers:** keep `tests/test_architecture.py` green. It enforces the 6-layer `LAYER_MAP` in `music_scout/__init__.py`. Don't move a module across layers without saying why.
 - **Tests:** run all of the following, which must pass with 0 failures. At the last hand-off (`fix/review-defects`) there were 1013 Python tests (1 skipped) and 120 JS tests.
   - `python -m unittest discover -s tests -t .` (the CI form)
   - `python -m unittest discover -s tests` (plain form)
   - `node --test tests/js/`
-- **Lint:** ruff and mypy must pass clean: `ruff check huntarr tests` and `mypy huntarr`, with the versions pinned in the `dev` extra (`pip install -e ".[dev]"`). CI's lint job runs both.
+- **Lint:** ruff and mypy must pass clean: `ruff check music_scout tests` and `mypy music_scout`, with the versions pinned in the `dev` extra (`pip install -e ".[dev]"`). CI's lint job runs both.
 - **Spend:** keep it proportional. The app is about 28.6k lines. Do at most about 2 review rounds per area, then one final review.
 
 ## Side branches
@@ -64,18 +64,18 @@ Another agent reviewed PR #4. Its claims were checked against the code.
 - `throttle.py`:
   - Live lockouts are never evicted. A table holding only lockouts refuses new keys until one expires.
   - A sign-in password over `MAX_PASSWORD` (256) fails unhashed and still counts against the throttle.
-- `HUNTARR_ALLOWED_HOSTS` reads a URL as its host and port; an entry that is still not a host is logged and matches nothing.
+- `MUSIC_SCOUT_ALLOWED_HOSTS` reads a URL as its host and port; an entry that is still not a host is logged and matches nothing.
 - `/api/radio` uses `HttpSession`, whose errors are redacted.
 - A crashed pass's error is redacted (`http_client.redact_text`) in `heartbeat.json` and the pass history; viewers get pass stats with error texts reduced to "error".
 - `start_ui` takes one config source, asked at start and on every request.
 
 **Fixed on `fix/ui-bugs`** (one commit each, with a test that failed first):
 - A `#/jobs?id=<id>` link drops the id from its history entry before the drawer opens, so closing the drawer lands on `#/jobs` instead of opening it again.
-- "Run for real" and "Re-run" post the job's id to `POST /api/jobs/rerun`. The server starts the job again from what it recorded: `beets_scripts.rerun_script` for a script job, or the recorded argv for a `huntarr` job.
+- "Run for real" and "Re-run" post the job's id to `POST /api/jobs/rerun`. The server starts the job again from what it recorded: `beets_scripts.rerun_script` for a script job, or the recorded argv for a `music_scout` job.
   - Smart-merge runs through its own `beets_scripts.smart_merge`, so its `--apply` is reachable.
   - Import and yt-grab re-run as well.
   - Only `beet` commands still go through the console's confirm.
-- A blank optional number in Beets → Scripts → huntarr CLI is left out of the command.
+- A blank optional number in Beets → Scripts → music-scout CLI is left out of the command.
 - Every Request, Complete, Upgrade and Hunt button asks one question, `requestable(want)`: is there no want, or only a closed one?
   - An explicit request (`resurrect=True`) now reopens a `done` want, as it already did a `skipped` or `exhausted` one.
   - Automatic sources still leave a closed want closed.
@@ -88,7 +88,7 @@ Another agent reviewed PR #4. Its claims were checked against the code.
 
 Each of these has its own commit and a test that failed first.
 
-- **Item 1, one finalization ledger.** `Jobs.complete(job)` hands a library finalizer a `HuntarrState` in `BEGIN IMMEDIATE`. The job's `finalize_state='done'` mark commits with the hook's effects, under a compare-and-set on its attempt. A duplicate run rolls back and gets `FinalizationSuperseded`. libops' `library_job_finalized:*` ledger is gone. A migration step marks the jobs it finalized as done, then deletes its rows.
+- **Item 1, one finalization ledger.** `Jobs.complete(job)` hands a library finalizer a `MusicScoutState` in `BEGIN IMMEDIATE`. The job's `finalize_state='done'` mark commits with the hook's effects, under a compare-and-set on its attempt. A duplicate run rolls back and gets `FinalizationSuperseded`. libops' `library_job_finalized:*` ledger is gone. A migration step marks the jobs it finalized as done, then deletes its rows.
 - **Item 2, one migration runner.** `db._MIGRATIONS` lists the steps in order (`tables`, `columns`, `indexes`, `want-sources`, `finalization-ledger`). Each step has a `needed` check and an apply.
   - An up-to-date DB takes no lock.
   - Otherwise the runner does everything in one `BEGIN IMMEDIATE` and checks each step again under the lock. It backs up before the destructive step and commits once.
@@ -112,7 +112,7 @@ Each of these has its own commit and a test that failed first.
 
 - **Item 9, config access.**
   - Config fields are read as plain attributes. The 22 `getattr(cfg, …, default)` reads are gone, along with the duplicates behind them (`downloads`' own bundle limits, and the `getattr`-based beets accessors in `config.py`).
-  - MusicBrainz and ListenBrainz lookups take a required `cfg`. `PoliteClient` takes an injected limiter, and `HuntarrConfig.from_env()` is called only in `cli.py` and `scheduler.py`.
+  - MusicBrainz and ListenBrainz lookups take a required `cfg`. `PoliteClient` takes an injected limiter, and `MusicScoutConfig.from_env()` is called only in `cli.py` and `scheduler.py`.
   - Every blocklist function and `upsert_want` takes a required `cfg`. `blocklist._resolve()` decides the path with a single mount check; before, `snapshot()` checked twice, and a mount change between the checks read neither file.
   - `tests/support/configs.make_cfg(**overrides)` is the one test factory.
 - **Item 13, `auth.py` split.**
@@ -166,7 +166,7 @@ CI on `main` after #4–#14 merged (`3419127`) passed:
 - **Image:** the image build, and its smoke test:
   - the app runs as `PUID`/`PGID`;
   - the docker socket's group and an added group survive the privilege drop;
-  - `huntarr health` runs as the HEALTHCHECK runs it;
+  - `music-scout health` runs as the HEALTHCHECK runs it;
   - nothing under the state dir ends up owned by root.
 
 The suite has not run inside the Alpine image itself.
@@ -175,7 +175,7 @@ No items are left open.
 
 ## P3: front end (WP-F round-3 review): done on `fix/ui-bugs`
 
-The UI lives in `huntarr/web/static/`. JS tests live in `tests/js/`.
+The UI lives in `music_scout/web/static/`. JS tests live in `tests/js/`.
 
 - **R3-1:** a status answer that names new open statuses redraws the view only once no sheet is open (`redrawIfStale`). If a render has since drawn the view afresh, it doesn't redraw at all.
 - **R3-3:** `wants_status_map` sends `active`, and `wantBadge` adds the idle badge. Artist and playlist views now say when nothing hunts a want.
@@ -203,7 +203,7 @@ The UI lives in `huntarr/web/static/`. JS tests live in `tests/js/`.
 
 ## Known limitations (documented, not bugs to fix now)
 
-- A crash between a grab being claimed and being recorded leaves a short window. Reconcile releases the unsent claim after a threshold that grows with `HUNTARR_PASS_DEADLINE`. A fast failure that is cleared early is released unsent.
+- A crash between a grab being claimed and being recorded leaves a short window. Reconcile releases the unsent claim after a threshold that grows with `MUSIC_SCOUT_PASS_DEADLINE`. A fast failure that is cleared early is released unsent.
 - ALAC in `.m4a` isn't detected as lossless from the file extension.
 - Upgrade rows (DATA-6): on the old code, a finalizer that raised was still stamped finalized. Those rows migrate to `done`, so wants they parked stay `skipped`; there's no marker to detect them.
 - The beets container's own `maintenance.sh` cron, the watcher and imports don't take the `library:mutate` lock. Covering them needs a shared `flock` in the beets config dir.
@@ -212,7 +212,7 @@ The UI lives in `huntarr/web/static/`. JS tests live in `tests/js/`.
 
 ## Done on `refactor/state-facade`
 
-- **The `HuntarrState` facade is gone.** Every caller names its store, e.g. `state.wants.upsert_want(...)` or `st.peers.banned_peers()`.
+- **The `MusicScoutState` facade is gone.** Every caller names its store, e.g. `state.wants.upsert_want(...)` or `st.peers.banned_peers()`.
   - `__getattr__`, `_repos` and `WantsRepo`'s `owner` back-reference are removed.
   - `events_repo` is now `events`.
   - The three type errors the facade's `Any` had hidden are fixed.

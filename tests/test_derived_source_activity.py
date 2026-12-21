@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import (
+from music_scout import (
     config,
     hunting,
     reconcile,
@@ -21,37 +21,37 @@ from huntarr import (
     ytmusic_download,
     ytmusic_search,
 )
-from huntarr.audit import RefusalTally
-from huntarr.db import reset_schema_cache
-from huntarr.slskd_client import SlskdClient
-from huntarr.state import HuntarrState
-from huntarr.throttle import Throttle
-from huntarr.web import common
-from huntarr.web.context import Ctx
-from huntarr.web.routes import artists as artists_routes
-from huntarr.web.routes import automation as automation_routes
-from huntarr.web.routes import library as library_routes
-from huntarr.web.routes import spotify as spotify_routes
-from huntarr.web.routes import wants as wants_routes
+from music_scout.audit import RefusalTally
+from music_scout.db import reset_schema_cache
+from music_scout.slskd_client import SlskdClient
+from music_scout.state import MusicScoutState
+from music_scout.throttle import Throttle
+from music_scout.web import common
+from music_scout.web.context import Ctx
+from music_scout.web.routes import artists as artists_routes
+from music_scout.web.routes import automation as automation_routes
+from music_scout.web.routes import library as library_routes
+from music_scout.web.routes import spotify as spotify_routes
+from music_scout.web.routes import wants as wants_routes
 
 
 class DerivedSourceActivityTest(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         state_dir = Path(self._tmp.name)
-        with mock.patch.dict(os.environ, {"HUNTARR_STATE_DIR": str(state_dir)}):
+        with mock.patch.dict(os.environ, {"MUSIC_SCOUT_STATE_DIR": str(state_dir)}):
             config.clear_config_cache()
             self.cfg = dataclasses.replace(
-                config.HuntarrConfig.from_env(),
-                state_db=state_dir / "huntarr.db",
+                config.MusicScoutConfig.from_env(),
+                state_db=state_dir / "music_scout.db",
                 want_sources=("saved_albums", "playlists"),
                 grab_stale_seconds=3600,
                 max_attempts=3,
             )
-        self.st = HuntarrState(self.cfg.state_db)
+        self.st = MusicScoutState(self.cfg.state_db)
         for p in (
             mock.patch.object(common, "request_pass"),
-            mock.patch("huntarr.library.get_cached_library", return_value=None),
+            mock.patch("music_scout.library.get_cached_library", return_value=None),
         ):
             p.start()
             self.addCleanup(p.stop)
@@ -188,7 +188,7 @@ class DerivedSourceActivityTest(unittest.TestCase):
 
         def release_then_retry(*args, **kwargs):
             moved = release(*args, **kwargs)
-            with HuntarrState(self.cfg.state_db) as ui:
+            with MusicScoutState(self.cfg.state_db) as ui:
                 ui.want_status.retry_now(self._id("release:rg:rg-1"))
             return moved
 

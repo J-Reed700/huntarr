@@ -1,4 +1,4 @@
-"""Tests for huntarr.library_backends.navidrome (modern + legacy Navidrome schemas).
+"""Tests for music_scout.library_backends.navidrome (modern + legacy Navidrome schemas).
 
 Verifies full read-only parity with beets across:
   * Owned-library oracle (MB release-group, multi-disc coverage, ALAC vs AAC codec)
@@ -6,7 +6,7 @@ Verifies full read-only parity with beets across:
   * Hygiene (duplicates, junk) & stats/seeding (overview, pulse, gapfill, lossless upgrades)
   * Operational reads (recovery scan, download selection & single track, removal targets)
   * Legacy Navidrome schema compatibility (without tags/folder/library/missing/codec)
-  * End-to-end pipeline reconcile & HTTP Web API routes with ``HUNTARR_LIBRARY_BACKEND=navidrome``
+  * End-to-end pipeline reconcile & HTTP Web API routes with ``MUSIC_SCOUT_LIBRARY_BACKEND=navidrome``
 """
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from huntarr import (
+from music_scout import (
     db,
     downloads,
     libquery,
@@ -26,16 +26,16 @@ from huntarr import (
     recovery,
     seeding,
 )
-from huntarr.auth import Auth
-from huntarr.config import HuntarrConfig, clear_config_cache
-from huntarr.library_backends import (
+from music_scout.auth import Auth
+from music_scout.config import MusicScoutConfig, clear_config_cache
+from music_scout.library_backends import (
     NavidromeLibraryBackend,
     available_backends,
     get_backend,
 )
-from huntarr.ports import LibraryBackend, LibraryCatalog, LibraryOracle
-from huntarr.state import HuntarrState
-from huntarr.web import server as web_server
+from music_scout.ports import LibraryBackend, LibraryCatalog, LibraryOracle
+from music_scout.state import MusicScoutState
+from music_scout.web import server as web_server
 from tests.support.configs import make_cfg
 
 
@@ -379,7 +379,7 @@ class NavidromeBackendTests(unittest.TestCase):
         self.addCleanup(db.reset_schema_cache)
         self.addCleanup(recovery._CACHE.clear)
 
-    def _cfg(self) -> HuntarrConfig:
+    def _cfg(self) -> MusicScoutConfig:
         return make_cfg(
             state_dir=self.state_dir,
             music_root=self.music_dir,
@@ -511,7 +511,7 @@ class NavidromeBackendTests(unittest.TestCase):
         self.assertEqual(jk["duplicates"]["groups"], 1)
 
         # Gapfill & upgrade seeding
-        with HuntarrState(cfg.state_db) as st:
+        with MusicScoutState(cfg.state_db) as st:
             self.assertEqual(seeding.seed_gaps(cfg, st, apply=True), 1)
             self.assertEqual(seeding.seed_upgrades(cfg, st, apply=True), 1)
 
@@ -539,7 +539,7 @@ class NavidromeBackendTests(unittest.TestCase):
         # Pipeline reconcile marks owned Daft Punk album done via Navidrome oracle
         # AND does NOT falsely retire cross-backend upgrade:beets:* / gapfill:beets:*
         # wants when another album happens to share the same integer rowid in Navidrome!
-        with HuntarrState(cfg.state_db) as st, st.transaction():
+        with MusicScoutState(cfg.state_db) as st, st.transaction():
             st.wants.upsert_want("manual:dp:disc", "Daft Punk", "Discovery", 2001, 4, "manual", cfg=cfg)
             # rowid=3 in navidrome.db is lossless Radiohead - Kid A, NOT Daft Punk - Discovery (lossy)
             st.wants.upsert_want("upgrade:beets:3", "Daft Punk", "Discovery", 2001, 4, "upgrade", cfg=cfg)
@@ -554,7 +554,7 @@ class NavidromeBackendTests(unittest.TestCase):
             skip_artists=True,
         )
         self.assertEqual(rc, 0)
-        with HuntarrState(cfg.state_db) as st:
+        with MusicScoutState(cfg.state_db) as st:
             w = st.wants.want_by_key("manual:dp:disc")
             self.assertIsNotNone(w)
             assert w is not None
@@ -606,7 +606,7 @@ class NavidromeBackendTests(unittest.TestCase):
             ui_port=0,
             ui_token=token,
         )
-        db.open_huntarr_db(cfg.state_db).close()
+        db.open_music_scout_db(cfg.state_db).close()
         with Auth(cfg.state_db) as auth:
             auth.create_user("admin", "secret-pass-123", role="admin")
         srv = web_server.start_ui(lambda: cfg, host="127.0.0.1", port=0)
@@ -614,7 +614,7 @@ class NavidromeBackendTests(unittest.TestCase):
         assert srv is not None
         try:
             port = srv.server_address[1]
-            hdrs = {"X-Huntarr-Token": token}
+            hdrs = {"X-Music-Scout-Token": token}
 
             st, body = _http_req(port, "GET", "/api/library/backend", headers=hdrs)
             self.assertEqual(st, 200, body)

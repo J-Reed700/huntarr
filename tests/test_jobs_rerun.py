@@ -3,7 +3,7 @@
 The drawer rebuilt a re-run in the browser from the job's argv. Smart-merge
 and directory imports went to the public scripts route, which refuses
 internal scripts, so a smart-merge dry run could never be applied. A
-YouTube Music grab went to the huntarr CLI launcher, which doesn't know it.
+YouTube Music grab went to the Music Scout CLI launcher, which doesn't know it.
 """
 from __future__ import annotations
 
@@ -13,14 +13,14 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import beets_scripts
-from huntarr.audit import RefusalTally
-from huntarr.auth import Principal
-from huntarr.jobs import huntarr_argv
-from huntarr.throttle import Throttle
-from huntarr.web.context import Ctx
-from huntarr.web.routes import beets as beets_routes
-from huntarr.web.routes import jobs as jobs_routes
+from music_scout import beets_scripts
+from music_scout.audit import RefusalTally
+from music_scout.auth import Principal
+from music_scout.jobs import music_scout_argv
+from music_scout.throttle import Throttle
+from music_scout.web.context import Ctx
+from music_scout.web.routes import beets as beets_routes
+from music_scout.web.routes import jobs as jobs_routes
 from tests.library_fixture import BeetsLibrary, FakeJobs
 
 LOCK = "library:mutate"
@@ -68,9 +68,9 @@ class RerunTest(unittest.TestCase):
         self.cfg = lib.cfg(docker_sock=str(sock))
         self.jobs = RecordingJobs(self.cfg)
         for p in (
-            mock.patch("huntarr.web.common.jobs", return_value=self.jobs),
+            mock.patch("music_scout.web.common.jobs", return_value=self.jobs),
             mock.patch.object(beets_scripts, "resolve_source_dir", return_value=SOURCE),
-            mock.patch("huntarr.beetsops.DockerClient"),
+            mock.patch("music_scout.beetsops.DockerClient"),
             mock.patch.object(beets_scripts, "DockerClient"),
         ):
             p.start()
@@ -107,19 +107,19 @@ class RerunTest(unittest.TestCase):
         self.assertIn("7", real["argv"])
 
     def test_a_youtube_music_grab_runs_again(self) -> None:
-        self.jobs.start_local(kind="huntarr", title="YouTube Music grab · want #5",
-                              argv=huntarr_argv("yt-grab", "5", "--playlist-id", "PL1"),
+        self.jobs.start_local(kind="music_scout", title="YouTube Music grab · want #5",
+                              argv=music_scout_argv("yt-grab", "5", "--playlist-id", "PL1"),
                               mode="run", exclusive="ytmusic-grab")
         again = self._rerun(apply=False)
-        self.assertEqual(again["argv"], huntarr_argv("yt-grab", "5", "--playlist-id", "PL1"))
+        self.assertEqual(again["argv"], music_scout_argv("yt-grab", "5", "--playlist-id", "PL1"))
         self.assertEqual(again["exclusive"], "ytmusic-grab")
 
     def test_a_pass_keeps_its_apply_flag(self) -> None:
-        self.jobs.start_local(kind="huntarr", title="huntarr pass --apply --limit 3",
-                              argv=huntarr_argv("pass", "--apply", "--limit", "3"),
+        self.jobs.start_local(kind="music_scout", title="music-scout pass --apply --limit 3",
+                              argv=music_scout_argv("pass", "--apply", "--limit", "3"),
                               mode="run", exclusive="pass")
         again = self._rerun(apply=False)
-        self.assertEqual(again["argv"], huntarr_argv("pass", "--apply", "--limit", "3"))
+        self.assertEqual(again["argv"], music_scout_argv("pass", "--apply", "--limit", "3"))
         self.assertEqual(again["exclusive"], "pass")
 
     def test_an_unknown_job_is_refused(self) -> None:
@@ -130,7 +130,7 @@ class RerunTest(unittest.TestCase):
 
     def test_the_drawer_is_told_which_jobs_run_again(self) -> None:
         user = Principal(id=1, username="op", display="op", role="operator")
-        for kind, again in (("script", True), ("huntarr", True), ("beet", True), ("library", False), ("album", False)):
+        for kind, again in (("script", True), ("music_scout", True), ("beet", True), ("library", False), ("album", False)):
             self.jobs.start_local(kind=kind, title=kind, argv=[], mode="run")
             jid = f"j{len(self.jobs.started)}"
             res = jobs_routes.tail(Ctx(handler=None, cfg=self.cfg, method="GET", path="/api/jobs/tail",

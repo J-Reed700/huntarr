@@ -1,4 +1,4 @@
-"""Tests for huntarr.state (Want lifecycle, transactions, LIKE escaping, saga, Spotify cache)."""
+"""Tests for music_scout.state (Want lifecycle, transactions, LIKE escaping, saga, Spotify cache)."""
 from __future__ import annotations
 
 import json
@@ -8,22 +8,22 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import blocklist
-from huntarr.db import reset_schema_cache
-from huntarr.state import HuntarrState, Want
+from music_scout import blocklist
+from music_scout.db import reset_schema_cache
+from music_scout.state import MusicScoutState, Want
 from tests.support.configs import make_cfg
 
 
 class StateTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.db_path = Path(self.tmp.name) / "huntarr.db"
+        self.db_path = Path(self.tmp.name) / "music_scout.db"
         self.auto = Path(self.tmp.name) / "auto"
         (self.auto / "lib").mkdir(parents=True)
         self.cfg = make_cfg(beets_automation_dir=self.auto)
         reset_schema_cache()
         blocklist.invalidate()
-        self.st = HuntarrState(self.db_path)
+        self.st = MusicScoutState(self.db_path)
 
     def tearDown(self):
         self.st.close()

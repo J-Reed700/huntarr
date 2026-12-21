@@ -7,12 +7,12 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from huntarr import mb
-from huntarr.audit import RefusalTally
-from huntarr.throttle import Throttle
-from huntarr.web import common
-from huntarr.web.context import Ctx
-from huntarr.web.routes import discover
+from music_scout import mb
+from music_scout.audit import RefusalTally
+from music_scout.throttle import Throttle
+from music_scout.web import common
+from music_scout.web.context import Ctx
+from music_scout.web.routes import discover
 
 
 def _artists(n: int, start: int = 0) -> list[dict]:

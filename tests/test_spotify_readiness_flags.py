@@ -22,15 +22,15 @@ from pathlib import Path
 from typing import ClassVar
 from unittest import mock
 
-from huntarr import spotify_creds, spsync
-from huntarr.audit import RefusalTally
-from huntarr.config import HuntarrConfig, clear_config_cache
-from huntarr.spotify import SpotifyClient
-from huntarr.state import HuntarrState
-from huntarr.throttle import Throttle
-from huntarr.web.context import Ctx
-from huntarr.web.routes import core as core_routes
-from huntarr.web.routes import spotify as spotify_routes
+from music_scout import spotify_creds, spsync
+from music_scout.audit import RefusalTally
+from music_scout.config import MusicScoutConfig, clear_config_cache
+from music_scout.spotify import SpotifyClient
+from music_scout.state import MusicScoutState
+from music_scout.throttle import Throttle
+from music_scout.web.context import Ctx
+from music_scout.web.routes import core as core_routes
+from music_scout.web.routes import spotify as spotify_routes
 from tests.support.mountinfo import hermetic_from_env
 
 ENV_PAIR = {"SPOTIFY_CLIENT_ID": "env-id", "SPOTIFY_CLIENT_SECRET": "env-secret"}
@@ -43,24 +43,24 @@ class _SpotifyRouteCase(unittest.TestCase):
         self.addCleanup(clear_config_cache)
         self.state_dir = Path(self._td.name)
         for patcher in (
-            mock.patch("huntarr.web.common.request_pass", return_value=True),
+            mock.patch("music_scout.web.common.request_pass", return_value=True),
             hermetic_from_env(),
         ):
             patcher.start()
             self.addCleanup(patcher.stop)
 
-    def _cfg(self, **env: str) -> HuntarrConfig:
+    def _cfg(self, **env: str) -> MusicScoutConfig:
         clear_config_cache()
-        with mock.patch.dict(os.environ, {"HUNTARR_STATE_DIR": str(self.state_dir), **env}, clear=True):
-            return HuntarrConfig.from_env()
+        with mock.patch.dict(os.environ, {"MUSIC_SCOUT_STATE_DIR": str(self.state_dir), **env}, clear=True):
+            return MusicScoutConfig.from_env()
 
     @staticmethod
-    def _call(handler, cfg: HuntarrConfig, method: str, path: str, body: dict | None = None) -> tuple[int, dict]:
+    def _call(handler, cfg: MusicScoutConfig, method: str, path: str, body: dict | None = None) -> tuple[int, dict]:
         resp = handler(Ctx(None, cfg, method, path, {}, body or {}, throttle=Throttle(), refusals=RefusalTally()))
         return resp.code, json.loads(resp.body)
 
     def _post(self, handler, path: str, body: dict | None = None, **env: str) -> tuple[int, dict]:
-        with mock.patch.dict(os.environ, {"HUNTARR_STATE_DIR": str(self.state_dir), **env}, clear=True):
+        with mock.patch.dict(os.environ, {"MUSIC_SCOUT_STATE_DIR": str(self.state_dir), **env}, clear=True):
             return self._call(handler, self._cfg(**env), "POST", path, body)
 
     def _save_pair(self, client_id: str, **env: str) -> None:
@@ -77,11 +77,11 @@ class _SpotifyRouteCase(unittest.TestCase):
     def _write_token(self, **fields: str) -> None:
         (self.state_dir / "spotify_token.json").write_text(json.dumps(fields), encoding="utf-8")
 
-    def _flags(self, cfg: HuntarrConfig) -> dict[str, dict[str, bool]]:
+    def _flags(self, cfg: MusicScoutConfig) -> dict[str, dict[str, bool]]:
         """sync_ready/api_ready as /api/settings, /api/status and the Spotify tab report them."""
         _, settings = self._call(core_routes.settings, cfg, "GET", "/api/settings")
         _, status = self._call(core_routes.status, cfg, "GET", "/api/status")
-        with HuntarrState(cfg.state_db) as st:
+        with MusicScoutState(cfg.state_db) as st:
             overview = spsync.overview(st, cfg)
         pick = lambda d: {"sync_ready": d.get("sync_ready"), "api_ready": d.get("api_ready")}  # noqa: E731
         return {
@@ -143,7 +143,7 @@ class SavedAppCredentialTests(_SpotifyRouteCase):
         """D-13: with a saved pair and an env pair, the log says the saved pair won."""
         body = {"client_id": "ui-id", "client_secret": "ui-secret"}
         self._call(spotify_routes.creds, self._cfg(), "POST", "/api/spotify/creds", body)
-        with self.assertLogs("huntarr.config", "INFO") as logs:
+        with self.assertLogs("music_scout.config", "INFO") as logs:
             self._cfg(**ENV_PAIR)
         self.assertTrue(
             any("spotify_app.json" in line and "SPOTIFY_CLIENT_ID" in line for line in logs.output),
@@ -198,7 +198,7 @@ class SavedAppCredentialTests(_SpotifyRouteCase):
         stale = self._cfg(**ENV_PAIR)
         self._save_pair("ui-id")
         self._write_token(refresh_token="rt", client_id="ui-id")
-        with mock.patch.dict(os.environ, {"HUNTARR_STATE_DIR": str(self.state_dir), **ENV_PAIR}, clear=True):
+        with mock.patch.dict(os.environ, {"MUSIC_SCOUT_STATE_DIR": str(self.state_dir), **ENV_PAIR}, clear=True):
             self._call(spotify_routes.clear_creds, stale, "POST", "/api/spotify/creds/clear")
         self.assertEqual(self._token(), {}, "the saved app's token outlived its pair")
 

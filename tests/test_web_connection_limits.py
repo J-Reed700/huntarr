@@ -13,34 +13,34 @@ import unittest
 from contextlib import ExitStack
 from unittest import mock
 
-from huntarr.config import HuntarrConfig, clear_config_cache
-from huntarr.db import reset_schema_cache
-from huntarr.web import router
-from huntarr.web import server as server_mod
-from huntarr.web.context import Ctx
-from huntarr.web.router import Perm
-from huntarr.web.server import start_ui
+from music_scout.config import MusicScoutConfig, clear_config_cache
+from music_scout.db import reset_schema_cache
+from music_scout.web import router
+from music_scout.web import server as server_mod
+from music_scout.web.context import Ctx
+from music_scout.web.router import Perm
+from music_scout.web.server import start_ui
 
 
 class ConnectionLimitTests(unittest.TestCase):
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        env = mock.patch.dict(os.environ, {"HUNTARR_STATE_DIR": tmp.name})
+        env = mock.patch.dict(os.environ, {"MUSIC_SCOUT_STATE_DIR": tmp.name})
         env.start()
         self.addCleanup(env.stop)
         reset_schema_cache()
         clear_config_cache()
         self.addCleanup(reset_schema_cache)
         self.addCleanup(clear_config_cache)
-        self.cfg = HuntarrConfig.from_env()
+        self.cfg = MusicScoutConfig.from_env()
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
 
     def _start(self, **limits: float) -> None:
         for name, value in limits.items():
             self.stack.enter_context(mock.patch.object(server_mod, name, value))
-        server = start_ui(HuntarrConfig.from_env, host="127.0.0.1", port=0)
+        server = start_ui(MusicScoutConfig.from_env, host="127.0.0.1", port=0)
         assert server is not None
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
@@ -179,7 +179,7 @@ class ConnectionLimitTests(unittest.TestCase):
     def test_connections_per_ip_are_capped(self) -> None:
         """SEC-5: one peer cannot hold more than _MAX_CONNECTIONS_PER_IP sockets
         (A-02: loopback, a trusted proxy by default, is exempt, so trust another)."""
-        env = mock.patch.dict(os.environ, {"HUNTARR_TRUSTED_PROXIES": "10.9.9.9/32"})
+        env = mock.patch.dict(os.environ, {"MUSIC_SCOUT_TRUSTED_PROXIES": "10.9.9.9/32"})
         self.stack.enter_context(env)
         clear_config_cache()
         self._start(_MAX_CONNECTIONS=100, _MAX_CONNECTIONS_PER_IP=2, _IDLE_TIMEOUT_S=5.0)

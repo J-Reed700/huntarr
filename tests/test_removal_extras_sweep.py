@@ -1,13 +1,13 @@
 """DATA-4: the leftovers sweep after a removal never quarantines a file beets
-still tracks, and the helper agrees with huntarr on what audio is."""
+still tracks, and the helper agrees with Music Scout on what audio is."""
 from __future__ import annotations
 
 import tempfile
 import unittest
 from pathlib import Path
 
-from huntarr import domain
-from huntarr.helpers import library_remove
+from music_scout import domain
+from music_scout.helpers import library_remove
 from tests.library_fixture import BeetsLibrary
 
 

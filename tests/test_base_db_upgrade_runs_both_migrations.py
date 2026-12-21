@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import db
+from music_scout import db
 
 _BASE_SCHEMA = Path(__file__).with_name("base_f3384de_schema.sql").read_text(encoding="utf-8")
 
@@ -25,7 +25,7 @@ class BaseDbUpgrade(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.addCleanup(db.reset_schema_cache)
-        self.path = Path(self.tmp.name) / "huntarr.db"
+        self.path = Path(self.tmp.name) / "music_scout.db"
         con = sqlite3.connect(self.path)
         con.executescript(_BASE_SCHEMA)
         con.execute(
@@ -49,7 +49,7 @@ class BaseDbUpgrade(unittest.TestCase):
         return con
 
     def test_first_open_runs_both_migrations(self) -> None:
-        db.open_huntarr_db(self.path).close()
+        db.open_music_scout_db(self.path).close()
         con = self._raw()
         self.assertNotIn("source", _columns(con, "wants"), "the want-sources upgrade did not run")
         self.assertEqual(
@@ -65,14 +65,14 @@ class BaseDbUpgrade(unittest.TestCase):
     def test_a_crash_in_the_want_sources_upgrade_undoes_the_column_migration(self) -> None:
         with mock.patch.object(db, "_rekey_by_title", side_effect=RuntimeError("crash")), \
              self.assertRaises(RuntimeError):
-            db.open_huntarr_db(self.path).close()
+            db.open_music_scout_db(self.path).close()
         con = self._raw()
         self.assertIn("source", _columns(con, "wants"))
         self.assertNotIn("finalize_state", _columns(con, "jobs"),
                          "the column migration committed apart from the want-sources upgrade")
         con.close()
         db.reset_schema_cache()
-        db.open_huntarr_db(self.path).close()
+        db.open_music_scout_db(self.path).close()
         con = self._raw()
         self.assertEqual(
             dict(con.execute("SELECT id, finalize_state FROM jobs").fetchall()),

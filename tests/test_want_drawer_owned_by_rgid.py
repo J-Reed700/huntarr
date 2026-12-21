@@ -10,15 +10,15 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import config
-from huntarr.audit import RefusalTally
-from huntarr.db import reset_schema_cache
-from huntarr.library import OwnedResult
-from huntarr.state import HuntarrState
-from huntarr.throttle import Throttle
-from huntarr.web import common
-from huntarr.web.context import Ctx
-from huntarr.web.routes import wants as wants_routes
+from music_scout import config
+from music_scout.audit import RefusalTally
+from music_scout.db import reset_schema_cache
+from music_scout.library import OwnedResult
+from music_scout.state import MusicScoutState
+from music_scout.throttle import Throttle
+from music_scout.web import common
+from music_scout.web.context import Ctx
+from music_scout.web.routes import wants as wants_routes
 
 RGID = "bbbbbbbb-0000-0000-0000-000000000001"
 
@@ -27,14 +27,14 @@ class WantDrawerOwnedByRgidTests(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
-        with mock.patch.dict(os.environ, {"HUNTARR_STATE_DIR": str(Path(self._tmp.name))}):
+        with mock.patch.dict(os.environ, {"MUSIC_SCOUT_STATE_DIR": str(Path(self._tmp.name))}):
             config.clear_config_cache()
-            self.cfg = config.HuntarrConfig.from_env()
+            self.cfg = config.MusicScoutConfig.from_env()
         self.addCleanup(config.clear_config_cache)
         self.addCleanup(reset_schema_cache)
 
     def test_a_want_keyed_by_spotify_is_looked_up_by_its_release_group(self) -> None:
-        with HuntarrState(self.cfg.state_db) as st:
+        with MusicScoutState(self.cfg.state_db) as st:
             st.wants.upsert_want("sp-record", "Band", "Record", 2000, 10, "saved_albums", cfg=self.cfg)
             # The same album asked for by release group joins it as an alias.
             st.wants.upsert_want(f"request:rg:{RGID}", "Band", "Record", 2000, 10, "request", cfg=self.cfg)

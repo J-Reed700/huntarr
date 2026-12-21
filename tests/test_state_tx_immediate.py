@@ -7,14 +7,14 @@ import threading
 import unittest
 from pathlib import Path
 
-from huntarr.db import reset_schema_cache
-from huntarr.repos.base import StateDB
+from music_scout.db import reset_schema_cache
+from music_scout.repos.base import StateDB
 
 
 class ReadThenWriteTransactionTest(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
-        self.path = Path(self._tmp.name) / "huntarr.db"
+        self.path = Path(self._tmp.name) / "music_scout.db"
 
     def tearDown(self) -> None:
         reset_schema_cache()

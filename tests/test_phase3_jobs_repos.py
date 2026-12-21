@@ -12,14 +12,14 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import count_backfill, db, job_queue, jobs
-from huntarr.auth import Auth
-from huntarr.config import HuntarrConfig
-from huntarr.job_logs import JobLogStore, parse_progress
-from huntarr.job_runners import BeetsExecRunner, LocalProcessRunner
-from huntarr.repos.audit import AuditRepo
-from huntarr.repos.auth import AuthRepo
-from huntarr.repos.jobs import JobsRepo
+from music_scout import count_backfill, db, job_queue, jobs
+from music_scout.auth import Auth
+from music_scout.config import MusicScoutConfig
+from music_scout.job_logs import JobLogStore, parse_progress
+from music_scout.job_runners import BeetsExecRunner, LocalProcessRunner
+from music_scout.repos.audit import AuditRepo
+from music_scout.repos.auth import AuthRepo
+from music_scout.repos.jobs import JobsRepo
 from tests.support.configs import make_cfg
 
 _RAW_JOB_SQL_RE = re.compile(r"\b(?:FROM|INTO|UPDATE)\s+jobs\b", re.IGNORECASE)
@@ -27,7 +27,7 @@ _RAW_AUTH_SQL_RE = re.compile(r"\b(?:FROM|INTO|UPDATE|JOIN)\s+(?:users|sessions)
 _RAW_AUDIT_SQL_RE = re.compile(r"\b(?:FROM|INTO|UPDATE)\s+audit\b", re.IGNORECASE)
 
 
-def _cfg(root: Path) -> HuntarrConfig:
+def _cfg(root: Path) -> MusicScoutConfig:
     return make_cfg(
         state_dir=root / "state",
         log_dir=root / "logs",
@@ -39,7 +39,7 @@ def _cfg(root: Path) -> HuntarrConfig:
 
 class Phase3SQLIsolationTests(unittest.TestCase):
     def test_orchestrators_contain_no_raw_sql_for_extracted_tables(self) -> None:
-        pkg = Path(__file__).resolve().parents[1] / "huntarr"
+        pkg = Path(__file__).resolve().parents[1] / "music_scout"
         self.assertIsNone(_RAW_JOB_SQL_RE.search((pkg / "jobs.py").read_text("utf-8")))
         self.assertIsNone(_RAW_JOB_SQL_RE.search((pkg / "job_queue.py").read_text("utf-8")))
         self.assertIsNone(_RAW_AUTH_SQL_RE.search((pkg / "auth.py").read_text("utf-8")))
@@ -53,7 +53,7 @@ class Phase3JobsRepoAndRunnersTests(unittest.TestCase):
         self.root = Path(self.tmp.name)
         self.cfg = _cfg(self.root)
         self.cfg.state_dir.mkdir(parents=True, exist_ok=True)
-        db.open_huntarr_db(self.cfg.state_db).close()
+        db.open_music_scout_db(self.cfg.state_db).close()
         self.repo = JobsRepo(self.cfg.state_db)
 
     def test_jobs_repo_reserve_claim_prune_and_finalizer_cas(self) -> None:
@@ -147,7 +147,7 @@ class Phase3JobsRepoAndRunnersTests(unittest.TestCase):
         log_path = self.cfg.log_dir / "jobs" / "j_loc.log"
         res = local_runner.launch(
             job_id="j_loc",
-            kind="huntarr",
+            kind="music_scout",
             title="echo",
             argv=[sys.executable, "-c", "print('ok')"],
             mode="run",
@@ -170,7 +170,7 @@ class Phase3AuthAuditAndRuntimeTests(unittest.TestCase):
         self.root = Path(self.tmp.name)
         self.cfg = _cfg(self.root)
         self.cfg.state_dir.mkdir(parents=True, exist_ok=True)
-        db.open_huntarr_db(self.cfg.state_db).close()
+        db.open_music_scout_db(self.cfg.state_db).close()
 
     def test_auth_repo_and_audit_repo_roundtrip(self) -> None:
         repo = AuthRepo(self.cfg.state_db)
@@ -198,7 +198,7 @@ class Phase3AuthAuditAndRuntimeTests(unittest.TestCase):
         finally:
             repo.close()
 
-        conn = db.open_huntarr_db(self.cfg.state_db)
+        conn = db.open_music_scout_db(self.cfg.state_db)
         try:
             audit_repo = AuditRepo(conn)
             self.assertTrue(audit_repo.append(1000, "alice", "admin", "auth.login", "alice", "", "127.0.0.1", True))
@@ -215,8 +215,8 @@ class Phase3AuthAuditAndRuntimeTests(unittest.TestCase):
             self.assertEqual(store.user_count(), 1)
 
     def test_app_runtime_starts_housekeeps_and_stops_cleanly(self) -> None:
-        from huntarr import downloads
-        from huntarr.runtime import AppRuntime
+        from music_scout import downloads
+        from music_scout.runtime import AppRuntime
 
         dl_worker = downloads.DownloadBundleWorker()
         bf_worker = count_backfill.TrackCountBackfillWorker(max_pending=8)

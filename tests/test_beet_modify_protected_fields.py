@@ -8,13 +8,13 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import beet_actions, beetcmd
-from huntarr.audit import RefusalTally
-from huntarr.auth import Principal
-from huntarr.throttle import Throttle
-from huntarr.web.context import Ctx, answer
-from huntarr.web.routes import beets as beets_routes
-from huntarr.web.routes import library as library_routes
+from music_scout import beet_actions, beetcmd
+from music_scout.audit import RefusalTally
+from music_scout.auth import Principal
+from music_scout.throttle import Throttle
+from music_scout.web.context import Ctx, answer
+from music_scout.web.routes import beets as beets_routes
+from music_scout.web.routes import library as library_routes
 from tests.library_fixture import BeetsLibrary, FakeJobs
 
 PROTECTED = ("path=/etc/passwd", "id=7", "album_id=7", "artpath=/tmp/x.jpg",
@@ -52,10 +52,10 @@ class ModifyRoutesRejectProtectedFieldsTests(unittest.TestCase):
         self.cfg = self.lib.cfg(docker_sock=str(sock))
         self.jobs = FakeJobs(self.cfg)
         for p in (
-            mock.patch("huntarr.web.common.jobs", return_value=self.jobs),
-            mock.patch("huntarr.beetsops.guard_mutation", return_value=None),
+            mock.patch("music_scout.web.common.jobs", return_value=self.jobs),
+            mock.patch("music_scout.beetsops.guard_mutation", return_value=None),
             mock.patch.object(beet_actions, "DockerClient"),
-            mock.patch("huntarr.beetsops.DockerClient"),
+            mock.patch("music_scout.beetsops.DockerClient"),
         ):
             p.start()
             self.addCleanup(p.stop)

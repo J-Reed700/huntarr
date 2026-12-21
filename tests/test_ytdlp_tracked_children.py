@@ -13,7 +13,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import proc_registry, ytdlp, ytmusic_account
+from music_scout import proc_registry, ytdlp, ytmusic_account
 from tests.scheduler_harness import make_cfg
 from tests.support.processes import gone
 
@@ -59,7 +59,7 @@ class YtDlpTrackedChildren(unittest.TestCase):
         self.assertEqual(len(self.spawns), 1, self.spawns)
         proc, locked, kwargs = self.spawns[0]
         self.assertTrue(locked, "D-5: yt-dlp was spawned outside proc_registry")
-        self.assertTrue(kwargs.get("start_new_session"), "D-5: yt-dlp shares huntarr's session")
+        self.assertTrue(kwargs.get("start_new_session"), "D-5: yt-dlp shares Music Scout's session")
         self.assertIs(kwargs.get("preexec_fn"), hook)
         with proc_registry.held() as tracked:
             self.assertNotIn(proc, tracked.values(), "D-5: yt-dlp stayed registered after it was collected")

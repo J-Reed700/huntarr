@@ -9,10 +9,10 @@ import time
 import unittest
 from unittest import mock
 
-from huntarr import hunting, ytmusic_search
-from huntarr.config import HuntarrConfig
-from huntarr.prowlarr import Release, rank
-from huntarr.state import HuntarrState
+from music_scout import hunting, ytmusic_search
+from music_scout.config import MusicScoutConfig
+from music_scout.prowlarr import Release, rank
+from music_scout.state import MusicScoutState
 
 # (wanted artist, candidate artist) pairs from the audit.
 WRONG_ARTIST = [
@@ -47,11 +47,11 @@ class AlbumOnlyTierTests(unittest.TestCase):
 
     def _would_grab(self, want_artist: str, folder: str) -> int:
         with tempfile.TemporaryDirectory() as td:
-            with mock.patch.dict(os.environ, {"HUNTARR_STATE_DIR": td}, clear=True):
-                cfg = HuntarrConfig.from_env()
+            with mock.patch.dict(os.environ, {"MUSIC_SCOUT_STATE_DIR": td}, clear=True):
+                cfg = MusicScoutConfig.from_env()
             slskd = mock.MagicMock()
             slskd.search.side_effect = lambda text, _t: [_peer(folder)] if text == "greatest hits" else []
-            with HuntarrState(cfg.state_db) as st:
+            with MusicScoutState(cfg.state_db) as st:
                 st.wants.upsert_want("req:1", want_artist, "Greatest Hits", 1992, 3, "request", cfg=cfg)
                 stats = hunting.hunt(cfg, st, slskd, None, False, 1, time.time() + 60)
             return stats["would_grab"]

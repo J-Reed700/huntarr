@@ -1,11 +1,11 @@
-/* User-facing copy across the SPA (huntarr/web/static). */
+/* User-facing copy across the SPA (music_scout/web/static). */
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const STATIC = fileURLToPath(new URL("../../huntarr/web/static/", import.meta.url));
+const STATIC = fileURLToPath(new URL("../../music_scout/web/static/", import.meta.url));
 const sources = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
   e.isDirectory() ? sources(join(dir, e.name)) : e.name.endsWith(".js") ? [join(dir, e.name)] : []);
 

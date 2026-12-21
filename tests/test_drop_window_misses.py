@@ -9,19 +9,19 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from huntarr import config, hunting, reconcile
-from huntarr.db import reset_schema_cache
-from huntarr.slskd_client import SlskdClient
-from huntarr.state import HuntarrState
+from music_scout import config, hunting, reconcile
+from music_scout.db import reset_schema_cache
+from music_scout.slskd_client import SlskdClient
+from music_scout.state import MusicScoutState
 
 
-def _cfg(state_dir: Path) -> config.HuntarrConfig:
-    with mock.patch.dict(os.environ, {"HUNTARR_STATE_DIR": str(state_dir)}):
+def _cfg(state_dir: Path) -> config.MusicScoutConfig:
+    with mock.patch.dict(os.environ, {"MUSIC_SCOUT_STATE_DIR": str(state_dir)}):
         config.clear_config_cache()
-        cfg = config.HuntarrConfig.from_env()
+        cfg = config.MusicScoutConfig.from_env()
     return dataclasses.replace(
         cfg,
-        state_db=state_dir / "huntarr.db",
+        state_db=state_dir / "music_scout.db",
         search_miss_cap=3,
         backoff_seconds=(60, 120),
         drop_window_hours=48,
@@ -33,7 +33,7 @@ class DropWindowMissesTest(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.cfg = _cfg(Path(self._tmp.name))
-        self.st = HuntarrState(self.cfg.state_db)
+        self.st = MusicScoutState(self.cfg.state_db)
         self.st.artists.follow_artist("mbid-band", "Band")
         self.st.wants.upsert_want("release:rg:rg-new", "Band", "Brand New", 2026, 10, "drop", source_ref="mbid-band", cfg=self.cfg)
         self.wid = self.st.wants.want_id_by_key("release:rg:rg-new")

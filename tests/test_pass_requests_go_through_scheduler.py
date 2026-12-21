@@ -12,7 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from huntarr.web import common
+from music_scout.web import common
 from tests.http_harness import LiveServer
 from tests.scheduler_harness import make_cfg, run_scheduler
 
@@ -33,7 +33,7 @@ class WebRequestsPasses(unittest.TestCase):
         """R1 NIT-6: a lost request is reported, not silent."""
         with tempfile.TemporaryDirectory() as d:
             cfg = SimpleNamespace(state_dir=Path(d) / "missing")
-            with self.assertLogs("huntarr.pass_trigger", "WARNING"):
+            with self.assertLogs("music_scout.pass_trigger", "WARNING"):
                 self.assertFalse(common.request_pass(cfg))
 
 
@@ -52,7 +52,7 @@ class SchedulerConsumesRequests(unittest.TestCase):
         def wait(_timeout=None) -> bool:
             calls["n"] += 1
             if calls["n"] >= limit:
-                from huntarr import scheduler
+                from music_scout import scheduler
                 scheduler._stop_event.set()
                 return True
             return False

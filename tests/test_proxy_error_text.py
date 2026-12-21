@@ -16,7 +16,7 @@ import threading
 import unittest
 from unittest import mock
 
-from huntarr.http_client import HttpError, HttpSession
+from music_scout.http_client import HttpError, HttpSession
 
 _TARGETS = ("http://lidarr:8686/api/v1/system/status", "https://lidarr:8686/api/v1/system/status")
 _PROXY_ENV = ("HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy",
@@ -87,7 +87,7 @@ class ProxyFailureReasonTests(unittest.TestCase):
 
     def _error(self, proxy: str, target: str = _TARGETS[1]) -> str:
         """The HttpError text of a GET *target* through *proxy* ("" if none)."""
-        with HttpSession(user_agent="huntarr-tests", proxy=proxy) as http:
+        with HttpSession(user_agent="music-scout-tests", proxy=proxy) as http:
             try:
                 http.request("GET", target, retries=0, timeout=2)
             except HttpError as exc:
@@ -168,7 +168,7 @@ class ProxyErrorTextTests(unittest.TestCase):
         with (
             mock.patch.dict(os.environ, env),
             mock.patch("socket.getaddrinfo", side_effect=_no_dns),
-            HttpSession(user_agent="huntarr-tests", proxy=None if from_env else proxy) as http,
+            HttpSession(user_agent="music-scout-tests", proxy=None if from_env else proxy) as http,
         ):
             try:
                 http.request("GET", target, retries=0, timeout=2)
@@ -177,7 +177,7 @@ class ProxyErrorTextTests(unittest.TestCase):
         self.assertIsInstance(
             raised, HttpError, f"A-14 (F2): {type(raised).__name__} escaped HttpSession unredacted"
         )
-        logging.getLogger("huntarr.test").warning("status check failed: %s", raised)
+        logging.getLogger("music-scout.test").warning("status check failed: %s", raised)
         return str(raised), records.lines
 
     def test_a_proxy_url_that_fails_to_parse_is_quoted_nowhere(self) -> None:
@@ -241,7 +241,7 @@ class ProxyErrorTextTests(unittest.TestCase):
         mistake (a zero timeout) stays a ValueError with its message, not a
         transport error to retry."""
         raised: Exception | None = None
-        with mock.patch("socket.getaddrinfo", side_effect=_no_dns), HttpSession(user_agent="huntarr-tests") as http:
+        with mock.patch("socket.getaddrinfo", side_effect=_no_dns), HttpSession(user_agent="music-scout-tests") as http:
             try:
                 http.request("GET", _TARGETS[0], retries=0, timeout=0)
             except Exception as exc:  # noqa: BLE001 - what escapes is under test

@@ -1,6 +1,6 @@
 """Cancel never signals a process that only shares a job's recorded PID.
 
-With no in-process handle (huntarr restarted since the spawn), ``cancel``
+With no in-process handle (Music Scout restarted since the spawn), ``cancel``
 sent the signal to the PID stored on the row. Liveness already compares the
 process identity recorded at spawn, because PIDs recycle; cancel did not,
 so it could kill an unrelated process group.
@@ -14,7 +14,7 @@ import time
 import unittest
 from pathlib import Path
 
-from huntarr.jobs import Jobs
+from music_scout.jobs import Jobs
 from tests.job_rows import seed_job
 from tests.support.configs import make_cfg
 
@@ -29,13 +29,13 @@ class CancelIdentityTest(unittest.TestCase):
             docker_sock=f"{d}/no.sock", beets_exec_user="abc",
         )
         log = d / "j.log"
-        log.write_text("# huntarr job j\n", encoding="utf-8")
+        log.write_text("# music-scout job j\n", encoding="utf-8")
         self.other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"],
                                       start_new_session=True)
         self.addCleanup(self.other.wait)
         self.addCleanup(self.other.kill)
-        seed_job(self.cfg.state_db, id="j", kind="huntarr", title="huntarr pass",
-                 argv=[sys.executable, "-m", "huntarr.cli", "pass"], runner="local",
+        seed_job(self.cfg.state_db, id="j", kind="music_scout", title="music-scout pass",
+                 argv=[sys.executable, "-m", "music_scout.cli", "pass"], runner="local",
                  pid=self.other.pid, pid_identity="boot-A:100", log=str(log),
                  started_ts=int(time.time()))
 

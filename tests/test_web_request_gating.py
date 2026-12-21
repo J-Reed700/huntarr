@@ -20,15 +20,15 @@ from pathlib import Path
 from typing import ClassVar
 from unittest import mock
 
-from huntarr import audit, throttle
-from huntarr import auth as authmod
-from huntarr.audit import AuditLog
-from huntarr.auth import Auth
-from huntarr.config import HuntarrConfig, clear_config_cache
-from huntarr.db import reset_schema_cache
-from huntarr.web import identity
-from huntarr.web import server as server_mod
-from huntarr.web.server import start_ui
+from music_scout import audit, throttle
+from music_scout import auth as authmod
+from music_scout.audit import AuditLog
+from music_scout.auth import Auth
+from music_scout.config import MusicScoutConfig, clear_config_cache
+from music_scout.db import reset_schema_cache
+from music_scout.web import identity
+from music_scout.web import server as server_mod
+from music_scout.web.server import start_ui
 
 
 def _http_req(
@@ -55,7 +55,7 @@ def _http_req(
 
 
 class _LiveServer(unittest.TestCase):
-    """Temp state dir + env (no HUNTARR_TRUSTED_PROXIES → shipped default)."""
+    """Temp state dir + env (no MUSIC_SCOUT_TRUSTED_PROXIES → shipped default)."""
 
     extra_env: ClassVar[dict[str, str]] = {}
 
@@ -66,12 +66,12 @@ class _LiveServer(unittest.TestCase):
         env = {
             k: v
             for k, v in os.environ.items()
-            if k not in ("HUNTARR_TRUSTED_PROXIES", "HUNTARR_ALLOWED_HOSTS")
-            and not k.startswith("HUNTARR_SESSION")
+            if k not in ("MUSIC_SCOUT_TRUSTED_PROXIES", "MUSIC_SCOUT_ALLOWED_HOSTS")
+            and not k.startswith("MUSIC_SCOUT_SESSION")
         }
         env.update({
-            "HUNTARR_STATE_DIR": str(self.state_dir),
-            "HUNTARR_UI_TOKEN": "ops-token-0123456789",
+            "MUSIC_SCOUT_STATE_DIR": str(self.state_dir),
+            "MUSIC_SCOUT_UI_TOKEN": "ops-token-0123456789",
             **self.extra_env,
         })
         env_patch = mock.patch.dict(os.environ, env, clear=True)
@@ -79,7 +79,7 @@ class _LiveServer(unittest.TestCase):
         self.addCleanup(env_patch.stop)
         self._reset()
         self.addCleanup(self._reset)
-        self.cfg = HuntarrConfig.from_env()
+        self.cfg = MusicScoutConfig.from_env()
         self.server = None
 
     @staticmethod
@@ -88,7 +88,7 @@ class _LiveServer(unittest.TestCase):
         clear_config_cache()
 
     def _start(self) -> int:
-        self.server = start_ui(HuntarrConfig.from_env, host="127.0.0.1", port=0)
+        self.server = start_ui(MusicScoutConfig.from_env, host="127.0.0.1", port=0)
         assert self.server is not None
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
@@ -323,7 +323,7 @@ class AuditFailureTests(_WithUsers):
                 "POST",
                 "/api/apply",
                 body={"apply": True},
-                headers={"X-Huntarr-Token": "ops-token-0123456789"},
+                headers={"X-Music-Scout-Token": "ops-token-0123456789"},
             )
         self.assertEqual(st, 200, f"SEC-9: audit failure leaked to the client: {data!r}")
         self.assertEqual(json.loads(data), {"apply": True})
@@ -341,7 +341,7 @@ class AuditFailureTests(_WithUsers):
             conn.commit()
         finally:
             conn.close()
-        with self.assertLogs("huntarr.audit", level="ERROR"):
+        with self.assertLogs("music_scout.audit", level="ERROR"):
             st, hdrs, data = _http_req(
                 self.port,
                 "POST",
@@ -385,7 +385,7 @@ class UiTokenThrottleTests(_WithUsers):
 
         def guess() -> None:
             st, _h, _d = _http_req(
-                self.port, "GET", "/api/transfers", headers={"X-Huntarr-Token": "wrong-token-00"}
+                self.port, "GET", "/api/transfers", headers={"X-Music-Scout-Token": "wrong-token-00"}
             )
             with arrived:
                 codes.append(st)
@@ -410,13 +410,13 @@ class UiTokenThrottleTests(_WithUsers):
         the state DB is opened: neither Auth nor the refusal count opens a
         connection for it (e6f6411: two on one thread wait out the timeout)."""
         for _ in range(throttle.LOCKOUT_AFTER):
-            _http_req(self.port, "GET", "/api/transfers", headers={"X-Huntarr-Token": "wrong-token-00"})
+            _http_req(self.port, "GET", "/api/transfers", headers={"X-Music-Scout-Token": "wrong-token-00"})
         with (
-            mock.patch.object(authmod, "open_huntarr_db", wraps=authmod.open_huntarr_db) as auth_db,
-            mock.patch.object(audit, "open_huntarr_db", wraps=audit.open_huntarr_db) as audit_db,
+            mock.patch.object(authmod, "open_music_scout_db", wraps=authmod.open_music_scout_db) as auth_db,
+            mock.patch.object(audit, "open_music_scout_db", wraps=audit.open_music_scout_db) as audit_db,
         ):
             st, _h, _d = _http_req(
-                self.port, "GET", "/api/transfers", headers={"X-Huntarr-Token": self.cfg.ui_token}
+                self.port, "GET", "/api/transfers", headers={"X-Music-Scout-Token": self.cfg.ui_token}
             )
         self.assertEqual(st, 429)
         self.assertEqual(
@@ -429,7 +429,7 @@ class TransfersRawRoleTests(_WithUsers):
 
     def test_raw_transfer_data_needs_operator(self) -> None:
         """SEC-10: ?raw=1 (peer names, directories) is operator-only."""
-        with mock.patch("huntarr.slskd_client.SlskdClient") as m_client:
+        with mock.patch("music_scout.slskd_client.SlskdClient") as m_client:
             client = m_client.return_value.__enter__.return_value
             client.download_states.return_value = {}
             client.raw_download_summaries.return_value = [
@@ -496,9 +496,9 @@ class SessionHygieneTests(_WithUsers):
         )
 
     def test_session_lifetime_is_configurable(self) -> None:
-        """SEC-13: HUNTARR_SESSION_LIFETIME_DAYS sets the absolute lifetime."""
+        """SEC-13: MUSIC_SCOUT_SESSION_LIFETIME_DAYS sets the absolute lifetime."""
         cookie = self._login("view1", "view-pass-12345")
-        with mock.patch.dict(os.environ, {"HUNTARR_SESSION_LIFETIME_DAYS": "1"}):
+        with mock.patch.dict(os.environ, {"MUSIC_SCOUT_SESSION_LIFETIME_DAYS": "1"}):
             clear_config_cache()
             self._age_session(cookie, created_ago=2 * 86_400, seen_ago=60)
             self.assertIsNone(self._me(cookie), "SEC-13: lifetime env setting ignored")
@@ -542,13 +542,13 @@ class TrustedProxyDefaultTests(_LiveServer):
             "X-Forwarded-For": "203.0.113.9",
             "X-Forwarded-Proto": "https",
             "X-Forwarded-Host": "evil.example",
-            "Host": "huntarr.lan:8080",
+            "Host": "music-scout.lan:8080",
             "Origin": "https://evil.example",
         }
         lan = self._identity("192.168.1.20", headers)
         self.assertEqual(lan.client_ip, "192.168.1.20", "SEC-2: LAN peer can spoof its address")
         self.assertFalse(lan.https, "SEC-2: LAN peer can forge X-Forwarded-Proto")
-        self.assertEqual(lan.host, "huntarr.lan:8080", "SEC-2: LAN peer can forge X-Forwarded-Host")
+        self.assertEqual(lan.host, "music-scout.lan:8080", "SEC-2: LAN peer can forge X-Forwarded-Host")
         self.assertFalse(identity.same_origin(_header_message(headers), lan))
 
         loop = self._identity("127.0.0.1", {"X-Forwarded-For": "203.0.113.9"})
@@ -575,15 +575,15 @@ class TrustedProxyDefaultTests(_LiveServer):
 
 
 class UntrustedForwarderHintTests(_LiveServer):
-    extra_env: ClassVar[dict[str, str]] = {"HUNTARR_TRUSTED_PROXIES": "10.9.9.9/32"}  # loopback is not a proxy here
+    extra_env: ClassVar[dict[str, str]] = {"MUSIC_SCOUT_TRUSTED_PROXIES": "10.9.9.9/32"}  # loopback is not a proxy here
 
     def test_forwarded_headers_from_an_untrusted_peer_are_reported_once(self) -> None:
         """SEC-2: with loopback-only trust, a LAN/Docker proxy missing from
-        HUNTARR_TRUSTED_PROXIES is named in the log, not only seen as 403s."""
+        MUSIC_SCOUT_TRUSTED_PROXIES is named in the log, not only seen as 403s."""
         records: list[logging.LogRecord] = []
         handler = logging.Handler(level=logging.WARNING)
         handler.emit = records.append
-        logger = logging.getLogger("huntarr.webui")
+        logger = logging.getLogger("music_scout.webui")
         logger.addHandler(handler)
         self.addCleanup(logger.removeHandler, handler)
         self._start()
@@ -592,7 +592,7 @@ class UntrustedForwarderHintTests(_LiveServer):
                 self.port, "GET", "/healthz", headers={"X-Forwarded-Proto": "https"}
             )
             self.assertEqual(st, 200)
-        hints = [r for r in records if "HUNTARR_TRUSTED_PROXIES" in r.getMessage()]
+        hints = [r for r in records if "MUSIC_SCOUT_TRUSTED_PROXIES" in r.getMessage()]
         self.assertEqual(
             len(hints), 1, f"SEC-2: untrusted forwarder not reported once: {[r.getMessage() for r in records]}"
         )
@@ -606,7 +606,7 @@ class SetupTokenTests(_LiveServer):
 
     def test_setup_requires_the_one_time_setup_token(self) -> None:
         """SEC-3: first-admin setup needs the token from the log / state file."""
-        with self.assertLogs("huntarr.webui", level="WARNING") as logs:
+        with self.assertLogs("music_scout.webui", level="WARNING") as logs:
             self._start()
         st, _h, data = self._setup()
         self.assertEqual(st, 403, f"SEC-3: setup accepted without a setup token: {data!r}")
@@ -638,7 +638,7 @@ class SetupTokenTests(_LiveServer):
 
 
 class AllowedHostsTests(_LiveServer):
-    extra_env: ClassVar[dict[str, str]] = {"HUNTARR_ALLOWED_HOSTS": "huntarr.example.com, NAS.lan:8080, fd00::1"}
+    extra_env: ClassVar[dict[str, str]] = {"MUSIC_SCOUT_ALLOWED_HOSTS": "music-scout.example.com, NAS.lan:8080, fd00::1"}
 
     def _healthz(self, *headers: str) -> int:
         with socket.create_connection(("127.0.0.1", self.port), timeout=3) as s:
@@ -648,37 +648,37 @@ class AllowedHostsTests(_LiveServer):
         return int(head.split(b" ", 2)[1])
 
     def test_foreign_host_is_rejected_before_routing(self) -> None:
-        """SEC-3: with HUNTARR_ALLOWED_HOSTS set, any other Host gets 400."""
+        """SEC-3: with MUSIC_SCOUT_ALLOWED_HOSTS set, any other Host gets 400."""
         self._start()
         self.assertEqual(self._healthz("Host: evil.test"), 400, "SEC-3: foreign Host accepted")
         self.assertEqual(self._healthz(f"Host: 127.0.0.1:{self.port}"), 400)
         self.assertEqual(self._healthz("Host: nas.lan:9090"), 400)
         self.assertEqual(self._healthz(), 400)
-        self.assertEqual(self._healthz("Host: huntarr.example.com"), 200)
-        self.assertEqual(self._healthz("Host: HUNTARR.example.com:8443"), 200)
+        self.assertEqual(self._healthz("Host: music-scout.example.com"), 200)
+        self.assertEqual(self._healthz("Host: MUSIC-SCOUT.example.com:8443"), 200)
         self.assertEqual(self._healthz("Host: nas.lan:8080"), 200)
 
     def test_every_host_a_request_names_must_be_allowed(self) -> None:
         """SEC-3: Host and each trusted X-Forwarded-Host value are all checked, so a
         rebinding page cannot pair a foreign Host with an allowed X-Forwarded-Host."""
         self._start()
-        allowed_xfh = "X-Forwarded-Host: huntarr.example.com"
-        self.assertEqual(self._healthz("Host: huntarr.example.com", allowed_xfh), 200)
+        allowed_xfh = "X-Forwarded-Host: music-scout.example.com"
+        self.assertEqual(self._healthz("Host: music-scout.example.com", allowed_xfh), 200)
         self.assertEqual(
             self._healthz("Host: evil.test:8080", allowed_xfh),
             400,
             "SEC-3: foreign Host passed behind an allowed X-Forwarded-Host",
         )
         self.assertEqual(
-            self._healthz("Host: huntarr.example.com", "X-Forwarded-Host: huntarr.example.com, evil.test"),
+            self._healthz("Host: music-scout.example.com", "X-Forwarded-Host: music-scout.example.com, evil.test"),
             400,
             "SEC-3: a later X-Forwarded-Host value went unchecked",
         )
         self.assertEqual(
-            self._healthz("Host: huntarr.example.com", "X-Forwarded-Host: evil.test"), 400
+            self._healthz("Host: music-scout.example.com", "X-Forwarded-Host: evil.test"), 400
         )
         self.assertEqual(
-            self._healthz("Host: huntarr.example.com", "Host: evil.test"),
+            self._healthz("Host: music-scout.example.com", "Host: evil.test"),
             400,
             "SEC-3: duplicate Host headers accepted",
         )
@@ -686,7 +686,7 @@ class AllowedHostsTests(_LiveServer):
     def test_host_names_are_normalized(self) -> None:
         """SEC-3: a trailing dot and IPv6 brackets do not change the name."""
         self._start()
-        self.assertEqual(self._healthz("Host: huntarr.example.com."), 200, "SEC-3: trailing dot")
+        self.assertEqual(self._healthz("Host: music-scout.example.com."), 200, "SEC-3: trailing dot")
         self.assertEqual(self._healthz("Host: [FD00::1]:8080"), 200, "SEC-3: bracketed IPv6")
         self.assertEqual(self._healthz("Host: [fd00::2]"), 400)
 

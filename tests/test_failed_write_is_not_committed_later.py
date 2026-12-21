@@ -13,15 +13,15 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from huntarr.state import HuntarrState
+from music_scout.state import MusicScoutState
 
 
 class FailedWriteIsNotCommittedLaterTest(unittest.TestCase):
     def setUp(self) -> None:
         td = tempfile.TemporaryDirectory()
         self.addCleanup(td.cleanup)
-        self.path = Path(td.name) / "huntarr.db"
-        self.st = HuntarrState(self.path)
+        self.path = Path(td.name) / "music_scout.db"
+        self.st = MusicScoutState(self.path)
         self.addCleanup(self.st.close)
         self.st.db.execute(
             "INSERT INTO wants (spotify_album_id, artist, album, created_ts, updated_ts)"

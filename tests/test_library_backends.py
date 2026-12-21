@@ -5,7 +5,7 @@ Covers:
     ``IndexedLibraryOracle``, and ``BaseLibraryBackend`` subclasses.
   * Backend registry lifecycle (register, lazy factory, duplicate guard,
     overwrite, unregister, unknown backend error, override context manager).
-  * ``HUNTARR_LIBRARY_BACKEND`` env configuration parsing.
+  * ``MUSIC_SCOUT_LIBRARY_BACKEND`` env configuration parsing.
   * Swapping ``beets`` <-> custom backend (e.g. ``songkong``) across
     ``library``, ``libquery``, ``seeding``, ``reconcile``, ``pipeline``,
     ``cli``, and HTTP Web API endpoints without touching a beets DB.
@@ -24,7 +24,7 @@ from types import SimpleNamespace
 from typing import Any
 from unittest import mock
 
-from huntarr import (
+from music_scout import (
     cli,
     db,
     libquery,
@@ -32,9 +32,9 @@ from huntarr import (
     pipeline,
     seeding,
 )
-from huntarr.auth import Auth
-from huntarr.config import HuntarrConfig, clear_config_cache
-from huntarr.library_backends import (
+from music_scout.auth import Auth
+from music_scout.config import MusicScoutConfig, clear_config_cache
+from music_scout.library_backends import (
     BeetsLibraryBackend,
     available_backends,
     get_backend,
@@ -42,8 +42,8 @@ from huntarr.library_backends import (
     register_backend,
     unregister_backend,
 )
-from huntarr.library_backends.base import BaseLibraryBackend, IndexedLibraryOracle
-from huntarr.ports import (
+from music_scout.library_backends.base import BaseLibraryBackend, IndexedLibraryOracle
+from music_scout.ports import (
     AlbumSnapshotRecord,
     LibraryBackend,
     LibraryCapabilities,
@@ -51,8 +51,8 @@ from huntarr.ports import (
     LibraryOracle,
     UnknownLibraryBackendError,
 )
-from huntarr.state import HuntarrState
-from huntarr.web import server as web_server
+from music_scout.state import MusicScoutState
+from music_scout.web import server as web_server
 from tests.support.configs import make_cfg
 from tests.support.mountinfo import ROOT_ONLY_MOUNTINFO
 
@@ -271,18 +271,18 @@ class LibraryBackendTests(unittest.TestCase):
 
     def test_config_reads_library_backend_env(self) -> None:
         env = {
-            "HUNTARR_STATE_DIR": str(self.state_dir),
-            "HUNTARR_MUSIC_ROOT": str(self.music_dir),
+            "MUSIC_SCOUT_STATE_DIR": str(self.state_dir),
+            "MUSIC_SCOUT_MUSIC_ROOT": str(self.music_dir),
         }
         with mock.patch.dict(os.environ, env, clear=True):
             clear_config_cache()
-            self.assertEqual(HuntarrConfig.from_env().library_backend, "beets")
+            self.assertEqual(MusicScoutConfig.from_env().library_backend, "beets")
 
         with mock.patch.dict(
-            os.environ, {**env, "HUNTARR_LIBRARY_BACKEND": "  SongKong "}, clear=True
+            os.environ, {**env, "MUSIC_SCOUT_LIBRARY_BACKEND": "  SongKong "}, clear=True
         ):
             clear_config_cache()
-            self.assertEqual(HuntarrConfig.from_env().library_backend, "songkong")
+            self.assertEqual(MusicScoutConfig.from_env().library_backend, "songkong")
 
     def test_swapped_backend_powers_library_libquery_seeding_pipeline_and_cli(self) -> None:
         records = [
@@ -322,7 +322,7 @@ class LibraryBackendTests(unittest.TestCase):
         self.assertEqual(libquery.album(cfg, 10)["album"], "Geogaddi")
 
         # 3. Seeding (gapfill + upgrades) through libquery -> custom backend
-        with HuntarrState(cfg.state_db) as st:
+        with MusicScoutState(cfg.state_db) as st:
             gaps = seeding.seed_gaps(cfg, st, apply=True)
             upgrades = seeding.seed_upgrades(cfg, st, apply=True)
             self.assertEqual(gaps, 1)
@@ -348,7 +348,7 @@ class LibraryBackendTests(unittest.TestCase):
             skip_artists=True,
         )
         self.assertEqual(rc, 0)
-        with HuntarrState(cfg.state_db) as st:
+        with MusicScoutState(cfg.state_db) as st:
             w = st.wants.want_by_key("manual:boc:geo")
             self.assertIsNotNone(w)
             assert w is not None
@@ -381,7 +381,7 @@ class LibraryBackendTests(unittest.TestCase):
             ui_token=token,
             ui_port=0,
         )
-        db.open_huntarr_db(cfg.state_db).close()
+        db.open_music_scout_db(cfg.state_db).close()
         with Auth(cfg.state_db) as auth:
             auth.create_user("admin", "test-password-123", role="admin")
         srv = web_server.start_ui(lambda: cfg, host="127.0.0.1", port=0)
@@ -389,7 +389,7 @@ class LibraryBackendTests(unittest.TestCase):
         assert srv is not None
         try:
             port = srv.server_address[1]
-            hdrs = {"X-Huntarr-Token": token}
+            hdrs = {"X-Music-Scout-Token": token}
 
             st, body = _http_req(port, "GET", "/api/library/backend", headers=hdrs)
             self.assertEqual(st, 200, body)
