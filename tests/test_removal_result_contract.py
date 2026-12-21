@@ -14,9 +14,18 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from music_scout import removal_helper, removal_plan, removal_runs, removal_saga
-from music_scout.helpers import library_remove
-from music_scout.state import MusicScoutState
+from music_scout.data.removal import (
+    helper as removal_helper,
+)
+from music_scout.data.removal import library_remove
+from music_scout.data.removal import (
+    plan as removal_plan,
+)
+from music_scout.data.removal import (
+    runs as removal_runs,
+)
+from music_scout.data.state import MusicScoutState
+from music_scout.services.beets import removal_saga
 from tests.library_fixture import BeetsLibrary, FakeJobs
 
 

@@ -9,10 +9,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from music_scout import library
-from music_scout.audit import RefusalTally
-from music_scout.state import MusicScoutState
-from music_scout.throttle import Throttle
+from music_scout.data.audit import RefusalTally
+from music_scout.data.library import library
+from music_scout.data.state import MusicScoutState
+from music_scout.infra.throttle import Throttle
 from music_scout.web.context import Ctx
 from music_scout.web.routes import core as core_routes
 from music_scout.web.routes import library as library_routes
@@ -251,7 +251,7 @@ class WantArtAndMetadataTests(unittest.TestCase):
     def test_album_art_rejects_embedded_path_outside_music_root(self) -> None:
         outside = Path(self.tmp.name) / "outside.m4a"
         outside.write_bytes(b"outside")
-        with mock.patch("music_scout.libquery.album_item_paths", return_value=[str(outside)]):
+        with mock.patch("music_scout.data.library.libquery.facade.album_item_paths", return_value=[str(outside)]):
             resp = library_routes.album_art(self._ctx("/api/library/album_art", {"id": ["48393"]}))
         self.assertEqual(resp.code, 404)
 

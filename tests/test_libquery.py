@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from music_scout import libquery
+from music_scout.data.library.libquery import facade as libquery
 
 
 def _create_beets_db(db_path: Path, music_root: Path) -> None:

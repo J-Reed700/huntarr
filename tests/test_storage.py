@@ -6,7 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from music_scout.storage import MountProbe, enclosing_mount, probe, summary
+from music_scout.core.storage import MountProbe, enclosing_mount, probe, summary
 from tests.support.mountinfo import ROOT_ONLY_MOUNTINFO
 
 MOUNTINFO = """\
@@ -138,7 +138,7 @@ class ProbeTests(unittest.TestCase):
             self.assertIsNone(p.free_bytes)
 
             with mock.patch(
-                "music_scout.storage.os.path.realpath",
+                "music_scout.core.storage.os.path.realpath",
                 side_effect=OSError(errno.ENOTCONN, "Transport endpoint is not connected"),
             ):
                 bad = probe("/quarantine", mountinfo=mi)

@@ -7,15 +7,19 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from music_scout import (
-    blocklist_admin,
-    removal_helper,
-    removal_plan,
-    removal_runs,
-    removal_saga,
+from music_scout.data import blocklist_admin
+from music_scout.data.removal import (
+    helper as removal_helper,
 )
-from music_scout.jobs import Jobs
-from music_scout.state import MusicScoutState
+from music_scout.data.removal import (
+    plan as removal_plan,
+)
+from music_scout.data.removal import (
+    runs as removal_runs,
+)
+from music_scout.data.state import MusicScoutState
+from music_scout.services.beets import removal_saga
+from music_scout.services.jobs.manager import Jobs
 from tests.library_fixture import FakeJobs
 from tests.support.configs import make_cfg
 
@@ -211,7 +215,7 @@ class LibOpsHardeningTests(unittest.TestCase):
 
     def test_preflight_never_caches_failures_and_checks_need_bytes(self):
         Path(self.cfg.docker_sock).write_text("")
-        with mock.patch("music_scout.removal_helper.DockerClient") as dc_cls:
+        with mock.patch("music_scout.data.removal.helper.DockerClient") as dc_cls:
             dc = dc_cls.return_value
             dc.available = True
             dc.exec_run.side_effect = [

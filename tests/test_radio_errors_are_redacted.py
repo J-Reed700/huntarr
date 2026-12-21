@@ -13,9 +13,9 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 
-from music_scout.audit import RefusalTally
-from music_scout.auth import Principal
-from music_scout.throttle import Throttle
+from music_scout.data.audit import RefusalTally
+from music_scout.data.auth import Principal
+from music_scout.infra.throttle import Throttle
 from music_scout.web.context import Ctx, answer
 from music_scout.web.routes import spotify as spotify_routes
 from tests.scheduler_harness import make_cfg

@@ -15,11 +15,11 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from music_scout import hunting
-from music_scout.audit import RefusalTally
-from music_scout.db import reset_schema_cache
-from music_scout.state import MusicScoutState
-from music_scout.throttle import Throttle
+from music_scout.data.audit import RefusalTally
+from music_scout.data.state import MusicScoutState
+from music_scout.infra.db import reset_schema_cache
+from music_scout.infra.throttle import Throttle
+from music_scout.services import hunting
 from music_scout.web.context import Ctx, answer
 from music_scout.web.routes import wants as wants_routes
 from tests.support.configs import make_cfg
@@ -36,7 +36,7 @@ class WantsRoutesKeepTheirOrder(unittest.TestCase):
         return answer(route, ctx)
 
     def test_a_blocked_artist_hears_it_is_blocked_before_a_bad_count(self) -> None:
-        with mock.patch("music_scout.blocklist.is_blocked", return_value=True):
+        with mock.patch("music_scout.data.blocklist.is_blocked", return_value=True):
             resp = self._post(
                 wants_routes.add, "/api/add", {"artist": "Blocked Band", "album": "X", "tracks": -1}
             )
@@ -66,7 +66,7 @@ class WantsRoutesKeepTheirOrder(unittest.TestCase):
         with (
             mock.patch.object(MusicScoutState, "close", close),
             mock.patch.object(hunting, "find_candidates", find),
-            mock.patch("music_scout.slskd_client.SlskdClient"),
+            mock.patch("music_scout.clients.slskd_client.SlskdClient"),
         ):
             resp = self._post(wants_routes.candidates, "/api/candidates", {"id": want_id})
         self.assertEqual(resp.code, 200, resp.body)

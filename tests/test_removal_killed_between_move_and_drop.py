@@ -10,8 +10,8 @@ import time
 import unittest
 from unittest import mock
 
-from music_scout import removal_saga
-from music_scout.helpers import library_remove
+from music_scout.data.removal import library_remove
+from music_scout.services.beets import removal_saga
 from tests.library_fixture import FakeJobs
 from tests.test_removal_confirms_only_real_changes import _RemovalOfA
 

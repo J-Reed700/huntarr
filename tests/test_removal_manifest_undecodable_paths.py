@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from music_scout.helpers import library_remove
+from music_scout.data.removal import library_remove
 
 
 class ManifestUndecodablePathTest(unittest.TestCase):

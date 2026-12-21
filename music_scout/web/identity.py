@@ -12,8 +12,8 @@ from dataclasses import dataclass
 from email.message import Message
 from urllib.parse import urlparse
 
-from music_scout.config import MusicScoutConfig
-from music_scout.netaddr import (
+from music_scout.core.config import MusicScoutConfig
+from music_scout.core.netaddr import (
     MAX_ADDRESS_TEXT,
     IpAddress,
     client_key,

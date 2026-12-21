@@ -1,7 +1,7 @@
 """Downloads — take files out of the library."""
 from __future__ import annotations
 
-from music_scout import downloads
+from music_scout.services import downloads
 from music_scout.web.context import Ctx
 from music_scout.web.router import get, post
 

@@ -12,9 +12,9 @@ import tempfile
 import unittest
 from unittest import mock
 
-from music_scout import config
-from music_scout.audit import RefusalTally
-from music_scout.throttle import Throttle
+from music_scout.core import config
+from music_scout.data.audit import RefusalTally
+from music_scout.infra.throttle import Throttle
 from music_scout.web.context import Ctx
 
 _ON_BY_DEFAULT = (

@@ -1,8 +1,9 @@
 """Automation programs, tunables, peers (ban/unban/reputation), backups."""
 from __future__ import annotations
 
-from music_scout import backup_service, ui_settings
-from music_scout.backup_service import BackupCooldownError, BackupFailedError
+from music_scout.core import ui_settings
+from music_scout.services import backup_service
+from music_scout.services.backup_service import BackupCooldownError, BackupFailedError
 from music_scout.web import common
 from music_scout.web.context import Ctx
 from music_scout.web.router import get, post

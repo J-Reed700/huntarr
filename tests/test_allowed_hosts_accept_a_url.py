@@ -11,8 +11,8 @@ import os
 import unittest
 from unittest import mock
 
-from music_scout import config
-from music_scout.netaddr import host_allowed, split_host
+from music_scout.core import config
+from music_scout.core.netaddr import host_allowed, split_host
 
 
 def _allowed(value: str) -> tuple[tuple[str, str], ...]:

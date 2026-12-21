@@ -17,12 +17,14 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from music_scout import domain, mb, pipeline, playlist_sync
-from music_scout.audit import RefusalTally
-from music_scout.config import MusicScoutConfig
-from music_scout.spotify import SpAlbum, SpPlaylist, SpTrack
-from music_scout.state import MusicScoutState
-from music_scout.throttle import Throttle
+from music_scout.clients import mb
+from music_scout.clients.spotify import SpAlbum, SpPlaylist, SpTrack
+from music_scout.core import domain
+from music_scout.core.config import MusicScoutConfig
+from music_scout.data.audit import RefusalTally
+from music_scout.data.state import MusicScoutState
+from music_scout.infra.throttle import Throttle
+from music_scout.services import pipeline, playlist_sync
 from music_scout.web.context import Ctx
 from music_scout.web.routes import discover
 
@@ -128,9 +130,20 @@ class PlaylistExcludeHomeTests(unittest.TestCase):
         self.assertIsNone(domain.compile_playlist_exclude("[unclosed"))
         self.assertIsNotNone(domain.compile_playlist_exclude("^daily").match("Daily Mix"))
         tree = ast.parse(Path(playlist_sync.__file__).read_text())
-        imported = {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
-        imported |= {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
-        self.assertNotIn("music_scout.spsync", imported)
+        imported: set[str] = set()
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Import):
+                for a in n.names:
+                    imported.add(a.name)
+            elif isinstance(n, ast.ImportFrom):
+                if n.module:
+                    imported.add(n.module)
+                for a in n.names:
+                    imported.add(f"{n.module}.{a.name}" if n.module else a.name)
+        self.assertFalse(
+            any(imp == "spsync" or imp.endswith(".spsync") for imp in imported),
+            f"playlist_sync must not import spsync: {sorted(imported)}",
+        )
 
 
 class InvalidExcludeRegexTests(unittest.TestCase):
@@ -149,7 +162,7 @@ class InvalidExcludeRegexTests(unittest.TestCase):
             sub.search_songs.return_value = [{"id": "nd-1", "title": "One", "artist": "Art", "duration": 180}]
             sub.create_or_replace.return_value = "nd-pl-1"
             with MusicScoutState(cfg.state_db) as st, \
-                 mock.patch("music_scout.playlist_sync.SubsonicClient", return_value=sub), \
+                 mock.patch("music_scout.services.playlist_sync.SubsonicClient", return_value=sub), \
                  self.assertLogs("music_scout", "WARNING") as logs:
                 st.spotify.upsert_playlist("p1", "Mix", 1)
                 st.spotify.set_playlist_flag("p1", "mirror", True)

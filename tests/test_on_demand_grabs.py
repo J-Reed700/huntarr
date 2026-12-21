@@ -12,21 +12,24 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from music_scout import (
-    blocklist,
-    config,
-    hunting,
-    reconcile,
-    ytdlp,
-    ytmusic_download,
-    ytmusic_errors,
+from music_scout.clients.slskd_client import SlskdClient, SlskdError
+from music_scout.clients.ytmusic import (
+    download as ytmusic_download,
 )
-from music_scout.audit import RefusalTally
-from music_scout.db import is_busy, reset_schema_cache
-from music_scout.repos.peers import PeersRepo
-from music_scout.slskd_client import SlskdClient, SlskdError
-from music_scout.state import MusicScoutState
-from music_scout.throttle import Throttle
+from music_scout.clients.ytmusic import (
+    errors as ytmusic_errors,
+)
+from music_scout.clients.ytmusic import (
+    ytdlp,
+)
+from music_scout.core import config
+from music_scout.data import blocklist
+from music_scout.data.audit import RefusalTally
+from music_scout.data.repos.peers import PeersRepo
+from music_scout.data.state import MusicScoutState
+from music_scout.infra.db import is_busy, reset_schema_cache
+from music_scout.infra.throttle import Throttle
+from music_scout.services import hunting, reconcile
 from music_scout.web import common
 from music_scout.web.context import Ctx, answer
 from music_scout.web.routes import discover as discover_routes
@@ -114,7 +117,7 @@ class OnDemandGrabsTest(unittest.TestCase):
         self.st.wants.upsert_want(key, "p1", "War", 0, 2, "browse", cfg=self.cfg)
         self.assertTrue(self.st.grabs.mark_grabbed(self.st.wants.want_id_by_key(key), "p1", "U2/War"))
         body = {"username": "p1", "dir": "U2/War", "label": "p1", "files": [{"filename": "U2/War/01.flac"}]}
-        with mock.patch("music_scout.slskd_client.SlskdClient") as client:
+        with mock.patch("music_scout.clients.slskd_client.SlskdClient") as client:
             code, out = self._post(discover_routes.slskd_download, body)
         self.assertEqual(code, 409, "R1-E8: a browse download overwrote a grab in flight")
         self.assertIn("Retry", out["error"])
@@ -134,7 +137,7 @@ class OnDemandGrabsTest(unittest.TestCase):
                 hunter_claims.append(hunter.grabs.claim_hunted(wid, "p2", "Other/War"))
 
         body = {"username": "p1", "dir": "U2/War", "label": "p1", "files": [{"filename": "U2/War/01.flac"}]}
-        with mock.patch("music_scout.slskd_client.SlskdClient") as client:
+        with mock.patch("music_scout.clients.slskd_client.SlskdClient") as client:
             client.return_value.__enter__.return_value.enqueue.side_effect = enqueue
             code, _ = self._post(discover_routes.slskd_download, body)
         self.assertEqual(code, 200)
@@ -147,7 +150,7 @@ class OnDemandGrabsTest(unittest.TestCase):
         self.st.wants.upsert_want(key, "p1", "War", 0, 2, "browse", cfg=self.cfg)
         self.st.want_status.set_status(self.st.wants.want_id_by_key(key), "skipped", "dropped via ui", from_statuses=("wanted",))
         body = {"username": "p1", "dir": "U2/War", "label": "p1", "files": [{"filename": "U2/War/01.flac"}]}
-        with mock.patch("music_scout.slskd_client.SlskdClient") as client:
+        with mock.patch("music_scout.clients.slskd_client.SlskdClient") as client:
             client.return_value.__enter__.return_value.enqueue.side_effect = SlskdError("down")
             code, _ = self._post(discover_routes.slskd_download, body)
         self.assertEqual(code, 502)
@@ -157,7 +160,7 @@ class OnDemandGrabsTest(unittest.TestCase):
     def test_browse_download_tracks_a_new_folder(self) -> None:
         """DATA-8 (R1-E8): a browse download of a new folder is tracked as a sent grab."""
         body = {"username": "p1", "dir": "U2/War", "label": "U2", "files": [{"filename": "U2/War/01.flac"}]}
-        with mock.patch("music_scout.slskd_client.SlskdClient"):
+        with mock.patch("music_scout.clients.slskd_client.SlskdClient"):
             code, _ = self._post(discover_routes.slskd_download, body)
         self.assertEqual(code, 200)
         w = self.st.wants.want_by_key("browse:p1:War")
@@ -173,7 +176,7 @@ class OnDemandGrabsTest(unittest.TestCase):
         busy.sqlite_errorcode = sqlite3.SQLITE_BUSY
         body = {"username": "p1", "dir": "BB/LP", "label": "Blocked Band", "files": [{"filename": "BB/LP/01.flac"}]}
         with (
-            mock.patch("music_scout.slskd_client.SlskdClient") as client,
+            mock.patch("music_scout.clients.slskd_client.SlskdClient") as client,
             mock.patch.object(PeersRepo, "record_peer_grab", side_effect=busy),
         ):
             try:
@@ -221,7 +224,7 @@ class OnDemandGrabsTest(unittest.TestCase):
         wid = self.st.wants.want_id_by_key(key)
         self._spent(wid, "skipped", "dropped via ui")
         body = {"username": "p1", "dir": "U2/War", "label": "p1", "files": [{"filename": "U2/War/01.flac"}]}
-        with mock.patch("music_scout.slskd_client.SlskdClient"):
+        with mock.patch("music_scout.clients.slskd_client.SlskdClient"):
             code, _ = self._post(discover_routes.slskd_download, body)
         self.assertEqual(code, 200)
         self._assert_afresh(wid, "R2-6: the browse download kept the dropped want's hunt state")
@@ -245,7 +248,7 @@ class OnDemandGrabsTest(unittest.TestCase):
         """DATA-8 (R2-6): a manual peer grab of a dropped want forgets its spent hunt."""
         self._spent(self.wid, "skipped", "dropped via ui")
         body = {"id": self.wid, "username": "p2", "dir": "U2/War", "files": [{"filename": "U2/War/01.flac"}]}
-        with mock.patch("music_scout.slskd_client.SlskdClient"):
+        with mock.patch("music_scout.clients.slskd_client.SlskdClient"):
             code, _ = self._post(wants_routes.grab, body)
         self.assertEqual(code, 200)
         self._assert_afresh(self.wid, "R2-6: the manual grab kept the dropped want's hunt state")
@@ -262,7 +265,7 @@ class OnDemandGrabsTest(unittest.TestCase):
         """The UI's grab of one folder for want ``wid``; ``send`` is what slskd does while
         it enqueues the folder (an exception refuses it)."""
         body = {"id": wid, "username": "p2", "dir": "U2/War", "files": [{"filename": "U2/War/01.flac"}]}
-        with mock.patch("music_scout.slskd_client.SlskdClient") as client:
+        with mock.patch("music_scout.clients.slskd_client.SlskdClient") as client:
             client.return_value.__enter__.return_value.enqueue.side_effect = send
             return self._post(wants_routes.grab, body)[0]
 

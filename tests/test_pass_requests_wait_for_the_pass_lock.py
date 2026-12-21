@@ -16,7 +16,9 @@ from contextlib import ExitStack
 from pathlib import Path
 from unittest import mock
 
-from music_scout import lock, proc_registry, scheduler
+from music_scout import scheduler
+from music_scout.core import lock
+from music_scout.infra import proc_registry
 from tests.scheduler_harness import FakeClock, make_cfg, run_scheduler
 
 _MARKER = "pass_requested"

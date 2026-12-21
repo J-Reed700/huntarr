@@ -10,12 +10,13 @@ import tempfile
 import unittest
 from unittest import mock
 
-from music_scout import cli, config
-from music_scout.audit import RefusalTally
-from music_scout.db import reset_schema_cache
-from music_scout.spotify import SpAlbum
-from music_scout.state import MusicScoutState
-from music_scout.throttle import Throttle
+from music_scout import cli
+from music_scout.clients.spotify import SpAlbum
+from music_scout.core import config
+from music_scout.data.audit import RefusalTally
+from music_scout.data.state import MusicScoutState
+from music_scout.infra.db import reset_schema_cache
+from music_scout.infra.throttle import Throttle
 from music_scout.web import common
 from music_scout.web.context import Ctx
 from music_scout.web.routes import spotify as spotify_routes
@@ -31,7 +32,7 @@ class ManualKeysTest(unittest.TestCase):
         self.st = MusicScoutState(self.cfg.state_db)
         for p in (
             mock.patch.object(common, "request_pass"),
-            mock.patch("music_scout.library.get_cached_library", return_value=None),
+            mock.patch("music_scout.data.library.library.get_cached_library", return_value=None),
         ):
             p.start()
             self.addCleanup(p.stop)
@@ -62,8 +63,8 @@ class ManualKeysTest(unittest.TestCase):
         client.__enter__.return_value.album.return_value = SpAlbum("sp1", artist, album, year, 13)
         with (
             mock.patch.object(config.MusicScoutConfig, "spotify_api_ready", new_callable=mock.PropertyMock, return_value=True),
-            mock.patch("music_scout.spotify.SpotifyClient", return_value=client),
-            mock.patch("music_scout.mb.search", return_value=[]),
+            mock.patch("music_scout.clients.spotify.SpotifyClient", return_value=client),
+            mock.patch("music_scout.clients.mb.search", return_value=[]),
         ):
             self._post(wants_routes.resolve_url, {"url": "https://open.spotify.com/album/sp1"})
 

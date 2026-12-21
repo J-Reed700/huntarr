@@ -15,7 +15,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from music_scout import lock
+from music_scout.core import lock
 
 
 def _fake_proc_locks(text: str):
@@ -26,7 +26,7 @@ def _fake_proc_locks(text: str):
             return io.StringIO(text)
         return real_open(path, *args, **kwargs)
 
-    return mock.patch("music_scout.lock.open", create=True, side_effect=fake_open)
+    return mock.patch("music_scout.core.lock.open", create=True, side_effect=fake_open)
 
 
 class LockProbeDeviceMismatchTest(unittest.TestCase):

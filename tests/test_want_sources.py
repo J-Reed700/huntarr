@@ -9,12 +9,14 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from music_scout import config, domain, hunting, mb, pipeline, reconcile, spsync
-from music_scout.audit import RefusalTally
-from music_scout.db import reset_schema_cache
-from music_scout.slskd_client import SlskdClient
-from music_scout.state import MusicScoutState
-from music_scout.throttle import Throttle
+from music_scout.clients import mb
+from music_scout.clients.slskd_client import SlskdClient
+from music_scout.core import config, domain
+from music_scout.data.audit import RefusalTally
+from music_scout.data.state import MusicScoutState
+from music_scout.infra.db import reset_schema_cache
+from music_scout.infra.throttle import Throttle
+from music_scout.services import hunting, pipeline, reconcile, spsync
 from music_scout.web import common
 from music_scout.web.context import Ctx
 from music_scout.web.routes import spotify as spotify_routes
@@ -43,7 +45,7 @@ class WantSourcesTest(unittest.TestCase):
         self.cfg = _cfg(Path(self._tmp.name))
         self.st = MusicScoutState(self.cfg.state_db)
         patches = (
-            mock.patch("music_scout.library.get_cached_library", return_value=None),
+            mock.patch("music_scout.data.library.library.get_cached_library", return_value=None),
             mock.patch.object(common, "request_pass"),
         )
         for p in patches:

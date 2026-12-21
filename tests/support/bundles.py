@@ -1,8 +1,8 @@
 """Seed the download-bundle registry for tests."""
 from __future__ import annotations
 
-from music_scout import downloads
-from music_scout.config import MusicScoutConfig
+from music_scout.core.config import MusicScoutConfig
+from music_scout.services import downloads
 
 
 def seed_bundles(cfg: MusicScoutConfig, bundles: list[dict]) -> None:

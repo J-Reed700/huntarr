@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from music_scout import count_backfill
+from music_scout.services import count_backfill
 from tests.support.configs import make_cfg
 
 
@@ -36,7 +36,7 @@ class CountBackfill(unittest.TestCase):
             self.release.wait(5)
             return 0
 
-        patcher = mock.patch("music_scout.mb.rg_track_count", side_effect=slow_count)
+        patcher = mock.patch("music_scout.clients.mb.rg_track_count", side_effect=slow_count)
         patcher.start()
         self.addCleanup(patcher.stop)
 

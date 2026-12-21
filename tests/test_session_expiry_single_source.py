@@ -10,8 +10,8 @@ from pathlib import Path
 from typing import ClassVar
 from unittest import mock
 
-from music_scout import auth as authmod
-from music_scout.repos.auth import AuthRepo
+from music_scout.data import auth as authmod
+from music_scout.data.repos.auth import AuthRepo
 from tests.test_web_request_gating import _http_req, _WithUsers
 
 _DAY = 86_400

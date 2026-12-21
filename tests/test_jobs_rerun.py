@@ -13,11 +13,11 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from music_scout import beets_scripts
-from music_scout.audit import RefusalTally
-from music_scout.auth import Principal
-from music_scout.jobs import music_scout_argv
-from music_scout.throttle import Throttle
+from music_scout.data.audit import RefusalTally
+from music_scout.data.auth import Principal
+from music_scout.infra.throttle import Throttle
+from music_scout.services.beets import scripts as beets_scripts
+from music_scout.services.jobs.manager import music_scout_argv
 from music_scout.web.context import Ctx
 from music_scout.web.routes import beets as beets_routes
 from music_scout.web.routes import jobs as jobs_routes
@@ -70,7 +70,7 @@ class RerunTest(unittest.TestCase):
         for p in (
             mock.patch("music_scout.web.common.jobs", return_value=self.jobs),
             mock.patch.object(beets_scripts, "resolve_source_dir", return_value=SOURCE),
-            mock.patch("music_scout.beetsops.DockerClient"),
+            mock.patch("music_scout.services.beets.ops.DockerClient"),
             mock.patch.object(beets_scripts, "DockerClient"),
         ):
             p.start()

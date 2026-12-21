@@ -7,9 +7,10 @@ Verifies across ALL ``music_scout/**/*.py`` (including lazy/function-level and r
   4. Zero ``web/routes/*`` imports of ``music_scout.web.server``.
   5. Zero sideways ``scheduler.py`` imports of ``music_scout.web.common``.
   6. Zero raw beets SQL (``FROM items`` / ``FROM albums``) outside the beets
-     backend modules (``libquery_*``, ``library_backends.beets*``) and
-     standalone ``helpers/library_remove.py``.
-  7. Zero direct imports of concrete ``BeetsLibrary`` or ``library_backends.beets*``
+     backend modules (``data.library.libquery.*`` excluding ``facade``,
+     ``data.library.backends.beets*``) and standalone
+     ``data/removal/library_remove.py``.
+  7. Zero direct imports of concrete ``BeetsLibrary`` or concrete backend modules
      from Layer 4/5 modules (orchestrators/CLI/web must use the data-layer facades).
 """
 from __future__ import annotations
@@ -25,10 +26,35 @@ PKG_ROOT = Path(music_scout.__file__).resolve().parent
 
 _RAW_BEETS_SQL_RE = re.compile(r"\bFROM\s+(?:items|albums)\b", re.IGNORECASE)
 _BEETS_SQL_ALLOWED_PREFIXES = (
-    "music_scout.libquery_",
-    "music_scout.library_backends.beets",
-    "music_scout.helpers.library_remove",
+    "music_scout.data.library.backends.beets",
+    "music_scout.data.removal.library_remove",
 )
+_PACKAGE_ROOTS = frozenset({
+    "music_scout",
+    "music_scout.core",
+    "music_scout.infra",
+    "music_scout.data",
+    "music_scout.data.repos",
+    "music_scout.data.library",
+    "music_scout.data.library.backends",
+    "music_scout.data.library.backends.navidrome",
+    "music_scout.data.library.libquery",
+    "music_scout.data.removal",
+    "music_scout.clients",
+    "music_scout.clients.ytmusic",
+    "music_scout.services",
+    "music_scout.services.jobs",
+    "music_scout.services.beets",
+    "music_scout.web",
+    "music_scout.web.routes",
+})
+
+
+def _is_beets_libquery_impl(mod: str) -> bool:
+    return (
+        mod.startswith("music_scout.data.library.libquery.")
+        and mod != "music_scout.data.library.libquery.facade"
+    )
 
 
 def _discover_modules() -> dict[str, Path]:
@@ -95,15 +121,9 @@ def _resolve_import_targets(
                 if cand in known_modules:
                     targets.add(cand)
                     matched_sub = True
-            # Don't add package root 'music_scout' when importing e.g. `from music_scout import domain`
-            package_root = matched_sub and base in (
-                "music_scout",
-                "music_scout.web",
-                "music_scout.repos",
-                "music_scout.web.routes",
-                "music_scout.library_backends",
-                "music_scout.library_backends.navidrome",
-            )
+            # Don't add a namespace/package root when importing a submodule from it,
+            # e.g. `from music_scout.core import domain` records `music_scout.core.domain`.
+            package_root = matched_sub and base in _PACKAGE_ROOTS
             if base in known_modules and (not matched_sub or base != "music_scout") and not package_root:
                 targets.add(base)
 
@@ -187,7 +207,9 @@ class ArchitectureTests(unittest.TestCase):
     def test_no_raw_beets_sql_outside_library_layer(self) -> None:
         leaks: list[str] = []
         for mod, path in sorted(self.modules.items()):
-            if any(mod == p or mod.startswith(p) for p in _BEETS_SQL_ALLOWED_PREFIXES):
+            if _is_beets_libquery_impl(mod) or any(
+                mod == p or mod.startswith(p) for p in _BEETS_SQL_ALLOWED_PREFIXES
+            ):
                 continue
             tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
             for node in ast.walk(tree):
@@ -212,14 +234,14 @@ class ArchitectureTests(unittest.TestCase):
             deps = self.graph.get(mod, set())
             for tgt in sorted(deps):
                 if (
-                    tgt.startswith("music_scout.library_backends.beets")
-                    or tgt.startswith("music_scout.library_backends.navidrome")
-                    or tgt.startswith("music_scout.libquery_")
+                    tgt.startswith("music_scout.data.library.backends.beets")
+                    or tgt.startswith("music_scout.data.library.backends.navidrome")
+                    or _is_beets_libquery_impl(tgt)
                 ):
                     violations.append(f"{mod} -> {tgt}")
             tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
             for node in ast.walk(tree):
-                if isinstance(node, ast.ImportFrom) and node.module == "music_scout.library":
+                if isinstance(node, ast.ImportFrom) and node.module == "music_scout.data.library.library":
                     for alias in node.names:
                         if alias.name == "BeetsLibrary":
                             violations.append(f"{mod}:{node.lineno} imports BeetsLibrary directly")
@@ -232,37 +254,38 @@ class ArchitectureTests(unittest.TestCase):
 
     def test_no_raw_sql_outside_persistence_layer(self) -> None:
         sql_exec_allowed_prefixes = (
-            "music_scout.db",
-            "music_scout.repos.",
-            "music_scout.libquery_",
-            "music_scout.library_backends.",
-            "music_scout.helpers.library_remove",
+            "music_scout.infra.db",
+            "music_scout.data.repos.",
+            "music_scout.data.library.backends.",
+            "music_scout.data.removal.library_remove",
         )
         # Non-persistence modules that catch sqlite3.Error / OperationalError only;
         # zero SQL execution or connection creation is permitted outside persistence.
         sqlite_catch_only = frozenset({
-            "music_scout.audit",
-            "music_scout.auth",
-            "music_scout.backup_service",
-            "music_scout.count_backfill",
-            "music_scout.cover_art",
-            "music_scout.discover_service",
-            "music_scout.job_queue",
-            "music_scout.job_runners",
-            "music_scout.jobs",
-            "music_scout.library",
-            "music_scout.pipeline",
-            "music_scout.reconcile",
-            "music_scout.recovery",
-            "music_scout.removal_plan",
+            "music_scout.data.audit",
+            "music_scout.data.auth",
+            "music_scout.services.backup_service",
+            "music_scout.services.count_backfill",
+            "music_scout.services.cover_art",
+            "music_scout.services.discover_service",
+            "music_scout.services.jobs.queue",
+            "music_scout.services.jobs.runners",
+            "music_scout.services.jobs.manager",
+            "music_scout.data.library.library",
+            "music_scout.services.pipeline",
+            "music_scout.services.reconcile",
+            "music_scout.services.recovery",
+            "music_scout.data.removal.plan",
             "music_scout.scheduler",
-            "music_scout.system_status",
+            "music_scout.services.system_status",
         })
         exec_violations: list[str] = []
         sqlite_import_violations: list[str] = []
 
         def _is_persistence(mod: str) -> bool:
-            return any(mod == p or mod.startswith(p) for p in sql_exec_allowed_prefixes)
+            return _is_beets_libquery_impl(mod) or any(
+                mod == p or mod.startswith(p) for p in sql_exec_allowed_prefixes
+            )
 
         def _runtime_sqlite_lines(tree: ast.AST) -> list[int]:
             lines: list[int] = []
@@ -310,9 +333,14 @@ class ArchitectureTests(unittest.TestCase):
         )
 
     def test_web_routes_are_thin_adapters(self) -> None:
-        forbidden_modules = frozenset(
+        forbidden_names = frozenset(
             {"libquery", "db", "dockerctl", "mutagen", "sqlite3", "BeetsLibrary"}
         )
+        forbidden_modules = frozenset({
+            "music_scout.data.library.libquery",
+            "music_scout.infra.db",
+            "music_scout.infra.dockerctl",
+        })
         violations: list[str] = []
         for mod, path in sorted(self.modules.items()):
             if not mod.startswith("music_scout.web.routes."):
@@ -322,20 +350,22 @@ class ArchitectureTests(unittest.TestCase):
                 if isinstance(node, ast.Import):
                     for alias in node.names:
                         top = alias.name.split(".")[0]
-                        if top in forbidden_modules or alias.name in {
-                            f"music_scout.{m}" for m in forbidden_modules
-                        }:
+                        if (
+                            top in forbidden_names
+                            or alias.name in forbidden_modules
+                            or alias.name.startswith("music_scout.data.library.libquery.")
+                        ):
                             violations.append(f"{mod}:{node.lineno} imports {alias.name}")
                 elif isinstance(node, ast.ImportFrom):
                     target = node.module or ""
                     if (
-                        target in forbidden_modules
-                        or target in {f"music_scout.{m}" for m in forbidden_modules}
-                        or target.startswith("music_scout.libquery_")
+                        target in forbidden_names
+                        or target in forbidden_modules
+                        or target.startswith("music_scout.data.library.libquery.")
                     ):
                         violations.append(f"{mod}:{node.lineno} imports from {target}")
                     for alias in node.names:
-                        if alias.name in forbidden_modules:
+                        if alias.name in forbidden_names:
                             violations.append(
                                 f"{mod}:{node.lineno} imports {alias.name} from {target}"
                             )
@@ -354,12 +384,12 @@ class ArchitectureTests(unittest.TestCase):
 
     def test_no_private_cache_or_conn_breaches(self) -> None:
         conn_owners = frozenset({
-            "music_scout.audit",
-            "music_scout.db",
-            "music_scout.dockerctl",
-            "music_scout.helpers.library_remove",
-            "music_scout.repos.audit",
-            "music_scout.state",
+            "music_scout.data.audit",
+            "music_scout.infra.db",
+            "music_scout.infra.dockerctl",
+            "music_scout.data.removal.library_remove",
+            "music_scout.data.repos.audit",
+            "music_scout.data.state",
         })
         violations: list[str] = []
         for mod, path in sorted(self.modules.items()):
@@ -367,12 +397,12 @@ class ArchitectureTests(unittest.TestCase):
             for node in ast.walk(tree):
                 if not isinstance(node, ast.Attribute):
                     continue
-                if node.attr in ("_d", "_evict_locked") and mod != "music_scout.ttl_cache":
+                if node.attr in ("_d", "_evict_locked") and mod != "music_scout.infra.ttl_cache":
                     violations.append(f"{mod}:{node.lineno} accesses .{node.attr}")
                 elif (
                     node.attr == "_conn"
                     and mod not in conn_owners
-                    and not mod.startswith("music_scout.repos.")
+                    and not mod.startswith("music_scout.data.repos.")
                 ):
                     violations.append(f"{mod}:{node.lineno} accesses ._conn")
         self.assertEqual(
@@ -383,13 +413,13 @@ class ArchitectureTests(unittest.TestCase):
 
     def test_no_unregistered_background_threads(self) -> None:
         allowed_thread_mods = frozenset({
-            "music_scout.count_backfill",
-            "music_scout.downloads",
-            "music_scout.job_runners",
-            "music_scout.playlist_sync",
+            "music_scout.services.count_backfill",
+            "music_scout.services.downloads",
+            "music_scout.services.jobs.runners",
+            "music_scout.services.playlist_sync",
             "music_scout.scheduler",
-            "music_scout.spsync",
-            "music_scout.ttl_cache",
+            "music_scout.services.spsync",
+            "music_scout.infra.ttl_cache",
             "music_scout.web.server",
         })
         violations: list[str] = []
@@ -413,12 +443,12 @@ class ArchitectureTests(unittest.TestCase):
 
     def test_function_and_module_complexity_budgets(self) -> None:
         func_budgets = (
-            ("music_scout.reconcile", "reconcile", 70),
-            ("music_scout.hunting", "hunt", 70),
-            ("music_scout.pipeline", "run_pass", 90),
+            ("music_scout.services.reconcile", "reconcile", 70),
+            ("music_scout.services.hunting", "hunt", 70),
+            ("music_scout.services.pipeline", "run_pass", 90),
         )
         mod_budgets = (
-            ("music_scout.library_backends.navidrome", 200),
+            ("music_scout.data.library.backends.navidrome", 200),
             ("music_scout.web.routes.core", 200),
         )
         violations: list[str] = []

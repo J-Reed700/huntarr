@@ -11,11 +11,13 @@ from unittest.mock import MagicMock, patch
 
 import requests
 
-from music_scout import listenbrainz as lb
-from music_scout import mb
-from music_scout.db import reset_schema_cache
-from music_scout.http_client import HttpError
-from music_scout.playlist_sync import (
+from music_scout.clients import listenbrainz as lb
+from music_scout.clients import mb
+from music_scout.clients.spotify import SpAlbum, SpPlaylist, SpTrack
+from music_scout.data.state import MusicScoutState
+from music_scout.infra.db import reset_schema_cache
+from music_scout.infra.http_client import HttpError
+from music_scout.services.playlist_sync import (
     SubsonicClient,
     SubsonicError,
     _artist_set,
@@ -23,8 +25,6 @@ from music_scout.playlist_sync import (
     mirror_playlists,
     resolve_track,
 )
-from music_scout.spotify import SpAlbum, SpPlaylist, SpTrack
-from music_scout.state import MusicScoutState
 from tests.support.clients import client_cfg
 from tests.support.configs import make_cfg
 
@@ -279,8 +279,8 @@ class TestMusicBrainz(unittest.TestCase):
                 "get",
                 return_value=_resp(503, headers={"Retry-After": "999"}),
             ),
-            patch("music_scout.http_client.time.sleep", side_effect=fake_sleep),
-            patch("music_scout.http_client.time.monotonic", side_effect=lambda: clock["now"]),
+            patch("music_scout.infra.http_client.time.sleep", side_effect=fake_sleep),
+            patch("music_scout.infra.http_client.time.monotonic", side_effect=lambda: clock["now"]),
             self.assertRaises(mb.MBUnavailable),
         ):
             mb.mb_get("/artist", {"query": "test_no_sleep"}, cfg=self.cfg)
@@ -320,13 +320,13 @@ class TestListenBrainz(unittest.TestCase):
         batch2_resp = _resp(500, text="server error")
 
         with patch.object(lb._client.session(self.cfg), "post", side_effect=[batch1_resp, batch2_resp]), \
-             patch("music_scout.http_client.time.sleep"):
+             patch("music_scout.infra.http_client.time.sleep"):
             scored, complete = lb.canon_scores_checked(rgs, cfg=self.cfg)
         self.assertFalse(complete)
         self.assertEqual(len(scored), 1)
 
         with patch.object(lb._client.session(self.cfg), "post", side_effect=[batch1_resp, batch2_resp]), \
-             patch("music_scout.http_client.time.sleep"):
+             patch("music_scout.infra.http_client.time.sleep"):
             self.assertEqual(lb.canon_scores(rgs, cfg=self.cfg), [])
 
     def test_empty_mbids_filtered_and_complete_batch_succeeds(self) -> None:
@@ -343,7 +343,7 @@ class TestListenBrainz(unittest.TestCase):
             ],
         )
         with patch.object(lb._client.session(self.cfg), "post", return_value=ok_resp) as mock_post, \
-             patch("music_scout.http_client.time.sleep"):
+             patch("music_scout.infra.http_client.time.sleep"):
             out = lb.canon_scores(rgs, cfg=self.cfg)
         self.assertEqual(len(out), 2)
         self.assertEqual(out[0]["score"], 1.0)

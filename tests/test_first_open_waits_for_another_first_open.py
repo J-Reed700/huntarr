@@ -16,7 +16,7 @@ import time
 import unittest
 from pathlib import Path
 
-from music_scout import db
+from music_scout.infra import db
 
 
 class FirstOpenRace(unittest.TestCase):

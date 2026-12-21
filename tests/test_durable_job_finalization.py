@@ -14,9 +14,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from music_scout import db
-from music_scout import jobs as jobs_mod
-from music_scout.jobs import Jobs
+from music_scout.infra import db
+from music_scout.services.jobs import manager as jobs_mod
+from music_scout.services.jobs.manager import Jobs
 from music_scout.web import common
 from tests.support.configs import make_cfg
 
@@ -48,7 +48,7 @@ class DurableFinalization(unittest.TestCase):
             docker_sock=f"{d}/no.sock", beets_exec_user="abc",
         )
         self.now = int(time.time())
-        clock = mock.patch("music_scout.jobs.time.time", side_effect=lambda: self.now)
+        clock = mock.patch("music_scout.services.jobs.manager.time.time", side_effect=lambda: self.now)
         clock.start()
         self.addCleanup(clock.stop)
 
@@ -188,7 +188,7 @@ class DurableFinalization(unittest.TestCase):
 class OneRegistryEach(unittest.TestCase):
     def test_one_finalizer_registry(self) -> None:
         """OPS-REG: finalizers come from one registry module, not three ad-hoc maps."""
-        self.assertIsNotNone(importlib.util.find_spec("music_scout.job_finalizers"),
+        self.assertIsNotNone(importlib.util.find_spec("music_scout.services.jobs.finalizers"),
                              "OPS-REG: no single finalizer registry module")
         self.assertFalse(hasattr(jobs_mod, "register_finalizer"), "OPS-REG: jobs-global registry")
         self.assertFalse(hasattr(jobs_mod, "_finalizers"), "OPS-REG: jobs-global registry")

@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from music_scout import blocklist
+from music_scout.data import blocklist
 from tests.support.configs import make_cfg
 
 

@@ -18,8 +18,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from unittest import mock
 
-from music_scout import mb
-from music_scout.jobs import Jobs
+from music_scout.clients import mb
+from music_scout.services.jobs.manager import Jobs
 from music_scout.web import router
 from tests.http_harness import LiveServer
 from tests.job_rows import seed_job
@@ -74,7 +74,7 @@ def _offline():
     with mock.patch.object(socket.socket, "connect", connect), \
          mock.patch("socket.getaddrinfo", getaddrinfo), \
          mock.patch("subprocess.Popen", side_effect=OSError("no child processes in this test")), \
-         mock.patch("music_scout.mb.mb_get", side_effect=mb.MBUnavailable("offline in this test")):
+         mock.patch("music_scout.clients.mb.mb_get", side_effect=mb.MBUnavailable("offline in this test")):
         yield
 
 

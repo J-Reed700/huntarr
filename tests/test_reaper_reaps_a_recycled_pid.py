@@ -14,13 +14,14 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
-from music_scout import proc_registry, scheduler
+from music_scout import scheduler
+from music_scout.infra import proc_registry
 
 
 class RecycledPidTest(unittest.TestCase):
     def test_an_orphan_on_a_collected_childs_pid_is_reaped(self) -> None:
         collected = mock.MagicMock(spec=subprocess.Popen, pid=4242, returncode=0)
-        with mock.patch("music_scout.proc_registry.subprocess.Popen", return_value=collected):
+        with mock.patch("music_scout.infra.proc_registry.subprocess.Popen", return_value=collected):
             proc_registry.spawn(["job"], tag="owner-not-yet-unregistered")
         self.addCleanup(proc_registry.unregister, collected)
         orphan = SimpleNamespace(si_pid=4242)

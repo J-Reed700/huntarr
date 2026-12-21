@@ -11,13 +11,14 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from music_scout import audit, throttle
-from music_scout import auth as authmod
-from music_scout.audit import RefusalTally
-from music_scout.auth import Auth
-from music_scout.config import MusicScoutConfig, clear_config_cache
-from music_scout.db import reset_schema_cache
-from music_scout.throttle import Throttle
+from music_scout.core.config import MusicScoutConfig, clear_config_cache
+from music_scout.data import audit
+from music_scout.data import auth as authmod
+from music_scout.data.audit import RefusalTally
+from music_scout.data.auth import Auth
+from music_scout.infra import throttle
+from music_scout.infra.db import reset_schema_cache
+from music_scout.infra.throttle import Throttle
 from music_scout.web import common, router
 from music_scout.web.identity import RequestIdentity
 from music_scout.web.server import Ctx, start_ui

@@ -15,7 +15,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from music_scout import config, downloads
+from music_scout.core import config
+from music_scout.services import downloads
 from tests.support.bundles import seed_bundles
 
 _ROUNDS = 150
@@ -32,7 +33,8 @@ class SharedRegistryTest(unittest.TestCase):
             ])
             other = subprocess.Popen(
                 [sys.executable, "-c", textwrap.dedent(f"""
-                    from music_scout import config, downloads
+                    from music_scout.core import config
+                    from music_scout.services import downloads
                     cfg = config.MusicScoutConfig.from_env()
                     for _ in range({_ROUNDS}):
                         downloads.mark_served(cfg, "b1")

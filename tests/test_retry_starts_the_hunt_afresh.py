@@ -10,8 +10,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from music_scout import domain
-from music_scout.state import MusicScoutState
+from music_scout.core import domain
+from music_scout.data.state import MusicScoutState
 from tests.support.configs import make_cfg
 
 CFG = make_cfg()  # no artist blocklist

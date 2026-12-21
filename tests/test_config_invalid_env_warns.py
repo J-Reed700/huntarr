@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from music_scout.config import MusicScoutConfig, clear_config_cache
+from music_scout.core.config import MusicScoutConfig, clear_config_cache
 
 # variable -> (bad value, expected field, field value after fallback, default text in the log)
 _BAD = {

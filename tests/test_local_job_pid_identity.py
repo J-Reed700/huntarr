@@ -15,7 +15,7 @@ import time
 import unittest
 from pathlib import Path
 
-from music_scout.jobs import Jobs
+from music_scout.services.jobs.manager import Jobs
 from tests.job_rows import seed_job
 from tests.support.configs import make_cfg
 
@@ -70,9 +70,9 @@ class PidIdentity(unittest.TestCase):
 
     def test_probe_reads_boot_id_and_start_time_from_proc(self) -> None:
         """OPS-3: identity = boot_id + /proc/<pid>/stat field 22 (comm may hold ') ')."""
-        self.assertIsNotNone(importlib.util.find_spec("music_scout.proc_identity"),
+        self.assertIsNotNone(importlib.util.find_spec("music_scout.core.proc_identity"),
                              "OPS-3: no process-identity probe module")
-        proc_identity = importlib.import_module("music_scout.proc_identity")
+        proc_identity = importlib.import_module("music_scout.core.proc_identity")
         root = Path(self.tmp.name) / "proc"
         (root / "sys" / "kernel" / "random").mkdir(parents=True)
         (root / "sys" / "kernel" / "random" / "boot_id").write_text("b00t-1d\n")

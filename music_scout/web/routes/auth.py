@@ -1,9 +1,9 @@
 """Sign-in, sessions, own account, user management (admin) and the audit trail."""
 from __future__ import annotations
 
-from music_scout import auth as authmod
-from music_scout.audit import note_refusal, open_audit_log, summarize_body
-from music_scout.refusal import Refusal, Refused
+from music_scout.core.refusal import Refusal, Refused
+from music_scout.data import auth as authmod
+from music_scout.data.audit import note_refusal, open_audit_log, summarize_body
 from music_scout.web import common, cookies
 from music_scout.web.context import Ctx, refusal_status
 from music_scout.web.router import get, post

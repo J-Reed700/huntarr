@@ -13,11 +13,13 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from music_scout import config, db, domain, spsync
-from music_scout.audit import RefusalTally
-from music_scout.db import reset_schema_cache
-from music_scout.state import MusicScoutState
-from music_scout.throttle import Throttle
+from music_scout.core import config, domain
+from music_scout.data.audit import RefusalTally
+from music_scout.data.state import MusicScoutState
+from music_scout.infra import db
+from music_scout.infra.db import reset_schema_cache
+from music_scout.infra.throttle import Throttle
+from music_scout.services import spsync
 from music_scout.web import common
 from music_scout.web.context import Ctx
 from music_scout.web.routes import artists as artists_routes
@@ -119,7 +121,7 @@ class LegacySourceBackfillTest(unittest.TestCase):
         self.st = MusicScoutState(self.cfg.state_db)
         for p in (
             mock.patch.object(common, "request_pass"),
-            mock.patch("music_scout.library.get_cached_library", return_value=None),
+            mock.patch("music_scout.data.library.library.get_cached_library", return_value=None),
         ):
             p.start()
             self.addCleanup(p.stop)

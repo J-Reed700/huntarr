@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import unittest
 
-from music_scout import domain, matching
+from music_scout.core import domain, matching
 
 # name: (identity_name, norm_artist, norm_album)
 STORED_KEYS = {

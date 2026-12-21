@@ -7,8 +7,8 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
-from music_scout import config
-from music_scout.config import MusicScoutConfig
+from music_scout.core import config
+from music_scout.core.config import MusicScoutConfig
 from tests.support.mountinfo import ROOT_ONLY_MOUNTINFO
 
 # The base config's host paths live here, so it never reads the runner's /state,

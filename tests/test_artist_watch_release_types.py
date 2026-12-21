@@ -8,9 +8,10 @@ import time
 import unittest
 from unittest import mock
 
-from music_scout import mb, pipeline
-from music_scout.config import MusicScoutConfig
-from music_scout.state import MusicScoutState
+from music_scout.clients import mb
+from music_scout.core.config import MusicScoutConfig
+from music_scout.data.state import MusicScoutState
+from music_scout.services import pipeline
 from tests.support.configs import make_cfg
 
 MBID = "a74b1b7f-71a5-4011-9441-d0b5e4122711"

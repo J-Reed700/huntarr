@@ -16,9 +16,13 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from music_scout import blocklist, db, job_finalizers, removal_plan, removal_saga
-from music_scout.jobs import Jobs
-from music_scout.state import MusicScoutState
+from music_scout.data import blocklist
+from music_scout.data.removal import plan as removal_plan
+from music_scout.data.state import MusicScoutState
+from music_scout.infra import db
+from music_scout.services.beets import removal_saga
+from music_scout.services.jobs import finalizers as job_finalizers
+from music_scout.services.jobs.manager import Jobs
 from tests.job_rows import seed_job
 from tests.library_fixture import BeetsLibrary, FakeJobs
 
@@ -51,7 +55,7 @@ class LibraryFinalizationLedger(unittest.TestCase):
         blocklist.invalidate()
         self.addCleanup(blocklist.invalidate)
         self.now = int(time.time())
-        clock = mock.patch("music_scout.jobs.time.time", side_effect=lambda: self.now)
+        clock = mock.patch("music_scout.services.jobs.manager.time.time", side_effect=lambda: self.now)
         clock.start()
         self.addCleanup(clock.stop)
 

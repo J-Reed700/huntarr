@@ -10,8 +10,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from music_scout import domain
-from music_scout.library import BeetsLibrary
+from music_scout.core import domain
+from music_scout.data.library.library import BeetsLibrary
 from tests.beets_library import create_beets_db
 
 

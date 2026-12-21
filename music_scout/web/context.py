@@ -6,11 +6,11 @@ import mimetypes
 from pathlib import Path
 from typing import Any
 
-from music_scout.audit import RefusalTally, record_row
-from music_scout.auth import Auth, Principal
-from music_scout.config import MusicScoutConfig
-from music_scout.envparse import FALSE_WORDS, TRUE_WORDS
-from music_scout.throttle import Throttle
+from music_scout.core.config import MusicScoutConfig
+from music_scout.core.envparse import FALSE_WORDS, TRUE_WORDS
+from music_scout.data.audit import RefusalTally, record_row
+from music_scout.data.auth import Auth, Principal
+from music_scout.infra.throttle import Throttle
 from music_scout.web.errors import _UPSTREAM_FAILURE, answer, refusal_status
 from music_scout.web.http_streaming import (
     Response,

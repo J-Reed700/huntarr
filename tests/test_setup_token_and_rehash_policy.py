@@ -11,11 +11,11 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from music_scout import auth as authmod
-from music_scout import passwords
-from music_scout.auth import Auth
-from music_scout.db import reset_schema_cache
-from music_scout.throttle import Throttle
+from music_scout.data import auth as authmod
+from music_scout.data.auth import Auth
+from music_scout.infra import passwords
+from music_scout.infra.db import reset_schema_cache
+from music_scout.infra.throttle import Throttle
 from tests.test_web_request_gating import _http_req, _LiveServer
 
 

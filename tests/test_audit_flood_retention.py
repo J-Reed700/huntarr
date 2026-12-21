@@ -13,11 +13,12 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from music_scout import audit, throttle
-from music_scout import auth as authmod
-from music_scout.audit import AuditLog
-from music_scout.auth import Principal
-from music_scout.db import open_music_scout_db, reset_schema_cache
+from music_scout.data import audit
+from music_scout.data import auth as authmod
+from music_scout.data.audit import AuditLog
+from music_scout.data.auth import Principal
+from music_scout.infra import throttle
+from music_scout.infra.db import open_music_scout_db, reset_schema_cache
 from music_scout.web import router
 from tests.test_web_request_gating import _http_req, _WithUsers
 

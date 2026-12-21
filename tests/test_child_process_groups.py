@@ -19,7 +19,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from music_scout import proc_registry
+import music_scout
+from music_scout.infra import proc_registry
 from tests.support.processes import gone
 
 _SPAWN_OR_SIGNAL = {
@@ -177,13 +178,13 @@ class RunGroupTests(unittest.TestCase):
 class OneOwnerTests(unittest.TestCase):
     def test_only_proc_registry_spawns_or_signals_a_process(self) -> None:
         """INT-proc 1: every child is spawned, put in its own session and
-        signalled through proc_registry. ``music_scout/helpers/`` runs inside the
-        beets container and is exempt."""
-        package = Path(proc_registry.__file__).parent
+        signalled through proc_registry. ``data/removal/library_remove.py``
+        runs inside the beets container and is exempt."""
+        package = Path(music_scout.__file__).parent
         offending = []
         for path in sorted(package.rglob("*.py")):
             rel = path.relative_to(package)
-            if rel.parts[0] == "helpers" or path == Path(proc_registry.__file__):
+            if rel == Path("data/removal/library_remove.py") or path == Path(proc_registry.__file__):
                 continue
             for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
                 if not isinstance(node, ast.Call):

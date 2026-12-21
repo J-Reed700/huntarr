@@ -10,10 +10,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from music_scout.audit import RefusalTally
-from music_scout.config import MusicScoutConfig, clear_config_cache
-from music_scout.spotify_creds import save_spotify_app
-from music_scout.throttle import Throttle
+from music_scout.core.config import MusicScoutConfig, clear_config_cache
+from music_scout.core.spotify_creds import save_spotify_app
+from music_scout.data.audit import RefusalTally
+from music_scout.infra.throttle import Throttle
 from music_scout.web.context import Ctx
 from music_scout.web.routes import spotify as spotify_routes
 

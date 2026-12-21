@@ -11,17 +11,14 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from music_scout import (
-    config,
-    hunting,
-    reconcile,
-    scheduler,
-    ytmusic_download,
-    ytmusic_search,
-)
-from music_scout.db import reset_schema_cache
-from music_scout.slskd_client import SlskdClient, SlskdError, norm_dir
-from music_scout.state import MusicScoutState
+from music_scout import scheduler
+from music_scout.clients.slskd_client import SlskdClient, SlskdError, norm_dir
+from music_scout.clients.ytmusic import download as ytmusic_download
+from music_scout.clients.ytmusic import search as ytmusic_search
+from music_scout.core import config
+from music_scout.data.state import MusicScoutState
+from music_scout.infra.db import reset_schema_cache
+from music_scout.services import hunting, reconcile
 
 _RESPONSE = [
     {

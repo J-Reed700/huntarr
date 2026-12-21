@@ -1,7 +1,8 @@
 """Recovery — library <-> disk reconciliation, and re-requesting what is gone."""
 from __future__ import annotations
 
-from music_scout import recovery, storage
+from music_scout.core import storage
+from music_scout.services import recovery
 from music_scout.web import common
 from music_scout.web.context import Ctx
 from music_scout.web.router import get, post

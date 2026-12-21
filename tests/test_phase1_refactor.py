@@ -10,15 +10,11 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from music_scout import pipeline, playlist_sync, recovery, spsync
-from music_scout.lock import hold
-from music_scout.pass_budget import (
-    SYNC_MAX_BUDGET_S,
-    PassBudget,
-    plan_pass_budget,
-)
-from music_scout.state import MusicScoutState
-from music_scout.ttl_cache import TTLCache
+from music_scout.core.lock import hold
+from music_scout.core.pass_budget import SYNC_MAX_BUDGET_S, PassBudget, plan_pass_budget
+from music_scout.data.state import MusicScoutState
+from music_scout.infra.ttl_cache import TTLCache
+from music_scout.services import pipeline, playlist_sync, recovery, spsync
 from tests.support.configs import make_cfg
 
 
@@ -227,7 +223,7 @@ class DecouplingAndLockTests(unittest.TestCase):
             lock_path = root / "mirror.lock"
             with (
                 MusicScoutState(cfg.state_db) as st,
-                mock.patch("music_scout.playlist_sync.hold", wraps=hold) as wrap_hold,
+                mock.patch("music_scout.services.playlist_sync.hold", wraps=hold) as wrap_hold,
             ):
                 sub = mock.MagicMock()
                 sub.playlists_multi.return_value = {}
@@ -319,7 +315,7 @@ class DecouplingAndLockTests(unittest.TestCase):
                     "music_root": str(music_root),
                 }
 
-            with mock.patch("music_scout.recovery._run_scan", side_effect=slow_scan):
+            with mock.patch("music_scout.services.recovery._run_scan", side_effect=slow_scan):
                 t0 = time.monotonic()
                 cold = recovery.query(cfg, wait_s=0.04)
                 elapsed = time.monotonic() - t0
@@ -356,12 +352,12 @@ class DecouplingAndLockTests(unittest.TestCase):
             fake_slskd = mock.MagicMock()
             fake_slskd.__enter__.return_value = fake_slskd
             with (
-                mock.patch("music_scout.pipeline.storage.summary", return_value={"ok": True}),
-                mock.patch("music_scout.pipeline.reconcile", return_value={"done": 0}),
-                mock.patch("music_scout.pipeline.apply_play_weights"),
-                mock.patch("music_scout.pipeline.hunt", return_value={"searched": 0}),
-                mock.patch("music_scout.pipeline.watch_artists", return_value={"checked": 0}),
-                mock.patch("music_scout.pipeline.auto_reseed", return_value={}),
+                mock.patch("music_scout.services.pipeline.storage.summary", return_value={"ok": True}),
+                mock.patch("music_scout.services.pipeline.reconcile", return_value={"done": 0}),
+                mock.patch("music_scout.services.pipeline.apply_play_weights"),
+                mock.patch("music_scout.services.pipeline.hunt", return_value={"searched": 0}),
+                mock.patch("music_scout.services.pipeline.watch_artists", return_value={"checked": 0}),
+                mock.patch("music_scout.services.pipeline.auto_reseed", return_value={}),
             ):
                 rc = pipeline.run_pass(
                     cfg,
@@ -371,7 +367,7 @@ class DecouplingAndLockTests(unittest.TestCase):
             self.assertEqual(rc, 0)
 
     def test_quarantine_swr_refresh_uses_full_unlimited_scan(self) -> None:
-        from music_scout import beets_quarantine
+        from music_scout.services.beets import quarantine as beets_quarantine
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

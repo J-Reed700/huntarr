@@ -7,7 +7,8 @@ from collections.abc import Callable
 from pathlib import Path
 from unittest import mock
 
-from music_scout import config, scheduler
+from music_scout import scheduler
+from music_scout.core import config
 from tests.support import configs
 
 
@@ -75,7 +76,7 @@ def run_scheduler(
         mock.patch("music_scout.scheduler.MusicScoutConfig.from_env", return_value=cfg),
         mock.patch("music_scout.scheduler.logging.basicConfig"),
         mock.patch("music_scout.scheduler.signal.signal"),
-        mock.patch("music_scout.downloads.recover_on_startup"),
+        mock.patch("music_scout.services.downloads.recover_on_startup"),
         mock.patch("music_scout.web.server.start_ui", return_value=None),
         mock.patch("music_scout.scheduler.Notifier.send", alerts or mock.MagicMock()),
         mock.patch("music_scout.scheduler._wait_for_pass", side_effect=fake_wait_for_pass),

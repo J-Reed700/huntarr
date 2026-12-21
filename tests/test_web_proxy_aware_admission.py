@@ -15,7 +15,7 @@ import unittest
 from contextlib import ExitStack, suppress
 from unittest import mock
 
-from music_scout.config import clear_config_cache
+from music_scout.core.config import clear_config_cache
 from music_scout.web import router
 from music_scout.web import server as server_mod
 from music_scout.web.context import Ctx, Response

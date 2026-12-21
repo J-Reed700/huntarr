@@ -9,20 +9,21 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from music_scout import beetsops, cover_art, system_status
-from music_scout.auth import Principal
-from music_scout.config import MusicScoutConfig
-from music_scout.dockerctl import DockerError
-from music_scout.mb import MBUnavailable
-from music_scout.refusal import Refusal, Refused
-from music_scout.slskd_client import SlskdError
+from music_scout.clients.mb import MBUnavailable
+from music_scout.clients.slskd_client import SlskdError
+from music_scout.clients.ytmusic.errors import YtMusicError
+from music_scout.core.config import MusicScoutConfig
+from music_scout.core.refusal import Refusal, Refused
+from music_scout.data.auth import Principal
+from music_scout.infra.dockerctl import DockerError
+from music_scout.services import cover_art, system_status
+from music_scout.services.beets import ops as beetsops
 from music_scout.web import errors as web_errors
 from music_scout.web import http_streaming
 from music_scout.web.identity import RequestIdentity
 from music_scout.web.router import Perm
 from music_scout.web.security import AuthGuard, sanitize_path
 from music_scout.web.static_assets import StaticAssetStore
-from music_scout.ytmusic_errors import YtMusicError
 
 PKG_ROOT = Path(__file__).resolve().parent.parent / "music_scout"
 
@@ -45,12 +46,12 @@ def _imported_names(path: Path) -> set[str]:
 class ThinRouteAndContextAstTests(unittest.TestCase):
     def test_routes_library_core_beets_have_no_forbidden_infra_imports(self) -> None:
         forbidden = (
-            "music_scout.libquery",
-            "music_scout.db",
-            "music_scout.dockerctl",
-            "music_scout.slskd_client",
-            "music_scout.storage",
-            "music_scout.ytmusic_account",
+            "music_scout.data.library.libquery",
+            "music_scout.infra.db",
+            "music_scout.infra.dockerctl",
+            "music_scout.clients.slskd_client",
+            "music_scout.core.storage",
+            "music_scout.clients.ytmusic.account",
             "mutagen",
             "sqlite3",
             "requests",
@@ -66,15 +67,16 @@ class ThinRouteAndContextAstTests(unittest.TestCase):
                     f"{rel} still imports forbidden {bad}: {sorted(imports)}",
                 )
             self.assertNotIn("beetsops.cache", src, f"{rel} reaches into beetsops.cache")
+            self.assertNotIn("ops.cache", src, f"{rel} reaches into beets ops.cache")
 
     def test_context_has_no_domain_upstream_error_imports(self) -> None:
         imports = _imported_names(PKG_ROOT / "web" / "context.py")
         for bad in (
-            "music_scout.dockerctl",
-            "music_scout.mb",
-            "music_scout.slskd_client",
-            "music_scout.ytmusic_errors",
-            "music_scout.refusal",
+            "music_scout.infra.dockerctl",
+            "music_scout.clients.mb",
+            "music_scout.clients.slskd_client",
+            "music_scout.clients.ytmusic.errors",
+            "music_scout.core.refusal",
         ):
             self.assertFalse(
                 any(imp == bad or imp.startswith(bad + ".") for imp in imports),
@@ -205,7 +207,7 @@ class ServicesAndBeetsopsTests(unittest.TestCase):
             self.assertEqual(stats["db"], 3)
             with (
                 mock.patch.object(beetsops.cache, "drop") as m_drop,
-                mock.patch("music_scout.beetsops.quarantine_tree", return_value={"ok": True, "total": 0}) as m_tree,
+                mock.patch("music_scout.services.beets.ops.quarantine_tree", return_value={"ok": True, "total": 0}) as m_tree,
             ):
                 res = beetsops.quarantine_view(cfg, refresh=True)
             self.assertTrue(res["ok"])

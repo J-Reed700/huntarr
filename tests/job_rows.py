@@ -7,7 +7,7 @@ import json
 import time
 from pathlib import Path
 
-from music_scout import db
+from music_scout.infra import db
 
 _DEFAULTS = {"title": "t", "argv": [], "mode": "run", "runner": "local", "log": "",
              "status": "running", "meta": {}, "origin": "ui"}

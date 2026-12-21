@@ -8,11 +8,16 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from music_scout import throttle
-from music_scout.audit import AuditLog, RefusalTally, open_audit_log, summarize_body
-from music_scout.auth import Auth
-from music_scout.db import open_music_scout_db, reset_schema_cache
-from music_scout.refusal import Refusal, Refused
+from music_scout.core.refusal import Refusal, Refused
+from music_scout.data.audit import (
+    AuditLog,
+    RefusalTally,
+    open_audit_log,
+    summarize_body,
+)
+from music_scout.data.auth import Auth
+from music_scout.infra import throttle
+from music_scout.infra.db import open_music_scout_db, reset_schema_cache
 from music_scout.web.cookies import clear_cookie, session_cookie
 
 
@@ -75,7 +80,7 @@ class AuthTests(unittest.TestCase):
             a.create_user("bob", "correct-horse-99", role="viewer")
             a.update_user(u["id"] + 1, disabled=True)
 
-            with mock.patch("music_scout.auth.time.sleep"):
+            with mock.patch("music_scout.data.auth.time.sleep"):
                 with self.assertRaises(Refused) as e_missing:
                     a.authenticate("nobody", "pw", throttle=self.throttle)
                 with self.assertRaises(Refused) as e_badpw:

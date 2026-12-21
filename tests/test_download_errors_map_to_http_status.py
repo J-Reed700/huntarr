@@ -7,8 +7,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from music_scout import downloads
-from music_scout.refusal import Refusal, Refused
+from music_scout.core.refusal import Refusal, Refused
+from music_scout.services import downloads
 from music_scout.web.context import refusal_status
 from tests.http_harness import LiveServer
 from tests.support.bundles import seed_bundles
@@ -28,8 +28,8 @@ def _plenty_of_space(_path):
 
 class DownloadErrorStatusOverHttp(unittest.TestCase):
     def _post(self, srv: LiveServer, sel: dict, *, statvfs=_plenty_of_space) -> int:
-        with mock.patch("music_scout.downloads.resolve", return_value=sel), \
-             mock.patch("music_scout.downloads.os.statvfs", side_effect=statvfs):
+        with mock.patch("music_scout.services.downloads.resolve", return_value=sel), \
+             mock.patch("music_scout.services.downloads.os.statvfs", side_effect=statvfs):
             status, _ = srv.request("POST", "/api/downloads", {"title": "t", "item_ids": [1]})
         return status
 
@@ -69,8 +69,8 @@ class DownloadErrorCodes(unittest.TestCase):
                             dl_keep_bytes=200 * _GB, dl_ttl_seconds=3600, dl_max_files=500)
 
     def _code(self, sel: dict, *, role: str = "", statvfs=_plenty_of_space):
-        with mock.patch("music_scout.downloads.resolve", return_value=sel), \
-             mock.patch("music_scout.downloads.os.statvfs", side_effect=statvfs), \
+        with mock.patch("music_scout.services.downloads.resolve", return_value=sel), \
+             mock.patch("music_scout.services.downloads.os.statvfs", side_effect=statvfs), \
              self.assertRaises(Refused) as cm:
             downloads.create(self.cfg, title="t", requested_by="v", item_ids=[1], role=role)
         return downloads.DownloadErrorCode(cm.exception.detail["code"])

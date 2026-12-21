@@ -12,10 +12,10 @@ import time
 import unittest
 from unittest import mock
 
-from music_scout import pipeline, playlist_sync
-from music_scout.config import MusicScoutConfig
-from music_scout.spotify import SpAlbum, SpPlaylist, SpTrack
-from music_scout.state import MusicScoutState
+from music_scout.clients.spotify import SpAlbum, SpPlaylist, SpTrack
+from music_scout.core.config import MusicScoutConfig
+from music_scout.data.state import MusicScoutState
+from music_scout.services import pipeline, playlist_sync
 
 
 def _owned(cfg: MusicScoutConfig) -> dict[str, str]:
@@ -52,7 +52,7 @@ class NavidromeOwnershipRaceTests(unittest.TestCase):
 
         sub.create_or_replace.side_effect = create_or_replace
         with MusicScoutState(self.cfg.state_db) as st, \
-             mock.patch("music_scout.playlist_sync.SubsonicClient", return_value=sub):
+             mock.patch("music_scout.services.playlist_sync.SubsonicClient", return_value=sub):
             st.spotify.upsert_playlist("p1", "Road Trip", 1)
             st.spotify.set_playlist_flag("p1", "mirror", True)
             pipeline.mirror(self.cfg, spotify, st, True, time.time() + 60)
@@ -86,8 +86,8 @@ class NavidromeOwnershipRaceTests(unittest.TestCase):
         def create(name: str) -> None:
             results.append(playlist_sync.create_navidrome_playlist(self.cfg, name, song_ids=["s1"]))
 
-        with mock.patch("music_scout.playlist_sync.SubsonicClient", side_effect=client), \
-             mock.patch("music_scout.playlist_sync._save_owned_playlists", side_effect=save_after_rendezvous):
+        with mock.patch("music_scout.services.playlist_sync.SubsonicClient", side_effect=client), \
+             mock.patch("music_scout.services.playlist_sync._save_owned_playlists", side_effect=save_after_rendezvous):
             threads = [threading.Thread(target=create, args=(n,)) for n in ("Alpha", "Beta")]
             for t in threads:
                 t.start()
@@ -107,7 +107,7 @@ class NavidromeOwnershipRaceTests(unittest.TestCase):
         sub.__enter__.return_value = sub
         sub.playlists_multi.return_value = {}
         sub.create_or_replace.return_value = "nd-solo"
-        with mock.patch("music_scout.playlist_sync.SubsonicClient", return_value=sub):
+        with mock.patch("music_scout.services.playlist_sync.SubsonicClient", return_value=sub):
             result = playlist_sync.create_navidrome_playlist(self.cfg, "Solo", song_ids=["s1"])
         self.assertTrue(result["ok"])
         self.assertEqual(_owned(self.cfg), {"Solo": "nd-solo"})

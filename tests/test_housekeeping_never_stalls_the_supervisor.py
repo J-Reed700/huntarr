@@ -16,9 +16,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from music_scout import db as music_scout_db
 from music_scout import scheduler
-from music_scout.jobs import Jobs
+from music_scout.infra import db as music_scout_db
+from music_scout.services.jobs.manager import Jobs
 from tests.job_rows import seed_job
 from tests.scheduler_harness import FakeClock, make_cfg, run_scheduler
 
@@ -68,7 +68,7 @@ class SlowHousekeeping(unittest.TestCase):
                 mock.patch("music_scout.scheduler.MusicScoutConfig.from_env", return_value=cfg),
                 mock.patch("music_scout.scheduler.logging.basicConfig"),
                 mock.patch("music_scout.scheduler.signal.signal"),
-                mock.patch("music_scout.downloads.recover_on_startup"),
+                mock.patch("music_scout.services.downloads.recover_on_startup"),
                 mock.patch("music_scout.web.server.start_ui", return_value=None),
                 mock.patch("music_scout.scheduler.Notifier.send"),
                 mock.patch("music_scout.scheduler._reap_zombies"),
@@ -152,7 +152,7 @@ class IdleReconcile(unittest.TestCase):
         def impatient(path: Path) -> sqlite3.Connection:
             return music_scout_db.open_music_scout_db(path, timeout=0.2)
 
-        with mock.patch("music_scout.jobs._conn", side_effect=impatient):
+        with mock.patch("music_scout.services.jobs.manager._conn", side_effect=impatient):
             try:
                 Jobs(cfg, finalizers={"library": lambda *_: None}).refresh()
             except sqlite3.OperationalError as exc:

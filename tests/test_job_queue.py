@@ -9,18 +9,16 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from music_scout import (
-    beetcmd,
-    db,
-    job_finalizers,
-    job_queue,
-    removal_plan,
-    removal_saga,
-)
-from music_scout import jobs as jobs_mod
-from music_scout.job_queue import ConcurrencyPolicy, JobQueue
-from music_scout.jobs import Jobs
-from music_scout.state import MusicScoutState
+from music_scout.data.removal import plan as removal_plan
+from music_scout.data.state import MusicScoutState
+from music_scout.infra import db
+from music_scout.services.beets import cmd as beetcmd
+from music_scout.services.beets import removal_saga
+from music_scout.services.jobs import finalizers as job_finalizers
+from music_scout.services.jobs import manager as jobs_mod
+from music_scout.services.jobs import queue as job_queue
+from music_scout.services.jobs.manager import Jobs
+from music_scout.services.jobs.queue import ConcurrencyPolicy, JobQueue
 from tests.http_harness import LiveServer
 from tests.job_rows import seed_job
 from tests.library_fixture import BeetsLibrary
@@ -222,7 +220,7 @@ class DurableJobQueueTests(unittest.TestCase):
         now = int(time.time())
         seed_job(self.cfg.state_db, id="run1", kind="music_scout", runner="local",
                  log=str(self.state_dir / "r1.log"), meta={"exclusive": "k"})
-        with mock.patch("music_scout.jobs.Jobs._finished_from_blockers", return_value=frozenset()):
+        with mock.patch("music_scout.services.jobs.manager.Jobs._finished_from_blockers", return_value=frozenset()):
             for idx in range(1, 3):
                 r = q.reserve_or_enqueue(
                     {"id": f"q{idx}", "kind": "music_scout", "title": f"q{idx}", "argv": ["x"],
@@ -419,8 +417,8 @@ class QueuedRemovalCancellationAndRoutesTests(unittest.TestCase):
                 "est_bytes": 100, "albums": [],
             }
             j_api = Jobs(cfg_obj)
-            with mock.patch("music_scout.dockerctl.DockerClient.available", new_callable=mock.PropertyMock, return_value=True), \
-                 mock.patch("music_scout.dockerctl.DockerClient.exec_inspect", return_value={"running": True}):
+            with mock.patch("music_scout.infra.dockerctl.DockerClient.available", new_callable=mock.PropertyMock, return_value=True), \
+                 mock.patch("music_scout.infra.dockerctl.DockerClient.exec_inspect", return_value={"running": True}):
                 res = removal_saga.start_removal(
                     cfg_obj, j_api, plan, block=False, reason="cancel-test", requested_by="op"
                 )

@@ -7,8 +7,8 @@ import os
 import threading
 from pathlib import Path
 
-from music_scout import domain
-from music_scout.ttl_cache import TTLCache
+from music_scout.core import domain
+from music_scout.infra.ttl_cache import TTLCache
 from music_scout.web.context import Ctx, Response
 
 STATIC_DIR = Path(__file__).parent / "static"

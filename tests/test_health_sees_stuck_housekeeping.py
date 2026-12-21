@@ -18,7 +18,8 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-from music_scout import cli, domain, scheduler
+from music_scout import cli, scheduler
+from music_scout.core import domain
 from tests.scheduler_harness import make_cfg, run_scheduler
 
 

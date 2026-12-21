@@ -21,14 +21,22 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from music_scout import (
-    ytdlp,
-    ytmusic_account,
-    ytmusic_cookies,
-    ytmusic_download,
-    ytmusic_search,
+from music_scout.clients.ytmusic import (
+    account as ytmusic_account,
 )
-from music_scout.config import MusicScoutConfig
+from music_scout.clients.ytmusic import (
+    cookies as ytmusic_cookies,
+)
+from music_scout.clients.ytmusic import (
+    download as ytmusic_download,
+)
+from music_scout.clients.ytmusic import (
+    search as ytmusic_search,
+)
+from music_scout.clients.ytmusic import (
+    ytdlp,
+)
+from music_scout.core.config import MusicScoutConfig
 from tests.fake_ytdlp import WRITE_ONE_TRACK, install_fake_ytdlp
 
 OLD_JAR = "# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t2000000000\tSAPISID\told-sapisid\n"
@@ -149,8 +157,8 @@ class YtDlpCookieJarIsolationTests(unittest.TestCase):
     def _orphan_a_cookie_copy(self) -> Path:
         """SIGKILL a probe job mid-run and return the cookie copy it left behind."""
         script = (
-            "from music_scout import ytmusic_account\n"
-            "from music_scout.config import MusicScoutConfig\n"
+            "from music_scout.clients.ytmusic import account as ytmusic_account\n"
+            "from music_scout.core.config import MusicScoutConfig\n"
             "ytmusic_account.probe_account(MusicScoutConfig.from_env())\n"
         )
         env = {

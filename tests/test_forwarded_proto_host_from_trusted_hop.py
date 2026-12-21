@@ -11,7 +11,7 @@ import unittest
 from email.message import Message
 from unittest import mock
 
-from music_scout.config import MusicScoutConfig, clear_config_cache
+from music_scout.core.config import MusicScoutConfig, clear_config_cache
 from music_scout.web.identity import RequestIdentity
 
 PROXY = "10.0.0.3"

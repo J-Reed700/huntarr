@@ -11,9 +11,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from music_scout import reconcile
-from music_scout.library import BeetsLibrary
-from music_scout.state import MusicScoutState
+from music_scout.data.library.library import BeetsLibrary
+from music_scout.data.state import MusicScoutState
+from music_scout.services import reconcile
 from tests.test_pipeline import _create_beets_db, _make_cfg
 
 _PEER, _DIR = "peer1", "music/Some Folder"

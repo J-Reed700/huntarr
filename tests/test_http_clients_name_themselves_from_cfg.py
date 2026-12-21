@@ -17,12 +17,13 @@ from unittest import mock
 
 import requests
 
-from music_scout import __version__, http_client
-from music_scout.notify import Notifier
-from music_scout.prowlarr import ProwlarrClient
-from music_scout.slskd_client import SlskdClient
-from music_scout.spotify import SpotifyClient
-from music_scout.subsonic import SubsonicClient
+from music_scout import __version__
+from music_scout.clients.prowlarr import ProwlarrClient
+from music_scout.clients.slskd_client import SlskdClient
+from music_scout.clients.spotify import SpotifyClient
+from music_scout.clients.subsonic import SubsonicClient
+from music_scout.infra import http_client
+from music_scout.infra.notify import Notifier
 from tests.scheduler_harness import make_cfg
 
 _ENV = {

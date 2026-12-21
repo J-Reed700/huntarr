@@ -3,8 +3,14 @@ from __future__ import annotations
 
 from typing import NotRequired, TypedDict
 
-from music_scout import beetsops, job_finalizers
-from music_scout.jobs import PASS_EXCLUSIVE, Jobs, music_scout_args, music_scout_argv
+from music_scout.services.beets import ops as beetsops
+from music_scout.services.jobs import finalizers as job_finalizers
+from music_scout.services.jobs.manager import (
+    PASS_EXCLUSIVE,
+    Jobs,
+    music_scout_args,
+    music_scout_argv,
+)
 from music_scout.web import common
 from music_scout.web.context import Ctx
 from music_scout.web.router import get, post

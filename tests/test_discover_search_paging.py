@@ -7,9 +7,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from music_scout import mb
-from music_scout.audit import RefusalTally
-from music_scout.throttle import Throttle
+from music_scout.clients import mb
+from music_scout.data.audit import RefusalTally
+from music_scout.infra.throttle import Throttle
 from music_scout.web import common
 from music_scout.web.context import Ctx
 from music_scout.web.routes import discover

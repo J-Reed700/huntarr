@@ -9,10 +9,11 @@ import time
 import unittest
 from unittest import mock
 
-from music_scout import hunting, ytmusic_search
-from music_scout.config import MusicScoutConfig
-from music_scout.prowlarr import Release, rank
-from music_scout.state import MusicScoutState
+from music_scout.clients.prowlarr import Release, rank
+from music_scout.clients.ytmusic import search as ytmusic_search
+from music_scout.core.config import MusicScoutConfig
+from music_scout.data.state import MusicScoutState
+from music_scout.services import hunting
 
 # (wanted artist, candidate artist) pairs from the audit.
 WRONG_ARTIST = [

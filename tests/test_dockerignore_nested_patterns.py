@@ -92,7 +92,7 @@ class DockerignoreTests(unittest.TestCase):
             "Dockerfile",
             "requirements.txt",
             "music_scout/__init__.py",
-            "music_scout/helpers/library_remove.py",
+            "music_scout/data/removal/library_remove.py",
             "music_scout/web/static/app.js",
             "music_scout/web/static/views/settings.js",
             "docker/entrypoint.sh",

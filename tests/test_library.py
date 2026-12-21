@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from music_scout.library import (
+from music_scout.data.library.library import (
     BeetsLibrary,
     LibraryCache,
     get_cached_library,

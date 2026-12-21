@@ -10,11 +10,12 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from music_scout import config, domain, reconcile, spotify_views
-from music_scout.audit import RefusalTally
-from music_scout.db import reset_schema_cache
-from music_scout.state import MusicScoutState
-from music_scout.throttle import Throttle
+from music_scout.core import config, domain
+from music_scout.data.audit import RefusalTally
+from music_scout.data.state import MusicScoutState
+from music_scout.infra.db import reset_schema_cache
+from music_scout.infra.throttle import Throttle
+from music_scout.services import reconcile, spotify_views
 from music_scout.web.context import Ctx
 from music_scout.web.routes import core as core_routes
 from music_scout.web.routes import spotify as spotify_routes
@@ -90,7 +91,7 @@ class OpenWantsDefinitionTest(unittest.TestCase):
             )
         self.st._conn.commit()
         ctx = Ctx(mock.Mock(), self._cfg(), "GET", "/api/spotify/playlist_tracks", {"id": ["pl-1"]}, {}, throttle=Throttle(), refusals=RefusalTally())
-        with mock.patch("music_scout.library.get_cached_library", return_value=None):
+        with mock.patch("music_scout.data.library.library.get_cached_library", return_value=None):
             summary = json.loads(spotify_routes.playlist_tracks(ctx).body)["summary"]
         open_count = len(domain.OPEN_STATUSES)
         self.assertEqual(summary["wanted"], open_count, "R2-3: the playlist's wanted tracks disagree on open")

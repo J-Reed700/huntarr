@@ -16,9 +16,18 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from music_scout import hunting, ytmusic_download, ytmusic_errors, ytmusic_search
-from music_scout.config import MusicScoutConfig
-from music_scout.state import MusicScoutState
+from music_scout.clients.ytmusic import (
+    download as ytmusic_download,
+)
+from music_scout.clients.ytmusic import (
+    errors as ytmusic_errors,
+)
+from music_scout.clients.ytmusic import (
+    search as ytmusic_search,
+)
+from music_scout.core.config import MusicScoutConfig
+from music_scout.data.state import MusicScoutState
+from music_scout.services import hunting
 from tests.fake_ytdlp import WRITE_ONE_TRACK, install_fake_ytdlp
 from tests.support.processes import gone
 
@@ -40,7 +49,7 @@ time.sleep(60)
 SWEEP_OWN_STAGING = f"""
 import os, pathlib, sys, time
 sys.path.insert(0, {str(ROOT)!r})
-from music_scout import ytdlp, ytmusic_download
+from music_scout.clients.ytmusic import download as ytmusic_download, ytdlp
 _args = sys.argv[1:]
 _staging = pathlib.Path(_args[_args.index("-o") + 1]).parent
 _old = time.time() - 6 * 3600
@@ -353,7 +362,7 @@ class YtMusicTimeoutBackoffTests(unittest.TestCase):
             real_replace(src, dst)
 
         with mock.patch.dict(os.environ, install_fake_ytdlp(self.bin, WRITE_ONE_TRACK)), \
-                mock.patch("music_scout.ytmusic_download.os.replace", side_effect=replace):
+                mock.patch("music_scout.clients.ytmusic.download.os.replace", side_effect=replace):
             res = ytmusic_download.download_album(self.cfg, _candidate())
         self.assertEqual(lock_at_rename, [False], "D-30: the album folder appeared with its run lock in it")
         self.assertEqual(sorted(p.name for p in Path(res.dir_path).iterdir()), ["01 - Track.m4a"])
@@ -364,8 +373,8 @@ class YtMusicTimeoutBackoffTests(unittest.TestCase):
         pids_file = self.tmp / "pids"
         script = textwrap.dedent(
             f"""
-            from music_scout import ytmusic_download, ytmusic_search
-            from music_scout.config import MusicScoutConfig
+            from music_scout.clients.ytmusic import download as ytmusic_download, search as ytmusic_search
+            from music_scout.core.config import MusicScoutConfig
             ytmusic_download.download_album(MusicScoutConfig.from_env(), ytmusic_search.YtAlbumCandidate(
                 browse_id="MPREb_t", playlist_id={PLAYLIST_ID!r}, title="Album", credits=("Artist",),
                 year=2024, track_count=2, kind="album",

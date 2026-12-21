@@ -10,19 +10,14 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from music_scout import (
-    beets_quarantine,
-    libquery_albums,
-    libquery_stats,
-    pipeline,
-    playlist_sync,
-    recovery,
-    spotify_creds,
-    spsync,
-)
-from music_scout.slskd_client import SlskdClient
-from music_scout.spotify import SpPlaylist
-from music_scout.state import MusicScoutState
+from music_scout.clients.slskd_client import SlskdClient
+from music_scout.clients.spotify import SpPlaylist
+from music_scout.core import spotify_creds
+from music_scout.data.library.libquery import albums as libquery_albums
+from music_scout.data.library.libquery import stats as libquery_stats
+from music_scout.data.state import MusicScoutState
+from music_scout.services import pipeline, playlist_sync, recovery, spsync
+from music_scout.services.beets import quarantine as beets_quarantine
 from music_scout.web import framing
 from tests.http_harness import LiveServer
 from tests.support.configs import make_cfg
@@ -63,9 +58,9 @@ class AuditBackendFixesTests(unittest.TestCase):
         ):
             spotify_creds.save_spotify_token(srv.cfg, {"sp_dc": "cookie", "refresh_token": "r"})
             with (
-                mock.patch("music_scout.link_resolver.spotify.SpotifyClient", return_value=client_cm),
+                mock.patch("music_scout.services.link_resolver.spotify.SpotifyClient", return_value=client_cm),
                 mock.patch(
-                    "music_scout.spsync.start_ui_sync",
+                    "music_scout.services.spsync.start_ui_sync",
                     return_value=(spsync.SyncStart.STARTED, 0),
                 ) as mock_sync,
             ):
@@ -151,7 +146,7 @@ class AuditBackendFixesTests(unittest.TestCase):
                 st.spotify.sp_playlist_done("pl_cached", gen=1, track_count=1)
 
             with mock.patch(
-                "music_scout.playlist_sync.start_mirror_playlist", return_value=True
+                "music_scout.services.playlist_sync.start_mirror_playlist", return_value=True
             ) as mock_bg:
                 status, raw = srv.request(
                     "POST",
@@ -170,8 +165,8 @@ class AuditBackendFixesTests(unittest.TestCase):
             fake_sp = mock.MagicMock()
             with (
                 MusicScoutState(srv.cfg.state_db) as st,
-                mock.patch("music_scout.spsync.spgql.SpotifyGQL", return_value=fake_gql),
-                mock.patch("music_scout.playlist_sync.mirror_one_playlist") as mock_one,
+                mock.patch("music_scout.services.spsync.spgql.SpotifyGQL", return_value=fake_gql),
+                mock.patch("music_scout.services.playlist_sync.mirror_one_playlist") as mock_one,
             ):
                 job = {
                     "gen": 2,
@@ -190,7 +185,7 @@ class AuditBackendFixesTests(unittest.TestCase):
                 spsync._stage_one_playlist(ctx)
                 mock_one.assert_called_once()
 
-            with mock.patch("music_scout.playlist_sync.mirror_one_playlist") as mock_one:
+            with mock.patch("music_scout.services.playlist_sync.mirror_one_playlist") as mock_one:
                 shadow_cfg = make_cfg(
                     state_dir=srv.cfg.state_dir,
                     state_db=srv.cfg.state_db,
@@ -293,19 +288,19 @@ class AuditBackendFixesTests(unittest.TestCase):
                 return {"checked": 0}
 
             with (
-                mock.patch("music_scout.pipeline.open_library", return_value=mock.MagicMock()),
-                mock.patch("music_scout.pipeline.reconcile", return_value={"done": 0}),
-                mock.patch("music_scout.pipeline.apply_play_weights"),
-                mock.patch("music_scout.pipeline.SlskdClient", return_value=slskd_cm),
-                mock.patch("music_scout.pipeline.hunt", side_effect=fake_hunt),
-                mock.patch("music_scout.spsync.needs_sync", return_value=True),
+                mock.patch("music_scout.services.pipeline.open_library", return_value=mock.MagicMock()),
+                mock.patch("music_scout.services.pipeline.reconcile", return_value={"done": 0}),
+                mock.patch("music_scout.services.pipeline.apply_play_weights"),
+                mock.patch("music_scout.services.pipeline.SlskdClient", return_value=slskd_cm),
+                mock.patch("music_scout.services.pipeline.hunt", side_effect=fake_hunt),
+                mock.patch("music_scout.services.spsync.needs_sync", return_value=True),
                 mock.patch(
-                    "music_scout.spsync.run_sync_job",
+                    "music_scout.services.spsync.run_sync_job",
                     return_value={"status": "done", "requests": 1, "new_wants": 0},
                 ) as mock_sync,
-                mock.patch("music_scout.pipeline.watch_artists", side_effect=fake_watch),
-                mock.patch("music_scout.pipeline.mirror", return_value={"playlists": 1}) as mock_mirror,
-                mock.patch("music_scout.pipeline.auto_reseed", return_value={}),
+                mock.patch("music_scout.services.pipeline.watch_artists", side_effect=fake_watch),
+                mock.patch("music_scout.services.pipeline.mirror", return_value={"playlists": 1}) as mock_mirror,
+                mock.patch("music_scout.services.pipeline.auto_reseed", return_value={}),
             ):
                 rc = pipeline.run_pass(cfg)
             self.assertEqual(rc, 0)
@@ -338,19 +333,19 @@ class AuditBackendFixesTests(unittest.TestCase):
                 prowlarr_fallback=False,
             )
             with (
-                mock.patch("music_scout.pipeline.open_library", return_value=mock.MagicMock()),
-                mock.patch("music_scout.pipeline.reconcile", return_value={"done": 0}),
-                mock.patch("music_scout.pipeline.apply_play_weights"),
-                mock.patch("music_scout.pipeline.SlskdClient", return_value=slskd_cm),
-                mock.patch("music_scout.pipeline.hunt", side_effect=fake_hunt),
-                mock.patch("music_scout.spsync.needs_sync", return_value=True),
+                mock.patch("music_scout.services.pipeline.open_library", return_value=mock.MagicMock()),
+                mock.patch("music_scout.services.pipeline.reconcile", return_value={"done": 0}),
+                mock.patch("music_scout.services.pipeline.apply_play_weights"),
+                mock.patch("music_scout.services.pipeline.SlskdClient", return_value=slskd_cm),
+                mock.patch("music_scout.services.pipeline.hunt", side_effect=fake_hunt),
+                mock.patch("music_scout.services.spsync.needs_sync", return_value=True),
                 mock.patch(
-                    "music_scout.spsync.run_sync_job",
+                    "music_scout.services.spsync.run_sync_job",
                     return_value={"status": "done", "requests": 1, "new_wants": 0},
                 ) as mock_sync_short,
-                mock.patch("music_scout.pipeline.watch_artists", return_value={"checked": 0}),
-                mock.patch("music_scout.pipeline.mirror", return_value={"playlists": 1}),
-                mock.patch("music_scout.pipeline.auto_reseed", return_value={}),
+                mock.patch("music_scout.services.pipeline.watch_artists", return_value={"checked": 0}),
+                mock.patch("music_scout.services.pipeline.mirror", return_value={"playlists": 1}),
+                mock.patch("music_scout.services.pipeline.auto_reseed", return_value={}),
             ):
                 self.assertEqual(pipeline.run_pass(short_cfg), 0)
             self.assertGreaterEqual(mock_sync_short.call_args.kwargs["budget_s"], 60.0)
@@ -505,8 +500,8 @@ class AuditBackendFixesTests(unittest.TestCase):
                 "partial": True,
             }
             with (
-                mock.patch("music_scout.beets_quarantine._build_quarantine_tree", return_value=partial_res),
-                mock.patch("music_scout.beets_quarantine._trigger_bg_tree_refresh"),
+                mock.patch("music_scout.services.beets.quarantine._build_quarantine_tree", return_value=partial_res),
+                mock.patch("music_scout.services.beets.quarantine._trigger_bg_tree_refresh"),
             ):
                 out_p = beets_quarantine.quarantine_tree(cfg, ttl=120, force=True)
                 self.assertTrue(out_p["partial"])

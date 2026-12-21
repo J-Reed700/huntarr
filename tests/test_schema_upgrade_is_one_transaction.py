@@ -22,7 +22,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from music_scout import db
+from music_scout.infra import db
 
 _REPO = Path(__file__).resolve().parents[1]
 _BASE_SCHEMA = Path(__file__).with_name("base_f3384de_schema.sql").read_text(encoding="utf-8")
@@ -60,7 +60,7 @@ _CRASH_POINTS = (
 _CRASHING_OPEN = """
 import os, sys
 from pathlib import Path
-from music_scout import db
+from music_scout.infra import db
 
 point = sys.argv[2]
 connect = db._connect_rw

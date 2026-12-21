@@ -9,21 +9,22 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from music_scout import mb, ytmusic_account
-from music_scout import ytmusic_search as yt_search
-from music_scout.audit import RefusalTally
-from music_scout.auth import Principal
-from music_scout.dockerctl import DockerError
-from music_scout.slskd_client import SlskdError
-from music_scout.state import MusicScoutState
-from music_scout.throttle import Throttle
+from music_scout.clients import mb
+from music_scout.clients.slskd_client import SlskdError
+from music_scout.clients.ytmusic import account as ytmusic_account
+from music_scout.clients.ytmusic import search as yt_search
+from music_scout.clients.ytmusic.errors import YtMusicError, YtMusicUnavailable
+from music_scout.data.audit import RefusalTally
+from music_scout.data.auth import Principal
+from music_scout.data.state import MusicScoutState
+from music_scout.infra.dockerctl import DockerError
+from music_scout.infra.throttle import Throttle
 from music_scout.web.context import Ctx, answer
 from music_scout.web.routes import artists as artists_routes
 from music_scout.web.routes import beets as beets_routes
 from music_scout.web.routes import discover as discover_routes
 from music_scout.web.routes import wants as wants_routes
 from music_scout.web.routes import ytmusic as ytmusic_routes
-from music_scout.ytmusic_errors import YtMusicError, YtMusicUnavailable
 from tests.library_fixture import BeetsLibrary
 
 _FILES = [{"filename": "A/B/01.flac"}]
@@ -52,7 +53,7 @@ class UpstreamFailureTests(unittest.TestCase):
         return resp.code, json.loads(resp.body)
 
     def _slskd_down(self):
-        client = mock.patch("music_scout.slskd_client.SlskdClient")
+        client = mock.patch("music_scout.clients.slskd_client.SlskdClient")
         started = client.start()
         self.addCleanup(client.stop)
         slskd = started.return_value.__enter__.return_value
@@ -92,7 +93,7 @@ class UpstreamFailureTests(unittest.TestCase):
     def test_docker_failures_answer_502_with_their_message(self) -> None:
         docker = mock.Mock()
         docker.exec_run.side_effect = DockerError("down")
-        with mock.patch("music_scout.beetsops.DockerClient", return_value=docker), \
+        with mock.patch("music_scout.services.beets.ops.DockerClient", return_value=docker), \
                 mock.patch.object(beets_routes.beetsops, "count_matches", side_effect=DockerError("down")):
             got = self._answer(beets_routes.preview, {"command": "list", "query": "artist:A"})
             self.assertEqual(got, (502, {"error": "down"}))

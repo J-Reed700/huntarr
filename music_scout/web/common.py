@@ -14,12 +14,14 @@ from collections.abc import Callable
 from contextlib import contextmanager
 from typing import Any
 
-from music_scout import domain, http_client, pass_trigger, system_status
-from music_scout import library as library_mod
-from music_scout.config import MusicScoutConfig
-from music_scout.jobs import Jobs
-from music_scout.ports import LibraryOracle
-from music_scout.state import MusicScoutState
+from music_scout.core import domain, pass_trigger
+from music_scout.core.config import MusicScoutConfig
+from music_scout.core.ports import LibraryOracle
+from music_scout.data.library import library as library_mod
+from music_scout.data.state import MusicScoutState
+from music_scout.infra import http_client
+from music_scout.services import system_status
+from music_scout.services.jobs.manager import Jobs
 from music_scout.web.context import Ctx, Response, answer
 
 log = logging.getLogger("music_scout.webui")

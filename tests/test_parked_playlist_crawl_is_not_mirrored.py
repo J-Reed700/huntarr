@@ -12,9 +12,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from music_scout.db import reset_schema_cache
-from music_scout.spsync import CachedSpotify
-from music_scout.state import MusicScoutState
+from music_scout.data.state import MusicScoutState
+from music_scout.infra.db import reset_schema_cache
+from music_scout.services.spsync import CachedSpotify
 
 _PID = "pl1"
 

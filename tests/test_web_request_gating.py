@@ -20,12 +20,13 @@ from pathlib import Path
 from typing import ClassVar
 from unittest import mock
 
-from music_scout import audit, throttle
-from music_scout import auth as authmod
-from music_scout.audit import AuditLog
-from music_scout.auth import Auth
-from music_scout.config import MusicScoutConfig, clear_config_cache
-from music_scout.db import reset_schema_cache
+from music_scout.core.config import MusicScoutConfig, clear_config_cache
+from music_scout.data import audit
+from music_scout.data import auth as authmod
+from music_scout.data.audit import AuditLog
+from music_scout.data.auth import Auth
+from music_scout.infra import throttle
+from music_scout.infra.db import reset_schema_cache
 from music_scout.web import identity
 from music_scout.web import server as server_mod
 from music_scout.web.server import start_ui
@@ -429,7 +430,7 @@ class TransfersRawRoleTests(_WithUsers):
 
     def test_raw_transfer_data_needs_operator(self) -> None:
         """SEC-10: ?raw=1 (peer names, directories) is operator-only."""
-        with mock.patch("music_scout.slskd_client.SlskdClient") as m_client:
+        with mock.patch("music_scout.clients.slskd_client.SlskdClient") as m_client:
             client = m_client.return_value.__enter__.return_value
             client.download_states.return_value = {}
             client.raw_download_summaries.return_value = [

@@ -7,8 +7,8 @@ import threading
 import unittest
 from pathlib import Path
 
-from music_scout.db import reset_schema_cache
-from music_scout.repos.base import StateDB
+from music_scout.data.repos.base import StateDB
+from music_scout.infra.db import reset_schema_cache
 
 
 class ReadThenWriteTransactionTest(unittest.TestCase):

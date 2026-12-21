@@ -10,9 +10,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from music_scout.config import MusicScoutConfig, clear_config_cache, parse_tunable
-from music_scout.spotify_creds import save_spotify_app, save_spotify_token
-from music_scout.ui_settings import save_apply_override, save_tunables
+from music_scout.core.config import MusicScoutConfig, clear_config_cache, parse_tunable
+from music_scout.core.spotify_creds import save_spotify_app, save_spotify_token
+from music_scout.core.ui_settings import save_apply_override, save_tunables
 
 
 class ConfigTests(unittest.TestCase):
@@ -119,7 +119,7 @@ class ConfigTests(unittest.TestCase):
     def test_cache_hits_without_reparsing_until_file_changes(self):
         with self._env():
             cfg1 = MusicScoutConfig.from_env()
-            with mock.patch("music_scout.domain.read_json_dict", side_effect=AssertionError("should hit cache")):
+            with mock.patch("music_scout.core.domain.read_json_dict", side_effect=AssertionError("should hit cache")):
                 cfg2 = MusicScoutConfig.from_env()
             self.assertIs(cfg1, cfg2)
             save_apply_override(cfg1, True)

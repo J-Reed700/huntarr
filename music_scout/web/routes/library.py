@@ -1,19 +1,21 @@
 """Library manager — thin HTTP adapter over ``library_catalogue``, ``cover_art``, and removal services."""
 from __future__ import annotations
 
-from music_scout import (
-    beet_actions,
-    blocklist,
-    blocklist_admin,
-    cover_art,
-    library_catalogue,
-    removal_helper,
-    removal_plan,
-    removal_runs,
-    removal_saga,
-    seeding,
+from music_scout.data import blocklist, blocklist_admin
+from music_scout.data.library import catalogue as library_catalogue
+from music_scout.data.removal import (
+    helper as removal_helper,
 )
-from music_scout.helpers.library_remove import HUGE
+from music_scout.data.removal import (
+    plan as removal_plan,
+)
+from music_scout.data.removal import (
+    runs as removal_runs,
+)
+from music_scout.data.removal.library_remove import HUGE
+from music_scout.services import cover_art, seeding
+from music_scout.services.beets import actions as beet_actions
+from music_scout.services.beets import removal_saga
 from music_scout.web import common
 from music_scout.web.context import Ctx, Response
 from music_scout.web.router import get, post

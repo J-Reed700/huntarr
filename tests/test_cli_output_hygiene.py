@@ -24,9 +24,9 @@ from urllib3.exceptions import HeaderParsingError, ProtocolError
 from urllib3.util.retry import Retry
 
 from music_scout import cli, scheduler
-from music_scout.config import MusicScoutConfig, clear_config_cache
-from music_scout.db import reset_schema_cache
-from music_scout.http_client import HttpError, HttpSession
+from music_scout.core.config import MusicScoutConfig, clear_config_cache
+from music_scout.infra.db import reset_schema_cache
+from music_scout.infra.http_client import HttpError, HttpSession
 
 # The module, not its TestCase: a TestCase bound here would also run here.
 from tests import test_cli_password_input as password_input

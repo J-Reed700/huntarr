@@ -17,24 +17,19 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from music_scout import (
-    db,
-    downloads,
-    libquery,
-    library,
-    pipeline,
-    recovery,
-    seeding,
-)
-from music_scout.auth import Auth
-from music_scout.config import MusicScoutConfig, clear_config_cache
-from music_scout.library_backends import (
+from music_scout.core.config import MusicScoutConfig, clear_config_cache
+from music_scout.core.ports import LibraryBackend, LibraryCatalog, LibraryOracle
+from music_scout.data.auth import Auth
+from music_scout.data.library import library
+from music_scout.data.library.backends import (
     NavidromeLibraryBackend,
     available_backends,
     get_backend,
 )
-from music_scout.ports import LibraryBackend, LibraryCatalog, LibraryOracle
-from music_scout.state import MusicScoutState
+from music_scout.data.library.libquery import facade as libquery
+from music_scout.data.state import MusicScoutState
+from music_scout.infra import db
+from music_scout.services import downloads, pipeline, recovery, seeding
 from music_scout.web import server as web_server
 from tests.support.configs import make_cfg
 

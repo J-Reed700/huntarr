@@ -12,12 +12,16 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from music_scout import config, hunting, prowlarr, ytdlp, ytmusic_search
-from music_scout.audit import RefusalTally
-from music_scout.db import reset_schema_cache
-from music_scout.slskd_client import SlskdClient
-from music_scout.state import MusicScoutState
-from music_scout.throttle import Throttle
+from music_scout.clients import prowlarr
+from music_scout.clients.slskd_client import SlskdClient
+from music_scout.clients.ytmusic import search as ytmusic_search
+from music_scout.clients.ytmusic import ytdlp
+from music_scout.core import config
+from music_scout.data.audit import RefusalTally
+from music_scout.data.state import MusicScoutState
+from music_scout.infra.db import reset_schema_cache
+from music_scout.infra.throttle import Throttle
+from music_scout.services import hunting
 from music_scout.web import common
 from music_scout.web.context import Ctx, answer
 from music_scout.web.routes import automation as automation_routes
@@ -83,7 +87,7 @@ class LosslessOnlyTest(unittest.TestCase):
     def _api(self, handler, method: str, query: dict, body: dict) -> dict:
         with (
             mock.patch.object(common, "request_pass"),
-            mock.patch("music_scout.library.get_cached_library", return_value=None),
+            mock.patch("music_scout.data.library.library.get_cached_library", return_value=None),
         ):
             return json.loads(handler(Ctx(mock.Mock(), self.cfg, method, "/", query, body, throttle=Throttle(), refusals=RefusalTally())).body)
 
@@ -140,7 +144,7 @@ class LosslessOnlyTest(unittest.TestCase):
         """slskd as the routes reach it: p1 offers the lossy copy, p2 a lossless one."""
         self.cfg = dataclasses.replace(self.cfg, slskd_url="http://slskd.test", slskd_api_key="k")
         self.slskd.search.return_value.append({"username": "p2", "hasFreeUploadSlot": True, "files": self._folder(".flac")})
-        client = mock.patch("music_scout.slskd_client.SlskdClient")
+        client = mock.patch("music_scout.clients.slskd_client.SlskdClient")
         client.start().return_value.__enter__.return_value = self.slskd
         self.addCleanup(client.stop)
 

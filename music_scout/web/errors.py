@@ -7,12 +7,12 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from music_scout.dockerctl import DockerError
-from music_scout.mb import MBUnavailable
-from music_scout.refusal import Refusal, Refused
-from music_scout.slskd_client import SlskdError
+from music_scout.clients.mb import MBUnavailable
+from music_scout.clients.slskd_client import SlskdError
+from music_scout.clients.ytmusic.errors import YtMusicError
+from music_scout.core.refusal import Refusal, Refused
+from music_scout.infra.dockerctl import DockerError
 from music_scout.web.http_streaming import Response
-from music_scout.ytmusic_errors import YtMusicError
 
 log = logging.getLogger("music_scout.webui")
 

@@ -13,9 +13,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from music_scout import library as lib_mod
-from music_scout import spsync
-from music_scout.state import MusicScoutState
+from music_scout.data.library import library as lib_mod
+from music_scout.data.state import MusicScoutState
+from music_scout.services import spsync
 from tests.support.configs import make_cfg
 from tests.test_spotify_sync import _make_cfg
 
@@ -107,7 +107,7 @@ class SyncUnlinksTest(unittest.TestCase):
             cfg = _make_cfg(Path(d))
             cfg.token_file.write_text(json.dumps({"sp_dc": "cookie"}), encoding="utf-8")
             for library in ([album], []):
-                with mock.patch("music_scout.spgql.SpotifyGQL") as gql_cls, mock.patch.object(
+                with mock.patch("music_scout.clients.spgql.SpotifyGQL") as gql_cls, mock.patch.object(
                     lib_mod, "get_cached_library", return_value=None
                 ):
                     gql = gql_cls.return_value.__enter__.return_value

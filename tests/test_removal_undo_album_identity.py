@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from music_scout.helpers import library_remove
+from music_scout.data.removal import library_remove
 from tests.library_fixture import BeetsLibrary
 
 

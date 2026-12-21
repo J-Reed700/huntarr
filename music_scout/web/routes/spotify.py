@@ -1,8 +1,9 @@
 """Spotify: cache-first library management, sync control, auth hookup, playlist mirror."""
 from __future__ import annotations
 
-from music_scout import spotify as spotify_mod
-from music_scout import spotify_creds, spotify_service, spotify_views
+from music_scout.clients import spotify as spotify_mod
+from music_scout.core import spotify_creds
+from music_scout.services import spotify_service, spotify_views
 from music_scout.web import common
 from music_scout.web.context import Ctx
 from music_scout.web.router import get, post
@@ -12,7 +13,7 @@ log = common.log
 
 @get("/api/spotify/overview")
 def overview(ctx: Ctx):
-    from music_scout import spsync
+    from music_scout.services import spsync
 
     with common.state(ctx.cfg) as st:
         return ctx.json(200, spsync.overview(st, ctx.cfg))
@@ -88,7 +89,7 @@ def sync(ctx: Ctx):
     if scope == "playlist" and not pid:
         return ctx.error(400, "id required")
 
-    from music_scout import spsync
+    from music_scout.services import spsync
 
     started, cooldown_s = spsync.start_ui_sync(
         cfg, scope, pid, ignore_cooldown=ctx.bb("ignore_cooldown"), reset=ctx.bb("reset")
@@ -151,7 +152,7 @@ def playlist_toggle(ctx: Ctx, ask_for_pass: common.PassAsker):
 @post("/api/spotify/playlist_forget")
 def playlist_forget(ctx: Ctx):
     """Remove a pasted/foreign playlist from Music Scout's roster."""
-    from music_scout import spsync
+    from music_scout.services import spsync
 
     with common.state(ctx.cfg) as st:
         forgotten = spsync.forget_playlist(st, ctx.b("id"))
@@ -263,7 +264,7 @@ def make_playlist(ctx: Ctx):
         for t in raw_tracks
         if isinstance(t, dict) and str(t.get("title", "")).strip()
     ]
-    from music_scout.playlist_sync import create_navidrome_playlist
+    from music_scout.services.playlist_sync import create_navidrome_playlist
 
     res = create_navidrome_playlist(
         cfg, name, tracks=pairs, overwrite=ctx.bb("overwrite")
@@ -289,7 +290,7 @@ def radio(ctx: Ctx):
         return ctx.error(400, "AudioMuse token not set")
     if not cfg.navidrome_user:
         return ctx.error(400, "Navidrome creds not set")
-    from music_scout.playlist_sync import create_radio_playlist
+    from music_scout.services.playlist_sync import create_radio_playlist
 
     res = create_radio_playlist(cfg, title, artist)
     return ctx.json(200, {"name": res["name"], "tracks": res["matched"]})

@@ -8,9 +8,9 @@ from unittest import mock
 
 import requests
 
-from music_scout.http_client import HttpError, HttpSession
-from music_scout.notify import Notifier
-from music_scout.subsonic import SubsonicClient, SubsonicError
+from music_scout.clients.subsonic import SubsonicClient, SubsonicError
+from music_scout.infra.http_client import HttpError, HttpSession
+from music_scout.infra.notify import Notifier
 from tests.support.clients import client_cfg
 
 # (webhook URL, the secret parts it carries)
@@ -49,7 +49,7 @@ class WebhookRedactionTests(unittest.TestCase):
             with self.subTest(url=url):
                 with (
                     mock.patch("requests.Session.request", side_effect=_transport_error(url)),
-                    self.assertLogs("music_scout.notify", level="WARNING") as logs,
+                    self.assertLogs("music_scout.infra.notify", level="WARNING") as logs,
                 ):
                     self.assertFalse(Notifier(url, 0, self.state_dir, user_agent="music-scout-tests").send("hi", force=True))
                 self._assert_clean("\n".join(logs.output), secrets, url)

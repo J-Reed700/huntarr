@@ -15,11 +15,11 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from music_scout import pipeline
-from music_scout.audit import RefusalTally
-from music_scout.auth import Principal
-from music_scout.state import MusicScoutState
-from music_scout.throttle import Throttle
+from music_scout.data.audit import RefusalTally
+from music_scout.data.auth import Principal
+from music_scout.data.state import MusicScoutState
+from music_scout.infra.throttle import Throttle
+from music_scout.services import pipeline
 from music_scout.web.context import Ctx
 from music_scout.web.routes import core as core_routes
 from tests.test_pipeline import _make_cfg
@@ -32,7 +32,7 @@ class CrashTextTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.cfg = _make_cfg(Path(tmp.name), apply=False)
-        with patch("music_scout.pipeline.storage.summary", side_effect=RuntimeError(_BOOM)):
+        with patch("music_scout.services.pipeline.storage.summary", side_effect=RuntimeError(_BOOM)):
             self.assertEqual(pipeline.run_pass(self.cfg, apply=False), 1)
 
     def _ctx(self, role: str) -> Ctx:
@@ -74,7 +74,7 @@ class MirrorErrorTextTest(unittest.TestCase):
             _make_cfg(Path(tmp.name), apply=False), sync_playlists=True, navidrome_user="admin"
         )
         cfg.token_file.write_text(json.dumps({"sp_dc": "cookie"}), encoding="utf-8")
-        with patch("music_scout.pipeline.mirror", side_effect=RuntimeError(_MIRROR_BOOM)), \
+        with patch("music_scout.services.pipeline.mirror", side_effect=RuntimeError(_MIRROR_BOOM)), \
                 self.assertLogs("music_scout.pipeline", "ERROR") as logs:
             pipeline.run_pass(cfg, apply=False, skip_spotify=True, skip_hunt=True, skip_artists=True)
         heartbeat = json.loads((cfg.state_dir / "heartbeat.json").read_text(encoding="utf-8"))

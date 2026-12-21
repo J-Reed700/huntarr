@@ -9,8 +9,8 @@ from dataclasses import MISSING, fields
 from pathlib import Path
 from unittest import mock
 
-from music_scout import removal_helper
-from music_scout.config import MusicScoutConfig, clear_config_cache
+from music_scout.core.config import MusicScoutConfig, clear_config_cache
+from music_scout.data.removal import helper as removal_helper
 
 # Intentional differences, each with the reason it cannot be a static default.
 _PROBED_AT_BUILD = {
@@ -97,7 +97,7 @@ class SingleSourceDefaultsTests(unittest.TestCase):
         with (
             mock.patch.dict(MusicScoutConfig.UI_TUNABLE, narrowed),
             mock.patch.dict(os.environ, {"MUSIC_SCOUT_STATE_DIR": self.tmp.name, **env}, clear=True),
-            mock.patch("music_scout.envparse.log"),
+            mock.patch("music_scout.core.envparse.log"),
         ):
             built = MusicScoutConfig.from_env()
         for key in int_tunables:

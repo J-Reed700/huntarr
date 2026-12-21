@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from music_scout import scheduler
-from music_scout.config import MusicScoutConfig, clear_config_cache
+from music_scout.core.config import MusicScoutConfig, clear_config_cache
 
 
 def _make_cfg(tmp: Path) -> MusicScoutConfig:
@@ -112,11 +112,11 @@ class TestScheduler(unittest.TestCase):
     def test_reap_zombies_preserves_tracked_local_job_exit_codes(self) -> None:
         from types import SimpleNamespace
 
-        from music_scout import proc_registry
+        from music_scout.infra import proc_registry
 
         child = MagicMock(spec=subprocess.Popen, pid=4242, returncode=None)
         child.wait.return_value = 0
-        with patch("music_scout.proc_registry.subprocess.Popen", return_value=child):
+        with patch("music_scout.infra.proc_registry.subprocess.Popen", return_value=child):
             proc_registry.spawn(["job"], tag=("local_job", "j1"))
         self.addCleanup(proc_registry.unregister, child)
 
@@ -154,9 +154,9 @@ class TestScheduler(unittest.TestCase):
                 return 3 if cycles["n"] == 4 else 1
 
             with patch("music_scout.scheduler.MusicScoutConfig.from_env", return_value=cfg), \
-                 patch("music_scout.downloads.recover_on_startup") as mock_rec, \
+                 patch("music_scout.services.downloads.recover_on_startup") as mock_rec, \
                  patch("music_scout.web.server.start_ui", return_value=http_srv), \
-                 patch("music_scout.jobs.Jobs", return_value=fake_jobs), \
+                 patch("music_scout.services.jobs.manager.Jobs", return_value=fake_jobs), \
                  patch("music_scout.scheduler.subprocess.Popen", return_value=MagicMock()), \
                  patch("music_scout.scheduler._wait_for_pass", side_effect=fake_wait), \
                  patch("music_scout.scheduler.Notifier.send") as mock_send, \

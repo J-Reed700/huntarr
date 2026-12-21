@@ -11,12 +11,13 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from music_scout import config, hunting, reconcile
-from music_scout.audit import RefusalTally
-from music_scout.db import reset_schema_cache
-from music_scout.slskd_client import SlskdClient, SlskdError
-from music_scout.state import MusicScoutState
-from music_scout.throttle import Throttle
+from music_scout.clients.slskd_client import SlskdClient, SlskdError
+from music_scout.core import config
+from music_scout.data.audit import RefusalTally
+from music_scout.data.state import MusicScoutState
+from music_scout.infra.db import reset_schema_cache
+from music_scout.infra.throttle import Throttle
+from music_scout.services import hunting, reconcile
 from music_scout.web.context import Ctx
 from music_scout.web.routes import wants as wants_routes
 
@@ -180,9 +181,9 @@ class WantStatusCasTest(unittest.TestCase):
             self._ui_drop()
             return [cand]
 
-        with mock.patch("music_scout.ytdlp.ytdlp_available", return_value=True), \
-             mock.patch("music_scout.ytmusic_search.search_albums", side_effect=search_albums), \
-             mock.patch("music_scout.ytmusic_download.download_album") as download:
+        with mock.patch("music_scout.clients.ytmusic.ytdlp.ytdlp_available", return_value=True), \
+             mock.patch("music_scout.clients.ytmusic.search.search_albums", side_effect=search_albums), \
+             mock.patch("music_scout.clients.ytmusic.download.download_album") as download:
             stats = hunting.hunt(self.cfg, self.st, slskd, None, True, 2, time.time() + 60)
         self.assertFalse(download.called, "DATA-8: downloaded a want dropped mid-search")
         self.assertEqual(stats["ytmusic"], 0, "DATA-8: counted a grab for a dropped want")
@@ -203,7 +204,7 @@ class WantStatusCasTest(unittest.TestCase):
             "dir": "Ui/Dir",
             "files": [{"filename": "Ui/Dir/01.flac", "size": 1}],
         }
-        with mock.patch("music_scout.slskd_client.SlskdClient", client):
+        with mock.patch("music_scout.clients.slskd_client.SlskdClient", client):
             wants_routes.grab(Ctx(mock.Mock(), self.cfg, "POST", "/api/grab", {}, body, throttle=Throttle(), refusals=RefusalTally()))
         w = self.st.wants.get_want(self.wid)
         self.assertEqual(w.attempts, 1, "DATA-8: one want grabbed twice")

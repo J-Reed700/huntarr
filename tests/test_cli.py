@@ -13,12 +13,13 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from music_scout import audit, cli
-from music_scout.audit import RefusalTally, open_audit_log
-from music_scout.auth import Auth
-from music_scout.config import clear_config_cache
-from music_scout.db import reset_schema_cache
-from music_scout.state import MusicScoutState
+from music_scout import cli
+from music_scout.core.config import clear_config_cache
+from music_scout.data import audit
+from music_scout.data.audit import RefusalTally, open_audit_log
+from music_scout.data.auth import Auth
+from music_scout.data.state import MusicScoutState
+from music_scout.infra.db import reset_schema_cache
 from tests.support.mountinfo import hermetic_from_env
 
 
@@ -142,7 +143,7 @@ class TestCli(unittest.TestCase):
             mock_resp.json.return_value = {"refresh_token": "rt_new"}
             with patch.dict(os.environ, _env_for(tmp), clear=False), \
                  patch("builtins.input", return_value="http://127.0.0.1:8888/callback?code=abc"), \
-                 patch("music_scout.spotify.HttpSession") as mock_http_cls:
+                 patch("music_scout.clients.spotify.HttpSession") as mock_http_cls:
                 mock_http_cls.return_value.__enter__.return_value.post.return_value = mock_resp
                 clear_config_cache()
                 rc = cli.main(["auth"])

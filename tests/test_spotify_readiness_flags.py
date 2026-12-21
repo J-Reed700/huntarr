@@ -22,12 +22,13 @@ from pathlib import Path
 from typing import ClassVar
 from unittest import mock
 
-from music_scout import spotify_creds, spsync
-from music_scout.audit import RefusalTally
-from music_scout.config import MusicScoutConfig, clear_config_cache
-from music_scout.spotify import SpotifyClient
-from music_scout.state import MusicScoutState
-from music_scout.throttle import Throttle
+from music_scout.clients.spotify import SpotifyClient
+from music_scout.core import spotify_creds
+from music_scout.core.config import MusicScoutConfig, clear_config_cache
+from music_scout.data.audit import RefusalTally
+from music_scout.data.state import MusicScoutState
+from music_scout.infra.throttle import Throttle
+from music_scout.services import spsync
 from music_scout.web.context import Ctx
 from music_scout.web.routes import core as core_routes
 from music_scout.web.routes import spotify as spotify_routes

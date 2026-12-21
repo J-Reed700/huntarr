@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 
-from music_scout import cover_art, system_status
+from music_scout.services import cover_art, system_status
 from music_scout.web import common
 from music_scout.web.context import Ctx
 from music_scout.web.router import get, post
@@ -108,7 +108,7 @@ def run_pass(ctx: Ctx, ask_for_pass: common.PassAsker):
     if limit:
         flags += ["--limit", str(max(1, min(limit, 50)))]
     if ctx.bb("track") or flags:
-        from music_scout.jobs import PASS_EXCLUSIVE, music_scout_argv
+        from music_scout.services.jobs.manager import PASS_EXCLUSIVE, music_scout_argv
 
         res = common.jobs(ctx.cfg).start_local(
             kind="music_scout",

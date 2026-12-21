@@ -15,9 +15,11 @@ import time
 import unittest
 from unittest import mock
 
-from music_scout import hunting, matching, ytmusic_search
-from music_scout.config import MusicScoutConfig
-from music_scout.state import MusicScoutState
+from music_scout.clients.ytmusic import search as ytmusic_search
+from music_scout.core import matching
+from music_scout.core.config import MusicScoutConfig
+from music_scout.data.state import MusicScoutState
+from music_scout.services import hunting
 
 # (wanted artist, YouTube Music credits, same artist?)
 CREDIT_TABLE = [

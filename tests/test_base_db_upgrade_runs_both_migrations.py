@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from music_scout import db
+from music_scout.infra import db
 
 _BASE_SCHEMA = Path(__file__).with_name("base_f3384de_schema.sql").read_text(encoding="utf-8")
 

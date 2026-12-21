@@ -12,14 +12,17 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from music_scout import count_backfill, db, job_queue, jobs
-from music_scout.auth import Auth
-from music_scout.config import MusicScoutConfig
-from music_scout.job_logs import JobLogStore, parse_progress
-from music_scout.job_runners import BeetsExecRunner, LocalProcessRunner
-from music_scout.repos.audit import AuditRepo
-from music_scout.repos.auth import AuthRepo
-from music_scout.repos.jobs import JobsRepo
+from music_scout.core.config import MusicScoutConfig
+from music_scout.data.auth import Auth
+from music_scout.data.repos.audit import AuditRepo
+from music_scout.data.repos.auth import AuthRepo
+from music_scout.data.repos.jobs import JobsRepo
+from music_scout.infra import db
+from music_scout.services import count_backfill
+from music_scout.services.jobs import manager as jobs
+from music_scout.services.jobs import queue as job_queue
+from music_scout.services.jobs.logs import JobLogStore, parse_progress
+from music_scout.services.jobs.runners import BeetsExecRunner, LocalProcessRunner
 from tests.support.configs import make_cfg
 
 _RAW_JOB_SQL_RE = re.compile(r"\b(?:FROM|INTO|UPDATE)\s+jobs\b", re.IGNORECASE)
@@ -40,10 +43,10 @@ def _cfg(root: Path) -> MusicScoutConfig:
 class Phase3SQLIsolationTests(unittest.TestCase):
     def test_orchestrators_contain_no_raw_sql_for_extracted_tables(self) -> None:
         pkg = Path(__file__).resolve().parents[1] / "music_scout"
-        self.assertIsNone(_RAW_JOB_SQL_RE.search((pkg / "jobs.py").read_text("utf-8")))
-        self.assertIsNone(_RAW_JOB_SQL_RE.search((pkg / "job_queue.py").read_text("utf-8")))
-        self.assertIsNone(_RAW_AUTH_SQL_RE.search((pkg / "auth.py").read_text("utf-8")))
-        self.assertIsNone(_RAW_AUDIT_SQL_RE.search((pkg / "audit.py").read_text("utf-8")))
+        self.assertIsNone(_RAW_JOB_SQL_RE.search((pkg / "services" / "jobs" / "manager.py").read_text("utf-8")))
+        self.assertIsNone(_RAW_JOB_SQL_RE.search((pkg / "services" / "jobs" / "queue.py").read_text("utf-8")))
+        self.assertIsNone(_RAW_AUTH_SQL_RE.search((pkg / "data" / "auth.py").read_text("utf-8")))
+        self.assertIsNone(_RAW_AUDIT_SQL_RE.search((pkg / "data" / "audit.py").read_text("utf-8")))
 
 
 class Phase3JobsRepoAndRunnersTests(unittest.TestCase):
@@ -215,8 +218,8 @@ class Phase3AuthAuditAndRuntimeTests(unittest.TestCase):
             self.assertEqual(store.user_count(), 1)
 
     def test_app_runtime_starts_housekeeps_and_stops_cleanly(self) -> None:
-        from music_scout import downloads
-        from music_scout.runtime import AppRuntime
+        from music_scout.services import downloads
+        from music_scout.services.runtime import AppRuntime
 
         dl_worker = downloads.DownloadBundleWorker()
         bf_worker = count_backfill.TrackCountBackfillWorker(max_pending=8)

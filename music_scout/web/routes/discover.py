@@ -6,8 +6,10 @@ import time
 
 import requests
 
-from music_scout import discover_service, domain, mb
-from music_scout.discover_service import DiscoverConflictError
+from music_scout.clients import mb
+from music_scout.core import domain
+from music_scout.services import discover_service
+from music_scout.services.discover_service import DiscoverConflictError
 from music_scout.web import common
 from music_scout.web.context import Ctx
 from music_scout.web.router import get, post
@@ -121,7 +123,11 @@ def slskd_search(ctx: Ctx):
         return ctx.error(400, "query too short")
     if not cfg.slskd_configured:
         return ctx.error(400, "slskd not configured")
-    from music_scout.slskd_client import SlskdClient, candidate_to_dict, rank_candidates
+    from music_scout.clients.slskd_client import (
+        SlskdClient,
+        candidate_to_dict,
+        rank_candidates,
+    )
 
     with common.state(cfg) as st:
         banned = st.peers.banned_peers()

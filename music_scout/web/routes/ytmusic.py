@@ -1,12 +1,17 @@
 """YouTube Music Tier-3 fallback routes: auth cookies, Premium probe, search, and grab jobs."""
 from __future__ import annotations
 
-from music_scout import ytmusic_account, ytmusic_cookies, ytmusic_service
-from music_scout import ytmusic_search as yt_search
+from music_scout.clients.ytmusic import account as ytmusic_account
+from music_scout.clients.ytmusic import cookies as ytmusic_cookies
+from music_scout.clients.ytmusic import search as yt_search
+from music_scout.services import ytmusic_service
+from music_scout.services.ytmusic_service import (
+    YTMusicPreconditionError,
+    YTMusicValidationError,
+)
 from music_scout.web import common
 from music_scout.web.context import Ctx
 from music_scout.web.router import get, post
-from music_scout.ytmusic_service import YTMusicPreconditionError, YTMusicValidationError
 
 log = common.log
 

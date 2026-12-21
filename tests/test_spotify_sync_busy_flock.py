@@ -12,12 +12,12 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from music_scout import spsync
-from music_scout.audit import RefusalTally
-from music_scout.config import MusicScoutConfig
-from music_scout.lock import hold
-from music_scout.state import MusicScoutState
-from music_scout.throttle import Throttle
+from music_scout.core.config import MusicScoutConfig
+from music_scout.core.lock import hold
+from music_scout.data.audit import RefusalTally
+from music_scout.data.state import MusicScoutState
+from music_scout.infra.throttle import Throttle
+from music_scout.services import spsync
 from music_scout.web.context import Ctx
 from music_scout.web.routes import spotify as spotify_routes
 

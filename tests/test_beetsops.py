@@ -9,8 +9,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from music_scout import beetsops
-from music_scout.ttl_cache import TTLCache
+from music_scout.infra.ttl_cache import TTLCache
+from music_scout.services.beets import ops as beetsops
 from tests.support.configs import make_cfg
 
 

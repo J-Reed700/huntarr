@@ -8,8 +8,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from music_scout import storage
-from music_scout.config import MusicScoutConfig, clear_config_cache
+from music_scout.core import storage
+from music_scout.core.config import MusicScoutConfig, clear_config_cache
 from tests.support.mountinfo import ROOT_FSTYPE, ROOT_ONLY_MOUNTINFO, HostMountTableRead
 
 

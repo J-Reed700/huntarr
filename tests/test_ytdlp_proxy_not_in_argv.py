@@ -11,13 +11,19 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from music_scout import (
-    ytmusic_account,
-    ytmusic_download,
-    ytmusic_errors,
-    ytmusic_search,
+from music_scout.clients.ytmusic import (
+    account as ytmusic_account,
 )
-from music_scout.config import MusicScoutConfig
+from music_scout.clients.ytmusic import (
+    download as ytmusic_download,
+)
+from music_scout.clients.ytmusic import (
+    errors as ytmusic_errors,
+)
+from music_scout.clients.ytmusic import (
+    search as ytmusic_search,
+)
+from music_scout.core.config import MusicScoutConfig
 from tests.fake_ytdlp import WRITE_ONE_TRACK, install_fake_ytdlp
 
 PROXY = "socks5://vpnuser:s3cret-pw@gluetun:1080"

@@ -15,9 +15,10 @@ from collections.abc import Iterator
 from pathlib import Path
 from unittest import mock
 
-from music_scout import config, removal_helper
-from music_scout.helpers import library_remove
-from music_scout.state import MusicScoutState
+from music_scout.core import config
+from music_scout.data.removal import helper as removal_helper
+from music_scout.data.removal import library_remove
+from music_scout.data.state import MusicScoutState
 from tests.support.mountinfo import ROOT_ONLY_MOUNTINFO
 
 # beets' own flex-attribute tables carry UNIQUE(entity_id, key) ON CONFLICT REPLACE.

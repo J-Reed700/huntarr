@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from music_scout.config import MusicScoutConfig, clear_config_cache
+from music_scout.core.config import MusicScoutConfig, clear_config_cache
 from tests.support.repo_files import env_file_assignments, read
 
 

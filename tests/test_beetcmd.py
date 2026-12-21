@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import unittest
 
-from music_scout import beetcmd
+from music_scout.services.beets import cmd as beetcmd
 from tests.support.configs import make_cfg
 
 

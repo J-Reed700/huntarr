@@ -14,21 +14,22 @@ from pathlib import Path
 from types import MappingProxyType
 from unittest import mock
 
-from music_scout import listenbrainz, mb
-from music_scout.audit import RefusalTally
-from music_scout.config import MusicScoutConfig
-from music_scout.http_client import HttpSession
-from music_scout.throttle import Throttle
+import music_scout
+from music_scout.clients import listenbrainz, mb
+from music_scout.core.config import MusicScoutConfig
+from music_scout.data.audit import RefusalTally
+from music_scout.infra.http_client import HttpSession
+from music_scout.infra.throttle import Throttle
 from music_scout.web import common
 from music_scout.web.context import Ctx
 from music_scout.web.routes import discover
 from tests.support.configs import make_cfg
 
-PACKAGE = Path(mb.__file__).parent
+PACKAGE = Path(music_scout.__file__).parent
 MB_LOOKUPS = {"mb_get", "rg_track_count", "search", "search_page", "artist_release_groups"}
 LB_LOOKUPS = {"release_group_listens_checked", "canon_scores_checked", "canon_scores"}
 _MODULES = {"mb": MB_LOOKUPS, "lb": LB_LOOKUPS, "listenbrainz": LB_LOOKUPS}
-_OWN = {"mb.py": MB_LOOKUPS, "listenbrainz.py": LB_LOOKUPS}
+_OWN = {"clients/mb.py": MB_LOOKUPS, "clients/listenbrainz.py": LB_LOOKUPS}
 
 
 def _lookup_name(call: ast.Call, own: set[str]) -> str | None:
@@ -63,7 +64,7 @@ class LookupsTakeTheCallersConfig(unittest.TestCase):
     def test_production_callers_pass_cfg(self) -> None:
         missing = []
         for path in sorted(PACKAGE.rglob("*.py")):
-            own = _OWN.get(path.name, set()) if path.parent == PACKAGE else set()
+            own = _OWN.get(path.relative_to(PACKAGE).as_posix(), set())
             for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
                 if not isinstance(node, ast.Call):
                     continue

@@ -11,12 +11,13 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from music_scout import config, hunting, reconcile
-from music_scout.db import reset_schema_cache
-from music_scout.ports import OwnedResult
-from music_scout.prowlarr import ProwlarrError, Release
-from music_scout.slskd_client import Candidate, SlskdClient, SlskdError
-from music_scout.state import MusicScoutState
+from music_scout.clients.prowlarr import ProwlarrError, Release
+from music_scout.clients.slskd_client import Candidate, SlskdClient, SlskdError
+from music_scout.core import config
+from music_scout.core.ports import OwnedResult
+from music_scout.data.state import MusicScoutState
+from music_scout.infra.db import reset_schema_cache
+from music_scout.services import hunting, reconcile
 
 
 def _make_cfg(tmp: Path) -> config.MusicScoutConfig:

@@ -6,8 +6,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from music_scout import recovery
-from music_scout.state import MusicScoutState
+from music_scout.data.state import MusicScoutState
+from music_scout.services import recovery
 from tests.library_fixture import BeetsLibrary
 
 

@@ -10,7 +10,9 @@ import tempfile
 from pathlib import Path
 from unittest import mock
 
-from music_scout import auth, config, db
+from music_scout.core import config
+from music_scout.data import auth
+from music_scout.infra import db
 from music_scout.web import start_ui
 from tests.beets_library import create_beets_db
 from tests.support.mountinfo import hermetic_from_env

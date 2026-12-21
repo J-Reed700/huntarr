@@ -22,7 +22,10 @@ from contextlib import ExitStack, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-from music_scout import cli, jobs, lock, proc_registry, scheduler
+from music_scout import cli, scheduler
+from music_scout.core import lock
+from music_scout.infra import proc_registry
+from music_scout.services.jobs import manager as jobs
 from tests.job_rows import seed_job
 from tests.scheduler_harness import FakeClock, make_cfg, run_scheduler
 
@@ -170,7 +173,7 @@ class StreakCountsOnlyUnknownHolders(unittest.TestCase):
         """R3 NIT-1: when the jobs table cannot be read the holder is
         unknown, so every cycle spawns its pass and the streak builds."""
         self._hold_the_pass_lock()
-        with mock.patch("music_scout.jobs.Jobs.exclusive_running",
+        with mock.patch("music_scout.services.jobs.manager.Jobs.exclusive_running",
                         side_effect=sqlite3.OperationalError("database is locked")):
             spawned = run_scheduler(self.cfg, cycles=99, on_pass=self._lock_busy_rc,
                                     clock=FakeClock(stop_at=5 * _INTERVAL - 1))

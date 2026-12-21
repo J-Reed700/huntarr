@@ -83,8 +83,8 @@ class TheJsStillReadsEachField(unittest.TestCase):
 class TheApiSendsEachField(unittest.TestCase):
     def setUp(self) -> None:
         self.srv = self.enterContext(LiveServer())
-        self.enterContext(mock.patch("music_scout.count_backfill.submit"))
-        self.enterContext(mock.patch("music_scout.mb.artist_release_groups", return_value=_DISCOGRAPHY))
+        self.enterContext(mock.patch("music_scout.services.count_backfill.submit"))
+        self.enterContext(mock.patch("music_scout.clients.mb.artist_release_groups", return_value=_DISCOGRAPHY))
         status, res = self._call("POST", "/api/request", {"rgid": _RGID, "artist": "Artist", "album": "Debut", "year": 2001})
         self.assertEqual((status, res.get("added")), (200, True), res)
         self.want_id = self._call("GET", "/api/wants?status=wanted")[1]["wants"][0]["id"]

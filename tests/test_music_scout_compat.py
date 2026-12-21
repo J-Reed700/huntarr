@@ -8,7 +8,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from music_scout import blocklist, config, domain, http_client
+from music_scout.core import config, domain
+from music_scout.data import blocklist
+from music_scout.infra import http_client
 
 
 class MusicScoutCompatTests(unittest.TestCase):

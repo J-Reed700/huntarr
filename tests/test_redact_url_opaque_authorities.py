@@ -8,7 +8,7 @@ import socket
 import unittest
 from unittest import mock
 
-from music_scout.http_client import HttpError, HttpSession, redact_url
+from music_scout.infra.http_client import HttpError, HttpSession, redact_url
 
 _SECRETS = ("SeCrEt", "TOPIC9", "p4ss")
 

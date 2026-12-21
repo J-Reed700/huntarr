@@ -12,8 +12,12 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from music_scout import proc_registry, scheduler, ytdlp, ytmusic_account, ytmusic_errors
-from music_scout.jobs import Jobs
+from music_scout import scheduler
+from music_scout.clients.ytmusic import account as ytmusic_account
+from music_scout.clients.ytmusic import errors as ytmusic_errors
+from music_scout.clients.ytmusic import ytdlp
+from music_scout.infra import proc_registry
+from music_scout.services.jobs.manager import Jobs
 from tests.scheduler_harness import make_cfg
 
 

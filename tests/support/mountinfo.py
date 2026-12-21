@@ -5,8 +5,8 @@ import dataclasses
 from pathlib import Path
 from unittest import mock
 
-from music_scout import storage
-from music_scout.config import MusicScoutConfig
+from music_scout.core import storage
+from music_scout.core.config import MusicScoutConfig
 
 # root_only.mountinfo has a single entry, ``/`` with this fstype. Every absolute path
 # (macOS ``/private/var`` temp dirs included) lands on that one mount, so storage health

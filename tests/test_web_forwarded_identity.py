@@ -12,9 +12,9 @@ import unittest
 from typing import ClassVar
 from unittest import mock
 
-from music_scout import auth as authmod
-from music_scout.config import MusicScoutConfig, clear_config_cache
-from music_scout.netaddr import host_allowed, split_host
+from music_scout.core.config import MusicScoutConfig, clear_config_cache
+from music_scout.core.netaddr import host_allowed, split_host
+from music_scout.data import auth as authmod
 from music_scout.web.server import start_ui
 from tests.test_web_request_gating import _http_req, _LiveServer, _WithUsers
 

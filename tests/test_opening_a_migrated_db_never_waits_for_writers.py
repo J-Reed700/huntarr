@@ -14,7 +14,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from music_scout import db
+from music_scout.infra import db
 
 
 class OpenWhileAWriterHoldsTheLock(unittest.TestCase):

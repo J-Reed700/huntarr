@@ -3,7 +3,8 @@ from __future__ import annotations
 
 import shlex
 
-from music_scout import beetcmd, beetsops
+from music_scout.services.beets import cmd as beetcmd
+from music_scout.services.beets import ops as beetsops
 from music_scout.web import common
 from music_scout.web.context import Ctx
 from music_scout.web.router import get, post

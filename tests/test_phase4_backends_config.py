@@ -7,24 +7,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from music_scout import config, readiness, seeding
-from music_scout.dockerctl import DockerClient
-from music_scout.library_backends import get_backend
-from music_scout.library_backends.beets import BeetsLibraryBackend
-from music_scout.library_backends.navidrome import (
-    NavidromeLibraryBackend,
-    NavidromePlayCountReader,
-    album_play_counts,
-)
-from music_scout.library_backends.sql_helpers import (
-    ADDED_WINDOWS,
-    chunked_in,
-    letter_clause,
-    like_pattern,
-    split_filters,
-    year_decade_clauses,
-)
-from music_scout.ports import (
+from music_scout.clients.slskd_client import SlskdClient
+from music_scout.clients.subsonic import SubsonicClient
+from music_scout.core import config, readiness
+from music_scout.core.ports import (
     DockerPort,
     LibraryBackend,
     LibraryBrowseCatalog,
@@ -37,9 +23,24 @@ from music_scout.ports import (
     SubsonicPort,
     TransferClient,
 )
-from music_scout.slskd_client import SlskdClient
-from music_scout.state import MusicScoutState
-from music_scout.subsonic import SubsonicClient
+from music_scout.data.library.backends import get_backend
+from music_scout.data.library.backends.beets import BeetsLibraryBackend
+from music_scout.data.library.backends.navidrome import (
+    NavidromeLibraryBackend,
+    NavidromePlayCountReader,
+    album_play_counts,
+)
+from music_scout.data.library.backends.sql_helpers import (
+    ADDED_WINDOWS,
+    chunked_in,
+    letter_clause,
+    like_pattern,
+    split_filters,
+    year_decade_clauses,
+)
+from music_scout.data.state import MusicScoutState
+from music_scout.infra.dockerctl import DockerClient
+from music_scout.services import seeding
 
 
 def _test_cfg(root: Path, **overrides) -> config.MusicScoutConfig:
@@ -163,7 +164,7 @@ class SeedingDipTests(unittest.TestCase):
                 for a in node.names:
                     imported.add(f"{node.module}.{a.name}")
         self.assertNotIn("sqlite3", imported)
-        self.assertNotIn("music_scout.db", imported)
+        self.assertNotIn("music_scout.infra.db", imported)
         self.assertNotIn("SELECT", src)
 
     def test_apply_play_weights_uses_injected_play_count_reader(self) -> None:

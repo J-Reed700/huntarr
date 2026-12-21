@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from music_scout.dockerctl import DockerClient, DockerError
+from music_scout.infra.dockerctl import DockerClient, DockerError
 
 
 class DockerCtlTests(unittest.TestCase):
@@ -35,7 +35,7 @@ class DockerCtlTests(unittest.TestCase):
         fake_sock = mock.MagicMock()
         fake_sock.connect.side_effect = OSError("refused")
         dc = DockerClient("/nonexistent.sock")
-        with mock.patch("music_scout.dockerctl.socket.socket", return_value=fake_sock), self.assertRaises(OSError):
+        with mock.patch("music_scout.infra.dockerctl.socket.socket", return_value=fake_sock), self.assertRaises(OSError):
             dc._conn()
         fake_sock.close.assert_called_once()
 

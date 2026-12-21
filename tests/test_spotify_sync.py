@@ -13,17 +13,19 @@ from unittest.mock import MagicMock, patch
 
 import requests
 
-from music_scout import library as lib_mod
-from music_scout import spgql, spotify_creds, spsync
-from music_scout.config import MusicScoutConfig, clear_config_cache
-from music_scout.db import reset_schema_cache
-from music_scout.spotify import (
+from music_scout.clients import spgql
+from music_scout.clients.spotify import (
     SpotifyClient,
     SpotifyError,
     SpotifyRateLimitError,
     _album_from_json,
 )
-from music_scout.state import MusicScoutState
+from music_scout.core import spotify_creds
+from music_scout.core.config import MusicScoutConfig, clear_config_cache
+from music_scout.data.library import library as lib_mod
+from music_scout.data.state import MusicScoutState
+from music_scout.infra.db import reset_schema_cache
+from music_scout.services import spsync
 from tests.support.clients import client_cfg
 
 
@@ -129,8 +131,8 @@ class TestSpotifyClient(unittest.TestCase):
                             },
                         )
 
-                    with patch("music_scout.http_client.HttpSession.request", return_value=_resp(200, headers={"Date": "Thu, 01 Jan 1970 00:00:00 GMT"})), \
-                         patch("music_scout.http_client.HttpSession.get", side_effect=fake_get):
+                    with patch("music_scout.infra.http_client.HttpSession.request", return_value=_resp(200, headers={"Date": "Thu, 01 Jan 1970 00:00:00 GMT"})), \
+                         patch("music_scout.infra.http_client.HttpSession.get", side_effect=fake_get):
                         tok = sp.get_access_token()
                     self.assertEqual(tok, "web_tok_1")
                     self.assertEqual(reasons, ["transport", "init"])
@@ -159,7 +161,7 @@ class TestSpotifyClient(unittest.TestCase):
 
                 with patch.object(sp._http, "get", side_effect=fake_get), \
                      patch.object(sp, "_refresh", side_effect=lambda: setattr(sp, "_access_token", "tok1") or setattr(sp, "_expires_at", time.monotonic() + 3600)), \
-                     patch("music_scout.spotify.time.sleep") as mock_sleep:
+                     patch("music_scout.clients.spotify.time.sleep") as mock_sleep:
                     out = sp.me()
                 self.assertEqual(out["id"], "me1")
                 # Negative Retry-After clamped cleanly; one pace sleep before 401 retry and one before 200 retry
@@ -182,7 +184,7 @@ class TestSpotifyClient(unittest.TestCase):
                         "get",
                         return_value=_resp(429, headers={"Retry-After": "4"}),
                     ),
-                    patch("music_scout.spotify.time.sleep") as mock_sleep,
+                    patch("music_scout.clients.spotify.time.sleep") as mock_sleep,
                     self.assertRaises(SpotifyRateLimitError) as ctx,
                 ):
                     sp.me()
@@ -198,7 +200,7 @@ class TestSpotifyClient(unittest.TestCase):
                         side_effect=[_resp(429), _resp(429), _resp(401)],
                     ),
                     patch.object(sp, "_refresh"),
-                    patch("music_scout.spotify.time.sleep"),
+                    patch("music_scout.clients.spotify.time.sleep"),
                 ):
                     with self.assertRaises(SpotifyError) as err_ctx:
                         sp.me()
@@ -530,7 +532,7 @@ class TestSpSync(unittest.TestCase):
                 st.spotify.upsert_playlist("p2", "Alpha", 1)
 
             # First run: rate-limit on p2 after completing p1 (or p2 first, then p1 renamed)
-            with patch("music_scout.spgql.SpotifyGQL") as mock_gql_cls, \
+            with patch("music_scout.clients.spgql.SpotifyGQL") as mock_gql_cls, \
                  patch.object(lib_mod, "get_cached_library", return_value=None):
                 gql = mock_gql_cls.return_value.__enter__.return_value
                 gql.pace = 0.8
@@ -574,7 +576,7 @@ class TestSpSync(unittest.TestCase):
                 self.assertIn("p2", job["cursor"]["done_ids"])
 
             # Verify ignore_cooldown=True works and non-429 SpotifyError with "rate" word does NOT trigger cooldown
-            with patch("music_scout.spgql.SpotifyGQL") as mock_gql_cls, \
+            with patch("music_scout.clients.spgql.SpotifyGQL") as mock_gql_cls, \
                  patch.object(lib_mod, "get_cached_library", return_value=None):
                 gql = mock_gql_cls.return_value.__enter__.return_value
                 gql.pace = 0.8
@@ -596,7 +598,7 @@ class TestSpSync(unittest.TestCase):
 
             # With sp_dc -> saved albums use source "saved_albums", None items skipped cleanly
             cfg.token_file.write_text(json.dumps({"sp_dc": "cookie"}), encoding="utf-8")
-            with patch("music_scout.spgql.SpotifyGQL") as mock_gql_cls, \
+            with patch("music_scout.clients.spgql.SpotifyGQL") as mock_gql_cls, \
                  patch.object(lib_mod, "get_cached_library", return_value=None):
                 gql = mock_gql_cls.return_value.__enter__.return_value
                 gql.pace = 0.8
@@ -628,7 +630,7 @@ class TestSpSync(unittest.TestCase):
     def test_owned_gate_reflects_live_beets_library_and_lock_busy(self) -> None:
         import sqlite3
 
-        from music_scout.lock import hold
+        from music_scout.core.lock import hold
 
         with tempfile.TemporaryDirectory() as d:
             tmp = Path(d)
@@ -661,7 +663,7 @@ class TestSpSync(unittest.TestCase):
                 st.spotify.upsert_playlist("pl_aa", "Collab Mix", 1)
                 st.spotify.set_playlist_flag("pl_aa", "hunt", True)
 
-            with patch("music_scout.spgql.SpotifyGQL") as mock_gql_cls, \
+            with patch("music_scout.clients.spgql.SpotifyGQL") as mock_gql_cls, \
                  patch.object(lib_mod, "get_cached_library", return_value=None):
                 gql = mock_gql_cls.return_value.__enter__.return_value
                 gql.pace = 0.8
@@ -780,7 +782,7 @@ class TestSpSync(unittest.TestCase):
             self.assertEqual(captured, [400])
 
     def test_single_playlist_sync_preserves_paused_full_sync(self) -> None:
-        from music_scout import spotify_service
+        from music_scout.services import spotify_service
 
         with tempfile.TemporaryDirectory() as td:
             cfg = _make_cfg(Path(td))
@@ -826,9 +828,9 @@ class TestSpSync(unittest.TestCase):
             )
 
             with (
-                patch("music_scout.spsync.SpotifyClient", return_value=MagicMock()),
-                patch("music_scout.spsync.spgql.SpotifyGQL", return_value=fake_gql),
-                patch("music_scout.library.open_library", return_value=None),
+                patch("music_scout.services.spsync.SpotifyClient", return_value=MagicMock()),
+                patch("music_scout.services.spsync.spgql.SpotifyGQL", return_value=fake_gql),
+                patch("music_scout.data.library.library.open_library", return_value=None),
             ):
                 res = spotify_service.toggle_playlist_and_sync(
                     cfg, "pl_new", "hunt", True
@@ -851,7 +853,7 @@ class TestSpSync(unittest.TestCase):
                 self.assertEqual(saved["cursor"]["done_ids"], ["pl_new", "pl_old"])
 
             # Starting a full sync with reset=True clears the paused job cleanly.
-            with patch("music_scout.spsync.run_sync_job") as m_run:
+            with patch("music_scout.services.spsync.run_sync_job") as m_run:
                 res_all, _ = spsync.start_ui_sync(cfg, "all", None, reset=True)
                 self.assertEqual(res_all, spsync.SyncStart.STARTED)
                 for t in list(threading.enumerate()):
@@ -908,7 +910,7 @@ class TestSpSync(unittest.TestCase):
             # resume_job must still preserve the paused full sync across restart.
             with MusicScoutState(cfg.state_db) as st:
                 st.events.set_meta(spsync.JOB_META, json.dumps(crashed_playlist))
-            with patch("music_scout.spsync.run_sync_job"):
+            with patch("music_scout.services.spsync.run_sync_job"):
                 res, _ = spsync.start_ui_sync(cfg, "playlist", "pl_other", reset=True)
                 self.assertEqual(res, spsync.SyncStart.STARTED)
                 for t in list(threading.enumerate()):

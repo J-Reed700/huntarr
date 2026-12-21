@@ -12,8 +12,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from music_scout import libquery_ops, removal_plan
-from music_scout.helpers import library_remove
+from music_scout.data.library.libquery import ops as libquery_ops
+from music_scout.data.removal import library_remove
+from music_scout.data.removal import plan as removal_plan
 from tests.library_fixture import BeetsLibrary
 
 _WHOLE_ROW = re.compile(r"SELECT\s+\*\s+FROM\s+(items|albums)\b", re.IGNORECASE)

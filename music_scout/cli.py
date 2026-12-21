@@ -23,14 +23,17 @@ import time
 from contextlib import closing
 from datetime import datetime
 
-from music_scout import blocklist, domain, pipeline, spotify, spotify_creds, storage
-from music_scout.audit import RefusalTally, record_row
-from music_scout.auth import ROLES, Auth
-from music_scout.config import MusicScoutConfig
-from music_scout.http_client import RedactingLogFilter
-from music_scout.library import open_library
-from music_scout.refusal import Refused
-from music_scout.state import MusicScoutState
+from music_scout.clients import spotify
+from music_scout.core import domain, spotify_creds, storage
+from music_scout.core.config import MusicScoutConfig
+from music_scout.core.refusal import Refused
+from music_scout.data import blocklist
+from music_scout.data.audit import RefusalTally, record_row
+from music_scout.data.auth import ROLES, Auth
+from music_scout.data.library.library import open_library
+from music_scout.data.state import MusicScoutState
+from music_scout.infra.http_client import RedactingLogFilter
+from music_scout.services import pipeline
 
 log = logging.getLogger("music_scout")
 

@@ -9,13 +9,14 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from music_scout import mb, pipeline
-from music_scout.config import MusicScoutConfig
-from music_scout.db import reset_schema_cache
-from music_scout.library import BeetsLibrary
-from music_scout.prowlarr import ProwlarrClient, ProwlarrError, Release
-from music_scout.slskd_client import SlskdClient, SlskdError
-from music_scout.state import MusicScoutState
+from music_scout.clients import mb
+from music_scout.clients.prowlarr import ProwlarrClient, ProwlarrError, Release
+from music_scout.clients.slskd_client import SlskdClient, SlskdError
+from music_scout.core.config import MusicScoutConfig
+from music_scout.data.library.library import BeetsLibrary
+from music_scout.data.state import MusicScoutState
+from music_scout.infra.db import reset_schema_cache
+from music_scout.services import pipeline
 from tests.support.mountinfo import ROOT_ONLY_MOUNTINFO
 
 
@@ -371,8 +372,8 @@ class TestReconcileHuntWatch(unittest.TestCase):
             _create_beets_db(cfg.beets_db)
 
             # Shadow mode with would_grab must NOT fire ntfy notification
-            with patch("music_scout.pipeline.SlskdClient") as mock_slskd_cls, \
-                 patch("music_scout.pipeline.Notifier.send") as mock_notify:
+            with patch("music_scout.services.pipeline.SlskdClient") as mock_slskd_cls, \
+                 patch("music_scout.services.pipeline.Notifier.send") as mock_notify:
                 slskd = mock_slskd_cls.return_value.__enter__.return_value
                 slskd.download_states.return_value = {}
                 rc = pipeline.run_pass(cfg, apply=False)
@@ -383,7 +384,7 @@ class TestReconcileHuntWatch(unittest.TestCase):
 
             # Missing music_root -> storage failure returns non-zero rc=1
             cfg.music_root.rmdir()
-            with patch("music_scout.pipeline.SlskdClient") as mock_slskd_cls:
+            with patch("music_scout.services.pipeline.SlskdClient") as mock_slskd_cls:
                 slskd = mock_slskd_cls.return_value.__enter__.return_value
                 slskd.download_states.return_value = {}
                 rc_bad = pipeline.run_pass(cfg, apply=False)
@@ -391,8 +392,8 @@ class TestReconcileHuntWatch(unittest.TestCase):
 
             # Restored music_root, but slskd suffers total outage (transport_error >= 3) -> rc=1
             cfg.music_root.mkdir()
-            with patch("music_scout.pipeline.SlskdClient") as mock_slskd_cls, \
-                 patch("music_scout.pipeline.hunt", return_value={"searched": 3, "grabbed": 0, "prowlarr": 0, "transport_error": 3}):
+            with patch("music_scout.services.pipeline.SlskdClient") as mock_slskd_cls, \
+                 patch("music_scout.services.pipeline.hunt", return_value={"searched": 3, "grabbed": 0, "prowlarr": 0, "transport_error": 3}):
                 slskd = mock_slskd_cls.return_value.__enter__.return_value
                 slskd.download_states.return_value = {}
                 rc_slskd_down = pipeline.run_pass(cfg, apply=False)
@@ -400,7 +401,7 @@ class TestReconcileHuntWatch(unittest.TestCase):
 
             # Unreadable beets DB -> rc=1
             cfg.beets_db.unlink()
-            with patch("music_scout.pipeline.SlskdClient") as mock_slskd_cls:
+            with patch("music_scout.services.pipeline.SlskdClient") as mock_slskd_cls:
                 slskd = mock_slskd_cls.return_value.__enter__.return_value
                 slskd.download_states.return_value = {}
                 rc_beets_down = pipeline.run_pass(cfg, apply=False)

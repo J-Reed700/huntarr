@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from music_scout import recovery
+from music_scout.services import recovery
 from tests.support.configs import make_cfg
 
 
@@ -72,7 +72,7 @@ class RecoveryTests(unittest.TestCase):
                 raise OSError(errno.ENOTCONN, "Transport endpoint is not connected")
             return real_stat(path, *a, **kw)
 
-        with mock.patch("music_scout.recovery.os.stat", side_effect=flaky_stat):
+        with mock.patch("music_scout.services.recovery.os.stat", side_effect=flaky_stat):
             res = recovery.scan(self.cfg, refresh=True)
             self.assertFalse(res["trusted"])
             self.assertIn("not connected", res["untrusted_reason"])
@@ -82,7 +82,7 @@ class RecoveryTests(unittest.TestCase):
             self.assertEqual(verified, [])
 
     def test_sqlite_error_never_cached_as_trusted(self) -> None:
-        with mock.patch("music_scout.recovery.libquery.connect") as conn_fn:
+        with mock.patch("music_scout.services.recovery.libquery.connect") as conn_fn:
             conn_fn.return_value.execute.side_effect = sqlite3.OperationalError("locked")
             res = recovery.scan(self.cfg, refresh=True)
         self.assertFalse(res["trusted"])
@@ -95,7 +95,7 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(got[0]["id"], 2)
         self.assertEqual(got[0]["album_track_total"], 2)
 
-        with mock.patch("music_scout.recovery.storage.summary", return_value={"ok": False, "error": "wrong fstype"}):
+        with mock.patch("music_scout.services.recovery.storage.summary", return_value={"ok": False, "error": "wrong fstype"}):
             self.assertEqual(recovery.verify(self.cfg, [2]), [])
 
     def test_missing_beets_db_caught_and_single_flight_shares_untrusted_result(self) -> None:
@@ -119,7 +119,7 @@ class RecoveryTests(unittest.TestCase):
         import time
         recovery._SCAN_CACHE.clear()
         out: list[dict] = []
-        with mock.patch("music_scout.recovery._run_scan", side_effect=slow_untrusted):
+        with mock.patch("music_scout.services.recovery._run_scan", side_effect=slow_untrusted):
             threads = [threading.Thread(target=lambda: out.append(recovery.scan(self.cfg))) for _ in range(4)]
             for t in threads:
                 t.start()

@@ -9,7 +9,7 @@ import time
 import unittest
 from pathlib import Path
 
-from music_scout.db import (
+from music_scout.infra.db import (
     backup_sqlite,
     open_music_scout_db,
     open_readonly_db,

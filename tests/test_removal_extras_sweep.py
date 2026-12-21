@@ -6,8 +6,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from music_scout import domain
-from music_scout.helpers import library_remove
+from music_scout.core import domain
+from music_scout.data.removal import library_remove
 from tests.library_fixture import BeetsLibrary
 
 

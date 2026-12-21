@@ -14,11 +14,11 @@ import tempfile
 import unittest
 from unittest import mock
 
-from music_scout.audit import RefusalTally
-from music_scout.config import MusicScoutConfig
-from music_scout.slskd_client import SlskdError
-from music_scout.state import MusicScoutState
-from music_scout.throttle import Throttle
+from music_scout.clients.slskd_client import SlskdError
+from music_scout.core.config import MusicScoutConfig
+from music_scout.data.audit import RefusalTally
+from music_scout.data.state import MusicScoutState
+from music_scout.infra.throttle import Throttle
 from music_scout.web.context import Ctx
 from music_scout.web.routes import wants as wants_routes
 
@@ -46,7 +46,7 @@ class CandidateRouteFilterTests(unittest.TestCase):
             self.cfg = MusicScoutConfig.from_env()
         self.slskd = mock.MagicMock()
         self.slskd.__enter__.return_value = self.slskd
-        patcher = mock.patch("music_scout.slskd_client.SlskdClient", return_value=self.slskd)
+        patcher = mock.patch("music_scout.clients.slskd_client.SlskdClient", return_value=self.slskd)
         patcher.start()
         self.addCleanup(patcher.stop)
         self.addCleanup(self._td.cleanup)

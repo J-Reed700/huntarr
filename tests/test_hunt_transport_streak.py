@@ -10,10 +10,10 @@ import time
 import unittest
 from unittest import mock
 
-from music_scout import hunting
-from music_scout.config import MusicScoutConfig
-from music_scout.slskd_client import SlskdError
-from music_scout.state import MusicScoutState
+from music_scout.clients.slskd_client import SlskdError
+from music_scout.core.config import MusicScoutConfig
+from music_scout.data.state import MusicScoutState
+from music_scout.services import hunting
 
 
 def _peer(folder: str) -> dict:

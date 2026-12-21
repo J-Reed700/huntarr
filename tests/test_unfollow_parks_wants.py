@@ -9,11 +9,13 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from music_scout import config, mb, pipeline, reconcile
-from music_scout.audit import RefusalTally
-from music_scout.db import reset_schema_cache
-from music_scout.state import MusicScoutState
-from music_scout.throttle import Throttle
+from music_scout.clients import mb
+from music_scout.core import config
+from music_scout.data.audit import RefusalTally
+from music_scout.data.state import MusicScoutState
+from music_scout.infra.db import reset_schema_cache
+from music_scout.infra.throttle import Throttle
+from music_scout.services import pipeline, reconcile
 from music_scout.web import common
 from music_scout.web.context import Ctx
 from music_scout.web.routes import artists as artists_routes

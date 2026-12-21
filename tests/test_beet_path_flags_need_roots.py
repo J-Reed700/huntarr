@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import unittest
 
-from music_scout import beetcmd
+from music_scout.services.beets import cmd as beetcmd
 
 
 class BeetPathFlagsNeedRootsTest(unittest.TestCase):

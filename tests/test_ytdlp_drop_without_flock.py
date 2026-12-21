@@ -13,8 +13,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from music_scout import lock, ytmusic_download, ytmusic_search
-from music_scout.config import MusicScoutConfig
+from music_scout.clients.ytmusic import download as ytmusic_download
+from music_scout.clients.ytmusic import search as ytmusic_search
+from music_scout.core import lock
+from music_scout.core.config import MusicScoutConfig
 from tests.fake_ytdlp import WRITE_ONE_TRACK, install_fake_ytdlp
 
 
@@ -59,12 +61,12 @@ class DropWithoutFlockTests(unittest.TestCase):
             no_locks = OSError(errno.ENOLCK, os.strerror(errno.ENOLCK))
             with mock.patch.dict(os.environ, env, clear=True):
                 cfg = MusicScoutConfig.from_env()
-                with mock.patch("music_scout.lock.fcntl.flock", side_effect=no_locks), \
+                with mock.patch("music_scout.core.lock.fcntl.flock", side_effect=no_locks), \
                         self.assertLogs("music_scout", "WARNING") as logs:
                     results = [ytmusic_download.download_album(cfg, _candidate(), deadline=time.time() + 600) for _ in range(2)]
             self.assertEqual([len(r.files) for r in results], [1, 1])
             self.assertFalse(orphan.exists(), "D-23: the old orphan was not swept")
-            warnings = [r.getMessage() for r in logs.records if r.name == "music_scout.lock"]
+            warnings = [r.getMessage() for r in logs.records if r.name == "music_scout.core.lock"]
             self.assertEqual(len(warnings), 1, warnings)
             self.assertIn(os.strerror(errno.ENOLCK), warnings[0])
 

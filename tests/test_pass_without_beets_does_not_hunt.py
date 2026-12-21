@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from music_scout import pipeline
+from music_scout.services import pipeline
 from tests.test_pipeline import _create_beets_db, _make_cfg
 
 
@@ -23,8 +23,8 @@ class PassWithoutBeetsTest(unittest.TestCase):
             cfg.quarantine_dir.mkdir(parents=True)
             if beets:
                 _create_beets_db(cfg.beets_db)
-            with patch("music_scout.pipeline.SlskdClient") as slskd_cls, patch(
-                "music_scout.pipeline.hunt", return_value={"searched": 0}
+            with patch("music_scout.services.pipeline.SlskdClient") as slskd_cls, patch(
+                "music_scout.services.pipeline.hunt", return_value={"searched": 0}
             ) as hunt:
                 slskd_cls.return_value.__enter__.return_value.download_states.return_value = {}
                 rc = pipeline.run_pass(cfg, apply=False)

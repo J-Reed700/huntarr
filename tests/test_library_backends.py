@@ -24,26 +24,9 @@ from types import SimpleNamespace
 from typing import Any
 from unittest import mock
 
-from music_scout import (
-    cli,
-    db,
-    libquery,
-    library,
-    pipeline,
-    seeding,
-)
-from music_scout.auth import Auth
-from music_scout.config import MusicScoutConfig, clear_config_cache
-from music_scout.library_backends import (
-    BeetsLibraryBackend,
-    available_backends,
-    get_backend,
-    override_backend,
-    register_backend,
-    unregister_backend,
-)
-from music_scout.library_backends.base import BaseLibraryBackend, IndexedLibraryOracle
-from music_scout.ports import (
+from music_scout import cli
+from music_scout.core.config import MusicScoutConfig, clear_config_cache
+from music_scout.core.ports import (
     AlbumSnapshotRecord,
     LibraryBackend,
     LibraryCapabilities,
@@ -51,7 +34,24 @@ from music_scout.ports import (
     LibraryOracle,
     UnknownLibraryBackendError,
 )
-from music_scout.state import MusicScoutState
+from music_scout.data.auth import Auth
+from music_scout.data.library import library
+from music_scout.data.library.backends import (
+    BeetsLibraryBackend,
+    available_backends,
+    get_backend,
+    override_backend,
+    register_backend,
+    unregister_backend,
+)
+from music_scout.data.library.backends.base import (
+    BaseLibraryBackend,
+    IndexedLibraryOracle,
+)
+from music_scout.data.library.libquery import facade as libquery
+from music_scout.data.state import MusicScoutState
+from music_scout.infra import db
+from music_scout.services import pipeline, seeding
 from music_scout.web import server as web_server
 from tests.support.configs import make_cfg
 from tests.support.mountinfo import ROOT_ONLY_MOUNTINFO

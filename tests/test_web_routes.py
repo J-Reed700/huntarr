@@ -12,17 +12,12 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from music_scout import (
-    auth,
-    beetsops,
-    blocklist,
-    config,
-    db,
-    domain,
-    library,
-    mb,
-    state,
-)
+from music_scout.clients import mb
+from music_scout.core import config, domain
+from music_scout.data import auth, blocklist, state
+from music_scout.data.library import library
+from music_scout.infra import db
+from music_scout.services.beets import ops as beetsops
 from music_scout.web import common, start_ui
 from music_scout.web.routes import recovery as recovery_routes
 from tests.beets_library import create_beets_db
@@ -180,7 +175,7 @@ class WebRoutesTest(unittest.TestCase):
 
         status_bc_v, _, _ = _http_req(self.port, "GET", "/api/beets/config", headers=self._view_headers())
         self.assertEqual(status_bc_v, 403)
-        with mock.patch("music_scout.beetsops.DockerClient") as m_docker:
+        with mock.patch("music_scout.services.beets.ops.DockerClient") as m_docker:
             m_docker.return_value.available = True
             m_docker.return_value.env_of.return_value = {"BEETS_SOURCES": "slskd:album_per_dir:/downloads"}
             status_bc_o, _, body_bc_o = _http_req(
@@ -197,7 +192,7 @@ class WebRoutesTest(unittest.TestCase):
 
     def test_library_modify_confirm_count_gate(self) -> None:
         with (
-            mock.patch("music_scout.beet_actions.DockerClient") as m_docker,
+            mock.patch("music_scout.services.beets.actions.DockerClient") as m_docker,
             mock.patch.object(common, "jobs") as m_jobs,
         ):
             m_jobs.return_value.start_beets.return_value = {"ok": True, "job": {"id": "job-small"}}
@@ -252,7 +247,7 @@ class WebRoutesTest(unittest.TestCase):
 
     def test_library_beet_apostrophe_quoting(self) -> None:
         with (
-            mock.patch("music_scout.beet_actions.DockerClient") as m_docker,
+            mock.patch("music_scout.services.beets.actions.DockerClient") as m_docker,
             mock.patch.object(common, "jobs") as m_jobs,
         ):
             m_docker.return_value.exec_run.return_value = {
@@ -323,7 +318,7 @@ class WebRoutesTest(unittest.TestCase):
 
     def test_make_playlist_returns_name_and_guards_existing(self) -> None:
         tracks = [{"artist": "Guns N' Roses", "title": "Welcome"}]
-        with mock.patch("music_scout.playlist_sync.SubsonicClient") as m_sub:
+        with mock.patch("music_scout.services.playlist_sync.SubsonicClient") as m_sub:
             inst = mock.MagicMock()
             m_sub.return_value.__enter__.return_value = inst
             inst.playlists_multi.return_value = {}
@@ -473,7 +468,7 @@ class WebRoutesTest(unittest.TestCase):
                          "R4-2: nothing requeued, pass asked")
 
     def test_beets_preview_single_pass_and_nonzero_exit_code(self) -> None:
-        with mock.patch("music_scout.beetsops.DockerClient") as m_docker:
+        with mock.patch("music_scout.services.beets.ops.DockerClient") as m_docker:
             m_docker.return_value.exec_run.return_value = {
                 "exit_code": 2,
                 "output": "1\tArt\tAlb\n__MUSIC_SCOUT_COUNT__=1\nerror: bad query\n",
@@ -608,8 +603,8 @@ class WebRoutesTest(unittest.TestCase):
             "too_many": False,
         }
         with (
-            mock.patch("music_scout.removal_plan.build", return_value=fake_plan),
-            mock.patch("music_scout.removal_helper.preflight", return_value={"ok": True}) as m_pf,
+            mock.patch("music_scout.data.removal.plan.build", return_value=fake_plan),
+            mock.patch("music_scout.data.removal.helper.preflight", return_value={"ok": True}) as m_pf,
         ):
             st_p, _, _ = _http_req(
                 self.port,
@@ -669,8 +664,8 @@ class WebRoutesTest(unittest.TestCase):
             "path": str(zip_path),
         }
         with (
-            mock.patch("music_scout.downloads.get", return_value=fake_bundle),
-            mock.patch("music_scout.downloads.mark_served") as m_served,
+            mock.patch("music_scout.services.downloads.get", return_value=fake_bundle),
+            mock.patch("music_scout.services.downloads.mark_served") as m_served,
         ):
             st_head, _, _ = _http_req(
                 self.port, "HEAD", "/api/downloads/file?id=b1", headers=self._view_headers()

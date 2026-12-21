@@ -3,7 +3,8 @@ from __future__ import annotations
 
 import requests
 
-from music_scout import artist_service, mb
+from music_scout.clients import mb
+from music_scout.services import artist_service
 from music_scout.web import common
 from music_scout.web.context import Ctx
 from music_scout.web.router import get, post

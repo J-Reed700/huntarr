@@ -13,7 +13,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from music_scout import proc_registry, ytdlp, ytmusic_account
+from music_scout.clients.ytmusic import account as ytmusic_account
+from music_scout.clients.ytmusic import ytdlp
+from music_scout.infra import proc_registry
 from tests.scheduler_harness import make_cfg
 from tests.support.processes import gone
 

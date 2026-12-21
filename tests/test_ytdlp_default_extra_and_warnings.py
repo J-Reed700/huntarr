@@ -11,8 +11,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from music_scout import ytmusic_download, ytmusic_search
-from music_scout.config import MusicScoutConfig
+from music_scout.clients.ytmusic import download as ytmusic_download
+from music_scout.clients.ytmusic import search as ytmusic_search
+from music_scout.core.config import MusicScoutConfig
 from tests.fake_ytdlp import WRITE_ONE_TRACK, install_fake_ytdlp
 
 ROOT = Path(__file__).resolve().parent.parent

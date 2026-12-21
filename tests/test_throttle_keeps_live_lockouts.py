@@ -10,7 +10,7 @@ from __future__ import annotations
 import unittest
 from unittest import mock
 
-from music_scout import throttle
+from music_scout.infra import throttle
 
 _MAX = 20
 

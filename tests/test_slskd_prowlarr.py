@@ -7,14 +7,20 @@ from unittest.mock import MagicMock, patch
 import requests
 
 from music_scout import __version__
-from music_scout.http_client import HttpError
-from music_scout.prowlarr import ProwlarrClient, ProwlarrError, Release, _parse, rank
-from music_scout.slskd_client import (
+from music_scout.clients.prowlarr import (
+    ProwlarrClient,
+    ProwlarrError,
+    Release,
+    _parse,
+    rank,
+)
+from music_scout.clients.slskd_client import (
     SlskdClient,
     SlskdError,
     _avg_bitrate,
     rank_candidates,
 )
+from music_scout.infra.http_client import HttpError
 from tests.support.clients import client_cfg
 
 
@@ -109,7 +115,7 @@ class TestSlskdClient(unittest.TestCase):
         try:
             with patch.object(client, "_req_json", side_effect=fake_req_json), \
                  patch.object(client, "_req") as mock_del, \
-                 patch("music_scout.slskd_client.time.sleep") as mock_sleep:
+                 patch("music_scout.clients.slskd_client.time.sleep") as mock_sleep:
                 res = client.search("artist album", 15)
                 self.assertEqual(len(res), 1)
                 self.assertGreaterEqual(mock_sleep.call_count, 2)

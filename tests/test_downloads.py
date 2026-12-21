@@ -10,8 +10,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from music_scout import downloads
-from music_scout.refusal import Refused
+from music_scout.core.refusal import Refused
+from music_scout.services import downloads
 from tests.support.bundles import seed_bundles
 from tests.support.configs import make_cfg
 
@@ -79,15 +79,15 @@ class DownloadsTests(unittest.TestCase):
     def test_create_enforces_free_space_and_per_user_and_viewer_quotas(self) -> None:
         # Free space guard (< 2GB headroom)
         low_stv = SimpleNamespace(f_bavail=100, f_frsize=4096)
-        with mock.patch("music_scout.downloads.os.statvfs", return_value=low_stv), \
+        with mock.patch("music_scout.services.downloads.os.statvfs", return_value=low_stv), \
              self.assertRaises(Refused) as low:
             downloads.create(self.cfg, title="t", requested_by="u1", item_ids=[1])
         self.assertEqual(low.exception.detail["code"], downloads.DownloadErrorCode.INSUFFICIENT_SPACE.value)
         self.assertIn("free space", str(low.exception))
 
         ok_stv = SimpleNamespace(f_bavail=10_000_000, f_frsize=4096)
-        with mock.patch("music_scout.downloads.os.statvfs", return_value=ok_stv), \
-             mock.patch("music_scout.downloads._ensure_worker"):
+        with mock.patch("music_scout.services.downloads.os.statvfs", return_value=ok_stv), \
+             mock.patch("music_scout.services.downloads._ensure_worker"):
             b1 = downloads.create(self.cfg, title="t1", requested_by="u1", item_ids=[1])
             b2 = downloads.create(self.cfg, title="t2", requested_by="u1", item_ids=[2])
             self.assertEqual(b1["status"], "queued")
@@ -98,9 +98,9 @@ class DownloadsTests(unittest.TestCase):
             self.assertIn("active bundles", str(r3.exception))
 
         # Viewer 10GB pending quota
-        with mock.patch("music_scout.downloads.os.statvfs", return_value=ok_stv), \
-             mock.patch("music_scout.downloads._ensure_worker"), \
-             mock.patch("music_scout.downloads.resolve", return_value={
+        with mock.patch("music_scout.services.downloads.os.statvfs", return_value=ok_stv), \
+             mock.patch("music_scout.services.downloads._ensure_worker"), \
+             mock.patch("music_scout.services.downloads.resolve", return_value={
                  "files": [{"id": 1, "src": str(self.f1), "arc": "a.flac", "bytes": 11 * (1 << 30)}],
                  "bytes": 11 * (1 << 30), "count": 1, "missing": 0,
              }):
@@ -120,8 +120,8 @@ class DownloadsTests(unittest.TestCase):
             "bytes_total": 9 * (1 << 30), "bytes_done": 0,
         }])
         ten_gb_stv = SimpleNamespace(f_bavail=(10 * (1 << 30)) // 4096, f_frsize=4096)
-        with mock.patch("music_scout.downloads.os.statvfs", return_value=ten_gb_stv), \
-             mock.patch("music_scout.downloads._ensure_worker"):
+        with mock.patch("music_scout.services.downloads.os.statvfs", return_value=ten_gb_stv), \
+             mock.patch("music_scout.services.downloads._ensure_worker"):
             with self.assertRaises(Refused) as r_pending:
                 downloads.create(self.cfg, title="t_low", requested_by="u2", item_ids=[1])
             self.assertEqual(r_pending.exception.detail["code"], downloads.DownloadErrorCode.INSUFFICIENT_SPACE.value)
@@ -132,9 +132,9 @@ class DownloadsTests(unittest.TestCase):
             "id": "ready_1", "status": "ready", "requested_by": "viewer2",
             "bytes_total": 15 * (1 << 30), "bytes_done": 15 * (1 << 30),
         }])
-        with mock.patch("music_scout.downloads.os.statvfs", return_value=ok_stv), \
-             mock.patch("music_scout.downloads._ensure_worker"), \
-             mock.patch("music_scout.downloads.resolve", return_value={
+        with mock.patch("music_scout.services.downloads.os.statvfs", return_value=ok_stv), \
+             mock.patch("music_scout.services.downloads._ensure_worker"), \
+             mock.patch("music_scout.services.downloads.resolve", return_value={
                  "files": [{"id": 1, "src": str(self.f1), "arc": "a.flac", "bytes": 6 * (1 << 30)}],
                  "bytes": 6 * (1 << 30), "count": 1, "missing": 0,
              }):

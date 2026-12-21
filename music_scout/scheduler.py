@@ -13,12 +13,15 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-from music_scout import __version__, domain, job_queue, pass_trigger, proc_registry
-from music_scout.config import MusicScoutConfig
-from music_scout.http_client import RedactingLogFilter, default_user_agent
-from music_scout.notify import Notifier
-from music_scout.pipeline import FAILURE_ALERT_AFTER, is_pass_busy
-from music_scout.runtime import AppRuntime
+from music_scout import __version__
+from music_scout.core import domain, pass_trigger
+from music_scout.core.config import MusicScoutConfig
+from music_scout.infra import proc_registry
+from music_scout.infra.http_client import RedactingLogFilter, default_user_agent
+from music_scout.infra.notify import Notifier
+from music_scout.services.jobs import queue as job_queue
+from music_scout.services.pipeline import FAILURE_ALERT_AFTER, is_pass_busy
+from music_scout.services.runtime import AppRuntime
 
 log = logging.getLogger("music_scout.scheduler")
 
@@ -204,7 +207,7 @@ def _run_pass_child(cfg: MusicScoutConfig) -> int | None:
 
 
 def _ui_pass_job_running(cfg: MusicScoutConfig) -> bool:
-    from music_scout.jobs import PASS_EXCLUSIVE, Jobs
+    from music_scout.services.jobs.manager import PASS_EXCLUSIVE, Jobs
 
     started_after = int(time.time() - _pass_budget_s(cfg))
     try:
@@ -215,7 +218,7 @@ def _ui_pass_job_running(cfg: MusicScoutConfig) -> bool:
 
 
 def _ui_pass_job_queued(cfg: MusicScoutConfig) -> bool:
-    from music_scout.jobs import PASS_EXCLUSIVE, Jobs
+    from music_scout.services.jobs.manager import PASS_EXCLUSIVE, Jobs
 
     try:
         return Jobs(cfg).has_queued_exclusive(PASS_EXCLUSIVE) is True

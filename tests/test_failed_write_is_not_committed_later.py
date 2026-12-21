@@ -13,7 +13,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from music_scout.state import MusicScoutState
+from music_scout.data.state import MusicScoutState
 
 
 class FailedWriteIsNotCommittedLaterTest(unittest.TestCase):

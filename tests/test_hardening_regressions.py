@@ -13,28 +13,27 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from music_scout import (
-    audit,
-    auth,
-    beet_actions,
-    beetcmd,
-    beetsops,
-    blocklist,
-    blocklist_admin,
-    config,
-    db,
-    jobs,
-    libquery,
-    library,
-    notify,
-    pipeline,
-    reconcile,
-    recovery,
-    removal_helper,
-    removal_runs,
-    removal_saga,
-    state,
+from music_scout.core import config
+from music_scout.data import audit, auth, blocklist, blocklist_admin, state
+from music_scout.data.library import library
+from music_scout.data.library.libquery import facade as libquery
+from music_scout.data.removal import helper as removal_helper
+from music_scout.data.removal import runs as removal_runs
+from music_scout.infra import db, notify
+from music_scout.services import pipeline, reconcile, recovery
+from music_scout.services.beets import (
+    actions as beet_actions,
 )
+from music_scout.services.beets import (
+    cmd as beetcmd,
+)
+from music_scout.services.beets import (
+    ops as beetsops,
+)
+from music_scout.services.beets import (
+    removal_saga,
+)
+from music_scout.services.jobs import manager as jobs
 from music_scout.web import common, start_ui
 from tests.library_fixture import FakeJobs
 from tests.support.bundles import seed_bundles
@@ -384,7 +383,7 @@ class PipelineAndRecoveryRegressions(unittest.TestCase):
                 st.artists.follow_artist("mb-1", "Artist One")
                 fake_lib = mock.MagicMock()
                 fake_lib.lookup_owned.return_value = (False, 0, 0)
-                with mock.patch("music_scout.mb.artist_release_groups") as m_mb:
+                with mock.patch("music_scout.clients.mb.artist_release_groups") as m_mb:
                     with mock.patch.object(pipeline.time, "monotonic", side_effect=[100.0, 101.0]):
                         pipeline.watch_artists(cfg, st, fake_lib, deadline=0.1)
                     m_mb.assert_not_called()
@@ -669,7 +668,7 @@ class WebSecurityAndRoutesRegressions(unittest.TestCase):
         self.assertEqual(body.get("jobs"), [])
         self.assertFalse(body.get("quarantine_dir"))
 
-        with mock.patch("music_scout.mb.artist_release_groups", return_value=[]) as m_mb:
+        with mock.patch("music_scout.clients.mb.artist_release_groups", return_value=[]) as m_mb:
             st, _, _ = _http(
                 self.port,
                 "GET",
@@ -686,7 +685,7 @@ class WebSecurityAndRoutesRegressions(unittest.TestCase):
         fake_docker.exec_run.return_value = {"exit_code": 0, "output": "1\tBand - One\n__MUSIC_SCOUT_COUNT__=1\n"}
         fake_docker.exec_detached.return_value = {"ok": True, "exec_id": "exec-spl"}
         with (
-            mock.patch("music_scout.beetsops.DockerClient", return_value=fake_docker),
+            mock.patch("music_scout.services.beets.ops.DockerClient", return_value=fake_docker),
             mock.patch("music_scout.web.common.jobs") as m_jobs,
         ):
             m_jobs.return_value.start_beets.return_value = {"ok": True, "job": {"id": "j_spl", "status": "running"}}

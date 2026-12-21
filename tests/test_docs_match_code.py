@@ -10,7 +10,8 @@ import tempfile
 import unittest
 from unittest import mock
 
-from music_scout import LAYER_MAP, config, envparse
+from music_scout import LAYER_MAP
+from music_scout.core import config, envparse
 from tests.support.repo_files import read
 
 # Every config env read goes through one of these; the bounded ones take minimum/maximum.
@@ -142,7 +143,7 @@ class EnvDocsTests(unittest.TestCase):
     def test_every_config_env_var_is_in_env_example(self) -> None:
         self.assertGreater(len(self.reads), 50, "config env reads not recorded")
         missing = sorted(n for n in self.reads if _comment_block_above(self.lines, n) is None)
-        self.assertEqual(missing, [], "CI-7: env vars read by music_scout/config.py but absent from .env.example")
+        self.assertEqual(missing, [], "CI-7: env vars read by music_scout/core/config.py but absent from .env.example")
 
     def test_every_bounded_env_var_documents_its_range(self) -> None:
         undocumented = {

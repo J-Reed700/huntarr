@@ -5,10 +5,10 @@ import re
 from collections.abc import Callable
 from typing import Any
 
-from music_scout import auth as authmod
-from music_scout.auth import Auth, Principal
-from music_scout.config import MusicScoutConfig
-from music_scout.throttle import Throttle
+from music_scout.core.config import MusicScoutConfig
+from music_scout.data import auth as authmod
+from music_scout.data.auth import Auth, Principal
+from music_scout.infra.throttle import Throttle
 from music_scout.web import cookies
 from music_scout.web.context import Ctx, Response
 from music_scout.web.identity import RequestIdentity, same_origin

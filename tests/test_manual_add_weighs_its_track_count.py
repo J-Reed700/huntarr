@@ -14,9 +14,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from music_scout.audit import RefusalTally
-from music_scout.db import reset_schema_cache
-from music_scout.throttle import Throttle
+from music_scout.data.audit import RefusalTally
+from music_scout.infra.db import reset_schema_cache
+from music_scout.infra.throttle import Throttle
 from music_scout.web import common
 from music_scout.web.context import Ctx
 from music_scout.web.routes import wants as wants_routes
@@ -39,7 +39,7 @@ class ManualAddWeighsItsTrackCount(unittest.TestCase):
         self.cfg = make_cfg(state_dir=Path(tmp))
         self.addCleanup(reset_schema_cache)
         self.enterContext(mock.patch.object(common, "request_pass", return_value=True))
-        self.enterContext(mock.patch("music_scout.library.get_cached_library",
+        self.enterContext(mock.patch("music_scout.data.library.library.get_cached_library",
                                      return_value=_EightTrackLibrary()))
 
     def _add(self, **body: object) -> dict:

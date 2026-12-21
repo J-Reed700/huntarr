@@ -16,7 +16,7 @@ import threading
 import unittest
 from unittest import mock
 
-from music_scout.http_client import HttpError, HttpSession
+from music_scout.infra.http_client import HttpError, HttpSession
 
 _TARGETS = ("http://lidarr:8686/api/v1/system/status", "https://lidarr:8686/api/v1/system/status")
 _PROXY_ENV = ("HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy",

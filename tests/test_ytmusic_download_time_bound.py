@@ -10,7 +10,18 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from music_scout import ytdlp, ytmusic_download, ytmusic_errors, ytmusic_search
+from music_scout.clients.ytmusic import (
+    download as ytmusic_download,
+)
+from music_scout.clients.ytmusic import (
+    errors as ytmusic_errors,
+)
+from music_scout.clients.ytmusic import (
+    search as ytmusic_search,
+)
+from music_scout.clients.ytmusic import (
+    ytdlp,
+)
 from tests.scheduler_harness import make_cfg
 
 

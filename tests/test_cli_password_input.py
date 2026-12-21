@@ -12,10 +12,10 @@ from pathlib import Path
 from unittest import mock
 
 from music_scout import cli
-from music_scout.auth import Auth
-from music_scout.config import clear_config_cache
-from music_scout.db import reset_schema_cache
-from music_scout.passwords import verify_password
+from music_scout.core.config import clear_config_cache
+from music_scout.data.auth import Auth
+from music_scout.infra.db import reset_schema_cache
+from music_scout.infra.passwords import verify_password
 
 
 class _Stdin(io.StringIO):

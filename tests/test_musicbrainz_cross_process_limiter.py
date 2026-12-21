@@ -15,7 +15,8 @@ from pathlib import Path
 from typing import ClassVar
 from unittest import mock
 
-from music_scout import http_client, mb
+from music_scout.clients import mb
+from music_scout.infra import http_client
 from tests.support.configs import make_cfg
 
 # One MB request in a fresh process; prints the seconds it was told to wait.
@@ -23,8 +24,8 @@ CHILD_REQUEST = textwrap.dedent(
     """
     import json
     from unittest import mock
-    from music_scout import mb
-    from music_scout.config import MusicScoutConfig
+    from music_scout.clients import mb
+    from music_scout.core.config import MusicScoutConfig
 
     class _Resp:
         status_code = 200
@@ -35,8 +36,8 @@ CHILD_REQUEST = textwrap.dedent(
 
     cfg = MusicScoutConfig.from_env()
     slept = []
-    with mock.patch("music_scout.http_client.time.sleep", side_effect=slept.append), \\
-         mock.patch("music_scout.http_client.time.monotonic", return_value=1000.0), \\
+    with mock.patch("music_scout.infra.http_client.time.sleep", side_effect=slept.append), \\
+         mock.patch("music_scout.infra.http_client.time.monotonic", return_value=1000.0), \\
          mock.patch.object(mb._client(cfg).session(cfg), "get", return_value=_Resp()):
         mb.mb_get("/artist", {"query": "ops9"}, cfg=cfg)
     print(json.dumps(sum(slept)))
@@ -77,7 +78,7 @@ class MusicBrainzCrossProcessLimiterTests(unittest.TestCase):
     def test_another_process_waits_for_this_processes_slot(self) -> None:
         """OPS-9: a request reserved here pushes the next process's request
         back by the MusicBrainz minimum interval."""
-        with mock.patch("music_scout.http_client.time.monotonic", return_value=1000.0):
+        with mock.patch("music_scout.infra.http_client.time.monotonic", return_value=1000.0):
             self.limiter.acquire()
         waited = self._child_wait()
         self.assertAlmostEqual(
@@ -86,7 +87,7 @@ class MusicBrainzCrossProcessLimiterTests(unittest.TestCase):
 
     def test_retry_after_back_off_is_honoured_by_other_processes(self) -> None:
         """OPS-9: a 503/Retry-After push-back here also holds back other processes."""
-        with mock.patch("music_scout.http_client.time.monotonic", return_value=1000.0):
+        with mock.patch("music_scout.infra.http_client.time.monotonic", return_value=1000.0):
             self.limiter.push_back(20.0)
         waited = self._child_wait()
         self.assertAlmostEqual(waited, 20.0, places=6, msg="OPS-9: another process ignored MusicBrainz's Retry-After")
@@ -98,7 +99,7 @@ class MusicBrainzCrossProcessLimiterTests(unittest.TestCase):
         slot = Path(self._td.name) / "mb_rate.slot"
         slot.write_text(repr(time.monotonic() + 120.0), encoding="ascii")
         slept: list[float] = []
-        with mock.patch("music_scout.http_client.time.sleep", side_effect=slept.append):
+        with mock.patch("music_scout.infra.http_client.time.sleep", side_effect=slept.append):
             http_client.SharedRateLimiter(mb._MIN_INTERVAL, slot).acquire()
         self.assertLess(sum(slept), 2.0, "D-14: a stale slot two minutes ahead stalled MusicBrainz")
 
@@ -112,7 +113,7 @@ class MusicBrainzCrossProcessLimiterTests(unittest.TestCase):
             cfg = make_cfg(state_dir=Path(other))
             with (
                 mock.patch.object(mb._client(cfg).session(cfg), "get", return_value=_Resp()),
-                mock.patch("music_scout.http_client.time.sleep"),
+                mock.patch("music_scout.infra.http_client.time.sleep"),
             ):
                 mb.mb_get("/artist", {"query": "d11"}, cfg=cfg)
             self.assertTrue((Path(other) / "mb_rate.slot").is_file(), "D-11: the slot file ignored cfg.state_dir")

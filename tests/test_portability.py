@@ -15,10 +15,12 @@ from pathlib import Path
 from unittest import mock
 
 import music_scout
-from music_scout import beetsops, db, http_client, storage
-from music_scout.config import MusicScoutConfig, clear_config_cache
-from music_scout.dockerctl import DockerClient
-from music_scout.jobs import Jobs
+from music_scout.core import storage
+from music_scout.core.config import MusicScoutConfig, clear_config_cache
+from music_scout.infra import db, http_client
+from music_scout.infra.dockerctl import DockerClient
+from music_scout.services.beets import ops as beetsops
+from music_scout.services.jobs.manager import Jobs
 from music_scout.web import server as web_server
 from tests.support.mountinfo import hermetic_from_env
 
@@ -163,7 +165,7 @@ class PortabilityTests(unittest.TestCase):
                         {**env, "DOCKER_SOCK": str(sock_file)},
                         clear=True,
                     ),
-                    mock.patch("music_scout.dockerctl.DockerClient.state") as m_state,
+                    mock.patch("music_scout.infra.dockerctl.DockerClient.state") as m_state,
                 ):
                     clear_config_cache()
                     m_state.side_effect = lambda n: {
@@ -191,7 +193,7 @@ class PortabilityTests(unittest.TestCase):
                         },
                         clear=True,
                     ),
-                    mock.patch("music_scout.dockerctl.DockerClient.state") as m_state,
+                    mock.patch("music_scout.infra.dockerctl.DockerClient.state") as m_state,
                 ):
                     clear_config_cache()
                     m_state.side_effect = lambda n: {
@@ -304,7 +306,7 @@ class DeclaredDependencyTests(unittest.TestCase):
     def test_every_package_music_scout_imports_is_declared(self) -> None:
         """G3: a package music_scout imports itself is declared in requirements.txt
         and pyproject.toml, not left to arrive as another one's dependency.
-        helpers/ is exempt: it runs in the beets container, on its Python."""
+        data/removal/library_remove.py is exempt: it runs in the beets container, on its Python."""
         repo = Path(__file__).resolve().parent.parent
         declared = {
             "requirements.txt": {
@@ -321,7 +323,7 @@ class DeclaredDependencyTests(unittest.TestCase):
         imported: dict[str, str] = {}
         for path in sorted((repo / "music_scout").rglob("*.py")):
             rel = path.relative_to(repo)
-            if "helpers" in rel.parts:
+            if rel == Path("music_scout/data/removal/library_remove.py"):
                 continue
             for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
                 if isinstance(node, ast.Import):

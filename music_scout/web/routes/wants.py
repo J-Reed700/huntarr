@@ -1,8 +1,10 @@
 """The want queue: list, request, add, drop, retry, candidates, grab."""
 from __future__ import annotations
 
-from music_scout import album_requests, blocklist, domain, hunting, spotify_service
-from music_scout.album_requests import AlbumAsk, Outcome
+from music_scout.core import domain
+from music_scout.data import blocklist
+from music_scout.services import album_requests, hunting, spotify_service
+from music_scout.services.album_requests import AlbumAsk, Outcome
 from music_scout.web import common
 from music_scout.web.context import Ctx
 from music_scout.web.router import get, post
@@ -291,7 +293,7 @@ def candidates(ctx: Ctx):
         return ctx.error(400, "id required")
     if not cfg.slskd_configured:
         return ctx.error(400, "slskd not configured")
-    from music_scout.slskd_client import candidate_to_dict
+    from music_scout.clients.slskd_client import candidate_to_dict
 
     with common.state(cfg) as st:
         history = hunting.hunt_history(st, want_id)
