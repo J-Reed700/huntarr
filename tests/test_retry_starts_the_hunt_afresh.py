@@ -57,6 +57,57 @@ class RetryStartsAfreshTest(unittest.TestCase):
     def test_retry_from_exhausted(self) -> None:
         self._retry_from("exhausted")
 
+    def test_retry_from_exhausted_clears_stale_attempts_but_grabbed_keeps_them(self) -> None:
+        # Stale YTMusic/Prowlarr attempt recorded before exhaustion
+        self.st.grabs.note_tried(self.wid, "ytmusic", "OLAK5uy_test_playlist")
+        self.assertEqual(
+            self.st.grabs.tried_candidates(self.wid),
+            {("ytmusic", "OLAK5uy_test_playlist")},
+        )
+
+        # Retrying while still grabbed preserves attempts so hunt moves to next peer
+        self.assertTrue(self.st.want_status.set_status(self.wid, "grabbed", "", from_statuses=("wanted",)))
+        self.assertTrue(self.st.want_status.retry_now(self.wid))
+        self.assertEqual(
+            self.st.grabs.tried_candidates(self.wid),
+            {("ytmusic", "OLAK5uy_test_playlist")},
+        )
+
+        # Retrying once exhausted clears stale attempts so YTMusic/Prowlarr can be tried again
+        self.assertTrue(self.st.want_status.set_status(self.wid, "exhausted", "unfindable", from_statuses=("wanted",)))
+        self.assertTrue(self.st.want_status.retry_now(self.wid))
+        self.assertEqual(self.st.grabs.tried_candidates(self.wid), set())
+
+    def test_requeue_exhausted_resets_counters_and_attempts_preserving_sources(self) -> None:
+        self.st.wants.upsert_want("req:other", "Blur", "Parklife", 1994, 16, "request", cfg=CFG)
+        other = self.st.wants.want_by_key("req:other")
+        assert other is not None
+
+        self.st.grabs.note_tried(self.wid, "ytmusic", "OLAK5uy_old")
+        self.assertTrue(
+            self.st.want_status.set_status(
+                self.wid, "exhausted", "unfindable: 8 searches", from_statuses=("wanted",)
+            )
+        )
+
+        n = self.st.want_status.requeue_exhausted(note="requeued after beets fix")
+        self.assertEqual(n, 1)
+
+        w = self.st.wants.get_want(self.wid)
+        assert w is not None
+        self.assertEqual(w.status, "wanted")
+        self.assertEqual(w.attempts, 0)
+        self.assertEqual(w.search_misses, 0)
+        self.assertEqual(w.next_attempt_ts, 0)
+        self.assertEqual(w.note, "requeued after beets fix")
+        self.assertEqual(self.st.grabs.tried_candidates(self.wid), set())
+
+        # Non-exhausted want left untouched
+        o = self.st.wants.get_want(other.id)
+        assert o is not None
+        self.assertEqual(o.status, "wanted")
+        self.assertEqual(o.note, "")
+
 
 if __name__ == "__main__":
     unittest.main()

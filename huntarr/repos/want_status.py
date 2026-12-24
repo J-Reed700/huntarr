@@ -69,8 +69,14 @@ class WantStatusRepo:
         """Search for the want now. One no source wants any more becomes the user's own
         (a manual link), so it is hunted. A want that isn't ``wanted`` starts its
         hunt afresh: misses it kept from before a grab or a park would otherwise
-        exhaust it before it is searched."""
+        exhaust it before it is searched. Retrying an ``exhausted`` want also clears
+        its prior ``attempts`` history so previously-quarantined Prowlarr/YTMusic
+        candidates are eligible again, while retrying an active ``grabbed`` want
+        preserves ``attempts`` so the hunt advances to the next peer."""
         with self._db.transaction():
+            prev = self._db.execute(
+                "SELECT status FROM wants WHERE id=?", (want_id,)
+            ).fetchone()
             cur = self._db.execute(
                 "UPDATE wants SET status='wanted', next_attempt_ts=0,"
                 f" {hunt_afresh(_NOT_WANTED)},"
@@ -79,8 +85,60 @@ class WantStatusRepo:
                 (int(time.time()), want_id),
             )
             if cur.rowcount:
+                if prev is not None and prev["status"] == "exhausted":
+                    self._db.execute("DELETE FROM attempts WHERE want_id=?", (want_id,))
                 self._sources.link_manual_if_idle(want_id)
         return cur.rowcount > 0
+
+    def requeue_exhausted(
+        self,
+        *,
+        note: str = "requeued",
+        clear_attempts: bool = True,
+        ids: Iterable[int] | None = None,
+    ) -> int:
+        """Reset ``exhausted`` wants to ``wanted`` with fresh counters while preserving
+        their existing ``want_sources`` (does not convert inactive playlists into manual
+        requests). When ``clear_attempts`` is true, clears stale ``attempts`` rows in the
+        same transaction so Prowlarr and YouTube Music candidates can be retried."""
+        now = int(time.time())
+        with self._db.transaction():
+            if ids is None:
+                target_ids = [
+                    r["id"]
+                    for r in self._db.execute(
+                        "SELECT id FROM wants WHERE status='exhausted'"
+                    ).fetchall()
+                ]
+            else:
+                want_ids = list(ids)
+                if not want_ids:
+                    return 0
+                target_ids = [
+                    r["id"]
+                    for r in self._db.chunked_fetchall(
+                        "SELECT id FROM wants WHERE status='exhausted' AND id IN ({ph})",
+                        (),
+                        want_ids,
+                    )
+                ]
+            if not target_ids:
+                return 0
+            updated = self._db.chunked_exec(
+                "UPDATE wants SET status='wanted', next_attempt_ts=0,"
+                f" {hunt_afresh('1')},"
+                f" {UNCLAIM_SQL}, parked_prev_status='', note=?, updated_ts=?"
+                " WHERE status='exhausted' AND id IN ({ph})",
+                (note, now),
+                target_ids,
+            )
+            if clear_attempts and updated:
+                self._db.chunked_exec(
+                    "DELETE FROM attempts WHERE want_id IN ({ph})",
+                    (),
+                    target_ids,
+                )
+            return updated
 
     def drop_wants(
         self,
