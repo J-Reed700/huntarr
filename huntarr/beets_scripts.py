@@ -115,6 +115,50 @@ SCRIPTS: dict[str, dict] = {
         "blurb": "Compute ReplayGain for items still missing it (the nightly job, on demand).",
         "script": "rg_backfill.sh", "apply_flag": None, "tier": "heavy",
     },
+    "repair_core_tags": {
+        "title": "Repair core tags & whitespace",
+        "blurb": "Fix format=NULL rows, trim/clean album & track whitespace, merge artist casing dupes, sync album genres to blank tracks, and unify split folders.",
+        "script": "repair_core_tags.py", "apply_flag": "--apply", "tier": "safe",
+        "accepts_limit": True,
+    },
+    "clean_junk_genres": {
+        "title": "Strip junk genres",
+        "blurb": "Remove placeholder/spam genre components (including 'Music', URLs, years, tracker IDs) while keeping real genres intact.",
+        "script": "clean_junk_genres.py", "apply_flag": "--apply", "tier": "safe",
+        "accepts_limit": True,
+    },
+    "consolidate_release_groups": {
+        "title": "Consolidate duplicate release groups",
+        "blurb": "Merge multi-edition albums sharing a MusicBrainz release group into one canonical edition (quarantines dupes with rollback manifest).",
+        "script": "consolidate_release_groups.py", "apply_flag": "--apply", "tier": "recovery",
+        "accepts_limit": True,
+    },
+    "merge_fragmented_singles": {
+        "title": "Merge fragmented singles",
+        "blurb": "Fold loose single-track album duplicates into matching full albums.",
+        "script": "merge_fragmented_singles.py", "apply_flag": "--apply", "tier": "recovery",
+        "accepts_limit": True,
+    },
+    "backfill_fingerprints": {
+        "title": "Backfill AcoustID fingerprints",
+        "blurb": "Compute chromaprint fingerprints (DB-only) for library tracks missing them so duplicate detection works accurately.",
+        "script": "backfill_fingerprints.py", "apply_flag": None, "tier": "heavy",
+    },
+    "audit_album_art": {
+        "title": "Audit cover art (duplicate/wrong art)",
+        "blurb": "Detect same-artist byte-identical cover art collisions and verify against CoverArtArchive.",
+        "script": "audit_album_art.py", "apply_flag": "--apply", "tier": "safe",
+    },
+    "lyrics_backfill": {
+        "title": "Backfill lyrics",
+        "blurb": "Fetch missing lyrics (lrclib/genius/musixmatch) and write into audio tags.",
+        "script": "lyrics_backfill.py", "apply_flag": None, "tier": "heavy",
+    },
+    "studio_organize": {
+        "title": "Organize folders & flush tags",
+        "blurb": "Preview or apply canonical beet move + beet write + empty-dir sweep.",
+        "script": "studio_organize.py", "apply_flag": "--apply", "tier": "safe",
+    },
     "resilient_import": {
         "title": "Import a download dir",
         "blurb": "The watcher's own cascade (autotag → resolver → quarantine) on one directory.",

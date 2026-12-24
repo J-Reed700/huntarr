@@ -297,6 +297,65 @@ class BaseLibraryBackend:
     def junk(self, cfg: Any) -> dict[str, Any]:
         raise NotImplementedError(f"{self.name} backend does not implement junk()")
 
+    def studio_health(self, cfg: Any) -> dict[str, Any]:
+        del cfg
+        return {
+            "supported": False,
+            "score": 0,
+            "pillars": {"identity": 0, "dedup": 0, "taxonomy": 0, "enrichment": 0},
+            "totals": {"albums": 0, "tracks": 0, "artists": 0},
+            "identity": {},
+            "metadata": {},
+            "dedup": {},
+            "taxonomy": {},
+            "organize": {},
+            "enrichment": {},
+        }
+
+    def duplicate_release_groups(
+        self,
+        cfg: Any,
+        *,
+        q: str = "",
+        offset: int = 0,
+        limit: int = 40,
+    ) -> dict[str, Any]:
+        del cfg, q
+        return {"total": 0, "offset": offset, "limit": limit, "groups": []}
+
+    def artist_hygiene(
+        self,
+        cfg: Any,
+        *,
+        kind: str = "all",
+        limit: int = 100,
+    ) -> dict[str, Any]:
+        del cfg, kind, limit
+        return {
+            "case_dupes_total": 0,
+            "case_dupes": [],
+            "collab_ghosts_total": 0,
+            "collab_ghosts": [],
+        }
+
+    def genre_hygiene(
+        self,
+        cfg: Any,
+        *,
+        limit: int = 100,
+    ) -> dict[str, Any]:
+        del cfg, limit
+        return {
+            "distinct_genres": 0,
+            "blank_albums": 0,
+            "blank_tracks": 0,
+            "propagatable_tracks": 0,
+            "junk_total": 0,
+            "junk": [],
+            "case_dupes_total": 0,
+            "case_dupes": [],
+        }
+
     # --- Stats & seeding ---------------------------------------------------
     def overview(self, cfg: Any) -> dict[str, Any]:
         raise NotImplementedError(f"{self.name} backend does not implement overview()")

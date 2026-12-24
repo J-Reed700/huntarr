@@ -11,6 +11,7 @@ from huntarr.web.routes import (  # noqa: F401
     library,
     recovery,
     spotify,
+    studio,
     wants,
     ytmusic,
 )

@@ -5,6 +5,7 @@ import { toast } from "../core/toast.js";
 import { passToast } from "../core/pass.js";
 import { statusBadge, covBar, qualityBadge, queueDownload, libraryJobDone, startLibraryJob, coverArt, jobStartLabel, toastJobStart, jobWhenText } from "./_primitives.js";
 import { openJob } from "./_jobs_drawer.js";
+import { openRematch } from "./_rematch_drawer.js";
 import { wantBadge } from "./_want_drawer.js";
 
 const COMMON_FIELDS = ["albumartist", "album", "artist", "title", "year", "genre", "albumtype", "track", "disc", "bpm", "comp", "label", "mb_albumid", "mb_releasegroupid", "comments", "grouping"];
@@ -49,7 +50,8 @@ export async function openAlbum(albumId) {
         h("button", { class: "btn sm", onClick: (e) => beet(e.currentTarget, "replaygain") }, "ReplayGain"),
         h("button", { class: "btn sm", onClick: (e) => beet(e.currentTarget, "lyrics") }, "Lyrics"),
         h("button", { class: "btn sm", onClick: (e) => beet(e.currentTarget, "lastgenre") }, "Genre"),
-        h("button", { class: "btn sm primary", onClick: () => modifyDialog({ scope: d.scope, albumId, album: true, current: { albumartist: a.artist, album: a.album, year: a.year, genre: a.genre, albumtype: a.albumtype }, after: show }) }, "Edit tags…"),
+        h("button", { class: "btn sm primary", onClick: () => openRematch(albumId, { after: show }) }, "Match & Fix…"),
+        h("button", { class: "btn sm", onClick: () => modifyDialog({ scope: d.scope, albumId, album: true, current: { albumartist: a.artist, album: a.album, year: a.year, genre: a.genre, albumtype: a.albumtype }, after: show }) }, "Edit tags…"),
         h("button", { class: "btn sm ghost", onClick: () => navigate(link("beets", { tab: "console", cmd: "list", query: `album_id:${albumId}` })) }, "Console"),
         h("span", { class: "ml-auto" }),
         h("button", { class: "btn sm danger", onClick: () => removeDialog({ scope: d.scope, albumIds: [albumId], title: `${a.artist} — ${a.album}`, after: () => d.close() }) }, "Remove album…")) : null,

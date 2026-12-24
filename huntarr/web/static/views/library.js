@@ -4,6 +4,7 @@ import { toast } from "../core/toast.js";
 import { passToast } from "../core/pass.js";
 import { openAlbum, openTrack, qualityBadge, covBar, wantBadge, modifyDialog, openJob, openMbArtist, removeDialog, blockButton, openRemoval, confirmUndoRemoval, undoRemoval, queueDownload, createTabs, scopedLoader, statCard, debouncedInput, confirmBeetsRun, startLibraryJob, toastJobStart, coverArtUrl } from "./_shared.js";
 import { libraryArtists, followedRoster } from "./artists.js";
+import { studioView } from "./studio.js";
 import { facetBar, facetParams, groupView, applyGroupPick, selectAllButton, FACET_KEYS } from "./_filters.js";
 
 export default {
@@ -15,16 +16,17 @@ export default {
       openAlbum(aid);
     }
     if (r.path[0] === "artist" && r.path[1]) return artistShelf(scope, root, r.path[1]);
-    const defs = [["overview", "Overview"], ["artists", "Artists", [...FACET_KEYS, "view"]], ["albums", "Albums", FACET_KEYS], ["tracks", "Tracks", FACET_KEYS], ["genres", "Genres"], ["duplicates", "Duplicates", ["q", "scope", "sort"]], ["junk", "Junk"], ["health", "Health"], ["removed", "Removed"]];
-    const tabCtl = createTabs(scope, defs, r.q.tab || "overview", (tab, { scope, out }) => ({
+    const initialTab = r.q.tab === "health" ? "studio" : (r.q.tab || "overview");
+    const defs = [["overview", "Overview"], ["studio", "Studio"], ["artists", "Artists", [...FACET_KEYS, "view"]], ["albums", "Albums", FACET_KEYS], ["tracks", "Tracks", FACET_KEYS], ["genres", "Genres"], ["duplicates", "Duplicates", ["q", "scope", "sort"]], ["junk", "Junk"], ["removed", "Removed"]];
+    const tabCtl = createTabs(scope, defs, initialTab, (tab, { scope, out }) => ({
       overview: () => overview(scope, out),
+      studio: () => studioView(scope, out),
       artists: () => artistsTab(scope, out),
       albums: () => albumsView(scope, out),
       tracks: () => tracksView(scope, out),
       genres: () => genres(scope, out),
       duplicates: () => duplicatesView(scope, out),
       junk: () => junkView(scope, out),
-      health: () => health(scope, out),
       removed: () => removed(scope, out),
     })[tab]());
     if (can("operator")) setTopActions(h("a", { class: "btn sm", href: "#/beets?tab=console" }, "Console"));
@@ -79,22 +81,6 @@ export default {
         : h("div", { class: "empty" }, h("div", { class: "big" }, "✓"), "No removals yet. Remove an artist from its shelf, an album from its page, or a selection of tracks."));
     }
 
-    async function health(scope, out) {
-      mount(out, h("div", { class: "skel" }, h("div"), h("div")));
-      const o = await api("/api/library/overview");
-      if (!scope.alive()) return;
-      const op = can("operator");
-      const card = (title, n, blurb, href, actions) => h("div", { class: "card" + (n ? " warn" : "") }, h("h3", {}, title, h("span", { class: "right" }, fmt.num(n))), h("div", { class: "hint mb" }, blurb), h("div", { class: "row" }, h("a", { class: "btn sm", href }, "Browse"), ...(op && actions ? actions : [])));
-      const script = (id, label, apply = false) => h("button", { class: "btn sm", onClick: action(null, async () => { const r = await startLibraryJob("/api/beets/scripts/run", { id, apply }); if (r.ok) openJob(r.job.id); else toast(r.error, "bad"); }) }, label);
-      const huntarrProg = (prog, label) => h("button", { class: "btn sm primary", onClick: action(null, async () => { if (await confirm({ title: `Seed ${prog} wants?`, body: "Creates one want per matching album. Pause/clear anytime in Settings → Automation.", ok: "Seed" })) { const r = await api("/api/automation/program", { program: prog, action: "seed" }); toast(`${r.seeded} new wants`, "ok"); refreshStatusSoon(); } }) }, label);
-      mount(out, h("div", { class: "grid c2" },
-        card("Incomplete albums", o.incomplete_albums, "Fewer tracks than the album's tracktotal. Complete one from its page, or seed them all as gap-fill wants.", "#/library?tab=albums&filter=incomplete&sort=coverage", [huntarrProg("gapfill", "Seed gap-fill")]),
-        card("Lossy-only albums", o.lossy_albums, "No lossless track at all. Upgrade wants only ever accept lossless candidates; nightly dedup keeps the best master.", "#/library?tab=albums&filter=lossy", [huntarrProg("upgrade", "Seed upgrades")]),
-        card("Missing cover art", o.no_art_albums, "Albums with no artpath. The backfill script fetches + embeds, time-boxed, never overwriting existing art.", "#/library?tab=albums&filter=noart", [script("fix_missing_art", "Dry-run backfill"), script("fix_missing_art", "Run backfill", true)]),
-        card("Albums without MusicBrainz id", o.no_mbid_albums, "Unverified imports — mbsync and gap-fill can't reason about them. Try mbsync on one, or re-import via the resolver.", "#/library?tab=albums&filter=nombid"),
-        card("Single-track albums", null, "Usually orphan rows or singletons that slipped past the no-singletons rule.", "#/library?tab=albums&filter=onetrack", [script("cleanup_lonetrack_comps", "Clean lone-track comps (dry)")]),
-        card("Mixed-quality albums", null, "Lossless and lossy tracks in one album — dedup_masters collapses duplicate masters.", "#/library?tab=albums&filter=mixed", [script("dedup_masters", "Dry-run dedup")])));
-    }
     tabCtl.go();
   },
 };

@@ -235,6 +235,37 @@ def junk(cfg: HuntarrConfig) -> dict[str, Any]:
     return get_backend(cfg).junk(cfg)
 
 
+def studio_health(cfg: HuntarrConfig) -> dict[str, Any]:
+    return get_backend(cfg).studio_health(cfg)
+
+
+def duplicate_release_groups(
+    cfg: HuntarrConfig,
+    *,
+    q: str = "",
+    offset: int = 0,
+    limit: int = 40,
+) -> dict[str, Any]:
+    return get_backend(cfg).duplicate_release_groups(cfg, q=q, offset=offset, limit=limit)
+
+
+def artist_hygiene(
+    cfg: HuntarrConfig,
+    *,
+    kind: str = "all",
+    limit: int = 100,
+) -> dict[str, Any]:
+    return get_backend(cfg).artist_hygiene(cfg, kind=kind, limit=limit)
+
+
+def genre_hygiene(
+    cfg: HuntarrConfig,
+    *,
+    limit: int = 100,
+) -> dict[str, Any]:
+    return get_backend(cfg).genre_hygiene(cfg, limit=limit)
+
+
 # --- Stats & seeding -------------------------------------------------------
 
 def overview(cfg: HuntarrConfig) -> dict[str, Any]:

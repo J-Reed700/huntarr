@@ -315,6 +315,32 @@ class LibraryHygieneCatalog(Protocol):
 
     def junk(self, cfg: Any) -> dict[str, Any]: ...
 
+    def studio_health(self, cfg: Any) -> dict[str, Any]: ...
+
+    def duplicate_release_groups(
+        self,
+        cfg: Any,
+        *,
+        q: str = "",
+        offset: int = 0,
+        limit: int = 40,
+    ) -> dict[str, Any]: ...
+
+    def artist_hygiene(
+        self,
+        cfg: Any,
+        *,
+        kind: str = "all",
+        limit: int = 100,
+    ) -> dict[str, Any]: ...
+
+    def genre_hygiene(
+        self,
+        cfg: Any,
+        *,
+        limit: int = 100,
+    ) -> dict[str, Any]: ...
+
 
 @runtime_checkable
 class LibraryStatsCatalog(Protocol):

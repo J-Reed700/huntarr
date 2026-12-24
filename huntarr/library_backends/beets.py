@@ -35,7 +35,7 @@ class BeetsLibraryBackend:
             supports_recovery=True,
             supports_downloads=True,
             supports_mutations=True,
-            supports_rematch=False,
+            supports_rematch=bool(cfg.beets_console_available),
             supports_console=bool(cfg.beets_console_available),
             supports_quarantine=bool(cfg.quarantine_enabled),
         )
@@ -239,6 +239,40 @@ class BeetsLibraryBackend:
 
     def junk(self, cfg: Any) -> dict[str, Any]:
         return _lq("libquery_hygiene").junk(cfg)
+
+    def studio_health(self, cfg: Any) -> dict[str, Any]:
+        res = _lq("libquery_studio").health_summary(cfg)
+        res["supported"] = True
+        return res
+
+    def duplicate_release_groups(
+        self,
+        cfg: Any,
+        *,
+        q: str = "",
+        offset: int = 0,
+        limit: int = 40,
+    ) -> dict[str, Any]:
+        return _lq("libquery_studio").duplicate_release_groups(
+            cfg, q=q, offset=offset, limit=limit
+        )
+
+    def artist_hygiene(
+        self,
+        cfg: Any,
+        *,
+        kind: str = "all",
+        limit: int = 100,
+    ) -> dict[str, Any]:
+        return _lq("libquery_studio").artist_hygiene(cfg, kind=kind, limit=limit)
+
+    def genre_hygiene(
+        self,
+        cfg: Any,
+        *,
+        limit: int = 100,
+    ) -> dict[str, Any]:
+        return _lq("libquery_studio").genre_hygiene(cfg, limit=limit)
 
     # --- Stats & seeding ---------------------------------------------------
     def overview(self, cfg: Any) -> dict[str, Any]:

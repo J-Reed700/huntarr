@@ -52,3 +52,5 @@ export {
   confirmUndoRemoval,
   undoRemoval,
 } from "./_library_drawers.js";
+
+export { openRematch } from "./_rematch_drawer.js";
